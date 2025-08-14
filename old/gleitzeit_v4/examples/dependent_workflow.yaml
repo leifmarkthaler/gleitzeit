@@ -1,37 +1,44 @@
-name: "Dependent Task Workflow"
-description: "Workflow demonstrating task dependencies"
+# Dependent Tasks Workflow Example
+# Demonstrates parameter substitution and task dependencies
+
+name: "Dependent Tasks Workflow"
+description: "Shows how tasks can depend on results from previous tasks"
+version: "1.0"
+
+# Workflow configuration
+timeout: 120
+wait_for_completion: true
+
+# Task definitions with dependencies
 tasks:
-  - id: "step1"
-    name: "Initialize Data"
-    protocol: "python/v1"
-    method: "python/execute"
-    params:
-      code: |
-        result = {"initialized": True, "data": [1, 2, 3, 4, 5]}
-    priority: "high"
-    
-  - id: "step2"
-    name: "Process Data"
-    protocol: "python/v1"
-    method: "python/execute"
-    params:
-      code: |
-        import json
-        data = ${step1.result}["data"]
-        result = {"processed": True, "sum": sum(data), "count": len(data)}
-    dependencies: ["step1"]
-    priority: "normal"
-    
-  - id: "step3"
-    name: "Finalize Results"
-    protocol: "python/v1"
-    method: "python/execute"
-    params:
-      code: |
-        processing_result = ${step2.result}
-        result = {
-          "final": True,
-          "summary": f"Processed {processing_result['count']} items with sum {processing_result['sum']}"
-        }
-    dependencies: ["step2"]
-    priority: "normal"
+  - id: "generate_topic"
+    protocol: "llm/v1"
+    method: "llm/chat"
+    priority: 3
+    parameters:
+      model: "llama3.2"
+      messages:
+        - role: "user"
+          content: "Generate a random interesting topic for a short essay. Reply with just the topic, nothing else."
+
+  - id: "write_outline"
+    protocol: "llm/v1"
+    method: "llm/chat"
+    priority: 2
+    dependencies: ["generate_topic"]
+    parameters:
+      model: "llama3.2"
+      messages:
+        - role: "user"
+          content: "Create a 3-point outline for an essay about: ${generate_topic.response}"
+
+  - id: "write_essay"
+    protocol: "llm/v1"
+    method: "llm/chat"
+    priority: 1
+    dependencies: ["write_outline"]
+    parameters:
+      model: "llama3.2"
+      messages:
+        - role: "user"
+          content: "Write a short essay (2-3 paragraphs) based on this outline: ${write_outline.response}"
