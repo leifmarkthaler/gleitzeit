@@ -14,6 +14,7 @@ from uuid import uuid4
 from enum import Enum
 
 from gleitzeit.core.models import TaskStatus, WorkflowStatus
+from gleitzeit.core.errors import PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -498,7 +499,7 @@ class AtomicPersistenceOperations:
             cached = await self.redis.get(result_key)
             if cached:
                 return json.loads(cached)
-            raise Exception(f"Failed to acquire lock for {idempotency_key}")
+            raise PersistenceError(f"Failed to acquire lock for {idempotency_key}")
         
         try:
             # Execute operation
@@ -620,4 +621,4 @@ class AtomicPersistenceOperations:
             # Retry with exponential backoff
             await asyncio.sleep(0.1 * (2 ** attempt))
         
-        raise Exception(f"Failed to update {key} after {max_retries} retries")
+        raise PersistenceError(f"Failed to update {key} after {max_retries} retries")
