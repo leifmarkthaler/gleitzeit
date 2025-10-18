@@ -111,6 +111,25 @@ handlers:
 
 # Worker configuration with handler configs
 workers:
+  # API service as worker (self-registers with heartbeat)
+  - worker_type: api
+    worker_class: gleitzeit.workers.api_worker.APIWorker
+    count: 1
+    extra:
+      host: 0.0.0.0
+      port: 8000
+      dev_mode: false
+
+  # UI service as worker (self-registers with heartbeat)
+  - worker_type: ui
+    worker_class: gleitzeit.workers.ui_worker.UIWorker
+    count: 1
+    extra:
+      host: 0.0.0.0
+      port: 8004
+      api_port: 8000
+      dev_mode: false
+
   # Task execution worker with handler configurations
   - worker_type: task_execution
     worker_class: gleitzeit.workers.task_execution_worker.TaskExecutionWorker
