@@ -31,7 +31,12 @@ test:
 build:
 	$(COMPOSE) build
 
-up:
+docker/.env:  ## random credentials for the archive (RustFS), created once
+	@umask 077; printf 'GLEITZEIT_S3_ACCESS_KEY=%s\nGLEITZEIT_S3_SECRET_KEY=%s\n' \
+		"$$(openssl rand -hex 12)" "$$(openssl rand -hex 24)" > docker/.env
+	@echo "Created docker/.env (archive credentials)"
+
+up: docker/.env
 	$(COMPOSE) up -d --build
 
 down:

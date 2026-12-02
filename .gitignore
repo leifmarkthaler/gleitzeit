@@ -71,3 +71,7 @@ old_needs_check/
 
 # Generated load-test fixtures (100k workflow YAMLs)
 test_100k/
+
+# local credentials
+.env
+docker/.env

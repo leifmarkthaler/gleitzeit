@@ -16,7 +16,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.6.14 /uv /usr/local/bin/uv
 WORKDIR /opt/gleitzeit
 COPY pyproject.toml uv.lock README.md MANIFEST.in ./
 COPY src ./src
-RUN uv sync --frozen --no-dev --no-editable --compile-bytecode \
+RUN uv sync --frozen --no-dev --no-editable --compile-bytecode --extra s3 \
     && rm -rf src
 ENV PATH="/opt/gleitzeit/.venv/bin:${PATH}"
 

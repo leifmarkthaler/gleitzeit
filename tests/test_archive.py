@@ -26,10 +26,22 @@ async def r():
     await client.aclose()
 
 
-@pytest.fixture
-def archive(tmp_path):
-    return A.Archive(A.FileSystemStore(str(tmp_path / "archive")),
-                     A.archive_settings({"archive": {"path": str(tmp_path / "archive")}}))
+@pytest.fixture(params=["filesystem", "s3"])
+def archive(request, tmp_path):
+    """Both backends. S3 needs a store: GLEITZEIT_TEST_S3_ENDPOINT (+ _ACCESS_KEY,
+    _SECRET_KEY), e.g. a throwaway RustFS container."""
+    settings = A.archive_settings({"archive": {"path": str(tmp_path / "archive")}})
+    if request.param == "filesystem":
+        return A.Archive(A.FileSystemStore(str(tmp_path / "archive")), settings)
+    import os
+    import uuid
+    endpoint = os.environ.get("GLEITZEIT_TEST_S3_ENDPOINT")
+    if not endpoint:
+        pytest.skip("set GLEITZEIT_TEST_S3_ENDPOINT to test the S3 backend")
+    store = A.S3Store(endpoint, f"gleitzeit-test-{uuid.uuid4().hex[:8]}",
+                      access_key=os.environ.get("GLEITZEIT_TEST_S3_ACCESS_KEY"),
+                      secret_key=os.environ.get("GLEITZEIT_TEST_S3_SECRET_KEY"))
+    return A.Archive(store, settings)
 
 
 async def make_run(r, wf="workflow-arch-1", status="completed", finished_at=None):
@@ -72,7 +84,7 @@ async def test_archive_run_writes_manifest_and_blobs_then_clears_redis(r, archiv
     assert stored["events"][0]["event_type"] == "workflow:completed"
     assert stored["blobs"] == [ref["$blob"]] == manifest["blobs"]
     assert json.loads(await archive.get_blob(ref["$blob"])) == big          # content-addressed copy
-    assert archive.store.root.joinpath(A.blob_object(ref["$blob"])).exists()
+    assert await archive.store.exists(A.blob_object(ref["$blob"]))
 
     # nothing of the run is left in Redis - only the unrelated key
     assert await r.keys("*") == [b"unrelated"]

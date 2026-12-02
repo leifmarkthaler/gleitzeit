@@ -228,6 +228,8 @@ def archive_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     settings = dict(config.get("archive") or {})
     settings.setdefault("enabled", True)
     settings.setdefault("backend", "filesystem")
+    if os.environ.get("GLEITZEIT_ARCHIVE_BACKEND"):
+        settings["backend"] = os.environ["GLEITZEIT_ARCHIVE_BACKEND"]
     settings.setdefault("path", os.environ.get("GLEITZEIT_ARCHIVE_PATH", "~/.gleitzeit/archive"))
     keep = settings.get("keep_in_redis_days") or {}
     settings["keep_in_redis_days"] = {"completed": float(keep.get("completed", 7)),

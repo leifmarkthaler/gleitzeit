@@ -1,7 +1,10 @@
 # Running Gleitzeit with Docker
 
 One image runs `gleitzeit serve` - the same supervisor as a native install - with
-the API, UI and all workers. Redis runs in a second container.
+the API, UI and all workers. Redis runs in a second container, and
+[RustFS](https://github.com/rustfs/rustfs) (an S3-compatible object store) in a
+third, as the **archive** of finished runs (see
+[docs/features/archive.md](../docs/features/archive.md)).
 
 ```bash
 # from the repository root
@@ -20,7 +23,14 @@ docker compose -f docker/docker-compose.yml down            # or: make down
   (otherwise the token travels unencrypted).
 - Redis is internal to the compose network (it does not clash with a Redis on
   your host) and keeps its data in the `gleitzeit_redis-data` volume.
-  `make clean` (`down -v`) deletes it.
+- The archive (RustFS 1.0.6, service `archive`) is internal too; its data is in
+  the `gleitzeit_archive-data` volume. Its credentials are in `docker/.env`,
+  which `make up` creates once with random keys (git-ignored, mode 600). Without
+  `make`, create it yourself:
+  `GLEITZEIT_S3_ACCESS_KEY=...` and `GLEITZEIT_S3_SECRET_KEY=...` (compose
+  refuses to start without them - there are no default credentials). To open
+  the RustFS web console, add `ports: ["127.0.0.1:9001:9001"]` to the service.
+- `make clean` (`down -v`) deletes all volumes - including the archive.
 
 ## Configuration
 

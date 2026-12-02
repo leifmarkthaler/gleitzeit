@@ -35,6 +35,12 @@ services:
       REDIS_URL: redis://redis:6379
       # Optional: your own token; empty = the generated one in the token volume
       GLEITZEIT_API_TOKEN: ${GLEITZEIT_API_TOKEN:-}
+      # Archive of finished runs: the RustFS service below (S3-compatible)
+      GLEITZEIT_ARCHIVE_BACKEND: s3
+      GLEITZEIT_S3_ENDPOINT: http://archive:9000
+      GLEITZEIT_S3_BUCKET: gleitzeit
+      GLEITZEIT_S3_ACCESS_KEY: ${GLEITZEIT_S3_ACCESS_KEY:?missing - run `make up` (creates docker/.env) or set it}
+      GLEITZEIT_S3_SECRET_KEY: ${GLEITZEIT_S3_SECRET_KEY:?missing - run `make up` (creates docker/.env) or set it}
     volumes:
       # Your configuration (worker counts, handler settings, ...)
       - ../gleitzeit.yaml:/app/gleitzeit.yaml:ro
@@ -46,6 +52,8 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+      archive:
+        condition: service_started
     # Reaps zombie processes (serve is PID 1's only child; workers spawn subprocesses)
     init: true
     # serve gives each worker 10s to finish, then kills it - leave headroom
@@ -56,6 +64,23 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
+  # Archive of finished runs (docs/features/archive.md): RustFS, an
+  # S3-compatible object store. Internal to the compose network; to open its web
+  # console add  ports: ["127.0.0.1:9001:9001"].
+  archive:
+    image: rustfs/rustfs:1.0.6
+    command: ["/data"]
+    environment:
+      RUSTFS_ACCESS_KEY: ${GLEITZEIT_S3_ACCESS_KEY:?missing - run `make up` (creates docker/.env) or set it}
+      RUSTFS_SECRET_KEY: ${GLEITZEIT_S3_SECRET_KEY:?missing - run `make up` (creates docker/.env) or set it}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+    volumes:
+      - archive-data:/data
+    restart: unless-stopped
+
 volumes:
   redis-data:
+  archive-data:
   token:
