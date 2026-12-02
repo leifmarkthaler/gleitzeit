@@ -2,7 +2,7 @@
 TaskBuilder - Fluent interface for building Gleitzeit tasks.
 
 Provides a chainable API for defining tasks with dependencies, parameters,
-and configuration. Adapted for 0.0.7 workflow structure.
+and configuration. 
 """
 
 from typing import Dict, Any, List, Optional, Union, Type, Tuple
@@ -21,7 +21,7 @@ class TaskBuilder:
     """
     Fluent builder for creating tasks with chainable configuration.
 
-    Adapted for 0.0.7's workflow structure where tasks have:
+    Adapted for the workflow structure where tasks have:
     - name (instead of task_id)
     - protocol
     - method
@@ -316,7 +316,7 @@ class TaskBuilder:
 
     def to_dict(self) -> Dict[str, Any]:
         """
-        Convert to 0.0.7 task dictionary format.
+        Convert to the task dictionary format.
 
         If auto_validate is enabled, validation is performed before conversion.
 

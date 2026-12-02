@@ -1,5 +1,5 @@
 """
-Enhanced Workflow Loader Worker for Gleitzeit 0.0.7
+Enhanced Workflow Loader Worker Gleitzeit
 
 Reimplements WorkflowLoaderV2 functionality as a worker.
 Properly structures tasks with protocol specifications for providers.

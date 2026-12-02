@@ -1,5 +1,5 @@
 """
-Redis Cluster support for Gleitzeit 0.0.7
+Redis Cluster support Gleitzeit
 
 All Redis operations use cluster-compatible key formats with hash tags
 to ensure workflow locality.

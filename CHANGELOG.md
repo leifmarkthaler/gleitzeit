@@ -90,6 +90,14 @@ is picked up (indexes are backfilled on first start).
   worker control, CSRF and stored XSS in the UI.
 - Deleting a workflow left most of its keys and two global indexes grew
   forever; nothing in Redis was ever removed (the event TTL was never applied).
+- Retries: an exhausted retry budget (~25 retries/minute per service, shared
+  by all workflows) failed the remaining tasks permanently - it now defers
+  them; whether an error is retried no longer depends on words in its
+  message ("not found", "invalid"), but on Gleitzeit's error code and the
+  HTTP status (4xx permanent except 408/429, 5xx transient).
+- Cancelling: each cancelled task cancelled the workflow again (~n² messages);
+  the workflow status went to an unused key.
+- The API health endpoint and the client reported version 0.0.7.
 
 ### Upgrade notes
 
@@ -98,3 +106,24 @@ is picked up (indexes are backfilled on first start).
 - Workflows stuck from 0.0.7 (e.g. waiting for a broken signal) can be
   cancelled (`POST /workflows/{id}/cancel`); lost running tasks are now
   detected automatically.
+
+### Known issues (planned for 0.0.9)
+
+- Workflow-wide and global retry overrides (`retry:config:workflow:*`,
+  `retry:config:global`) are not reached: tasks always carry their own
+  `retry` settings (defaults included). The `successful_retries` metric stays 0.
+- `timer/schedule` accepts `interval`/`max_runs` but fires once.
+- Resuming a failed workflow re-runs a task that a validation (`on_failure:
+  fail`) stopped, without evaluating the validation again.
+- Two `workers:` entries with the same `worker_type` get the same worker ids.
+- The Ollama/vLLM handler `timeout` setting has no effect (tasks use their own
+  `timeout`, default 300 s).
+- A signal broadcast scans the waiter keys (once per broadcast); signal
+  registry keys have no shard hash tag (Redis Cluster).
+- `/discovery/instance/current` probably reports "not initialized".
+- Easy client: `with_file()`, `capture_output()`, `priority()` and `cache()`
+  set parameters no handler reads.
+- Not yet reviewed: the CLI groups `worker`/`workflow`/`admin`/`process`
+  beyond `worker stop`/`list`; a crash between claiming and firing a timer;
+  running workers on several machines has not been tested.
+

@@ -20,8 +20,6 @@ class WorkflowResponse:
     status: str
     message: str
     submitted_at: str
-    user_id: Optional[str] = None
-    session_id: Optional[str] = None
 
 
 @dataclass

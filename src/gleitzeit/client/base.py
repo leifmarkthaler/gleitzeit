@@ -39,12 +39,15 @@ class BaseClient:
         self.timeout = timeout
 
         # Retry configuration
-        self.retry_config = retry_config or {
+        # A partial retry_config is completed with the defaults (it used to
+        # replace them, so leaving out a key raised KeyError on the first retry)
+        self.retry_config = {
             "max_retries": 3,
             "initial_delay": 1.0,
             "max_delay": 30.0,
             "exponential_base": 2,
-            "jitter": True
+            "jitter": True,
+            **(retry_config or {}),
         }
 
         # Connection management

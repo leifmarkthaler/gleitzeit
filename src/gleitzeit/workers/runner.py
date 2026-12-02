@@ -1,5 +1,5 @@
 """
-Worker runner for Gleitzeit 0.0.7
+Worker runner Gleitzeit
 
 Entry point for running individual workers as separate processes.
 """

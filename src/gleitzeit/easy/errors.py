@@ -160,7 +160,7 @@ def validate_task_id(task_id: str) -> None:
     if not isinstance(task_id, str):
         raise TaskBuilderError(f"Task ID must be a string, got {type(task_id)}")
 
-    # For 0.0.7, task IDs are used as names and can contain most characters
+    # Task IDs are used as names and can contain most characters
     # Just ensure they're not too long and don't have newlines
     if len(task_id) > 255:
         raise TaskBuilderError(f"Task ID '{task_id}' is too long (max 255 characters)")
@@ -183,7 +183,7 @@ def validate_protocol_format(protocol_method: str, task_id: str) -> tuple[str, s
     Raises:
         InvalidProtocolFormatError: If format is invalid
     """
-    # For 0.0.7, we support both old and new formats
+    # We support both old and new formats
     # Old: "protocol/version:method" -> "python/v1:execute"
     # New: "protocol/method" -> "python/execute"
     # Simple: just method -> "execute" (assumes python/v1)

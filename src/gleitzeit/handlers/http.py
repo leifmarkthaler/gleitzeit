@@ -1,5 +1,5 @@
 """
-HTTP/External API Handler for Gleitzeit 0.0.7
+HTTP/External API Handler Gleitzeit
 
 Provides HTTP client capabilities for external API integration.
 """

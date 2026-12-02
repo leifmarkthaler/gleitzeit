@@ -22,7 +22,7 @@ class WorkflowBuilder:
     """
     Fluent builder for creating and submitting workflows.
 
-    Adapted for 0.0.7's workflow structure and can directly submit to the API.
+    Adapted for the workflow structure and can directly submit to the API.
     """
 
     def __init__(self, *tasks: TaskBuilder):
@@ -215,7 +215,7 @@ class WorkflowBuilder:
 
     def to_dict(self) -> Dict[str, Any]:
         """
-        Convert to 0.0.7 workflow dictionary format.
+        Convert to the workflow dictionary format.
 
         Returns:
             Workflow dictionary ready for submission

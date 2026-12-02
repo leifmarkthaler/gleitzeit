@@ -65,7 +65,7 @@ handlers:
         - api.example.com
         - webhook.service.com
       default_headers:
-        User-Agent: Gleitzeit/0.0.7
+        User-Agent: Gleitzeit/0.0.8
 
   # File handler configuration
   file:
@@ -96,13 +96,6 @@ handlers:
       signal_registry_ttl: 3600  # Seconds before orphaned signals expire (default: 1 hour)
 
   # Workflow handler configuration
-  workflow:
-    execution:
-      mode: native
-    config:
-      max_child_workflows: 100
-      async_submission: true
-
 # Worker configuration with handler configs
 workers:
   # API service as worker (self-registers with heartbeat)

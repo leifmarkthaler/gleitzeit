@@ -34,4 +34,4 @@ __all__ = [
 ]
 
 # Version
-__version__ = '0.0.7'
+from .. import __version__  # noqa: E402 (the package version)

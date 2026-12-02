@@ -1,5 +1,5 @@
 """
-Signal worker for Gleitzeit 0.0.7
+Signal worker Gleitzeit
 
 Handles signal-based task waking and workflow coordination using the worker architecture.
 """

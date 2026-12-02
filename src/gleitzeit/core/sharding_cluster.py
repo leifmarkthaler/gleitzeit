@@ -1,5 +1,5 @@
 """
-Enhanced sharding module with Redis Cluster support for Gleitzeit 0.0.7
+Enhanced sharding module with Redis Cluster support Gleitzeit
 
 Extends the existing sharding strategy to support Redis Cluster while
 maintaining backward compatibility.

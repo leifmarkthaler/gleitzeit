@@ -3,6 +3,8 @@ Health check endpoints
 """
 
 from fastapi import APIRouter, Depends
+
+from ... import __version__
 import redis.asyncio as aioredis
 
 from ..dependencies import get_redis
@@ -86,7 +88,7 @@ async def detailed_health_check(
 
     return {
         "status": "healthy" if redis_status == "healthy" else "degraded",
-        "version": "0.0.7",
+        "version": __version__,
         "redis_connected": redis_connected,
         "worker_count": worker_count,
         "active_workflows": active_workflows,

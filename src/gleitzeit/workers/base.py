@@ -1,5 +1,5 @@
 """
-Base worker framework for Gleitzeit 0.0.7 - Redis Cluster Edition
+Base worker framework Gleitzeit - Redis Cluster Edition
 
 All workers use Redis Cluster with hash-tag based sharding for workflow locality.
 """

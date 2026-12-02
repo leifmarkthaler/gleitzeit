@@ -1,5 +1,5 @@
 """
-Sharding utilities for Gleitzeit 0.0.7 - Redis Cluster Edition
+Sharding utilities Gleitzeit - Redis Cluster Edition
 
 All keys use hash tags for Redis Cluster routing to ensure workflow locality.
 """

@@ -1,10 +1,10 @@
 """
-Gleitzeit Easy Syntax - Fluent Interface for Workflow Definition (0.0.7)
+Gleitzeit Easy Syntax - Fluent Interface for Workflow Definition 
 
 This module provides a simplified, chainable interface for defining Gleitzeit workflows
 with significantly less boilerplate code while maintaining full power and replayability.
 
-Ported from 0.0.6 and adapted for the 0.0.7 worker-based architecture.
+Ported from 0.0.6 and adapted for the worker-based architecture.
 
 Example:
     from gleitzeit.easy import t, w
@@ -17,7 +17,7 @@ Example:
 
         t("process_data", "python/v1:execute")
             .needs("get_data")
-            .with_(code="result = dependencies['get_data']['data'] * 2")
+            .with_(code="result = inputs['get_data']['data'] * 2")
     ).submit()  # Submit directly to the API
 """
 
@@ -71,7 +71,7 @@ def w(*tasks: TaskBuilder) -> WorkflowBuilder:
     Example:
         w(
             t("task1").with_(code="result = 1"),
-            t("task2").needs("task1").with_(code="result = dependencies['task1'] + 1")
+            t("task2").needs("task1").with_(code="result = inputs['task1'] + 1")
         ).submit()
     """
     return WorkflowBuilder(*tasks)

@@ -1,5 +1,5 @@
 """
-File Handler for Gleitzeit 0.0.7
+File Handler Gleitzeit
 
 Provides file operations as a handler that can be used in workflows.
 Uses unified file operations core for consistency with workflow loader.

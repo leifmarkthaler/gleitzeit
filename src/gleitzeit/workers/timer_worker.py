@@ -1,5 +1,5 @@
 """
-Timer worker for Gleitzeit 0.0.7
+Timer worker Gleitzeit
 
 Timer worker: fires due timers (task sleeps, retry delays) from the per-shard
 due index; timer metadata stays the source of truth (see core/timers.py).

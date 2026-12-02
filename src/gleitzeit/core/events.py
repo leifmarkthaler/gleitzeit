@@ -1,5 +1,5 @@
 """
-Event definitions for Gleitzeit 0.0.7
+Event definitions Gleitzeit
 
 Provides event types and structures for the worker-based architecture.
 """
@@ -14,7 +14,7 @@ from .models import TaskStatus, WorkflowStatus
 
 class EventType(str, Enum):
     """
-    Standardized event types for Gleitzeit 0.0.7
+    Standardized event types Gleitzeit
 
     Event naming convention: {component}:{action}
     """
