@@ -300,62 +300,22 @@ async def serve_native_async(
         port_offset=port_offset
     )
 
-    # Handle restart flag - use proper restart coordinator
+    # --restart: stop the Gleitzeit services already running on this machine first
+    # (other serve processes stop their own workers; this process is never affected).
     if restart:
-        click.echo("🔄 Restarting services...")
+        from ..core.local_services import clean_local_registry, stop_local_services
 
-        # Check Redis first
-        import redis.asyncio as aioredis
+        click.echo("🔄 Restarting: stopping running services...")
+        report = await asyncio.to_thread(stop_local_services, 10.0, False, click.echo)
+        if report.still_running:
+            click.echo("❌ Could not stop: " + ", ".join(f"{p.label} (PID {p.pid})" for p in report.still_running))
+            sys.exit(1)
+        click.echo(f"  ✅ Stopped {len(report.stopped) + len(report.killed)} process(es)")
         try:
-            redis_client = await aioredis.from_url(redis_url or 'redis://localhost:6379')
-            await redis_client.ping()
+            await asyncio.to_thread(
+                clean_local_registry, redis_url or os.environ.get('REDIS_URL', 'redis://localhost:6379'))
         except Exception as e:
-            click.echo(f"⚠️  Redis not available for stateless shutdown, falling back to process kill")
-            redis_client = None
-
-        if redis_client:
-            # Use stateless shutdown coordinator
-            from ..core.shutdown_coordinator import RestartCoordinator
-
-            click.echo("  Using stateless shutdown via Redis...")
-            restart_result = await RestartCoordinator.restart_all(
-                redis_client=redis_client,
-                api_port=api_port,
-                ui_port=ui_port,
-                force=False,
-                grace_period=10
-            )
-
-            await redis_client.close()
-
-            if restart_result['success']:
-                click.echo("  ✅ Restart cleanup complete")
-            else:
-                click.echo("  ⚠️  Restart cleanup had issues:")
-                for issue in restart_result['validation']['issues']:
-                    click.echo(f"     - {issue}")
-        else:
-            # Fallback: Force kill all Gleitzeit processes
-            click.echo("  Using fallback process cleanup...")
-            import psutil
-            killed = 0
-            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
-                try:
-                    cmdline = proc.info.get('cmdline', [])
-                    if not cmdline:
-                        continue
-                    cmdline_str = ' '.join(cmdline)
-
-                    if 'python' in cmdline_str and 'gleitzeit' in cmdline_str:
-                        click.echo(f"  Killing process PID {proc.pid}")
-                        proc.kill()
-                        killed += 1
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-                    pass
-
-            click.echo(f"  Killed {killed} processes")
-            # Wait longer for ports to be released
-            await asyncio.sleep(5)
+            click.echo(f"  ⚠️  Registry cleanup skipped: {e}")
 
     from ..core.async_process_manager import ServicesAlreadyRunning
 
