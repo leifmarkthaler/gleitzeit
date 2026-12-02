@@ -17,11 +17,16 @@ history stays intact for auditing.
 
 For every attempt the execution worker records (`core/task_record.py`):
 
-- the **input** - the task's parameters as the handler received them, with
-  `${...}` references and `inputs` from upstream tasks filled in. Inputs larger
-  than 256 KB are not stored (`input_truncated`).
 - an **attempt entry**: number, execution id, worker, start/end, status
   (`completed`, `failed`, `scheduled`, `waiting`) and the error of a failed one.
+
+The **input** - the task's parameters as the handler received them, with
+`${...}` references and `inputs` from upstream tasks filled in - is not copied:
+it is reconstructed from the stored definition and the upstream results with
+the same code the DependencyWorker uses before starting a task. Results of
+completed tasks never change, so this is exact, and large inputs (LLM contexts,
+documents) are not stored again per task and attempt. `input_missing` lists
+upstream results that are no longer available.
 
 Automatic retries of transient errors show up as separate attempts. Results stay
 where they were (one per task).
@@ -66,9 +71,8 @@ r = await client.replay_task(task_id, params={"code": "result = ..."})  # change
 ```
 
 Runs one task on its own - a new one-task run - with exactly the recorded input
-of its last attempt (`params` is merged over it). It runs once, without
-automatic retries, so a failure shows as it is. Needs a recorded input (tasks
-that ran with 0.0.8 or later, input below 256 KB).
+(`params` is merged over it). It runs once, without automatic retries, so a
+failure shows as it is. Needs the upstream results of the original run.
 
 ## Lineage
 

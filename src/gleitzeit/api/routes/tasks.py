@@ -514,8 +514,8 @@ class TaskReplayRequest(BaseModel):
 async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayRequest(),
                       redis: aioredis.Redis = Depends(get_redis)):
     """Run a single task again in isolation - a new one-task run linked to the
-    original - with exactly the input its last attempt received (optionally
-    changed). For debugging: the original run is not touched."""
+    original - with exactly the input it received (reconstructed from the
+    upstream results; optionally changed). The original run is not touched."""
     from .workflows import _enqueue
     task_state_key, state = await _find_task_state(redis, task_id)
     if not task_state_key or not state:
@@ -524,10 +524,12 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
     definition = _find_task_definition(await get_workflow_definition(redis, workflow_id) or {}, task_id)
     if not definition:
         raise HTTPException(status_code=404, detail="Task definition not found")
-    recorded, truncated = await get_input(redis, workflow_id, task_id)
+    recorded, missing = await get_input(redis, workflow_id, task_id)
     if recorded is None:
-        raise HTTPException(status_code=409, detail="No recorded input for this task: "
-                            + ("it was too large to store" if truncated else "it has not run since inputs are recorded"))
+        raise HTTPException(status_code=404, detail="Task definition not found")
+    if missing:
+        raise HTTPException(status_code=409, detail="The input can't be reconstructed: no result of "
+                            + ", ".join(missing))
 
     key = definition.get("key", task_id)
     new_id = f"workflow-{uuid.uuid4()}"
@@ -555,13 +557,13 @@ async def task_attempts(task_id: str, redis: aioredis.Redis = Depends(get_redis)
     if not task_state_key or not state:
         raise HTTPException(status_code=404, detail="Task not found")
     workflow_id = state.get("workflow_id")
-    recorded, truncated = await get_input(redis, workflow_id, task_id)
+    recorded, missing = await get_input(redis, workflow_id, task_id)
     definition = _find_task_definition(await get_workflow_definition(redis, workflow_id) or {}, task_id) or {}
     workflow_status = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
     return {"task_id": task_id, "workflow_id": workflow_id, "key": definition.get("key", task_id),
             "workflow_status": workflow_status.decode() if workflow_status else None,
             "attempts": await get_attempts(redis, workflow_id, task_id),
-            "input": recorded, "input_truncated": truncated,
+            "input": recorded, "input_missing": missing,
             "reused_from": state.get("reused_from")}
 
 

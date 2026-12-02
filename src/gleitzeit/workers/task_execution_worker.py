@@ -307,10 +307,6 @@ class TaskExecutionWorker(BaseWorker):
             # Get handler
             handler = self.handlers[task.protocol]
 
-            # Add resolved inputs if available
-            if 'resolved_inputs' in data:
-                task.params['inputs'] = data['resolved_inputs']
-
             # Generate execution ID for tracking
             import uuid
             execution_id = f"exec_{uuid.uuid4().hex[:12]}"
@@ -331,8 +327,8 @@ class TaskExecutionWorker(BaseWorker):
                 }
             )
 
-            # Record the attempt and exactly what the handler receives
-            await start_attempt(self.redis, workflow_id, task_id, task.params,
+            # Record the attempt (its input can be reconstructed: core/task_record.py)
+            await start_attempt(self.redis, workflow_id, task_id,
                                 self.config.worker_id, execution_id)
 
             # Emit task started event

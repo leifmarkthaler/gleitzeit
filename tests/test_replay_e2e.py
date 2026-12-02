@@ -139,3 +139,33 @@ async def test_task_replay_uses_the_recorded_input(tmp_path):
     assert (s2, t2["b"]["result"]) == ("completed", 63)        # recorded inputs, changed code
     assert runs(log) == ["a", "b", "c", "b"]                   # only b ran (the counting copy)
     assert lineage["workflow"]["replay_of_task"] == b
+
+
+async def test_large_input_is_reconstructed_not_copied():
+    big = 300_000   # above the old 256 KB recording limit
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, {"name": "big-input", "tasks": [
+            py("doc", f"result = {{'text': 'x' * {big}}}"),
+            {"id": "use", "type": "python", "depends_on": ["doc"], "params": {
+                "inputs": {"t": "${doc.text}"},
+                "code": "result = {'keys': sorted(inputs), 'len_t': len(inputs['t']), "
+                        "'len_doc': len(inputs['doc']['text'])}"}},
+        ]})
+        record = await c.get_task_attempts(tasks["use"]["task_id"])
+        replayed = await c.replay_task(tasks["use"]["task_id"])
+        r_status, r_tasks = await finish(c, replayed["workflow_id"])
+    seen = tasks["use"]["result"]
+    assert status == "completed" and seen == {"keys": ["doc", "t"], "len_t": big, "len_doc": big}
+    # reconstructed input == what the task received
+    assert sorted(record["input"]["inputs"]) == seen["keys"] and record["input_missing"] == []
+    assert len(record["input"]["inputs"]["t"]) == big and len(record["input"]["inputs"]["doc"]["text"]) == big
+    # nothing copied into the task record
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.sharding import default_sharding as sh
+    r = aioredis.from_url(REDIS_URL)
+    fields = await r.hkeys(sh.get_task_key(tasks["use"]["task_id"], wf))
+    await r.aclose()
+    assert b"input" not in fields
+    # and the task replay with the reconstructed input gives the same answer
+    assert (r_status, r_tasks["use"]["result"]) == ("completed", seen)

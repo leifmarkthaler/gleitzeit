@@ -83,7 +83,7 @@
                 <thead><tr><th>#</th><th>Status</th><th>Started</th><th>Finished</th><th>Worker</th><th>Error</th></tr></thead>
                 <tbody id="attempts-tbody"><tr><td colspan="6" class="text-center">Loading...</td></tr></tbody>
             </table>
-            <p style="margin: 1rem 0 0.25rem;"><strong>Input of the latest attempt</strong> (what the handler received):</p>
+            <p style="margin: 1rem 0 0.25rem;"><strong>Input</strong> (what the handler received):</p>
             <pre class="code-block" id="task-input">-</pre>
         </div>
     </div>
@@ -615,16 +615,17 @@ async function loadAttempts() {
                 <td style="max-width: 30rem; overflow-wrap: anywhere;">${esc(a.error || '')}</td>
             </tr>`).join('')
             : '<tr><td colspan="6" class="text-center">No attempts recorded</td></tr>';
-        document.getElementById('task-input').textContent = data.input_truncated
-            ? '(too large to store)'
-            : (data.input ? JSON.stringify(data.input, null, 2) : '-');
+        const missing = data.input_missing || [];
+        document.getElementById('task-input').textContent = data.input
+            ? JSON.stringify(data.input, null, 2) + (missing.length ? `\n\n(incomplete: no result of ${missing.join(', ')})` : '')
+            : '-';
         if (data.reused_from) {
             const [wf, task] = data.reused_from.split('/');
             document.getElementById('reused-from').innerHTML =
                 `<p>♻️ Result reused from <a href="/tasks/${esc(encodeURIComponent(task))}">this task</a> of
                  <a href="/workflows/${esc(encodeURIComponent(wf))}">${esc(wf)}</a> (not run again in this replay).</p>`;
         }
-        if (data.input && !data.input_truncated) document.getElementById('replay-task-btn').hidden = false;
+        if (data.input && !missing.length) document.getElementById('replay-task-btn').hidden = false;
         const finished = ['completed', 'completed_with_skips', 'failed', 'cancelled'];
         if (finished.includes(data.workflow_status)) {
             const btn = document.getElementById('replay-from-btn');

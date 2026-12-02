@@ -96,7 +96,7 @@ class TaskMixin:
     async def replay_task(self, task_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Run one task again on its own (a new one-task run, for debugging) with the
-        input its last attempt received; `params` changes parts of it.
+        input it received; `params` changes parts of it.
 
         Returns:
             {"workflow_id": <new run>, "replay_of": ..., "replay_of_task": ...}
@@ -105,8 +105,8 @@ class TaskMixin:
                                    json_data={"params": params} if params else {})
 
     async def get_task_attempts(self, task_id: str) -> Dict[str, Any]:
-        """Every attempt of a task (start/end, worker, status, error) and the input
-        of the latest one."""
+        """Every attempt of a task (start/end, worker, status, error) and its input
+        (reconstructed; `input_missing` lists upstream results that are gone)."""
         return await self._request("GET", f"/tasks/{task_id}/attempts")
 
     async def retry_task(self, task_id: str, workflow_id: Optional[str] = None) -> Dict[str, Any]:

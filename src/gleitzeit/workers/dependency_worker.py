@@ -14,6 +14,7 @@ from datetime import datetime
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.replay import plan_key
+from ..core.resolution import resolve_task_parameters, task_keys
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_definition,
                                    get_workflow_status, is_workflow_finished)
 from ..core.cache import LRUCache
@@ -1092,170 +1093,12 @@ class DependencyWorker(BaseWorker):
 
     async def _task_keys(self, workflow_id: str) -> Dict[str, str]:
         """{user task id: internal task id} for a workflow."""
-        workflow = await get_workflow_definition(self.redis, workflow_id)
-        return {t['key']: t['id'] for t in (workflow or {}).get('tasks', []) if t.get('key')}
+        return await task_keys(self.redis, workflow_id)
 
     async def resolve_task_parameters(self, task: Dict, workflow_id: str) -> Dict:
-        """
-        Resolve parameter references in task parameters.
-
-        Supports ${task_id.field} syntax to reference results from other tasks.
-        Also automatically injects dependency results as 'inputs' for convenience.
-
-        Args:
-            task: Task dictionary with params to resolve
-            workflow_id: ID of the workflow
-
-        Returns:
-            Task with resolved parameters
-        """
-        params = task.get('params', {})
-        resolved_params = await self._substitute_parameters(params, workflow_id)
-        task['params'] = resolved_params
-
-        # Also resolve in args if present
-        if 'args' in params:
-            resolved_args = []
-            for arg in params.get('args', []):
-                resolved_arg = await self._substitute_parameters(arg, workflow_id)
-                # If the resolved arg is a dict/list, JSON encode it for command line
-                if isinstance(resolved_arg, (dict, list)):
-                    resolved_arg = json.dumps(resolved_arg)
-                resolved_args.append(resolved_arg)
-            task['params']['args'] = resolved_args
-
-        # Automatically inject dependency results as inputs, keyed by the id the
-        # user gave each dependency (inputs["fetch"]), not the internal UUID
-        dependencies = task.get('dependencies', [])
-        if dependencies:
-            inputs = task['params'].get('inputs', {})
-            id_to_key = {v: k for k, v in (await self._task_keys(workflow_id)).items()}
-
-            # Fetch results from each dependency
-            for dep_id in dependencies:
-                dep_key = id_to_key.get(dep_id, dep_id)
-                task_status = await self.redis.hgetall(
-                    default_sharding.get_task_key(dep_id, workflow_id).encode()
-                )
-
-                if task_status and b'result' in task_status:
-                    # Parse the result
-                    try:
-                        result_data = json.loads(task_status[b'result'].decode())
-                        inputs[dep_key] = result_data
-                        logger.debug(f"Injected {dep_key} result into inputs for task {task.get('id')}")
-                    except json.JSONDecodeError:
-                        # If result is not JSON, add as string
-                        inputs[dep_key] = task_status[b'result'].decode()
-
-            # Update task params with inputs
-            if inputs:
-                task['params']['inputs'] = inputs
-
-        return task
-
-    async def _substitute_parameters(self, obj: Any, workflow_id: str) -> Any:
-        """
-        Recursively substitute parameter references in an object.
-
-        Args:
-            obj: Object to process (str, dict, list, or other)
-            workflow_id: ID of the workflow
-
-        Returns:
-            Object with all parameter references resolved
-        """
-        if isinstance(obj, str):
-            return await self._substitute_string_parameters(obj, workflow_id)
-        elif isinstance(obj, dict):
-            result = {}
-            for k, v in obj.items():
-                result[k] = await self._substitute_parameters(v, workflow_id)
-            return result
-        elif isinstance(obj, list):
-            result = []
-            for item in obj:
-                result.append(await self._substitute_parameters(item, workflow_id))
-            return result
-        else:
-            return obj
-
-    async def _substitute_string_parameters(self, text: str, workflow_id: str) -> Any:
-        """
-        Substitute parameter references in a string.
-
-        Args:
-            text: String that may contain ${...} references
-            workflow_id: ID of the workflow
-
-        Returns:
-            Resolved value (may be string or actual referenced object)
-        """
-        # Pattern for ${task-id.field} references
-        pattern = r'\$\{([^}]+)\}'
-        matches = re.findall(pattern, text)
-
-        if not matches:
-            return text
-
-        for match in matches:
-            ref_value = await self._resolve_reference(match, workflow_id)
-
-            if ref_value is not None:
-                # If entire string is just the reference, return actual value
-                if text == f"${{{match}}}":
-                    logger.info(f"Parameter substitution: ${{{match}}} -> {ref_value}")
-                    return ref_value
-                # Otherwise, do string replacement
-                else:
-                    replacement = json.dumps(ref_value) if not isinstance(ref_value, str) else ref_value
-                    logger.info(f"Parameter substitution in string: ${{{match}}} -> {replacement}")
-                    text = text.replace(f"${{{match}}}", replacement)
-
-        return text
-
-    async def _resolve_reference(self, reference: str, workflow_id: str) -> Any:
-        """
-        Resolve a single parameter reference.
-
-        Args:
-            reference: Reference string (e.g., "task1.result")
-            workflow_id: ID of the workflow
-
-        Returns:
-            Resolved value or None if not found
-        """
-        parts = reference.split('.')
-        # References use the user's task id (${fetch.status}); a raw UUID also works
-        ref_task_id = (await self._task_keys(workflow_id)).get(parts[0], parts[0])
-        field_path = parts[1:]
-
-        # Get task result from Redis
-        task_status = await self.redis.hgetall(default_sharding.get_task_key(ref_task_id, workflow_id).encode())
-
-        if not task_status or b'result' not in task_status:
-            logger.warning(f"Referenced task {ref_task_id} not found or has no result")
-            return None
-
-        # Parse the result
-        result_data = json.loads(task_status[b'result'].decode())
-
-        # ${task} is the whole result. A leading ".result" that is not a key of the
-        # result also means the result itself (${task.result}, ${task.result.id}).
-        if field_path and field_path[0] == 'result' and not (
-                isinstance(result_data, dict) and 'result' in result_data):
-            field_path = field_path[1:]
-
-        # Navigate through field path
-        current = result_data
-        for field in field_path:
-            if isinstance(current, dict) and field in current:
-                current = current[field]
-            else:
-                logger.warning(f"Field {field} not found in {ref_task_id} result")
-                return None
-
-        return current
+        """Resolve ${...} references and inject dependency results as `inputs`
+        (core/resolution.py - the API reconstructs recorded inputs with it)."""
+        return await resolve_task_parameters(self.redis, task, workflow_id)
 
     async def _resolve_without_running(self, workflow_id: str, task_id: str, outcome: str,
                                        dependency_graph: Dict[str, List[str]]) -> None:

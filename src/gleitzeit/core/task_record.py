@@ -2,13 +2,14 @@
 What each task attempt received and how it ended - for debugging, auditing and
 replaying single tasks.
 
-- The task hash gets `input`: the resolved parameters of the latest attempt, as
-  the handler received them (`${...}` references and `inputs` filled in), JSON.
-  Inputs above INPUT_LIMIT are not stored; `input_truncated` says so.
-- `{shard:N}:task:attempts:<task id>` is a list with one JSON entry per attempt: attempt
-  number, execution id, worker, start/end, status and error.
-
-Results stay where they were (the task hash `result`).
+- `{shard:N}:task:attempts:<task id>` is a list with one JSON entry per attempt:
+  attempt number, execution id, worker, start/end, status and error.
+- The input (the parameters as the handler received them, `${...}` and `inputs`
+  filled in) is not copied: `get_input` reconstructs it from the stored task
+  definition and the upstream results with the same resolution the
+  DependencyWorker uses (core/resolution.py). Results of completed tasks never
+  change, so this is exact - and large inputs (LLM contexts, documents) are not
+  stored again for every task and attempt.
 """
 
 import functools
@@ -18,8 +19,6 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .sharding import default_sharding
-
-INPUT_LIMIT = 256 * 1024  # bytes of JSON per attempt
 
 logger = logging.getLogger(__name__)
 
@@ -43,24 +42,17 @@ def attempts_key(task_id: str, workflow_id: str) -> str:
 
 
 @_best_effort
-async def start_attempt(redis, workflow_id: str, task_id: str, params: Dict[str, Any],
+async def start_attempt(redis, workflow_id: str, task_id: str,
                         worker_id: str, execution_id: str) -> int:
-    """Record the start of an attempt with its input. Returns the attempt number."""
+    """Record the start of an attempt. Returns the attempt number."""
     task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
     attempt = await redis.hincrby(task_key, b"attempts", 1)
-    encoded = json.dumps(params, default=str)
-    truncated = len(encoded.encode()) > INPUT_LIMIT
-    await redis.hset(task_key, mapping={
-        b"input": b"" if truncated else encoded.encode(),
-        b"input_truncated": b"1" if truncated else b"0",
-    })
     await redis.rpush(attempts_key(task_id, workflow_id).encode(), json.dumps({
         "attempt": attempt,
         "execution_id": execution_id,
         "worker_id": worker_id,
         "started_at": datetime.utcnow().isoformat(),
         "status": "running",
-        "input_bytes": len(encoded.encode()),
     }))
     return attempt
 
@@ -87,9 +79,22 @@ async def get_attempts(redis, workflow_id: str, task_id: str) -> List[Dict[str, 
 
 
 async def get_input(redis, workflow_id: str, task_id: str):
-    """(input or None, truncated) of the latest attempt."""
-    raw, truncated = await redis.hmget(default_sharding.get_task_key(task_id, workflow_id).encode(),
-                                       [b"input", b"input_truncated"])
-    if truncated == b"1":
-        return None, True
-    return (json.loads(raw) if raw else None), False
+    """The input of the task's attempts, reconstructed: (params or None, missing).
+
+    `missing` lists the upstream task ids whose result is not available (then
+    the reconstruction is incomplete). None if the task definition is unknown.
+    """
+    from .resolution import resolve_task_parameters, task_keys
+    from .workflow_state import get_task_definition
+
+    definition = await get_task_definition(redis, workflow_id, task_id)
+    if not definition:
+        return None, []
+    id_to_key = {v: k for k, v in (await task_keys(redis, workflow_id)).items()}
+    missing = []
+    for dep in definition.get("dependencies", []):
+        if await redis.hget(default_sharding.get_task_key(dep, workflow_id).encode(), b"result") is None:
+            missing.append(id_to_key.get(dep, dep))
+    task = json.loads(json.dumps(definition))     # deep copy: resolution edits params
+    resolved = await resolve_task_parameters(redis, task, workflow_id)
+    return resolved.get("params", {}), missing
