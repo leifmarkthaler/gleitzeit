@@ -125,10 +125,21 @@
         </div>
     </div>
 
+    <!-- Lineage: replay of / replays -->
+    <div class="section" id="lineage-section" hidden>
+        <h2 class="section-title">🔁 Replays</h2>
+        <div id="lineage"></div>
+    </div>
+
     <!-- Actions -->
     <div class="section">
         <div class="button-group">
             <button class="btn btn-secondary" onclick="location.reload()">Refresh</button>
+            {% if workflow.get('state', {}).get('status') in ['completed', 'completed_with_skips', 'failed', 'cancelled'] %}
+            <button class="btn btn-secondary" onclick='replayWorkflow({{ workflow['workflow_id']|tojson }})'>
+                🔁 Replay Workflow
+            </button>
+            {% endif %}
             {% if workflow.get('state', {}).get('status') == 'failed' %}
             <button class="btn btn-warning" onclick='retryWorkflow({{ workflow['workflow_id']|tojson }})'>
                 Retry Failed Tasks
@@ -415,6 +426,39 @@
 
 <script>
 const workflowId = {{ workflow['workflow_id']|tojson }};
+
+async function loadLineage() {
+    try {
+        const response = await fetch(`/api/workflows/${encodeURIComponent(workflowId)}/lineage`);
+        if (!response.ok) return;
+        const data = await response.json();
+        const link = w => `<a href="/workflows/${esc(encodeURIComponent(w.workflow_id))}">${esc(w.name || w.workflow_id)}</a>
+                           <code>${esc(w.workflow_id)}</code> <span class="badge badge-${esc(w.status)}">${esc(w.status)}</span>`;
+        const parts = [];
+        const me = data.workflow || {};
+        if (data.ancestors && data.ancestors.length) {
+            const how = me.replay_of_task ? `of a single task (<a href="/tasks/${esc(encodeURIComponent(me.replay_of_task))}">original task</a>)`
+                      : me.replay_from_task ? `from task <code>${esc(me.replay_from_task)}</code>` : 'of the whole workflow';
+            parts.push(`<p>This run is a replay ${how} of ${link(data.ancestors[data.ancestors.length - 1])}` +
+                       (me.reused_tasks && me.reused_tasks !== '0' ? `, reusing ${esc(me.reused_tasks)} task result(s)` : '') + '.</p>');
+            if (me.replay_definition_changed === '1' && data.changes) {
+                const c = data.changes;
+                parts.push(`<p>⚠️ Run with a changed definition: changed ${esc((c.changed || []).join(', ') || '-')},
+                            added ${esc((c.added || []).join(', ') || '-')}, removed ${esc((c.removed || []).join(', ') || '-')}.</p>`);
+            }
+        }
+        if (data.replays && data.replays.length) {
+            parts.push('<p>Replays of this run:</p><ul>' + data.replays.map(r => `<li>${link(r)}</li>`).join('') + '</ul>');
+        }
+        if (parts.length) {
+            document.getElementById('lineage').innerHTML = parts.join('');
+            document.getElementById('lineage-section').hidden = false;
+        }
+    } catch (error) {
+        console.error('Lineage not loaded', error);
+    }
+}
+document.addEventListener('DOMContentLoaded', loadLineage);
 let currentLogTab = 'errors';
 
 function switchLogTab(tab) {
@@ -451,7 +495,7 @@ function loadWorkflowErrors() {
 
             data.errors.forEach(error => {
                 const row = document.createElement('tr');
-                const timestamp = new Date(error.timestamp).toLocaleString();
+                const timestamp = serverTime(error.timestamp).toLocaleString();
                 row.innerHTML = `
                     <td style="font-family: monospace; font-size: 0.75rem;">${esc(timestamp)}</td>
                     <td>${esc(error.component)}</td>
@@ -484,7 +528,7 @@ function loadWorkflowLogs() {
 
             data.logs.forEach(log => {
                 const row = document.createElement('tr');
-                const timestamp = new Date(log.timestamp).toLocaleString();
+                const timestamp = serverTime(log.timestamp).toLocaleString();
                 row.innerHTML = `
                     <td style="font-family: monospace; font-size: 0.75rem;">${esc(timestamp)}</td>
                     <td><span class="badge badge-${esc(log.level.toLowerCase())}">${esc(log.level)}</span></td>
@@ -575,7 +619,7 @@ function renderTimeline(events) {
     const timelineHTML = events.map(event => {
         const eventType = event.type || event.event_type || 'unknown';
         const timestamp = event.timestamp || '-';
-        const formattedTime = new Date(timestamp).toLocaleString();
+        const formattedTime = serverTime(timestamp).toLocaleString();
         const source = event.source || 'unknown';
         const isTaskEvent = source === 'task';
 
@@ -667,7 +711,7 @@ document.addEventListener('DOMContentLoaded', function() {
     const timeEl = document.getElementById('submitted-time');
     const utcTime = timeEl.textContent.trim();
     if (utcTime && utcTime !== 'N/A') {
-        const date = new Date(utcTime);
+        const date = serverTime(utcTime);
         timeEl.textContent = date.toLocaleString('sv-SE', {
             year: 'numeric',
             month: '2-digit',

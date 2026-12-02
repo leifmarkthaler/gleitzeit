@@ -1919,7 +1919,7 @@ async function showWorkerDetails(workerType, pid) {
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">Started At:</span>
-                        <span class="detail-value">${esc(worker.started_at ? new Date(worker.started_at).toLocaleString() : 'N/A')}</span>
+                        <span class="detail-value">${esc(worker.started_at ? serverTime(worker.started_at).toLocaleString() : 'N/A')}</span>
                     </div>
                 </div>
             `;

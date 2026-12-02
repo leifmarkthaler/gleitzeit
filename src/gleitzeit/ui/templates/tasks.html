@@ -158,7 +158,7 @@
 
                 let timeStr = '-';
                 if (completedAt) {
-                    const date = new Date(completedAt);
+                    const date = serverTime(completedAt);
                     timeStr = date.toLocaleString('en-US', {
                         month: 'short',
                         day: 'numeric',

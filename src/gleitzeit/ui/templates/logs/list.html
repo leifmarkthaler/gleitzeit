@@ -660,7 +660,7 @@ function updateErrorsTable(errors) {
 
     errors.forEach(error => {
         const row = document.createElement('tr');
-        const timestamp = new Date(error.timestamp).toLocaleString();
+        const timestamp = serverTime(error.timestamp).toLocaleString();
         const workflowId = error.workflow_id || '';
 
         row.innerHTML = `
@@ -686,7 +686,7 @@ function updateLogsTable(logs) {
 
     logs.forEach(log => {
         const row = document.createElement('tr');
-        const timestamp = new Date(log.timestamp).toLocaleString();
+        const timestamp = serverTime(log.timestamp).toLocaleString();
         const workflowId = log.workflow_id || '';
 
         row.innerHTML = `
@@ -718,7 +718,7 @@ function displayErrorDetails(error) {
     const modal = document.getElementById('error-modal');
     const detailsDiv = document.getElementById('error-details');
 
-    const timestamp = new Date(error.timestamp).toLocaleString();
+    const timestamp = serverTime(error.timestamp).toLocaleString();
 
     detailsDiv.innerHTML = `
         <div style="margin-bottom: 1rem;">

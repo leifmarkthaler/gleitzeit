@@ -19,6 +19,14 @@
             return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
                                 .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
         }
+        // Server timestamps are UTC without a zone marker ("2026-12-02T18:20:41");
+        // new Date() would read them as local time
+        function serverTime(value) {
+            if (typeof value === 'string' && /^\d{4}-\d\d-\d\d[T ][\d:.]+$/.test(value.trim())) {
+                return new Date(value.trim().replace(' ', 'T') + 'Z');
+            }
+            return new Date(value);
+        }
     </script>
 
     {% block head %}{% endblock %}

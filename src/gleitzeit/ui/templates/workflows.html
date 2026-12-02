@@ -207,7 +207,7 @@
                 // Convert UTC timestamp to local time
                 let createdLocal = created;
                 if (created !== '-') {
-                    const date = new Date(created);
+                    const date = serverTime(created);
                     createdLocal = date.toLocaleString('sv-SE', {
                         year: 'numeric',
                         month: '2-digit',

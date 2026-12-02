@@ -818,10 +818,10 @@ async def api_submit_workflow(request: Request):
         )
 
 
-async def _forward_post(path: str):
+async def _forward_post(path: str, body: Optional[dict] = None):
     """POST to the API and pass its status code and JSON body through."""
     try:
-        response = await client.post(path)
+        response = await client.post(path, json=body)
         return JSONResponse(status_code=response.status_code, content=response.json())
     except Exception as e:
         logger.error(f"POST {path} failed: {e}")
@@ -838,6 +838,44 @@ async def api_retry_task(task_id: str):
 async def api_retry_workflow(workflow_id: str):
     """Retry all failed tasks of a failed workflow"""
     return await _forward_post(f"/workflows/{workflow_id}/retry")
+
+
+async def _json_body(request: Request) -> dict:
+    try:
+        body = await request.json()
+        return body if isinstance(body, dict) else {}
+    except Exception:
+        return {}
+
+
+async def _forward_get(path: str):
+    try:
+        response = await client.get(path)
+        return JSONResponse(status_code=response.status_code, content=response.json())
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"detail": f"API not reachable: {e}"})
+
+
+@app.post("/api/workflows/{workflow_id}/replay")
+async def api_replay_workflow(workflow_id: str, request: Request):
+    """Replay a finished workflow as a new linked run (body: from_task, workflow)"""
+    return await _forward_post(f"/workflows/{workflow_id}/replay", await _json_body(request))
+
+
+@app.post("/api/tasks/{task_id}/replay")
+async def api_replay_task(task_id: str, request: Request):
+    """Run one task again on its own with its recorded input (body: params)"""
+    return await _forward_post(f"/tasks/{task_id}/replay", await _json_body(request))
+
+
+@app.get("/api/tasks/{task_id}/attempts")
+async def api_task_attempts(task_id: str):
+    return await _forward_get(f"/tasks/{task_id}/attempts")
+
+
+@app.get("/api/workflows/{workflow_id}/lineage")
+async def api_workflow_lineage(workflow_id: str):
+    return await _forward_get(f"/workflows/{workflow_id}/lineage")
 
 
 @app.get("/api/workers")

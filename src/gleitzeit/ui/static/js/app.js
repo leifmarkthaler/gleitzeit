@@ -57,7 +57,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 // Utility functions
 function formatDate(dateString) {
-    const date = new Date(dateString);
+    const date = serverTime(dateString);
     return date.toLocaleString();
 }
 
@@ -109,4 +109,39 @@ function retryTask(taskId) {
 
 function retryWorkflow(workflowId) {
     postAction(`/api/workflows/${workflowId}/retry`, 'Retry the failed tasks of this workflow?');
+}
+
+
+// POST JSON and return the answer; shows the API's reason and returns null on errors.
+async function postJson(url, body) {
+    try {
+        const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                           body: JSON.stringify(body || {})});
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            alert(data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))
+                              : `Request failed (${response.status})`);
+            return null;
+        }
+        return data;
+    } catch (error) {
+        alert('Request failed: ' + error);
+        return null;
+    }
+}
+
+// Replays are new runs: open the new run's page
+async function replayWorkflow(workflowId, fromTask) {
+    const question = fromTask ? `Replay this workflow from task "${fromTask}" as a new run?`
+                              : 'Replay this workflow as a new run?';
+    if (!confirm(question)) return;
+    const data = await postJson(`/api/workflows/${encodeURIComponent(workflowId)}/replay`,
+                                fromTask ? {from_task: fromTask} : {});
+    if (data) location.href = `/workflows/${encodeURIComponent(data.workflow_id)}`;
+}
+
+async function replayTask(taskId) {
+    if (!confirm('Run this task again on its own, with the input it received?')) return;
+    const data = await postJson(`/api/tasks/${encodeURIComponent(taskId)}/replay`, {});
+    if (data) location.href = `/workflows/${encodeURIComponent(data.workflow_id)}`;
 }
