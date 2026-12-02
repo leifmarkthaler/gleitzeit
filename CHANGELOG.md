@@ -34,6 +34,11 @@ is picked up (indexes are backfilled on first start).
   holds a reference `{"$blob": ..., "size": ..., "run": ...}`.
   `GET /tasks/{id}/result` and `client.get_task_result()` return the value;
   handlers always receive values.
+- **Easy client removed** (`gleitzeit.easy`, `t()`/`w()`): replaced by
+  workflows as Python functions (`@gleitzeit.task`, `@gleitzeit.workflow`,
+  see Added). It read Redis directly and its checks did not work.
+- **Workflow ids are unique:** submitting an id that is already used (live
+  or archived) returns 409 - it used to merge into the existing run.
 - **Config** (`gleitzeit.yaml`): `auth:` now only has an optional `token`;
   new `storage:` and `archive:` sections; new worker type `archive`.
 - **Python tasks** run in a subprocess by default (as the Gleitzeit user);
@@ -71,6 +76,10 @@ is picked up (indexes are backfilled on first start).
   ([docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md),
   `examples/claude_text_workflow.yaml`, also on the UI Submit page).
 - `gleitzeit submit --show-result` prints the result of the final tasks.
+- **Workflows as Python functions:** `@gleitzeit.task` (a function that runs
+  as a task), `@gleitzeit.workflow`, `shell()`/`http()`/`ollama()`/...;
+  passing results makes dependencies; `run()` returns results by task id;
+  `to_yaml()`, `gleitzeit.run_file()`. [docs/PYTHON_API.md](docs/PYTHON_API.md)
 
 ### Fixed (selection - see the commit history for all)
 
@@ -103,6 +112,8 @@ is picked up (indexes are backfilled on first start).
 - Cancelling: each cancelled task cancelled the workflow again (~n² messages);
   the workflow status went to an unused key.
 - The API health endpoint and the client reported version 0.0.7.
+- `GET /tasks/{id}/result` decoded results twice: a string that looked like
+  JSON (`'{"a": 1}'`, `"42"`) came back as a dict or number.
 - Python and shell tasks get `USER` (programs such as the Claude Code CLI
   need it to find their login in the macOS keychain).
 
@@ -128,8 +139,6 @@ is picked up (indexes are backfilled on first start).
 - A signal broadcast scans the waiter keys (once per broadcast); signal
   registry keys have no shard hash tag (Redis Cluster).
 - `/discovery/instance/current` probably reports "not initialized".
-- Easy client: `with_file()`, `capture_output()`, `priority()` and `cache()`
-  set parameters no handler reads.
 - Not yet reviewed: the CLI groups `worker`/`workflow`/`admin`/`process`
   beyond `worker stop`/`list`; a crash between claiming and firing a timer;
   running workers on several machines has not been tested.

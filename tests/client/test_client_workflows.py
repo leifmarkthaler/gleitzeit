@@ -5,6 +5,7 @@ Tests workflow submission, querying, cancellation, and result chaining.
 """
 import pytest
 import asyncio
+import uuid
 from gleitzeit.client import GleitzeitClient
 
 pytestmark = pytest.mark.api
@@ -97,15 +98,16 @@ async def test_submit_workflow(simple_workflow):
 @pytest.mark.asyncio
 async def test_submit_workflow_with_metadata(simple_workflow):
     """Test submitting workflow with priority and metadata."""
+    wf_id = f"test-workflow-{uuid.uuid4().hex[:8]}"     # ids are unique (409 on reuse)
     async with GleitzeitClient() as client:
         response = await client.submit_workflow(
             simple_workflow,
-            workflow_id="test-workflow-123",
+            workflow_id=wf_id,
             priority=10,
             metadata={"test": "metadata", "env": "test"}
         )
 
-        assert response.workflow_id == "test-workflow-123"
+        assert response.workflow_id == wf_id
         print(f"✓ Submitted workflow with metadata: {response.workflow_id}")
 
 

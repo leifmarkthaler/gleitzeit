@@ -301,3 +301,10 @@ async def test_cancel_cancels_open_tasks_once():
 def test_partial_retry_config_keeps_the_defaults():
     client = GleitzeitClient(API_URL, retry_config={"max_retries": 5})
     assert client.retry_config["max_retries"] == 5 and client.retry_config["initial_delay"] == 1.0
+
+
+@pytest.mark.asyncio
+async def test_string_results_keep_their_type():
+    status, t = await run([py("s", "result = '{\"a\": 1}'"), py("n", "result = '42'"), py("d", "result = {'a': 1}")])
+    assert status == "completed"
+    assert (t["s"]["result"], t["n"]["result"], t["d"]["result"]) == ('{"a": 1}', "42", {"a": 1})

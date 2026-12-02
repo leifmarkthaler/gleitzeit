@@ -170,7 +170,6 @@ The Gleitzeit documentation is **architecturally accurate** but **incomplete**. 
 | retry_mechanism.md | 100% | 100% | Comprehensive ✅ |
 | **Client Documentation** |
 | CLIENT_GUIDE.md | 100% | 90% | Good coverage ✅ |
-| EASY_CLIENT_GUIDE.md | 100% | 100% | Excellent ✅ |
 | api/QUICK_START.md | 100% | 90% | Fixed CLI commands ✅ |
 | api/API_AUTHENTICATION.md | 100% | 95% | Good ✅ |
 | **Handler Documentation** |
@@ -251,7 +250,6 @@ The Gleitzeit documentation is **architecturally accurate** but **incomplete**. 
 ### For New Users:
 **Current State:** ✅ Good
 - QUICK_START.md is fixed and accurate
-- EASY_CLIENT_GUIDE.md provides gentle introduction
 - Examples work out of the box
 
 **Improvements:**

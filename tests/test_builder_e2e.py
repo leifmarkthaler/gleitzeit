@@ -1,0 +1,83 @@
+"""Python-defined workflows against a running Gleitzeit (`gleitzeit serve`)."""
+
+import json
+import uuid
+
+import pytest
+
+import gleitzeit
+from gleitzeit import shell, TaskFailed
+from gleitzeit.client import GleitzeitClient
+from conftest import API_URL
+
+pytestmark = pytest.mark.api
+
+
+@gleitzeit.task
+def load():
+    return {"rows": [1, 2, 3]}
+
+
+@gleitzeit.task
+def total(data, factor=1):
+    return sum(data["rows"]) * factor
+
+
+@gleitzeit.task
+def as_json(value):
+    return json.dumps({"value": value})
+
+
+@gleitzeit.task
+def explode():
+    raise ValueError("boom")
+
+
+@gleitzeit.workflow
+def report(factor=2):
+    t = total(load(), factor=factor)
+    as_json(t)
+    shell("echo", f"total: {t}", id="say")
+
+
+def test_run_returns_results_by_task_id():
+    run = report.run(factor=3, api_url=API_URL, timeout=60)
+    assert run.ok, run.errors
+    assert run["load"] == {"rows": [1, 2, 3]}
+    assert run["total"] == 18
+    assert run["as_json"] == '{"value": 18}'
+    assert run["say"].stdout == "total: 18" and run["say"].exit_code == 0
+
+
+async def test_run_async():
+    run = await report.run_async(api_url=API_URL, timeout=60)
+    assert run.ok and run["total"] == 12
+
+
+def test_failed_task_raises_when_read():
+    @gleitzeit.workflow
+    def failing():
+        explode()
+    run = failing.run(api_url=API_URL, timeout=60)
+    assert run.status == "failed" and "boom" in run.errors["explode"]
+    with pytest.raises(TaskFailed, match="boom"):
+        run["explode"]
+
+
+def test_run_file(tmp_path):
+    path = tmp_path / "wf.yaml"
+    path.write_text(report.to_yaml(factor=5))
+    run = gleitzeit.run_file(str(path), api_url=API_URL, timeout=60)
+    assert run.ok and run["say"].stdout == "total: 30"
+
+
+async def test_duplicate_workflow_id_is_rejected():
+    wf_id = f"dup-{uuid.uuid4().hex[:8]}"
+    definition = {"name": "dup", "tasks": [{"id": "a", "type": "python", "params": {"code": "result = 1"}}]}
+    async with GleitzeitClient(API_URL) as c:
+        await c.submit_workflow(definition, workflow_id=wf_id)
+        with pytest.raises(Exception, match="409|already used"):
+            await c.submit_workflow(definition, workflow_id=wf_id)
+        await c.wait_for_workflow(wf_id, timeout=30)
+        tasks = await c.get_workflow_tasks(wf_id)
+    assert len(tasks) == 1

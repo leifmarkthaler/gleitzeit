@@ -277,5 +277,5 @@ export PYTHONPATH="/home/user/github/gleitzeit 0.0.7/src:$PYTHONPATH"
 ## Related Documentation
 
 - **Client Capabilities**: `GLEITZEIT_CLIENT_CAPABILITIES.md` - Complete reference
-- **Easy Client**: `src/gleitzeit/easy/` - High-level DSL for workflow building
+- **Python workflows**: `src/gleitzeit/builder.py` - `@gleitzeit.task` / `@gleitzeit.workflow` (docs/PYTHON_API.md)
 - **Client Source**: `src/gleitzeit/client/` - Implementation details

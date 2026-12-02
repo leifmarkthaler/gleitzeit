@@ -1,0 +1,170 @@
+"""Writing workflows in Python (gleitzeit/builder.py) - building only, no server."""
+
+import json
+import math
+import os.path
+
+import pytest
+import yaml
+
+import gleitzeit
+from gleitzeit import DefinitionError, shell, http, python
+
+SCALE = 10      # a module-level value a task must not use silently
+
+
+@gleitzeit.task
+def load():
+    return {"rows": [1, 2, 3]}
+
+
+@gleitzeit.task(timeout=60, retry=2)
+def total(data, factor=1):
+    return sum(data["rows"]) * factor
+
+
+@gleitzeit.task
+def rooted(x):
+    return math.sqrt(x) + len(json.dumps([x]))
+
+
+@gleitzeit.workflow
+def report(topic="sums"):
+    """Totals and a remark."""
+    t = total(load(), factor=2)
+    shell("echo", f"{topic}: {t}", id="say")
+
+
+def run_code(code, args):
+    """Execute a task's generated code the way the python handler does."""
+    scope = {"inputs": {"__args__": args}}
+    exec(code, scope)
+    return scope["result"]
+
+
+def test_graph_from_data_flow():
+    d = report.to_dict()
+    assert d["name"] == "report" and d["description"] == "Totals and a remark."
+    tasks = {t["id"]: t for t in d["tasks"]}
+    assert list(tasks) == ["load", "total", "say"]
+    assert tasks["total"]["depends_on"] == ["load"]
+    assert tasks["total"]["params"]["inputs"]["__args__"] == {"data": "${load}", "factor": 2}
+    assert tasks["total"]["timeout"] == 60 and tasks["total"]["retry"] == {"max_attempts": 3}
+    assert tasks["say"] == {"id": "say", "type": "shell", "depends_on": ["total"],
+                            "params": {"command": "echo", "args": ["sums: ${total}"]}}
+
+
+def test_workflow_arguments():
+    assert report.to_dict(topic="x")["tasks"][2]["params"]["args"] == ["x: ${total}"]
+
+
+def test_fields_and_explicit_order():
+    @gleitzeit.workflow
+    def wf():
+        a = shell("date")
+        b = shell("echo", a.stdout, id="echo_a")
+        python("result = 1", depends_on=[b])
+        shell("echo", a["exit_code"])
+    tasks = wf.to_dict()["tasks"]
+    assert [t["id"] for t in tasks] == ["date", "echo_a", "python", "echo"]
+    assert tasks[1]["params"]["args"] == ["${date.stdout}"] and tasks[1]["depends_on"] == ["date"]
+    assert tasks[2]["depends_on"] == ["echo_a"]
+    assert tasks[3]["params"]["args"] == ["${date.exit_code}"]
+
+
+def test_generated_code_runs_the_function():
+    code = report.to_dict()["tasks"][1]["params"]["code"]
+    assert "@gleitzeit" not in code and code.startswith("def total(data, factor=1):")
+    assert run_code(code, {"data": {"rows": [1, 2, 3]}, "factor": 2}) == 12
+
+
+def test_module_imports_are_sent():
+    code = rooted.code
+    assert code.splitlines()[:2] == ["import json", "import math"]
+    assert run_code(code, {"x": 4}) == 2 + 3
+
+
+def test_task_function_runs_locally():
+    assert total.fn({"rows": [2, 3]}, factor=3) == 15
+
+
+def test_yaml_is_a_workflow_file():
+    assert yaml.safe_load(report.to_yaml()) == report.to_dict()
+
+
+def test_results_are_not_values():
+    @gleitzeit.workflow
+    def wf():
+        if total(load()) > 3:
+            shell("echo", "big")
+    with pytest.raises(DefinitionError, match="cannot be used as values"):
+        wf.to_dict()
+
+
+def test_task_using_a_script_variable_is_refused():
+    with pytest.raises(DefinitionError, match="uses SCALE"):
+        @gleitzeit.task
+        def scaled(x):
+            return x * SCALE
+
+
+def test_task_calling_another_task_is_refused():
+    with pytest.raises(DefinitionError, match="another task"):
+        @gleitzeit.task
+        def twice():
+            return load() * 2
+
+
+def test_attribute_names_are_not_mistaken_for_globals():
+    @gleitzeit.task
+    def keys(d):
+        import os
+        return sorted(d.load) + [os.path.sep]      # `.load` is an attribute, not the task
+    assert "import" not in keys.code.split("def")[0]
+
+
+def test_closures_are_refused():
+    factor = 3
+    with pytest.raises(DefinitionError, match="enclosing function"):
+        @gleitzeit.task
+        def mul(x):
+            return x * factor
+
+
+def test_duplicate_and_unknown_ids():
+    @gleitzeit.workflow
+    def dup():
+        shell("echo", id="a")
+        shell("echo", id="a")
+    with pytest.raises(DefinitionError, match="used twice"):
+        dup.to_dict()
+
+    @gleitzeit.workflow
+    def unknown():
+        shell("echo", "${ghost.stdout}")
+    with pytest.raises(DefinitionError, match="unknown task"):
+        unknown.to_dict()
+
+
+def test_values_must_be_json():
+    @gleitzeit.workflow
+    def wf():
+        total(object())
+    with pytest.raises(DefinitionError, match="only JSON"):
+        wf.to_dict()
+
+
+def test_tasks_only_inside_workflows():
+    with pytest.raises(DefinitionError, match="inside a @gleitzeit.workflow"):
+        load()
+    with pytest.raises(DefinitionError, match="run"):
+        report()
+
+
+def test_http_method_and_retry():
+    @gleitzeit.workflow
+    def wf():
+        http("https://example.com", "POST", json={"a": 1}, retry=0)
+    t = wf.to_dict()["tasks"][0]
+    assert (t["type"], t["method"], t["retry"]) == ("http", "http/post", {"max_attempts": 1})
+    assert t["params"] == {"url": "https://example.com", "json": {"a": 1}}

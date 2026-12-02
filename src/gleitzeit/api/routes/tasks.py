@@ -179,12 +179,10 @@ async def get_task_result(task_id: str, redis: aioredis.Redis = Depends(get_redi
         raise HTTPException(status_code=404, detail="Task not found")
     if "result" not in state:
         return {"task_id": task_id, "status": state.get("status"), "result": None}
+    # Already decoded by _find_task_state (live) / the manifest (archived). It was
+    # decoded a second time here, turning a string result that looks like JSON
+    # ('{"a": 1}', "42", "true") into a dict, number or bool.
     value = state["result"]
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            pass
     try:
         value = await materialize(redis, value)
     except BlobMissing as e:

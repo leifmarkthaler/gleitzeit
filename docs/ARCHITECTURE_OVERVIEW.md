@@ -217,7 +217,7 @@ Gleitzeit 0.0.8 has **12 worker types**: 6 core workers that execute workflows (
 **Key Responsibilities:**
 - Handle HTTP requests
 - Manage WebSocket connections
-- Session-based authentication
+- API token authentication
 - Workflow submission endpoint
 - Status and monitoring endpoints
 
@@ -363,11 +363,11 @@ Records and queries workflow execution metrics.
 ### Python Client
 
 **📄 [CLIENT_GUIDE.md](CLIENT_GUIDE.md)**
-**📄 [EASY_CLIENT_GUIDE.md](EASY_CLIENT_GUIDE.md)**
+**📄 [PYTHON_API.md](PYTHON_API.md)** - workflows as Python functions
 
 Complete Python SDK for interacting with Gleitzeit:
 - Async and sync interfaces
-- Session-based authentication
+- API token authentication
 - Workflow submission and monitoring
 - WebSocket support for real-time updates
 - Task result retrieval
@@ -507,7 +507,7 @@ Monitor system health:
 
 **New Users:**
 1. [QUICK_START.md](api/QUICK_START.md) - Get started in 5 minutes
-2. [EASY_CLIENT_GUIDE.md](EASY_CLIENT_GUIDE.md) - Python SDK basics
+2. [PYTHON_API.md](PYTHON_API.md) - Workflows in Python
 3. [Examples](/examples/) - Working code examples
 
 **Advanced Users:**

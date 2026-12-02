@@ -57,56 +57,22 @@ class WorkflowMixin:
         Submit a workflow for execution.
 
         Result Chaining:
-            Gleitzeit automatically injects task results into the 'inputs' dict for tasks
-            with dependencies. Results are keyed by task UUID (not task name).
-
-            Example workflow with result chaining:
+            Results of a task's dependencies arrive in its `inputs`, keyed by the
+            task ids you wrote; `${task.field}` in params inserts a value:
                 ```python
                 workflow = {
                     "name": "example",
                     "tasks": [
-                        {
-                            "name": "generate",
-                            "protocol": "python/v1",
-                            "method": "python/execute",
-                            "params": {
-                                "code": "result = {'number': 42, 'message': 'Hello'}"
-                            }
-                        },
-                        {
-                            "name": "process",
-                            "protocol": "python/v1",
-                            "method": "python/execute",
-                            "params": {
-                                "code": '''
-                                # Results auto-injected into 'inputs' dict by dependency worker
-                                # Keys are task UUIDs, values are result dicts
-                                for key, value in inputs.items():
-                                    if isinstance(value, dict) and 'number' in value:
-                                        number = value['number']
-                                        result = {'doubled': number * 2}
-                                        break
-                                '''
-                            },
-                            "dependencies": ["generate"]
-                        }
-                    ]
+                        {"id": "generate", "type": "python",
+                         "params": {"code": "result = {'number': 42}"}},
+                        {"id": "process", "type": "python", "depends_on": ["generate"],
+                         "params": {"code": "result = inputs['generate']['number'] * 2"}},
+                    ],
                 }
                 ```
 
-            For simpler result chaining, consider using the Easy Client which provides
-            a high-level API with automatic variable creation:
-                ```python
-                from gleitzeit.easy import t, w
-
-                gen = t("generate", "python/v1:execute").with_(
-                    code="result = {'number': 42}"
-                )
-                proc = t("process", "python/v1:execute").input(gen).with_(
-                    code="result = {'doubled': generate['number'] * 2}"
-                )
-                workflow = w(gen).sequential(proc)
-                ```
+            To write workflows as Python functions (@gleitzeit.task,
+            @gleitzeit.workflow, results by task id) see docs/PYTHON_API.md.
 
         Args:
             workflow: Workflow definition

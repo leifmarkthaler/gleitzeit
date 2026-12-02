@@ -21,7 +21,7 @@ python examples/01_quick_start.py
 | [08_timer_tasks.py](08_timer_tasks.py) | Delays with timer tasks | - |
 | [09_signal_communication.py](09_signal_communication.py) | Signals inside a workflow | - |
 | [10_vllm_llm.py](10_vllm_llm.py) | LLM tasks with vLLM | vLLM server on port 8001 |
-| [client_examples.py](client_examples.py) | Client patterns, Easy builder (`t`/`w`) | - |
+| [11_python_workflows.py](11_python_workflows.py) | Workflows as Python functions (`@gleitzeit.task`, `@gleitzeit.workflow`) | - |
 | [ollama_example.py](ollama_example.py) | Calling the Ollama handler directly | Ollama + `ollama pull llama3.2` |
 
 ## YAML workflows

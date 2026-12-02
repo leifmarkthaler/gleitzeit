@@ -1,0 +1,140 @@
+# Using Gleitzeit from Python
+
+Two levels, both through the API (with the API token):
+
+- **Workflows as Python functions** - `@gleitzeit.task`, `@gleitzeit.workflow`
+  and task helpers (`shell`, `http`, ...). For writing and running workflows.
+- **`GleitzeitClient`** - the complete API: submit definitions, status, events,
+  cancel, resume, replay, lineage, metrics. See [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
+
+Both produce and run the same thing as a YAML file.
+
+## Workflows as functions
+
+```python
+import gleitzeit
+from gleitzeit import shell
+
+@gleitzeit.task
+def load():
+    return {"rows": [1, 2, 3]}
+
+@gleitzeit.task
+def total(data, factor=1):
+    return sum(data["rows"]) * factor
+
+@gleitzeit.workflow
+def report(factor=2):
+    t = total(load(), factor=factor)          # load's result goes into total
+    shell("echo", f"total: {t}", id="say")    # ... and total's into the command
+
+run = report.run(factor=3)                    # submit, wait, collect
+print(run["total"])                           # 18
+print(run["say"].stdout)                      # total: 18
+```
+
+### How it works
+
+`report.run()` calls the workflow function **once, locally**, only to record
+which tasks exist. Calling a task there does not run it - it returns a
+**reference** to its future result (`${load}`). Passing a reference to another
+task, or putting it into a string, makes that task depend on it. The recorded
+graph is an ordinary workflow definition:
+
+```python
+report.to_dict(factor=3)    # {"name": "report", "tasks": [{"id": "load", ...}, ...]}
+report.to_yaml(factor=3)    # the same as YAML - `gleitzeit submit` runs it
+```
+
+Gleitzeit then runs it like any other workflow: on the workers, with retries,
+in the UI, archived, replayable.
+
+### The one rule
+
+Inside a workflow function results are references, not values - nothing has
+run yet. So `if total(data) > 10:` or `for row in load():` cannot work (you get
+a `DefinitionError` saying so). Decide inside a task instead. Plain Python
+values are fine: loops over arguments of the workflow build tasks dynamically:
+
+```python
+@gleitzeit.workflow
+def word_counts(texts):
+    for i, text in enumerate(texts):
+        word_count(text, id=f"count_{i}")
+```
+
+## Tasks
+
+### `@gleitzeit.task` - a Python function
+
+```python
+@gleitzeit.task(timeout=120, retry=2, env={"MODE": "fast"})
+def total(data, factor=1):
+    return sum(data["rows"]) * factor
+```
+
+The function's source code is sent and runs on a worker as a Python task; its
+return value (JSON) is the result. It gets **its arguments, builtins and the
+modules imported at the top of your file** (sent as `import` lines) - not other
+variables, functions or classes of your script. Using one is refused when the
+task is defined, with the name. Import other things inside the function.
+
+Arguments are JSON values or references. `total.fn(...)` calls the plain
+function - for tests, no Gleitzeit needed.
+
+A task's id is its function name (`count`, `count_2`, ... when used several
+times); pass `id=` to choose: `total(data, id="sum_a")`.
+
+### Other task types
+
+| | Task type | Result |
+|---|---|---|
+| `shell(command, *args, stdin=, env=, cwd=, parse=)` | a command-line program ([SHELL_HANDLER.md](handlers/SHELL_HANDLER.md)) | `.stdout`, `.stderr`, `.exit_code` |
+| `http(url, method="get", headers=, json=, ...)` | an HTTP request ([HTTP_HANDLER.md](handlers/HTTP_HANDLER.md)) | the response |
+| `ollama(prompt, model, ...)` | a local LLM ([ollama.md](handlers/ollama.md)) | `.response` |
+| `python(code, **inputs)` | Python code as text | `result` |
+| `custom(type, method=, **params)` | any task type, e.g. `custom("timer", method="timer/sleep", duration=5)` | |
+
+All accept `id=`, `timeout=`, `retry=` (number of retries of transient
+errors) and `depends_on=[...]` (order without passing data).
+
+### References
+
+| In the workflow function | Becomes | Means |
+|---|---|---|
+| `r = total(...)`, then `r` | `${total}` | the whole result |
+| `r.stdout`, `r["rows"]` | `${say.stdout}`, `${load.rows}` | a field |
+| `f"total: {r}"` | `"total: ${total}"` | inserted into text |
+
+A reference that is a whole argument keeps the value's type (a dict stays a
+dict); inside text it is inserted as text (JSON for non-strings).
+
+## Running
+
+```python
+run = report.run(api_url="http://server:8000", api_key="...", timeout=600)
+run = await report.run_async()            # in async code
+workflow_id = report.submit()             # don't wait
+
+run.ok, run.status                        # "completed", "failed", ... ("timeout")
+run["say"]                                # a result; TaskFailed if that task did not complete
+run.results                               # {task id: result}
+run.errors                                # {task id: error}
+run.workflow_id                           # for the UI, the client, replay
+```
+
+`run()` works in scripts and in Jupyter (where an event loop is already
+running). The URL defaults to `http://localhost:8000`, the token is found as for
+the client (`GLEITZEIT_API_TOKEN`, `~/.gleitzeit/api_token`).
+
+Workflow files run the same way:
+
+```python
+run = gleitzeit.run_file("examples/claude_text_workflow.yaml")
+print(run["edit"].stdout)
+```
+
+## Example
+
+[examples/11_python_workflows.py](../examples/11_python_workflows.py):
+sequential and parallel tasks, dynamic workflows, shell tasks, failures, YAML.

@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from ...core.sharding import default_sharding
 from ...core import replay
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
-from ...core.run_index import list_runs
+from ...core.run_index import archived_index_key, list_runs
 from ...core.event_store import EventLevel, EventStore
 from ...core.events import EventType
 from ...core.workflow_state import (ResumeError, get_workflow_definition, get_workflow_status,
@@ -160,13 +160,25 @@ async def validate_workflow(
     }
 
 
+class DuplicateWorkflowId(Exception):
+    """A run with this workflow id exists already (live or archived)."""
+
+
 async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
                    metadata: Optional[Dict[str, Any]] = None) -> str:
-    """Hand a workflow to the WorkflowLoader. Returns the stream it went to."""
+    """Hand a workflow to the WorkflowLoader. Returns the stream it went to.
+
+    Raises DuplicateWorkflowId if the id is taken: a second submission with the
+    same id used to be merged into the existing run (mixed tasks, wrong counts).
+    """
     if "workflow_id" not in workflow:
         workflow["workflow_id"] = workflow_id
     now = datetime.utcnow().isoformat().encode()
     state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
+    shard = default_sharding.get_shard(workflow_id)
+    if await redis.zscore(archived_index_key(shard), workflow_id.encode()) is not None \
+            or not await redis.hsetnx(state_key, b"workflow_id", workflow_id.encode()):
+        raise DuplicateWorkflowId(workflow_id)
     stream_key = default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id)
     # One transaction (both keys are on the workflow's shard): the state never
     # says "submitted" without the stream entry the loader needs (a crash in
@@ -204,6 +216,9 @@ async def submit_workflow(
     workflow_id = request.workflow_id or str(uuid.uuid4())
     try:
         stream_key = await _enqueue(redis, request.workflow, workflow_id, request.metadata)
+    except DuplicateWorkflowId:
+        raise HTTPException(status_code=409, detail=f"Workflow id {workflow_id} is already used "
+                                                    "(choose another id, or omit it)")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to submit workflow: {str(e)}")
     return WorkflowSubmitResponse(

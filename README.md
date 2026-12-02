@@ -89,41 +89,45 @@ Gleitzeit can execute:
 
 ## Example Workflow
 
+In Python ([docs/PYTHON_API.md](docs/PYTHON_API.md)):
+
 ```python
-workflow = {
-    'name': 'Data Pipeline',
-    'tasks': [
-        {
-            'id': 'fetch',
-            'type': 'http',
-            'params': {
-                'url': 'https://api.example.com/data',
-                'method': 'GET'
-            }
-        },
-        {
-            'id': 'process',
-            'type': 'python',
-            'depends_on': ['fetch'],
-            'params': {
-                'code': '''
-data = inputs.get("fetch", {})
-result = {"processed": len(data)}
-'''
-            }
-        },
-        {
-            'id': 'save',
-            'type': 'http',
-            'depends_on': ['process'],
-            'params': {
-                'url': 'https://api.example.com/results',
-                'method': 'POST',
-                'json': '{{ inputs.process }}'
-            }
-        }
-    ]
-}
+import gleitzeit
+from gleitzeit import http
+
+@gleitzeit.task
+def count(data):
+    return {"processed": len(data)}
+
+@gleitzeit.workflow
+def pipeline():
+    data = http("https://jsonplaceholder.typicode.com/posts")
+    result = count(data)                          # depends on the http task
+    http("https://httpbin.org/post", "POST", json=result)
+
+run = pipeline.run()
+print(run["count"])                               # {'processed': 100}
+```
+
+The same as YAML (`gleitzeit submit --show-result pipeline.yaml`):
+
+```yaml
+name: pipeline
+tasks:
+  - id: fetch
+    type: http
+    params: {url: "https://jsonplaceholder.typicode.com/posts"}
+  - id: count
+    type: python
+    depends_on: [fetch]
+    params:
+      code: |
+        result = {"processed": len(inputs["fetch"])}
+  - id: save
+    type: http
+    method: http/post
+    depends_on: [count]
+    params: {url: "https://httpbin.org/post", json: "${count}"}
 ```
 
 ## CLI Commands
@@ -202,7 +206,7 @@ Web UI: http://localhost:8004 (log in once with the token)
 ## Documentation
 
 - **Quick Start:** [docs/api/QUICK_START.md](docs/api/QUICK_START.md)
-- **Python Client:** [docs/EASY_CLIENT_GUIDE.md](docs/EASY_CLIENT_GUIDE.md)
+- **Python:** [docs/PYTHON_API.md](docs/PYTHON_API.md) (workflows as functions), [docs/CLIENT_GUIDE.md](docs/CLIENT_GUIDE.md) (the client)
 - **Architecture:** [docs/ARCHITECTURE_OVERVIEW.md](docs/ARCHITECTURE_OVERVIEW.md)
 - **All Documentation:** [docs/](docs/)
 
