@@ -11,6 +11,7 @@ import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
 from ...core import replay
+from ...core.blobs import BlobMissing, materialize
 from ...core.task_record import get_attempts, get_input
 from ...core.workflow_state import ResumeError, get_workflow_definition, request_resume
 from ..dependencies import get_redis
@@ -271,6 +272,28 @@ async def get_task(
         "workflow_id": workflow_id,
         "state": state,
     }
+
+
+@router.get("/{task_id}/result")
+async def get_task_result(task_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """The task's result as its real value (a large result is stored as a blob
+    and appears as a reference in the task state; here it is read)."""
+    state_key, state = await _find_task_state(redis, task_id)
+    if not state_key or not state:
+        raise HTTPException(status_code=404, detail="Task not found")
+    if "result" not in state:
+        return {"task_id": task_id, "status": state.get("status"), "result": None}
+    value = state["result"]
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    try:
+        value = await materialize(redis, value)
+    except BlobMissing as e:
+        raise HTTPException(status_code=410, detail=str(e))
+    return {"task_id": task_id, "status": state.get("status"), "result": value}
 
 
 @router.get("/{task_id}/logs")

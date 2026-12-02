@@ -13,6 +13,7 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core.blobs import contains_ref, copy_blobs
 from ..core.replay import plan_key
 from ..core.resolution import resolve_task_parameters, task_keys
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_definition,
@@ -336,6 +337,14 @@ class DependencyWorker(BaseWorker):
                 default_sharding.get_task_key(source_task_id, original).encode(), b"result")
             if result is None:
                 continue   # original result gone: run it instead
+            # large results: copy the blobs into this run (it must not depend on
+            # the original staying in Redis)
+            try:
+                value = json.loads(result)
+                if contains_ref(value):
+                    result = json.dumps(await copy_blobs(self.redis, value, workflow_id)).encode()
+            except ValueError:
+                pass
             await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
                 b"status": b"completed",
                 b"result": result,

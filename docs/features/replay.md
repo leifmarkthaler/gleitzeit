@@ -37,6 +37,16 @@ record["input"]        # {'code': ..., 'inputs': {'load': {'rows': 3}}}
 record["attempts"]     # [{'attempt': 1, 'status': 'failed', 'error': 'HTTP 503 ...'}, ...]
 ```
 
+## Large values
+
+A result larger than `storage.blob_threshold_kb` (64 KB) is stored once as a blob
+(`{shard:N}:blob:<run>:sha256:...`; identical content in a run is stored once)
+and everything else - the task state, messages, events, the parameters of the
+tasks that use it, recorded inputs - carries a reference
+`{"$blob": "sha256:...", "size": ..., "run": ...}`. Handlers always receive the
+real value, and `GET /tasks/{id}/result` (`client.get_task_result`) returns it.
+A single value above `storage.max_value_mb` (50 MB) makes the task fail.
+
 ## Workflow replay
 
 ```python

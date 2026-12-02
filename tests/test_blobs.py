@@ -1,0 +1,65 @@
+"""Blob store for large values (core/blobs.py), against Redis database 15."""
+
+import json
+
+import pytest
+import redis.asyncio as aioredis
+
+from conftest import REDIS_URL
+from gleitzeit.core import blobs
+
+pytestmark = pytest.mark.redis
+
+BIG = {"text": "x" * (blobs.THRESHOLD + 10)}
+
+
+@pytest.fixture
+async def r():
+    client = aioredis.from_url(REDIS_URL, db=15)   # a running `serve` uses database 0
+    await client.flushdb()
+    yield client
+    await client.flushdb()
+    await client.aclose()
+
+
+async def test_small_values_stay_inline(r):
+    assert await blobs.store_value(r, "wf-1", {"n": 1}) == {"n": 1}
+    assert await r.dbsize() == 0
+
+
+async def test_large_value_becomes_one_blob(r):
+    ref = await blobs.store_value(r, "wf-1", BIG)
+    again = await blobs.store_value(r, "wf-1", BIG)
+    assert blobs.is_ref(ref) and ref == again and ref["run"] == "wf-1"
+    assert ref["size"] == len(json.dumps(BIG).encode())
+    assert await r.dbsize() == 1                                  # stored once
+    assert await blobs.load(r, ref) == BIG
+    assert await blobs.store_value(r, "wf-1", ref) == ref         # a reference stays one
+
+
+async def test_too_large_is_refused(r, monkeypatch):
+    monkeypatch.setattr(blobs, "MAX_VALUE", blobs.THRESHOLD + 5)
+    with pytest.raises(blobs.ValueTooLarge, match="max_value_mb"):
+        await blobs.store_value(r, "wf-1", BIG)
+
+
+async def test_materialize_nested(r):
+    ref = await blobs.store_value(r, "wf-1", BIG)
+    params = {"code": "x", "inputs": {"doc": ref, "small": 1}, "list": [ref]}
+    assert blobs.contains_ref(params)
+    out = await blobs.materialize(r, params)
+    assert out == {"code": "x", "inputs": {"doc": BIG, "small": 1}, "list": [BIG]}
+    assert not blobs.contains_ref(out)
+
+
+async def test_copy_to_another_run(r):
+    ref = await blobs.store_value(r, "wf-1", BIG)
+    copied = await blobs.copy_blobs(r, {"a": ref}, "wf-2")
+    assert copied["a"]["run"] == "wf-2" and copied["a"]["$blob"] == ref["$blob"]
+    await r.delete(blobs.blob_key("wf-1", ref["$blob"]))          # original gone
+    assert await blobs.load(r, copied["a"]) == BIG
+
+
+async def test_missing_blob(r):
+    with pytest.raises(blobs.BlobMissing):
+        await blobs.load(r, {"$blob": "sha256:00", "size": 1, "run": "wf-gone"})

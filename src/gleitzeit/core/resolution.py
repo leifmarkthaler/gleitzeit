@@ -13,6 +13,7 @@ import logging
 import re
 from typing import Any, Dict
 
+from .blobs import is_ref, load, store_value
 from .sharding import default_sharding
 from .workflow_state import get_workflow_definition
 
@@ -141,8 +142,10 @@ async def _substitute_string_parameters(redis, text: str, workflow_id: str) -> A
             if text == f"${{{match}}}":
                 logger.debug(f"Parameter substitution: ${{{match}}} -> {_short(ref_value)}")
                 return ref_value
-            # Otherwise, do string replacement
+            # Otherwise, do string replacement (needs the text of a large value)
             else:
+                if is_ref(ref_value):
+                    ref_value = await load(redis, ref_value)
                 replacement = json.dumps(ref_value) if not isinstance(ref_value, str) else ref_value
                 logger.debug(f"Parameter substitution in string: ${{{match}}} -> {_short(replacement)}")
                 text = text.replace(f"${{{match}}}", replacement)
@@ -175,6 +178,11 @@ async def _resolve_reference(redis, reference: str, workflow_id: str) -> Any:
     # Parse the result
     result_data = json.loads(task_status[b'result'].decode())
 
+    # A large result is a blob reference: ${task} passes the reference on (the
+    # executing worker reads it), ${task.field} reads the blob to take the field
+    if is_ref(result_data) and field_path:
+        result_data = await load(redis, result_data)
+
     # ${task} is the whole result. A leading ".result" that is not a key of the
     # result also means the result itself (${task.result}, ${task.result.id}).
     if field_path and field_path[0] == 'result' and not (
@@ -190,4 +198,5 @@ async def _resolve_reference(redis, reference: str, workflow_id: str) -> Any:
             logger.warning(f"Field {field} not found in {ref_task_id} result")
             return None
 
-    return current
+    # a large field of a large result: stored once as well
+    return await store_value(redis, workflow_id, current) if field_path else current

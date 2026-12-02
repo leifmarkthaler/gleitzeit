@@ -17,6 +17,7 @@ from ..core.sharding import default_sharding
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.cache import get_workflow_cache
 from ..core.config_manager import load_config
+from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core.task_record import finish_attempt, start_attempt
 from ..core.timers import schedule_timer
 from .signal_worker import SIGNALS_ANNOUNCED
@@ -307,6 +308,11 @@ class TaskExecutionWorker(BaseWorker):
             # Get handler
             handler = self.handlers[task.protocol]
 
+            # Handlers see real values: replace blob references (large upstream
+            # results) in the parameters with their content
+            if contains_ref(task.params):
+                task.params = await materialize(self.redis, task.params)
+
             # Generate execution ID for tracking
             import uuid
             execution_id = f"exec_{uuid.uuid4().hex[:12]}"
@@ -405,8 +411,9 @@ class TaskExecutionWorker(BaseWorker):
             False if we should retry the task
         """
 
-        if result.status in (TaskStatus.COMPLETED, TaskStatus.SCHEDULED, TaskStatus.WAITING):
-            # (failures are recorded in handle_task_failure)
+        if result.status in (TaskStatus.SCHEDULED, TaskStatus.WAITING):
+            # (completions are recorded once the result is stored, failures in
+            # handle_task_failure)
             await finish_attempt(self.redis, workflow_id, task_id,
                                  str(getattr(result.status, "value", result.status)))
 
@@ -472,6 +479,16 @@ class TaskExecutionWorker(BaseWorker):
         """Emit task completion event with handler tracking"""
         shard = default_sharding.get_shard(workflow_id)
 
+        # A large result is stored once as a blob; the task hash, the
+        # task:completed message and the event carry only the reference
+        try:
+            stored_result = await store_value(self.redis, workflow_id, result.result)
+        except ValueTooLarge as e:
+            await self.handle_task_failure(task_id, workflow_id, f"Result too large: {e}",
+                                           error_type="ValueTooLarge")
+            return
+        await finish_attempt(self.redis, workflow_id, task_id, "completed")
+
         # Emit event for replay
         await self.event_store.store_event(
             event_type=EventType.TASK_COMPLETED,
@@ -479,7 +496,7 @@ class TaskExecutionWorker(BaseWorker):
             task_id=task_id,
             level=EventLevel.CRITICAL,
             data={
-                'result': result.result,
+                'result': stored_result,
                 'handler_id': result.handler_id if hasattr(result, 'handler_id') else None,
                 'protocol': protocol,
                 'worker_id': self.config.worker_id
@@ -519,7 +536,7 @@ class TaskExecutionWorker(BaseWorker):
             default_sharding.get_task_key(task_id, workflow_id).encode(),
             mapping={
                 b"status": TaskStatus.COMPLETED.encode(),
-                b"result": self._encode_result(result.result),
+                b"result": self._encode_result(stored_result),
                 b"completed_at": datetime.utcnow().isoformat().encode(),
                 b"handler_id": result.handler_id.encode() if hasattr(result, 'handler_id') and result.handler_id else b"",
                 b"worker_id": self.config.worker_id.encode(),
@@ -531,7 +548,7 @@ class TaskExecutionWorker(BaseWorker):
         message = {
             b"workflow_id": workflow_id.encode(),
             b"task_id": task_id.encode(),
-            b"result": self._encode_result(result.result),
+            b"result": self._encode_result(stored_result),
             b"timestamp": datetime.utcnow().isoformat().encode(),
             # Handler tracking (new fields)
             b"worker_id": self.config.worker_id.encode(),

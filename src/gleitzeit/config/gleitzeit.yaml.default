@@ -321,6 +321,14 @@ monitoring:
 auth:
   # token: "a-long-random-secret"
 
+# Large values (LLM contexts and answers, documents, images): a task result
+# larger than blob_threshold_kb is stored once as a blob and passed around as a
+# reference; handlers always see the real value. A single value above
+# max_value_mb makes the task fail instead of filling Redis.
+storage:
+  blob_threshold_kb: 64
+  max_value_mb: 50
+
 # Security
 security:
   cors:

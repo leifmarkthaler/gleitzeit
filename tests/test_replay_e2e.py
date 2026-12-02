@@ -6,6 +6,7 @@ again and which were reused.
 """
 
 import asyncio
+import json
 
 import pytest
 
@@ -156,9 +157,13 @@ async def test_large_input_is_reconstructed_not_copied():
         r_status, r_tasks = await finish(c, replayed["workflow_id"])
     seen = tasks["use"]["result"]
     assert status == "completed" and seen == {"keys": ["doc", "t"], "len_t": big, "len_doc": big}
-    # reconstructed input == what the task received
-    assert sorted(record["input"]["inputs"]) == seen["keys"] and record["input_missing"] == []
-    assert len(record["input"]["inputs"]["t"]) == big and len(record["input"]["inputs"]["doc"]["text"]) == big
+    # reconstructed input == what the task received - with the large values as
+    # blob references (the handler got them materialised)
+    from gleitzeit.core.blobs import is_ref
+    inputs = record["input"]["inputs"]
+    assert sorted(inputs) == seen["keys"] and record["input_missing"] == []
+    assert is_ref(inputs["t"]) and inputs["t"]["size"] == big + 2           # the JSON string
+    assert is_ref(inputs["doc"]) and inputs["doc"]["size"] > big
     # nothing copied into the task record
     import redis.asyncio as aioredis
     from conftest import REDIS_URL
@@ -169,3 +174,36 @@ async def test_large_input_is_reconstructed_not_copied():
     assert b"input" not in fields
     # and the task replay with the reconstructed input gives the same answer
     assert (r_status, r_tasks["use"]["result"]) == ("completed", seen)
+
+
+async def test_large_results_are_stored_once_and_read_back():
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core import blobs
+    from gleitzeit.core.sharding import default_sharding as sh
+    big = blobs.THRESHOLD * 3
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, {"name": "blobs", "tasks": [
+            py("doc", f"result = {{'text': 'x' * {big}}}"),
+            py("same", f"result = {{'text': 'x' * {big}}}"),                  # identical content
+            {"id": "use", "type": "python", "depends_on": ["doc", "same"], "params": {
+                "inputs": {"embedded": "len=${doc.text}"},
+                "code": "result = [len(inputs['doc']['text']), len(inputs['same']['text']), "
+                        "inputs['embedded'][:4], len(inputs['embedded'])]"}},
+        ]})
+        doc_result = await c.get_task_result(tasks["doc"]["task_id"])
+        replay = await c.replay_workflow(wf, from_task="use")
+        r_status, r_tasks = await finish(c, replay["workflow_id"])
+    assert status == "completed"
+    assert tasks["use"]["result"] == [big, big, "len=", big + 4]     # handlers saw real values
+    assert doc_result == {"text": "x" * big}                         # the API returns the value
+
+    r = aioredis.from_url(REDIS_URL)
+    stored = json.loads(await r.hget(sh.get_task_key(tasks["doc"]["task_id"], wf), "result"))
+    blob_keys = [k async for k in r.scan_iter(match=f"*:blob:{wf}:*".encode(), count=1000)]
+    reused = json.loads(await r.hget(sh.get_task_key(r_tasks["doc"]["task_id"], replay["workflow_id"]), "result"))
+    await r.aclose()
+    assert blobs.is_ref(stored) and stored["size"] > big                # the task holds a reference
+    # doc and same share one blob; ${doc.text} (a large field) is a blob of its own
+    assert len(blob_keys) == 2
+    assert r_status == "completed" and reused["run"] == replay["workflow_id"]   # copied into the replay

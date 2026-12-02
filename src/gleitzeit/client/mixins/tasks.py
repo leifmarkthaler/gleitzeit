@@ -89,9 +89,9 @@ class TaskMixin:
         Returns:
             Task result or None if not completed
         """
-        task = await self.get_task(task_id, workflow_id)
-        # Result can be at top level or in state object
-        return task.get("result") or task.get("state", {}).get("result")
+        # The real value - also for large results, which are stored as blobs
+        response = await self._request("GET", f"/tasks/{task_id}/result")
+        return response.get("result")
 
     async def replay_task(self, task_id: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
