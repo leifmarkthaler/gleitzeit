@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 """
-Gleitzeit 0.0.7 CLI - Worker-based Architecture
+Gleitzeit CLI - Worker-based Architecture
 
 Main command-line interface for managing workers and workflows.
 """
@@ -8,18 +8,6 @@ Main command-line interface for managing workers and workflows.
 import sys
 import os
 from pathlib import Path
-
-# Check if running in proper uv environment (optional warning, not required)
-if not sys.prefix.endswith('.venv'):
-    print("", file=sys.stderr)
-    print("⚠️  Gleitzeit is running outside a virtual environment", file=sys.stderr)
-    print("", file=sys.stderr)
-    print("💡 Recommendation: Use UV for better dependency management:", file=sys.stderr)
-    print("   uv venv && uv sync && uv run gleitzeit <command>", file=sys.stderr)
-    print("", file=sys.stderr)
-    print("   Learn more: https://docs.astral.sh/uv/", file=sys.stderr)
-    print("", file=sys.stderr)
-    # Continue execution - don't exit!
 
 import click
 import asyncio
@@ -31,11 +19,9 @@ from typing import Optional
 from datetime import datetime
 import redis.asyncio as aioredis
 import yaml
+from .. import __version__
 from ..core.sharding import default_sharding
-from .serve import serve
-from .serve_v3 import serve_v3
 from .serve_unified import serve_unified
-from .serve_docker import serve_with_docker, DockerOrchestrator
 from .process_commands import add_process_commands
 from .logs_command import logs
 from .scale_command import scale
@@ -51,11 +37,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-@click.group()
+@click.group(help=f"Gleitzeit {__version__} - Distributed Workflow Orchestration")
+@click.version_option(__version__, prog_name="gleitzeit")
 @click.option('--redis-url', default='redis://localhost:6379', help='Redis connection URL')
 @click.pass_context
 def cli(ctx, redis_url):
-    """Gleitzeit 0.0.7 - Distributed Workflow Orchestration"""
     ctx.ensure_object(dict)
     ctx.obj['redis_url'] = redis_url
 
@@ -1017,7 +1003,7 @@ def show_metrics(ctx):
     asyncio.run(metrics())
 
 
-# Add the serve command to the CLI group (using v3 with Layered Architecture)
+# `gleitzeit serve` (native supervisor; Docker runs the same command in a container)
 cli.add_command(serve_unified, name='serve')
 cli.add_command(logs)
 cli.add_command(scale)

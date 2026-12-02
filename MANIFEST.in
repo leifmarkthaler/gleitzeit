@@ -3,8 +3,9 @@ include gleitzeit.yaml
 include README.md
 include LICENSE
 
-# Include Docker files from the package
-recursive-include src/gleitzeit/docker *.api *.ui *.base *.worker Dockerfile.*
+# Package data (also listed in pyproject.toml)
+recursive-include src/gleitzeit/ui *.html *.css *.js
+recursive-include src/gleitzeit/workers/lua *.lua
 
 # Include config files
 recursive-include src/gleitzeit/config *.yaml *.yml

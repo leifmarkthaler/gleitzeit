@@ -1,10 +1,10 @@
 """
-Gleitzeit 0.0.7 - Distributed Workflow Orchestration
+Gleitzeit 0.0.8 - Distributed Workflow Orchestration
 
 A worker-based, horizontally scalable workflow orchestration system.
 """
 
-__version__ = "0.0.7"
+__version__ = "0.0.8"
 
 from .workers.base import BaseWorker, WorkerConfig
 from .orchestrator.component_orchestrator import ComponentOrchestrator

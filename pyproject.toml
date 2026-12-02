@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gleitzeit"
-version = "0.0.7"
+version = "0.0.8"
 description = "Event-driven workflow orchestration system with distributed task execution"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -47,8 +47,9 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 gleitzeit = [
-    "ui/templates/*.html",
+    "ui/templates/**/*.html",
     "ui/static/**/*",
     "config/*.yaml",
-    "config/*.default"
+    "config/*.default",
+    "workers/lua/*.lua"
 ]
