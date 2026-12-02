@@ -14,6 +14,7 @@ machine).
 import json
 import time
 from typing import Any, Dict, Optional
+from .worker_registry import list_workers
 
 COMMANDS = ("stop", "restart", "reload")
 
@@ -38,12 +39,7 @@ async def find_worker(redis, worker_id: str) -> Optional[Dict[str, str]]:
     """The registry entry of the worker with exactly this id, or None."""
     if not worker_id:
         return None
-    async for key in redis.scan_iter(match=b"{shard:0}:worker:registry:*", count=200):
-        data = await redis.hgetall(key)
-        entry = {_text(k): _text(v) for k, v in data.items()}
-        if entry.get("worker_id") == worker_id:
-            return entry
-    return None
+    return next((w for w in await list_workers(redis) if w.get("worker_id") == worker_id), None)
 
 
 async def send_worker_command(redis, worker_id: str, command: str,

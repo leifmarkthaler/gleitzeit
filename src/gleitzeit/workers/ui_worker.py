@@ -14,6 +14,7 @@ from typing import Optional
 import uvicorn
 
 from .base import BaseWorker, WorkerConfig
+from ..core.worker_registry import register as register_worker, unregister as unregister_worker
 
 logger = logging.getLogger(__name__)
 
@@ -107,11 +108,7 @@ class UIWorker(BaseWorker):
         }
 
         # Use worker registry pattern (consistent with other workers)
-        key = f"{{shard:0}}:worker:registry:ui:{self.config.worker_id}"
-        await self.redis.hset(key.encode(), mapping={
-            k.encode(): str(v).encode() for k, v in worker_info.items()
-        })
-        await self.redis.expire(key.encode(), 60)
+        await register_worker(self.redis, "ui", self.config.worker_id, worker_info)
 
     async def run(self):
         """
@@ -166,8 +163,7 @@ class UIWorker(BaseWorker):
 
         # Unregister immediately (don't wait for TTL)
         try:
-            key = f"{{shard:0}}:worker:registry:ui:{self.config.worker_id}"
-            await self.redis.delete(key.encode())
+            await unregister_worker(self.redis, "ui", self.config.worker_id)
             self.logger.info("UI worker unregistered from service discovery")
         except Exception as e:
             self.logger.error(f"Failed to unregister UI worker: {e}")

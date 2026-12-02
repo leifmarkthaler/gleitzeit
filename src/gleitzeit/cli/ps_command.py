@@ -14,6 +14,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Any
 import redis.asyncio as aioredis
 from ..core.config_manager import ConfigurationManager
+from ..core.worker_registry import list_workers as list_registered
 
 
 @click.command(name='ps')
@@ -62,7 +63,7 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
         healthy_services = 0
 
         # Scan for service registry entries
-        async for key in redis.scan_iter(match=b"service:registry:*"):
+        async for key in redis.scan_iter(match=b"service:registry:*", count=1000):
             service_type = key.decode().split(":")[-1]
             service_data = await redis.hgetall(key)
 
@@ -97,58 +98,44 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
                 if all or service_info['health_status'] == 'healthy':
                     services.append(service_info)
 
-        # Scan for worker registry entries (they're in shard:0)
-        async for key in redis.scan_iter(match=b"{shard:0}:worker:registry:*:*"):
-            # Parse key: {shard:0}:worker:registry:{type}:{id}
-            key_parts = key.decode().split(":")
-            if len(key_parts) >= 6:
-                worker_type = key_parts[4]
-                worker_id = key_parts[5]
-            else:
-                continue
+        # Live workers, from the registry index (see core/worker_registry.py)
+        for worker_info in await list_registered(redis):
+            key = worker_info.pop("key").encode()
+            worker_type = worker_info.get("worker_type", "unknown")
+            service_count += 1
 
-            worker_data = await redis.hgetall(key)
+            # Workers have TTL-based health (60s TTL from heartbeat)
+            # Check if key has TTL (healthy) or no TTL (stale)
+            ttl = await redis.ttl(key)
+            is_healthy = ttl > 0 if ttl != -2 else False
 
-            if worker_data:
-                service_count += 1
+            # Also check started_at for consistency
+            try:
+                started_at = datetime.fromisoformat(worker_info.get('started_at', ''))
+                # Use UTC time since workers store timestamps in UTC
+                time_since_start = datetime.utcnow() - started_at
+                worker_info['uptime_seconds'] = int(time_since_start.total_seconds())
+            except:
+                worker_info['uptime_seconds'] = 0
 
-                # Decode worker information
-                worker_info = {}
-                for field, value in worker_data.items():
-                    worker_info[field.decode()] = value.decode()
+            if is_healthy:
+                healthy_services += 1
 
-                # Workers have TTL-based health (60s TTL from heartbeat)
-                # Check if key has TTL (healthy) or no TTL (stale)
-                ttl = await redis.ttl(key)
-                is_healthy = ttl > 0 if ttl != -2 else False
+            # Add consistent fields for display
+            worker_info['health_status'] = 'healthy' if is_healthy else 'stale'
+            worker_info['service_type'] = f"worker_{worker_type}"
+            worker_info['worker_type'] = worker_type
+            # Use mode from worker_info if present, otherwise default to 'native'
+            if 'mode' not in worker_info:
+                worker_info['mode'] = 'native'
 
-                # Also check started_at for consistency
-                try:
-                    started_at = datetime.fromisoformat(worker_info.get('started_at', ''))
-                    # Use UTC time since workers store timestamps in UTC
-                    time_since_start = datetime.utcnow() - started_at
-                    worker_info['uptime_seconds'] = int(time_since_start.total_seconds())
-                except:
-                    worker_info['uptime_seconds'] = 0
+            # Workers don't have port field, set to N/A
+            if 'port' not in worker_info:
+                worker_info['port'] = 'N/A'
 
-                if is_healthy:
-                    healthy_services += 1
-
-                # Add consistent fields for display
-                worker_info['health_status'] = 'healthy' if is_healthy else 'stale'
-                worker_info['service_type'] = f"worker_{worker_type}"
-                worker_info['worker_type'] = worker_type
-                # Use mode from worker_info if present, otherwise default to 'native'
-                if 'mode' not in worker_info:
-                    worker_info['mode'] = 'native'
-
-                # Workers don't have port field, set to N/A
-                if 'port' not in worker_info:
-                    worker_info['port'] = 'N/A'
-
-                # Only show healthy workers unless --all is specified
-                if all or worker_info['health_status'] == 'healthy':
-                    services.append(worker_info)
+            # Only show healthy workers unless --all is specified
+            if all or worker_info['health_status'] == 'healthy':
+                services.append(worker_info)
 
         # Also check for Docker containers when --all is specified
         if all:

@@ -1,0 +1,83 @@
+"""
+The worker registry: which workers are alive, and their details.
+
+Each worker keeps its entry `{shard:0}:worker:registry:<type>:<id>` (a hash: type,
+id, host, pid, shards, ...; 60s TTL) fresh with every heartbeat. That entry is the
+source of truth: a worker is alive exactly while it exists.
+
+The heartbeat also records the entry in the index `{shard:0}:workers:alive`
+(sorted set: registry key -> time of the last heartbeat), so "which workers are
+alive?" needs no keyspace SCAN (it used to run every 30s in every worker, at a
+cost proportional to all keys in Redis). The index only lists candidates: every
+read checks the entries themselves and drops what has gone. A worker missing from
+the index (e.g. the index was lost) reappears with its next heartbeat; code that
+acts on "this worker is dead" checks the entry itself (`is_alive`).
+"""
+
+import time
+from typing import Any, Dict, List
+
+ALIVE_INDEX = "{shard:0}:workers:alive"
+HEARTBEAT_TTL = 60  # seconds; the registry entry expires this long after the last heartbeat
+
+
+def registry_key(worker_type: str, worker_id: str) -> str:
+    return f"{{shard:0}}:worker:registry:{worker_type}:{worker_id}"
+
+
+def _text(value) -> str:
+    return value.decode() if isinstance(value, bytes) else ("" if value is None else str(value))
+
+
+async def register(redis, worker_type: str, worker_id: str, info: Dict[str, Any]) -> None:
+    """Write/refresh a worker's entry and index it (call on every heartbeat)."""
+    key = registry_key(worker_type, worker_id).encode()
+    async with redis.pipeline(transaction=True) as tx:   # all on {shard:0}
+        tx.hset(key, mapping={str(k).encode(): _text(v).encode() for k, v in info.items()})
+        tx.expire(key, HEARTBEAT_TTL)
+        tx.zadd(ALIVE_INDEX.encode(), {key: time.time()})
+        await tx.execute()
+
+
+async def unregister(redis, worker_type: str, worker_id: str) -> None:
+    key = registry_key(worker_type, worker_id).encode()
+    async with redis.pipeline(transaction=True) as tx:
+        tx.delete(key)
+        tx.zrem(ALIVE_INDEX.encode(), key)
+        await tx.execute()
+
+
+async def is_alive(redis, worker_type: str, worker_id: str) -> bool:
+    """The authoritative check: does the worker's registry entry exist?"""
+    return bool(await redis.exists(registry_key(worker_type, worker_id).encode()))
+
+
+async def list_workers(redis) -> List[Dict[str, str]]:
+    """Details of every live worker (decoded), each with its registry `key`."""
+    index = ALIVE_INDEX.encode()
+    await redis.zremrangebyscore(index, "-inf", time.time() - HEARTBEAT_TTL)
+    workers = []
+    for key in await redis.zrange(index, 0, -1):
+        data = await redis.hgetall(key)
+        if not data:
+            await redis.zrem(index, key)   # unregistered/expired meanwhile
+            continue
+        entry = {_text(k): _text(v) for k, v in data.items()}
+        entry["key"] = _text(key)
+        workers.append(entry)
+    return sorted(workers, key=lambda w: w.get("worker_id", ""))
+
+
+def list_workers_sync(client) -> List[Dict[str, str]]:
+    """list_workers for a synchronous redis client (CLI helpers)."""
+    client.zremrangebyscore(ALIVE_INDEX, "-inf", time.time() - HEARTBEAT_TTL)
+    workers = []
+    for key in client.zrange(ALIVE_INDEX, 0, -1):
+        data = client.hgetall(key)
+        if not data:
+            client.zrem(ALIVE_INDEX, key)
+            continue
+        entry = {_text(k): _text(v) for k, v in data.items()}
+        entry["key"] = _text(key)
+        workers.append(entry)
+    return sorted(workers, key=lambda w: w.get("worker_id", ""))

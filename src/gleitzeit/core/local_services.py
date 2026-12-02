@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, List, Optional, Sequence, Set
 
 import psutil
+from .worker_registry import list_workers_sync
 
 WORKER_MODULE_PREFIX = "gleitzeit.workers."
 CLI_MODULE = "gleitzeit.cli.main"
@@ -223,8 +224,8 @@ def clean_local_registry(redis_url: str) -> int:
     host = socket.gethostname()
     client = redis.Redis.from_url(redis_url, decode_responses=True, socket_connect_timeout=2)
     deleted = 0
-    for key in client.scan_iter(match="{shard:0}:worker:registry:*"):
-        info = client.hgetall(key)
+    for info in list_workers_sync(client):
+        key = info["key"]
         if info.get("host") != host:
             continue
         try:
@@ -238,7 +239,7 @@ def clean_local_registry(redis_url: str) -> int:
         deleted += client.delete(*keys)
 
     # Service registry entries written by `serve` (pid of the started process)
-    for key in client.scan_iter(match="service:registry:*"):
+    for key in client.scan_iter(match="service:registry:*", count=1000):
         try:
             pid = int(client.hget(key, "pid") or 0)
         except ValueError:

@@ -12,8 +12,9 @@ import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from ...core.worker_commands import _text, find_worker
+from ...core.worker_commands import find_worker
 from ..dependencies import get_redis
+from ...core.worker_registry import list_workers as list_registered
 
 logger = logging.getLogger(__name__)
 
@@ -54,12 +55,7 @@ def _info(data: dict) -> WorkerInfo:
 @router.get("/", response_model=WorkerListResponse)
 async def list_workers(redis: aioredis.Redis = Depends(get_redis)):
     """List all registered workers."""
-    workers = []
-    async for key in redis.scan_iter(match=b"{shard:0}:worker:registry:*", count=200):
-        data = await redis.hgetall(key)
-        if data:
-            workers.append(_info({_text(k): _text(v) for k, v in data.items()}))
-    workers.sort(key=lambda w: w.worker_id)
+    workers = [_info(w) for w in await list_registered(redis)]
     return WorkerListResponse(workers=workers, total=len(workers))
 
 

@@ -1281,7 +1281,7 @@ class SmartProcessManager:
 
         # Use scan_iter for simpler iteration
         try:
-            async for key in self.redis.scan_iter(match="service:registry:*"):
+            async for key in self.redis.scan_iter(match="service:registry:*", count=1000):
                 # Decode key if it's bytes
                 key_str = key.decode() if isinstance(key, bytes) else key
                 service_name = key_str.split(":")[-1]

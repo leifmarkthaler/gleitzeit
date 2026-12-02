@@ -7,6 +7,7 @@ import redis.asyncio as aioredis
 
 from ..dependencies import get_redis
 from ..token_auth import require_token
+from ...core.worker_registry import list_workers as list_registered
 
 router = APIRouter()
 
@@ -71,8 +72,7 @@ async def detailed_health_check(
 
     worker_count = 0
     if redis_connected:
-        async for _ in redis.scan_iter(match=b"{shard:*}:worker:registry:*", count=100):
-            worker_count += 1
+        worker_count = len(await list_registered(redis))
 
     # Count active workflows
     active_workflows = 0
@@ -126,7 +126,7 @@ async def cluster_health_check(
     healthy_services = 0
 
     try:
-        async for key in redis.scan_iter(match=b"service:registry:*"):
+        async for key in redis.scan_iter(match=b"service:registry:*", count=1000):
             service_type = key.decode().split(":")[-1]
             service_data = await redis.hgetall(key)
 

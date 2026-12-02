@@ -17,6 +17,7 @@ from click.testing import CliRunner
 
 from conftest import REDIS_URL
 from gleitzeit.core.worker_commands import EXIT_STOPPED, command_key, send_worker_command
+from gleitzeit.core.worker_registry import register as register_worker, unregister as unregister_worker
 
 
 @pytest.fixture
@@ -27,13 +28,15 @@ async def registry():
 
     async def register(worker_type):
         worker_id = f"zz{uuid.uuid4().hex[:6]}_{worker_type}-0"
-        key = f"{{shard:0}}:worker:registry:{worker_type}:{worker_id}"
-        await client.hset(key, mapping={"worker_id": worker_id, "worker_type": worker_type})
-        await client.expire(key, 60)
-        keys.extend([key, command_key(worker_id)])
+        await register_worker(client, worker_type, worker_id, {"worker_id": worker_id, "worker_type": worker_type})
+        registered.append((worker_type, worker_id))
+        keys.append(command_key(worker_id))
         return worker_id
 
+    registered = []
     yield client, register
+    for worker_type, worker_id in registered:
+        await unregister_worker(client, worker_type, worker_id)
     if keys:
         await client.delete(*keys)
     await client.aclose()

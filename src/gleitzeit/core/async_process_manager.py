@@ -21,6 +21,7 @@ import socket
 import redis
 from .sharding import validate_sharding_config, ShardingConfigurationError
 from .worker_commands import EXIT_STOPPED
+from .worker_registry import list_workers as list_registered
 
 logger = logging.getLogger(__name__)
 
@@ -528,9 +529,9 @@ class AsyncServiceManager:
         running: Dict[str, Dict[str, Any]] = {}
         client = aioredis.from_url(self.redis_url, decode_responses=True)
         try:
-            async for key in client.scan_iter(match="{shard:0}:worker:registry:*"):
-                info = await client.hgetall(key)
-                if not info or info.get('host') != this_host:
+            for info in await list_registered(client):
+                key = info["key"]
+                if info.get('host') != this_host:
                     continue
                 try:
                     pid = int(info.get('pid', 0))

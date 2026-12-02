@@ -29,6 +29,7 @@ Delivery model (Redis Streams consumer groups, at-least-once):
 import asyncio
 import logging
 from typing import Dict, List, Optional, Set
+from ..core.worker_registry import is_alive, list_workers
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +163,10 @@ class PendingRecoveryMixin:
                     logger.error(f"XPENDING failed on {stream_key.decode()}: {e}")
                 continue
 
-            ids = [msg_id for msg_id, consumer, _idle, _n in pending
-                   if consumer != me and consumer.decode() not in live]
+            ids = []
+            for msg_id, consumer, _idle, _n in pending:
+                if consumer != me and not await self._consumer_alive(consumer.decode(), live):
+                    ids.append(msg_id)
             if not ids:
                 continue
 
@@ -181,12 +184,20 @@ class PendingRecoveryMixin:
         return total
 
     async def _live_consumers(self) -> Set[str]:
-        """worker_ids with a current registry entry (heartbeat within the last 60s)."""
-        live: Set[str] = set()
-        async for key in self.redis.scan_iter(match=b"{shard:0}:worker:registry:*"):
-            key_str = key.decode() if isinstance(key, bytes) else key
-            live.add(key_str.rsplit(":", 1)[-1])
-        return live
+        """worker_ids of live workers, from the registry index (no keyspace SCAN)."""
+        return {w.get("worker_id") for w in await list_workers(self.redis)}
+
+    async def _consumer_alive(self, consumer: str, live: Set[str]) -> bool:
+        """Is this consumer's worker alive? The index answers for live ones; for any
+        other the registry entry itself decides (consumers of a group are workers
+        of our type), so a lost index entry never gets a live worker's messages
+        claimed."""
+        if consumer in live:
+            return True
+        alive = await is_alive(self.redis, self.config.worker_type, consumer)
+        if alive:
+            live.add(consumer)
+        return alive
 
     # ------------------------------------------------------------------ helpers
 

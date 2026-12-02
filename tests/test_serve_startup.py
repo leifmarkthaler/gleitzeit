@@ -233,6 +233,7 @@ def test_log_line_classification(line, expected):
 @pytest.mark.redis
 async def test_find_running_local_workers():
     import redis.asyncio as aioredis
+    from gleitzeit.core.worker_registry import register, unregister
 
     mgr = _service_manager()
     # A process whose command line looks like a worker, plus a stale entry with a dead pid
@@ -242,22 +243,22 @@ async def test_find_running_local_workers():
     dead_pid = 2 ** 22 - 7
     host = socket.gethostname()
     entries = {
-        "{shard:0}:worker:registry:zz_test:zz_test-live": {"worker_id": "zz_test-live", "host": host, "pid": fake_worker.pid},
-        "{shard:0}:worker:registry:zz_test:zz_test-dead": {"worker_id": "zz_test-dead", "host": host, "pid": dead_pid},
-        "{shard:0}:worker:registry:zz_test:zz_test-remote": {"worker_id": "zz_test-remote", "host": "elsewhere", "pid": os.getpid()},
-        "{shard:0}:worker:registry:zz_test:zz_test-notworker": {"worker_id": "zz_test-notworker", "host": host, "pid": os.getpid()},
+        "zz_test-live": {"worker_id": "zz_test-live", "host": host, "pid": fake_worker.pid},
+        "zz_test-dead": {"worker_id": "zz_test-dead", "host": host, "pid": dead_pid},
+        "zz_test-remote": {"worker_id": "zz_test-remote", "host": "elsewhere", "pid": os.getpid()},
+        "zz_test-notworker": {"worker_id": "zz_test-notworker", "host": host, "pid": os.getpid()},
     }
     client = aioredis.from_url(mgr.redis_url)
     try:
-        for key, value in entries.items():
-            await client.hset(key, mapping=value)
-            await client.expire(key, 30)
+        for worker_id, info in entries.items():
+            await register(client, "zz_test", worker_id, info)
 
         found = await mgr._find_running_local_workers()
         ours = {k for k in found if k.startswith("zz_test")}
         assert ours == {"zz_test-live"}
     finally:
-        await client.delete(*entries.keys())
+        for worker_id in entries:
+            await unregister(client, "zz_test", worker_id)
         await client.aclose()
         fake_worker.kill()
         await fake_worker.wait()

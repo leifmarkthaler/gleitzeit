@@ -191,38 +191,21 @@ def worker_list(ctx):
     async def list_workers():
         redis = await aioredis.from_url(ctx.obj['redis_url'])
 
-        # Find all worker registry keys
-        # Worker registry is on shard 0
-        pattern = b"{shard:0}:worker:registry:*"
-        keys = []
-        cursor = b"0"
-        while cursor != b"0" or not keys:
-            cursor, batch = await redis.scan(cursor, match=pattern)
-            keys.extend(batch)
-            if cursor == b"0":
-                break
-
-        if not keys:
+        from ..core.worker_registry import list_workers as list_registered
+        workers = await list_registered(redis)
+        if not workers:
             click.echo("No workers found")
+            await redis.aclose()
             return
 
         click.echo("\n🔧 Registered Workers:")
         click.echo("-" * 70)
-
-        for key in keys:
-            data = await redis.hgetall(key)
-            if data:
-                worker_type = data.get(b"worker_type", b"unknown").decode()
-                worker_id = data.get(b"worker_id", b"unknown").decode()
-                state = data.get(b"state", b"unknown").decode()
-                shards = data.get(b"shards", b"[]").decode()
-                started = data.get(b"started_at", b"").decode()
-
-                click.echo(f"\n  Worker: {worker_id}")
-                click.echo(f"    Type: {worker_type}")
-                click.echo(f"    State: {state}")
-                click.echo(f"    Shards: {shards}")
-                click.echo(f"    Started: {started}")
+        for data in workers:
+            click.echo(f"\n  Worker: {data.get('worker_id', 'unknown')}")
+            click.echo(f"    Type: {data.get('worker_type', 'unknown')}")
+            click.echo(f"    Host: {data.get('host', '?')}  PID: {data.get('pid', '?')}")
+            click.echo(f"    Shards: {data.get('shards', '[]')}")
+            click.echo(f"    Started: {data.get('started_at', '')}")
 
         await redis.aclose()
 

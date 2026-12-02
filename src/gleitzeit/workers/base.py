@@ -20,6 +20,7 @@ from ..core.redis_cluster import GleitzeitRedisCluster, RedisConfig
 from .pending_recovery import PendingRecoveryMixin
 from ..core.logging_mixin import LoggingMixin
 from ..core.worker_commands import EXIT_STOPPED
+from ..core.worker_registry import register as register_worker, unregister as unregister_worker
 
 logger = logging.getLogger(__name__)
 
@@ -423,8 +424,11 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                     self._consumer_groups_created.add(stream_key)
                     self.logger.debug(f"Created consumer group for {stream_key.decode()}")
                 except Exception as e:
-                    # Group might already exist
-                    if "BUSYGROUP" not in str(e):
+                    if "BUSYGROUP" in str(e):
+                        # Already exists (every restart): done too - it used to be
+                        # re-created on every loop iteration
+                        self._consumer_groups_created.add(stream_key)
+                    else:
                         self.logger.warning(f"Could not create consumer group: {e}")
 
     async def _process_with_semaphore(self, stream: str, msg_id: str, raw_data: Dict):
@@ -476,15 +480,8 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
             "pid": os.getpid()
         }
 
-        # Worker registry goes to shard 0 for consistency
-        key = f"{{shard:0}}:worker:registry:{self.config.worker_type}:{self.config.worker_id}"
-        await self.redis.hset(key.encode(), mapping={
-            k.encode(): v.encode() if isinstance(v, str) else str(v).encode()
-            for k, v in worker_info.items()
-        })
-
-        # Set TTL for health monitoring
-        await self.redis.expire(key.encode(), 60)
+        # Registry entry (60s TTL) + alive index, see core/worker_registry.py
+        await register_worker(self.redis, self.config.worker_type, self.config.worker_id, worker_info)
 
     async def _heartbeat_loop(self):
         """Send periodic heartbeats with enhanced metrics"""
@@ -746,8 +743,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         # claimed by another worker once this one's registry entry has expired.
 
         # Unregister worker from cluster
-        key = f"{{shard:0}}:worker:registry:{self.config.worker_type}:{self.config.worker_id}"
-        await self.redis.delete(key.encode())
+        await unregister_worker(self.redis, self.config.worker_type, self.config.worker_id)
 
         # Close Redis Cluster connections
         if self.redis:

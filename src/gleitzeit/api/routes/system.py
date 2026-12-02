@@ -11,6 +11,7 @@ import redis.asyncio as aioredis
 from ...core.sharding import default_sharding
 from ..dependencies import get_redis
 from ...core.worker_commands import send_worker_command
+from ...core.worker_registry import list_workers as list_registered
 
 router = APIRouter()
 
@@ -134,11 +135,9 @@ async def list_workers(
     workers = []
 
     try:
-        async for key in redis.scan_iter(match=b"{shard:*}:worker:registry:*", count=100):
-            worker_data = await redis.hgetall(key)
-            if worker_data:
-                worker_info = {k.decode(): v.decode() for k, v in worker_data.items()}
-                workers.append(worker_info)
+        for worker_info in await list_registered(redis):
+            worker_info.pop("key", None)
+            workers.append(worker_info)
 
         return {
             "count": len(workers),
@@ -590,10 +589,8 @@ async def trigger_health_check_all_workers(
 
     results = {}
 
-    async for key in redis.scan_iter(match=b"{shard:*}:worker:registry:*", count=100):
-        worker_data = await redis.hgetall(key)
-        worker_id = worker_data.get(b"worker_id") or key.decode().split(":")[-1].encode()
-        results[worker_id.decode()] = bool(worker_data)
+    for worker in await list_registered(redis):
+        results[worker.get("worker_id", worker["key"].rsplit(":", 1)[-1])] = True
 
     return {
         "results": results,
