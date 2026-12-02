@@ -57,7 +57,7 @@
                         <td><span class="badge badge-error">{{ error.error_type }}</span></td>
                         <td class="message-cell">{{ error.message }}</td>
                         <td>
-                            <button onclick="showErrorDetails('{{ error.log_id }}')" class="btn btn-sm btn-primary">Details</button>
+                            <button onclick='showErrorDetails({{ error.log_id|tojson }})' class="btn btn-sm btn-primary">Details</button>
                         </td>
                     </tr>
                     {% else %}
@@ -664,12 +664,12 @@ function updateErrorsTable(errors) {
         const workflowId = error.workflow_id || '';
 
         row.innerHTML = `
-            <td class="timestamp">${timestamp}</td>
-            <td>${workflowId ? `<code><a href="/workflows/${workflowId}">${workflowId.substring(0, 12)}...</a></code>` : '<span class="text-muted">System</span>'}</td>
-            <td>${error.component}</td>
-            <td><span class="badge badge-error">${error.error_type}</span></td>
-            <td class="message-cell">${error.message}</td>
-            <td><button onclick="showErrorDetails('${error.log_id}')" class="btn btn-sm btn-primary">Details</button></td>
+            <td class="timestamp">${esc(timestamp)}</td>
+            <td>${workflowId ? `<code><a href="/workflows/${esc(workflowId)}">${esc(workflowId.substring(0, 12))}...</a></code>` : '<span class="text-muted">System</span>'}</td>
+            <td>${esc(error.component)}</td>
+            <td><span class="badge badge-error">${esc(error.error_type)}</span></td>
+            <td class="message-cell">${esc(error.message)}</td>
+            <td><button onclick="showErrorDetails(${esc(JSON.stringify(String(error.log_id)))})" class="btn btn-sm btn-primary">Details</button></td>
         `;
         tbody.appendChild(row);
     });
@@ -690,12 +690,12 @@ function updateLogsTable(logs) {
         const workflowId = log.workflow_id || '';
 
         row.innerHTML = `
-            <td class="timestamp">${timestamp}</td>
-            <td><span class="badge badge-${log.level.toLowerCase()}">${log.level}</span></td>
-            <td>${workflowId ? `<code><a href="/workflows/${workflowId}">${workflowId.substring(0, 12)}...</a></code>` : '<span class="text-muted">-</span>'}</td>
-            <td>${log.component}</td>
-            <td>${log.operation || '-'}</td>
-            <td class="message-cell">${log.message}</td>
+            <td class="timestamp">${esc(timestamp)}</td>
+            <td><span class="badge badge-${esc(log.level.toLowerCase())}">${esc(log.level)}</span></td>
+            <td>${workflowId ? `<code><a href="/workflows/${esc(workflowId)}">${esc(workflowId.substring(0, 12))}...</a></code>` : '<span class="text-muted">-</span>'}</td>
+            <td>${esc(log.component)}</td>
+            <td>${esc(log.operation || '-')}</td>
+            <td class="message-cell">${esc(log.message)}</td>
         `;
         tbody.appendChild(row);
     });
@@ -722,37 +722,37 @@ function displayErrorDetails(error) {
 
     detailsDiv.innerHTML = `
         <div style="margin-bottom: 1rem;">
-            <strong>Log ID:</strong> <code>${error.log_id}</code>
+            <strong>Log ID:</strong> <code>${esc(error.log_id)}</code>
         </div>
         <div style="margin-bottom: 1rem;">
-            <strong>Timestamp:</strong> ${timestamp}
+            <strong>Timestamp:</strong> ${esc(timestamp)}
         </div>
         <div style="margin-bottom: 1rem;">
-            <strong>Workflow ID:</strong> ${error.workflow_id ? `<code>${error.workflow_id}</code>` : 'System'}
+            <strong>Workflow ID:</strong> ${error.workflow_id ? `<code>${esc(error.workflow_id)}</code>` : 'System'}
         </div>
         <div style="margin-bottom: 1rem;">
-            <strong>Task ID:</strong> ${error.task_id || 'N/A'}
+            <strong>Task ID:</strong> ${esc(error.task_id || 'N/A')}
         </div>
         <div style="margin-bottom: 1rem;">
-            <strong>Component:</strong> ${error.component}
+            <strong>Component:</strong> ${esc(error.component)}
         </div>
         <div style="margin-bottom: 1rem;">
-            <strong>Error Type:</strong> <span class="badge badge-error">${error.error_type}</span>
+            <strong>Error Type:</strong> <span class="badge badge-error">${esc(error.error_type)}</span>
         </div>
         <div style="margin-bottom: 1rem;">
             <strong>Message:</strong><br>
-            <pre style="background: var(--bg-secondary); padding: 1rem; border-radius: 0.25rem; overflow-x: auto;">${error.message}</pre>
+            <pre style="background: var(--bg-secondary); padding: 1rem; border-radius: 0.25rem; overflow-x: auto;">${esc(error.message)}</pre>
         </div>
         ${error.stack_trace ? `
         <div style="margin-bottom: 1rem;">
             <strong>Stack Trace:</strong><br>
-            <pre style="background: var(--bg-secondary); padding: 1rem; border-radius: 0.25rem; overflow-x: auto; max-height: 300px;">${error.stack_trace}</pre>
+            <pre style="background: var(--bg-secondary); padding: 1rem; border-radius: 0.25rem; overflow-x: auto; max-height: 300px;">${esc(error.stack_trace)}</pre>
         </div>
         ` : ''}
         ${error.metadata && Object.keys(error.metadata).length > 0 ? `
         <div style="margin-bottom: 1rem;">
             <strong>Metadata:</strong><br>
-            <pre style="background: var(--bg-secondary); padding: 1rem; border-radius: 0.25rem; overflow-x: auto;">${JSON.stringify(error.metadata, null, 2)}</pre>
+            <pre style="background: var(--bg-secondary); padding: 1rem; border-radius: 0.25rem; overflow-x: auto;">${esc(JSON.stringify(error.metadata, null, 2))}</pre>
         </div>
         ` : ''}
     `;
@@ -791,7 +791,7 @@ function connectWebSocket() {
 
     // Connect to API WebSocket at port 8000
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//{{ api_host }}:{{ api_port }}/ws/events`;
+    const wsUrl = `${protocol}//${window.location.host}/ws/events`;
 
     console.log('Connecting to API WebSocket:', wsUrl);
     ws = new WebSocket(wsUrl);

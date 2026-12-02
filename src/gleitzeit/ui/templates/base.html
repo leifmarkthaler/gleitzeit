@@ -12,6 +12,15 @@
     <!-- Custom CSS -->
     <link rel="stylesheet" href="/static/css/main.css?v=1">
 
+    <script>
+        // HTML-escape a value before interpolating it into markup (innerHTML etc.).
+        function esc(value) {
+            if (value === null || value === undefined) return '';
+            return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+    </script>
+
     {% block head %}{% endblock %}
 </head>
 <body>
@@ -36,6 +45,9 @@
                     <span class="status-indicator" id="api-status"></span>
                     API Status
                 </span>
+                <form method="post" action="/logout" style="display:inline; margin-left: 0.75rem;">
+                    <button type="submit" class="nav-link" style="background:none; border:none; cursor:pointer;">Log out</button>
+                </form>
             </div>
         </div>
     </nav>

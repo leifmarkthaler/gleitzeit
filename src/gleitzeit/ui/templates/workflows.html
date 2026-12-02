@@ -157,7 +157,7 @@
             } catch (error) {
                 console.error('Error loading workflows:', error);
                 document.getElementById('workflows-container').innerHTML =
-                    '<div class="loading">Error loading workflows: ' + error.message + '</div>';
+                    '<div class="loading">Error loading workflows: ' + esc(error.message) + '</div>';
             }
         }
 
@@ -219,12 +219,12 @@
                 }
 
                 html += '<tr>';
-                html += `<td><code>${id.substring(0, 12)}...</code></td>`;
-                html += `<td>${name}</td>`;
-                html += `<td><span class="badge badge-${status}">${status}</span></td>`;
-                html += `<td>${taskCount}</td>`;
-                html += `<td>${createdLocal}</td>`;
-                html += `<td><a href="/workflows/${id}" class="btn btn-primary btn-sm">View</a></td>`;
+                html += `<td><code>${esc(id.substring(0, 12))}...</code></td>`;
+                html += `<td>${esc(name)}</td>`;
+                html += `<td><span class="badge badge-${esc(status)}">${esc(status)}</span></td>`;
+                html += `<td>${esc(taskCount)}</td>`;
+                html += `<td>${esc(createdLocal)}</td>`;
+                html += `<td><a href="/workflows/${esc(id)}" class="btn btn-primary btn-sm">View</a></td>`;
                 html += '</tr>';
             });
 
@@ -268,7 +268,7 @@
 
             // Connect to API WebSocket at port 8000
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = `${protocol}//${window.location.hostname}:{{ api_port }}/ws/events`;
+            const wsUrl = `${protocol}//${window.location.host}/ws/events`;
 
             console.log('Connecting to API WebSocket:', wsUrl);
             ws = new WebSocket(wsUrl);
@@ -333,7 +333,7 @@
             banner.className = 'error-banner';
             banner.innerHTML = `
                 <button class="close-btn" onclick="this.parentElement.remove()">×</button>
-                <strong>${log.level}:</strong> ${escapeHtml(log.message)}
+                <strong>${esc(log.level)}:</strong> ${escapeHtml(log.message)}
                 ${log.workflow_id ? `<br><small>Workflow: ${escapeHtml(log.workflow_id)}</small>` : ''}
                 ${log.task_id ? `<br><small>Task: ${escapeHtml(log.task_id)}</small>` : ''}
                 <br><small>Component: ${escapeHtml(log.component)}</small>

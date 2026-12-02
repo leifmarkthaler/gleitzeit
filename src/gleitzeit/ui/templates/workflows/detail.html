@@ -13,7 +13,7 @@
             <div class="info-item">
                 <span class="info-label">ID:</span>
                 <code>{{ workflow['workflow_id'] }}</code>
-                <button onclick="copyToClipboard('{{ workflow['workflow_id'] }}')" class="btn-copy">📋</button>
+                <button onclick='copyToClipboard({{ workflow['workflow_id']|tojson }})' class="btn-copy">📋</button>
             </div>
             <div class="info-item">
                 <span class="info-label">Status:</span>
@@ -129,12 +129,17 @@
     <div class="section">
         <div class="button-group">
             <button class="btn btn-secondary" onclick="location.reload()">Refresh</button>
+            {% if workflow.get('state', {}).get('status') == 'failed' %}
+            <button class="btn btn-warning" onclick='retryWorkflow({{ workflow['workflow_id']|tojson }})'>
+                Retry Failed Tasks
+            </button>
+            {% endif %}
             {% if workflow.get('state', {}).get('status') == 'running' %}
-            <button class="btn btn-error" onclick="cancelWorkflow('{{ workflow['workflow_id'] }}')">
+            <button class="btn btn-error" onclick='cancelWorkflow({{ workflow['workflow_id']|tojson }})'>
                 Cancel Workflow
             </button>
             {% endif %}
-            <button class="btn btn-error" onclick="deleteWorkflow('{{ workflow['workflow_id'] }}')">Delete Workflow</button>
+            <button class="btn btn-error" onclick='deleteWorkflow({{ workflow['workflow_id']|tojson }})'>Delete Workflow</button>
             <a href="/workflows" class="btn btn-secondary">Back to Workflows</a>
         </div>
     </div>
@@ -409,7 +414,7 @@
 </style>
 
 <script>
-const workflowId = '{{ workflow['workflow_id'] }}';
+const workflowId = {{ workflow['workflow_id']|tojson }};
 let currentLogTab = 'errors';
 
 function switchLogTab(tab) {
@@ -448,10 +453,10 @@ function loadWorkflowErrors() {
                 const row = document.createElement('tr');
                 const timestamp = new Date(error.timestamp).toLocaleString();
                 row.innerHTML = `
-                    <td style="font-family: monospace; font-size: 0.75rem;">${timestamp}</td>
-                    <td>${error.component}</td>
-                    <td><span class="badge badge-error">${error.error_type}</span></td>
-                    <td>${error.message}</td>
+                    <td style="font-family: monospace; font-size: 0.75rem;">${esc(timestamp)}</td>
+                    <td>${esc(error.component)}</td>
+                    <td><span class="badge badge-error">${esc(error.error_type)}</span></td>
+                    <td>${esc(error.message)}</td>
                 `;
                 tbody.appendChild(row);
             });
@@ -481,11 +486,11 @@ function loadWorkflowLogs() {
                 const row = document.createElement('tr');
                 const timestamp = new Date(log.timestamp).toLocaleString();
                 row.innerHTML = `
-                    <td style="font-family: monospace; font-size: 0.75rem;">${timestamp}</td>
-                    <td><span class="badge badge-${log.level.toLowerCase()}">${log.level}</span></td>
-                    <td>${log.component}</td>
-                    <td>${log.operation || '-'}</td>
-                    <td>${log.message}</td>
+                    <td style="font-family: monospace; font-size: 0.75rem;">${esc(timestamp)}</td>
+                    <td><span class="badge badge-${esc(log.level.toLowerCase())}">${esc(log.level)}</span></td>
+                    <td>${esc(log.component)}</td>
+                    <td>${esc(log.operation || '-')}</td>
+                    <td>${esc(log.message)}</td>
                 `;
                 tbody.appendChild(row);
             });
@@ -615,7 +620,7 @@ function renderTimeline(events) {
         let detailsHTML = '';
         if (event.data) {
             if (event.data.message) {
-                detailsHTML = `<div class="timeline-message">${event.data.message}</div>`;
+                detailsHTML = `<div class="timeline-message">${esc(event.data.message)}</div>`;
             } else {
                 // Show relevant data fields (exclude task_name and task_id as they're in the title)
                 const relevantData = Object.entries(event.data)
@@ -626,7 +631,7 @@ function renderTimeline(events) {
                         const displayValue = typeof value === 'string' && value.length > 50
                             ? value.substring(0, 50) + '...'
                             : JSON.stringify(value).substring(0, 50);
-                        return `<div class="timeline-data-item"><strong>${key}:</strong> ${displayValue}</div>`;
+                        return `<div class="timeline-data-item"><strong>${esc(key)}:</strong> ${esc(displayValue)}</div>`;
                     }).join('');
                 }
             }
@@ -640,9 +645,9 @@ function renderTimeline(events) {
                 <div class="timeline-marker ${markerClass}">${icon}</div>
                 <div class="timeline-content">
                     <div class="timeline-header">
-                        <strong>${eventTitle}</strong>
+                        <strong>${esc(eventTitle)}</strong>
                         ${sourceBadge}
-                        <span class="timeline-time" title="${timestamp}">${formattedTime}</span>
+                        <span class="timeline-time" title="${esc(timestamp)}">${esc(formattedTime)}</span>
                     </div>
                     ${detailsHTML ? `<div class="timeline-details">${detailsHTML}</div>` : ''}
                 </div>

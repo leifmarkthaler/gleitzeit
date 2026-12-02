@@ -195,7 +195,7 @@
             <div class="button-group">
                 <button class="btn btn-secondary" onclick="window.history.back()">← Back</button>
                 {% if task.get('state', {}).get('status') == "failed" %}
-                <button class="btn btn-warning" onclick="retryTask('{{ task['task_id'] }}')">
+                <button class="btn btn-warning" onclick='retryTask({{ task['task_id']|tojson }})'>
                     🔄 Retry Task
                 </button>
                 {% endif %}
@@ -585,7 +585,7 @@
 </style>
 
 <script>
-const taskId = '{{ task['task_id'] }}';
+const taskId = {{ task['task_id']|tojson }};
 
 // Load task logs
 function loadTaskLogs() {
@@ -604,10 +604,10 @@ function loadTaskLogs() {
                 const row = document.createElement('tr');
                 const timestamp = new Date(log.timestamp).toLocaleString();
                 row.innerHTML = `
-                    <td style="font-family: monospace; font-size: 0.75rem;">${timestamp}</td>
-                    <td><span class="badge badge-${log.level.toLowerCase()}">${log.level}</span></td>
-                    <td>${log.component}</td>
-                    <td>${log.message}</td>
+                    <td style="font-family: monospace; font-size: 0.75rem;">${esc(timestamp)}</td>
+                    <td><span class="badge badge-${esc(log.level.toLowerCase())}">${esc(log.level)}</span></td>
+                    <td>${esc(log.component)}</td>
+                    <td>${esc(log.message)}</td>
                 `;
                 tbody.appendChild(row);
             });
@@ -621,7 +621,7 @@ function loadTaskLogs() {
 
 // Load task timeline
 function loadTaskTimeline() {
-    fetch('/api/tasks/{{ task['task_id'] }}/events')
+    fetch(`/api/tasks/${taskId}/events`)
         .then(response => response.json())
         .then(data => {
             renderTimeline(data.events || []);
@@ -679,11 +679,11 @@ function renderTimeline(events) {
         let detailsHTML = '';
         if (event.data) {
             if (event.data.error) {
-                detailsHTML = `<div class="timeline-error">${event.data.error}</div>`;
+                detailsHTML = `<div class="timeline-error">${esc(event.data.error)}</div>`;
             } else if (event.data.result) {
-                detailsHTML = `<div class="timeline-result">Result: ${JSON.stringify(event.data.result).substring(0, 100)}...</div>`;
+                detailsHTML = `<div class="timeline-result">Result: ${esc(JSON.stringify(event.data.result).substring(0, 100))}...</div>`;
             } else if (event.data.message) {
-                detailsHTML = `<div class="timeline-message">${event.data.message}</div>`;
+                detailsHTML = `<div class="timeline-message">${esc(event.data.message)}</div>`;
             } else {
                 // Show other data fields
                 const relevantData = Object.entries(event.data)
@@ -691,7 +691,7 @@ function renderTimeline(events) {
                     .slice(0, 3);
                 if (relevantData.length > 0) {
                     detailsHTML = relevantData.map(([key, value]) =>
-                        `<div class="timeline-data-item"><strong>${key}:</strong> ${JSON.stringify(value).substring(0, 50)}</div>`
+                        `<div class="timeline-data-item"><strong>${esc(key)}:</strong> ${esc(JSON.stringify(value).substring(0, 50))}</div>`
                     ).join('');
                 }
             }
@@ -702,8 +702,8 @@ function renderTimeline(events) {
                 <div class="timeline-marker ${markerClass}">${icon}</div>
                 <div class="timeline-content">
                     <div class="timeline-header">
-                        <strong>${eventType.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase())}</strong>
-                        <span class="timeline-time" title="${timestamp}">${formattedTime}</span>
+                        <strong>${esc(eventType.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase()))}</strong>
+                        <span class="timeline-time" title="${esc(timestamp)}">${esc(formattedTime)}</span>
                     </div>
                     ${detailsHTML ? `<div class="timeline-details">${detailsHTML}</div>` : ''}
                 </div>
@@ -748,7 +748,7 @@ document.addEventListener('DOMContentLoaded', function() {
 // Auto-refresh every 3 seconds if task is still running
 {% if task.get('state', {}).get('status') == "running" or task.get('state', {}).get('status') == "pending" %}
 setInterval(() => {
-    htmx.trigger(document.querySelector('[hx-get="/tasks/{{ task['task_id'] }}"]'), 'click');
+    htmx.trigger(document.querySelector('[hx-get="' + CSS.escape('/tasks/' + taskId) + '"]'), 'click');
     loadTaskTimeline(); // Also reload timeline
 }, 3000);
 {% endif %}

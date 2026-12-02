@@ -335,9 +335,9 @@
                                 {% if hours > 0 %}{{ hours }}h {% endif %}{{ minutes }}m
                             </td>
                             <td class="actions-cell">
-                                <button class="btn-details-sm" onclick="showWorkerDetails('{{ process.type }}', {{ process.pid }})">Details</button>
+                                <button class="btn-details-sm" onclick='showWorkerDetails({{ process.type|tojson }}, {{ process.pid|tojson }})'>Details</button>
                                 {% if process.stoppable %}
-                                <button class="btn-stop-sm" onclick="stopWorker('{{ process.worker_id }}')">Stop</button>
+                                <button class="btn-stop-sm" onclick='stopWorker({{ process.worker_id|tojson }})'>Stop</button>
                                 {% endif %}
                             </td>
                         </tr>
@@ -1658,15 +1658,15 @@ function renderOverallMetrics(data) {
                 <div class="metric-icon">📊</div>
                 <div class="metric-content">
                     <div class="metric-label-modern">Total Workflows</div>
-                    <div class="metric-value-modern">${data.workflows.total || 0}</div>
-                    <div class="metric-sublabel">${data.workflows.running || 0} running</div>
+                    <div class="metric-value-modern">${esc(data.workflows.total || 0)}</div>
+                    <div class="metric-sublabel">${esc(data.workflows.running || 0)} running</div>
                 </div>
             </div>
             <div class="metric-card-modern">
                 <div class="metric-icon">✅</div>
                 <div class="metric-content">
                     <div class="metric-label-modern">Completed</div>
-                    <div class="metric-value-modern">${data.workflows.completed || 0}</div>
+                    <div class="metric-value-modern">${esc(data.workflows.completed || 0)}</div>
                     <div class="metric-sublabel">workflows</div>
                 </div>
             </div>
@@ -1674,7 +1674,7 @@ function renderOverallMetrics(data) {
                 <div class="metric-icon">❌</div>
                 <div class="metric-content">
                     <div class="metric-label-modern">Failed</div>
-                    <div class="metric-value-modern">${data.workflows.failed || 0}</div>
+                    <div class="metric-value-modern">${esc(data.workflows.failed || 0)}</div>
                     <div class="metric-sublabel">workflows</div>
                 </div>
             </div>
@@ -1688,15 +1688,15 @@ function renderOverallMetrics(data) {
                 <div class="metric-icon">✓</div>
                 <div class="metric-content">
                     <div class="metric-label-modern">Total Tasks</div>
-                    <div class="metric-value-modern">${data.tasks.total || 0}</div>
-                    <div class="metric-sublabel">${data.tasks.running || 0} running</div>
+                    <div class="metric-value-modern">${esc(data.tasks.total || 0)}</div>
+                    <div class="metric-sublabel">${esc(data.tasks.running || 0)} running</div>
                 </div>
             </div>
             <div class="metric-card-modern">
                 <div class="metric-icon">⏳</div>
                 <div class="metric-content">
                     <div class="metric-label-modern">Pending</div>
-                    <div class="metric-value-modern">${data.tasks.pending || 0}</div>
+                    <div class="metric-value-modern">${esc(data.tasks.pending || 0)}</div>
                     <div class="metric-sublabel">tasks</div>
                 </div>
             </div>
@@ -1704,7 +1704,7 @@ function renderOverallMetrics(data) {
                 <div class="metric-icon">🎉</div>
                 <div class="metric-content">
                     <div class="metric-label-modern">Completed</div>
-                    <div class="metric-value-modern">${data.tasks.completed || 0}</div>
+                    <div class="metric-value-modern">${esc(data.tasks.completed || 0)}</div>
                     <div class="metric-sublabel">tasks</div>
                 </div>
             </div>
@@ -1738,7 +1738,7 @@ function renderWorkflowMetrics(data) {
     let html = `
         <div style="margin-bottom: 1rem;">
             <h3 style="margin: 0;">Time Range: ${currentTimeRange}</h3>
-            <p style="margin: 0.5rem 0 0 0; color: #666;">Total Workflows: ${data.total_workflows || 0}</p>
+            <p style="margin: 0.5rem 0 0 0; color: #666;">Total Workflows: ${esc(data.total_workflows || 0)}</p>
         </div>
 
         <div class="status-breakdown">
@@ -1748,8 +1748,8 @@ function renderWorkflowMetrics(data) {
         for (const [status, count] of Object.entries(data.by_status)) {
             html += `
                 <div class="status-item">
-                    <span class="count">${count}</span>
-                    <span class="label">${status}</span>
+                    <span class="count">${esc(count)}</span>
+                    <span class="label">${esc(status)}</span>
                 </div>
             `;
         }
@@ -1786,7 +1786,7 @@ function renderTaskMetrics(data) {
     let html = `
         <div style="margin-bottom: 1rem;">
             <h3 style="margin: 0;">Time Range: ${currentTimeRange}</h3>
-            <p style="margin: 0.5rem 0 0 0; color: #666;">Total Tasks: ${data.total_tasks || 0}</p>
+            <p style="margin: 0.5rem 0 0 0; color: #666;">Total Tasks: ${esc(data.total_tasks || 0)}</p>
         </div>
 
         <div class="status-breakdown">
@@ -1796,8 +1796,8 @@ function renderTaskMetrics(data) {
         for (const [status, count] of Object.entries(data.by_status)) {
             html += `
                 <div class="status-item">
-                    <span class="count">${count}</span>
-                    <span class="label">${status}</span>
+                    <span class="count">${esc(count)}</span>
+                    <span class="label">${esc(status)}</span>
                 </div>
             `;
         }
@@ -1818,8 +1818,8 @@ function renderTaskMetrics(data) {
         for (const [protocol, count] of Object.entries(data.by_protocol)) {
             html += `
                 <div class="protocol-badge">
-                    <span>${protocol}</span>
-                    <span class="count">${count}</span>
+                    <span>${esc(protocol)}</span>
+                    <span class="count">${esc(count)}</span>
                 </div>
             `;
         }
@@ -1857,7 +1857,7 @@ async function showWorkerDetails(workerType, pid) {
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">PID:</span>
-                        <span class="detail-value">${pid}</span>
+                        <span class="detail-value">${esc(pid)}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">Status:</span>
@@ -1877,7 +1877,7 @@ async function showWorkerDetails(workerType, pid) {
 
         // Try to fetch from API
         const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-        const response = await fetch(`${protocol}//${window.location.hostname}:{{ api_port }}/workers/`);
+        const response = await fetch(`/api/workers`);
         if (!response.ok) throw new Error('Failed to fetch workers');
 
         const data = await response.json();
@@ -1903,23 +1903,23 @@ async function showWorkerDetails(workerType, pid) {
                 <div class="worker-detail-grid">
                     <div class="detail-item">
                         <span class="detail-label">Worker ID:</span>
-                        <span class="detail-value">${worker.worker_id}</span>
+                        <span class="detail-value">${esc(worker.worker_id)}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">Worker Type:</span>
-                        <span class="detail-value">${worker.worker_type}</span>
+                        <span class="detail-value">${esc(worker.worker_type)}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">PID:</span>
-                        <span class="detail-value">${worker.pid || 'N/A'}</span>
+                        <span class="detail-value">${esc(worker.pid || 'N/A')}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">Shards:</span>
-                        <span class="detail-value">${worker.shards || '[]'}</span>
+                        <span class="detail-value">${esc(worker.shards || '[]')}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">Started At:</span>
-                        <span class="detail-value">${worker.started_at ? new Date(worker.started_at).toLocaleString() : 'N/A'}</span>
+                        <span class="detail-value">${esc(worker.started_at ? new Date(worker.started_at).toLocaleString() : 'N/A')}</span>
                     </div>
                 </div>
             `;
@@ -1928,11 +1928,11 @@ async function showWorkerDetails(workerType, pid) {
                 <div class="worker-detail-grid">
                     <div class="detail-item">
                         <span class="detail-label">Process Type:</span>
-                        <span class="detail-value">${workerType}</span>
+                        <span class="detail-value">${esc(workerType)}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">PID:</span>
-                        <span class="detail-value">${pid}</span>
+                        <span class="detail-value">${esc(pid)}</span>
                     </div>
                     <div class="detail-item">
                         <span class="detail-label">Status:</span>
@@ -1944,7 +1944,7 @@ async function showWorkerDetails(workerType, pid) {
     } catch (error) {
         modalBody.innerHTML = `
             <div style="text-align: center; color: #ef4444;">
-                Failed to load worker details: ${error.message}
+                Failed to load worker details: ${esc(error.message)}
             </div>
         `;
     }
@@ -1968,7 +1968,7 @@ function connectWebSocket() {
 
     // Connect to API WebSocket at port 8000
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.hostname}:8000/ws/updates`;
+    const wsUrl = `${protocol}//${window.location.host}/ws/updates`;
 
     console.log('Connecting to API WebSocket:', wsUrl);
     ws = new WebSocket(wsUrl);

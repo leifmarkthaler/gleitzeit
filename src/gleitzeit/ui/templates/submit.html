@@ -703,14 +703,14 @@ tasks:
             panel.className = 'result-panel ' + (success ? 'result-success' : 'result-error');
 
             let html = `
-                <div class="result-title">${title}</div>
-                <div class="result-content">${content}</div>
+                <div class="result-title">${esc(title)}</div>
+                <div class="result-content">${esc(content)}</div>
             `;
 
             if (workflowId) {
                 html += `
                     <div class="result-link">
-                        <a href="/workflows/${workflowId}">View Workflow →</a>
+                        <a href="/workflows/${esc(workflowId)}">View Workflow →</a>
                     </div>
                 `;
             }

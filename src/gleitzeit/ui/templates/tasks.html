@@ -103,7 +103,7 @@
             } catch (error) {
                 console.error('Error loading tasks:', error);
                 document.getElementById('tasks-container').innerHTML =
-                    '<div class="loading">Error loading tasks: ' + error.message + '</div>';
+                    '<div class="loading">Error loading tasks: ' + esc(error.message) + '</div>';
             }
         }
 
@@ -169,12 +169,12 @@
                 }
 
                 html += '<tr>';
-                html += `<td><code>${taskId.substring(0, 12)}...</code></td>`;
-                html += `<td><span style="font-size: 0.75rem; font-weight: 600; color: var(--primary-color);">${taskType}</span></td>`;
-                html += `<td>${workflowId !== '-' ? '<code>' + workflowId.substring(0, 12) + '...</code>' : '-'}</td>`;
-                html += `<td><span class="badge badge-${status}">${status}</span></td>`;
-                html += `<td style="font-size: 0.875rem; color: var(--text-secondary);">${timeStr}</td>`;
-                html += `<td><a href="/tasks/${taskId}" class="btn btn-primary btn-sm">View</a></td>`;
+                html += `<td><code>${esc(taskId.substring(0, 12))}...</code></td>`;
+                html += `<td><span style="font-size: 0.75rem; font-weight: 600; color: var(--primary-color);">${esc(taskType)}</span></td>`;
+                html += `<td>${workflowId !== '-' ? '<code>' + esc(workflowId.substring(0, 12)) + '...</code>' : '-'}</td>`;
+                html += `<td><span class="badge badge-${esc(status)}">${esc(status)}</span></td>`;
+                html += `<td style="font-size: 0.875rem; color: var(--text-secondary);">${esc(timeStr)}</td>`;
+                html += `<td><a href="/tasks/${esc(taskId)}" class="btn btn-primary btn-sm">View</a></td>`;
                 html += '</tr>';
             });
 
@@ -218,7 +218,7 @@
 
             // Connect to API WebSocket at port 8000
             const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-            const wsUrl = `${protocol}//${window.location.hostname}:{{ api_port }}/ws/events`;
+            const wsUrl = `${protocol}//${window.location.host}/ws/events`;
 
             console.log('Connecting to API WebSocket:', wsUrl);
             ws = new WebSocket(wsUrl);

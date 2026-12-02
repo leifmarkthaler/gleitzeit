@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gleitzeit - Log in</title>
+    <link rel="stylesheet" href="/static/css/main.css?v=1">
+    <style>
+        .login-box { max-width: 26rem; margin: 12vh auto; padding: 2rem; background: var(--bg-primary);
+                     border: 1px solid var(--border-color); border-radius: 8px; }
+        .login-box h1 { margin: 0 0 0.5rem; font-size: 1.4rem; }
+        .login-box p { color: var(--text-secondary); margin: 0 0 1.25rem; line-height: 1.5; }
+        .login-box input { width: 100%; box-sizing: border-box; padding: 0.6rem; font-family: monospace;
+                           border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 1rem; }
+        .login-box code { background: var(--bg-tertiary); padding: 0.1rem 0.3rem; border-radius: 4px; }
+        .login-error { color: #dc2626; margin-bottom: 1rem; }
+    </style>
+</head>
+<body>
+    <form class="login-box" method="post" action="/login">
+        <h1>Gleitzeit</h1>
+        <p>Enter the API token. Print it on the machine running Gleitzeit with
+           <code>gleitzeit token</code>.</p>
+        {% if error %}<div class="login-error">Wrong token.</div>{% endif %}
+        <input type="password" name="token" placeholder="API token" autocomplete="current-password" autofocus required>
+        <input type="hidden" name="next" value="{{ next }}">
+        <button type="submit" class="btn btn-primary">Log in</button>
+    </form>
+</body>
+</html>

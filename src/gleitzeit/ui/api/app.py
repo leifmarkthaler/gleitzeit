@@ -9,12 +9,17 @@ import logging
 from pathlib import Path
 from typing import Optional, Set
 
+import hashlib
+import hmac
+from urllib.parse import quote, urlparse
+
 import httpx
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from ...core.api_token import ensure_token
 from ...core.worker_commands import NOT_STOPPABLE
 
 logger = logging.getLogger(__name__)
@@ -80,9 +85,17 @@ api_host = get_accessible_ip(api_host_config)
 
 # Configuration - Use gleitzeit.yaml settings, environment variable can override
 API_BASE_URL = os.getenv("GLEITZEIT_API_URL", f"http://{api_host}:{api_port}")
-API_KEY = os.getenv("GLEITZEIT_API_KEY", "dev-key-12345")  # Default dev key
+# The API token: the UI server sends it to the API; browsers log in with it once
+API_TOKEN, _token_source = ensure_token(config)
+logger.info(f"UI uses the API token from {_token_source}")
 
-app = FastAPI(title="Gleitzeit UI2")
+# Browsers get a cookie derived from the token (never the token itself); a new
+# token invalidates every UI session
+SESSION_COOKIE = "gleitzeit_session"
+SESSION_VALUE = hmac.new(API_TOKEN.encode(), b"gleitzeit-ui-session", hashlib.sha256).hexdigest()
+PUBLIC_PATHS = ("/login", "/static/")
+
+app = FastAPI(title="Gleitzeit UI")
 
 # Setup static files and templates
 ui_dir = Path(__file__).parent.parent
@@ -97,8 +110,67 @@ templates.env.cache = None
 client = httpx.AsyncClient(
     base_url=API_BASE_URL,
     timeout=30.0,
-    headers={"X-API-Key": API_KEY}
+    headers={"X-API-Key": API_TOKEN}
 )
+
+
+def _logged_in(cookies) -> bool:
+    return hmac.compare_digest(cookies.get(SESSION_COOKIE, ""), SESSION_VALUE)
+
+
+def _same_origin(headers) -> bool:
+    """For state-changing requests and WebSockets: the browser says it comes from
+    this UI (Origin, else Referer, host matches Host). Blocks cross-site requests."""
+    host = headers.get("host", "")
+    source = headers.get("origin") or headers.get("referer")
+    if not source or not host:
+        return False
+    return urlparse(source).netloc == host
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    """Every page and /api/* call needs the session cookie; unsafe methods must
+    come from the UI's own pages (CSRF)."""
+    path = request.url.path
+    if not path.startswith(PUBLIC_PATHS):
+        if not _logged_in(request.cookies):
+            if request.method == "GET" and not path.startswith("/api/"):
+                return RedirectResponse(url=f"/login?next={quote(path)}", status_code=303)
+            return JSONResponse(status_code=401, content={"detail": "Not logged in"})
+    if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request.headers):
+        return JSONResponse(status_code=403, content={"detail": "Cross-site request refused"})
+    return await call_next(request)
+
+
+@app.get("/login", response_class=HTMLResponse)
+async def login_page(request: Request, next: str = "/", error: str = ""):
+    return templates.TemplateResponse("login.html", {"request": request, "next": next, "error": error})
+
+
+@app.post("/login")
+async def login(request: Request):
+    form = await request.form()
+    next_path = str(form.get("next") or "/")
+    if not next_path.startswith("/") or next_path.startswith("//"):
+        next_path = "/"   # only local redirects
+    if not hmac.compare_digest(str(form.get("token", "")).strip().encode(), API_TOKEN.encode()):
+        return RedirectResponse(url=f"/login?next={quote(next_path)}&error=1", status_code=303)
+    response = RedirectResponse(url=next_path, status_code=303)
+    response.set_cookie(SESSION_COOKIE, SESSION_VALUE, httponly=True, samesite="strict",
+                        secure=request.url.scheme == "https", max_age=30 * 24 * 3600)
+    return response
+
+
+@app.post("/logout")
+async def logout():
+    response = RedirectResponse(url="/login", status_code=303)
+    response.delete_cookie(SESSION_COOKIE)
+    return response
+
+
+def _websocket_allowed(websocket: WebSocket) -> bool:
+    return _logged_in(websocket.cookies) and _same_origin(websocket.headers)
 
 
 @app.middleware("http")
@@ -124,7 +196,7 @@ async def get_base_context(request: Request) -> dict:
     return {
         "request": request,
         "session_id": session_id,
-        "version": "0.0.7",
+        "version": "0.0.8",
         "api_host": api_host,
         "api_port": api_port
     }
@@ -768,6 +840,16 @@ async def api_retry_workflow(workflow_id: str):
     return await _forward_post(f"/workflows/{workflow_id}/retry")
 
 
+@app.get("/api/workers")
+async def api_workers_list():
+    """Registered workers (for the System page)"""
+    try:
+        response = await client.get("/workers/")
+        return JSONResponse(status_code=response.status_code, content=response.json())
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"detail": f"API not reachable: {e}"})
+
+
 @app.post("/api/workers/{worker_id}/stop")
 async def api_stop_worker(worker_id: str):
     """Stop one worker (exact id); `gleitzeit serve` won't restart it"""
@@ -816,9 +898,47 @@ async def api_delete_workflow(workflow_id: str):
         )
 
 
+@app.websocket("/ws/events")
+async def websocket_events(websocket: WebSocket):
+    """The API's event stream for the browser: relayed by the UI server, which
+    authenticates to the API with the token (browsers only have the cookie)."""
+    if not _websocket_allowed(websocket):
+        await websocket.close(code=1008)
+        return
+    import websockets
+
+    parsed = urlparse(API_BASE_URL)
+    api_ws = f"{'wss' if parsed.scheme == 'https' else 'ws'}://{parsed.netloc}/ws/events"
+    await websocket.accept()
+    try:
+        async with websockets.connect(api_ws, additional_headers={"X-API-Key": API_TOKEN}) as upstream:
+            async def to_browser():
+                async for message in upstream:
+                    await websocket.send_text(message if isinstance(message, str) else message.decode())
+
+            async def to_api():
+                while True:
+                    await upstream.send(await websocket.receive_text())
+
+            tasks = [asyncio.ensure_future(to_browser()), asyncio.ensure_future(to_api())]
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in pending:
+                t.cancel()
+    except (WebSocketDisconnect, Exception) as e:
+        logger.debug(f"Event relay closed: {e}")
+    finally:
+        try:
+            await websocket.close()
+        except Exception:
+            pass
+
+
 @app.websocket("/ws/updates")
 async def websocket_updates(websocket: WebSocket):
     """WebSocket endpoint for real-time updates"""
+    if not _websocket_allowed(websocket):
+        await websocket.close(code=1008)
+        return
     await manager.connect(websocket)
 
     try:
