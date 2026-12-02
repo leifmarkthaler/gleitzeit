@@ -1,139 +1,50 @@
-# Makefile for Docker-based Gleitzeit
+# Gleitzeit - common tasks
+#
+# Native:  make serve / make test
+# Docker:  make up / make logs / make down
 
-.PHONY: help build up down restart logs scale clean test dev prod
+COMPOSE = docker compose -f docker/docker-compose.yml
 
-# Default target
+.PHONY: help serve test up down restart logs ps build clean
+
 help:
-	@echo "Gleitzeit Docker Management"
+	@echo "Native"
+	@echo "  make serve    - run gleitzeit serve on 127.0.0.1 (Ctrl+C to stop)"
+	@echo "  make test     - run the test suite"
 	@echo ""
-	@echo "Development:"
-	@echo "  make dev          - Start all services in development mode"
-	@echo "  make up           - Start all services (basic)"
-	@echo "  make down         - Stop all services"
-	@echo "  make restart      - Restart all services"
-	@echo "  make logs         - View logs (all services)"
-	@echo "  make logs-api     - View API logs"
-	@echo "  make logs-worker  - View worker logs"
+	@echo "Docker (docker/docker-compose.yml: Redis + one gleitzeit container)"
+	@echo "  make up       - build and start in the background"
+	@echo "  make logs     - follow logs"
+	@echo "  make ps       - show containers"
+	@echo "  make restart  - restart the gleitzeit container"
+	@echo "  make down     - stop and remove containers (Redis data is kept)"
+	@echo "  make clean    - stop and also delete the Redis data volume"
 	@echo ""
-	@echo "Production:"
-	@echo "  make prod         - Start in production mode"
-	@echo "  make scale-workers N=10 - Scale task workers"
-	@echo ""
-	@echo "Maintenance:"
-	@echo "  make build        - Build all images"
-	@echo "  make clean        - Remove containers and volumes"
-	@echo "  make test         - Run tests in container"
-	@echo "  make shell        - Open shell in debug container"
-	@echo "  make redis-cli    - Connect to Redis"
+	@echo "API: http://127.0.0.1:8000   UI: http://127.0.0.1:8004"
 
-# Build all images
-build:
-	docker-compose build
+serve:
+	uv run gleitzeit serve --api-host 127.0.0.1 --ui-host 127.0.0.1
 
-# Development mode with hot reload
-dev:
-	docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d
-	@echo "Development environment started!"
-	@echo "API: http://localhost:8000"
-	@echo "UI:  http://localhost:8004"
-	@echo "Redis: localhost:6379"
-
-# Production mode
-prod:
-	docker-compose -f docker-compose.yml -f docker-compose.prod.yml up -d
-	@echo "Production environment started!"
-
-# Basic start
-up:
-	docker-compose up -d
-	@echo "Services started!"
-	@echo "API: http://localhost:8000"
-	@echo "UI:  http://localhost:8004"
-
-# Stop all services
-down:
-	docker-compose down
-	@echo "Services stopped!"
-
-# Restart all services
-restart: down up
-
-# View logs
-logs:
-	docker-compose logs -f
-
-logs-api:
-	docker-compose logs -f api
-
-logs-ui:
-	docker-compose logs -f ui
-
-logs-worker:
-	docker-compose logs -f worker-task worker-executor
-
-logs-redis:
-	docker-compose logs -f redis
-
-# Scale workers
-scale-workers:
-	docker-compose up -d --scale worker-task=$(N)
-	@echo "Scaled worker-task to $(N) instances"
-
-# Clean everything
-clean:
-	docker-compose down -v
-	docker system prune -f
-	@echo "Cleaned up containers and volumes!"
-
-# Run tests
 test:
-	docker-compose run --rm api python -m pytest tests/
+	uv run pytest
 
-# Open shell in debug container
-shell:
-	docker-compose -f docker-compose.yml -f docker-compose.dev.yml run --rm debug /bin/bash
+build:
+	$(COMPOSE) build
 
-# Connect to Redis
-redis-cli:
-	docker-compose exec redis redis-cli
+up:
+	$(COMPOSE) up -d --build
 
-# Check health
-health:
-	@echo "Checking service health..."
-	@curl -f http://localhost:8000/health || echo "API unhealthy"
-	@curl -f http://localhost:8004/health || echo "UI unhealthy"
-	@docker-compose exec redis redis-cli ping || echo "Redis unhealthy"
+down:
+	$(COMPOSE) down
 
-# Quick status
-status:
-	docker-compose ps
+restart:
+	$(COMPOSE) restart gleitzeit
 
-# Build specific service
-build-api:
-	docker-compose build api
+logs:
+	$(COMPOSE) logs -f gleitzeit
 
-build-ui:
-	docker-compose build ui
+ps:
+	$(COMPOSE) ps
 
-build-worker:
-	docker-compose build worker-task
-
-# Restart specific service
-restart-api:
-	docker-compose restart api
-
-restart-ui:
-	docker-compose restart ui
-
-restart-workers:
-	docker-compose restart worker-task worker-executor worker-workflow
-
-# Quick development commands
-dev-api:
-	docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d api redis
-
-dev-ui:
-	docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d ui api redis
-
-dev-workers:
-	docker-compose -f docker-compose.yml -f docker-compose.dev.yml up -d worker-task redis
+clean:
+	$(COMPOSE) down -v

@@ -1,62 +1,23 @@
 """
-Unified serve command for Gleitzeit that prefers Docker when available
+`gleitzeit serve` - start the API, UI and workers as local processes.
 
-Automatically detects and uses Docker if available, otherwise falls back
-to native AsyncProcessManager (async subprocess implementation that fixes deadlock).
+serve is the supervisor: it starts every worker from the config as its own
+process (group), restarts crashed workers, and stops everything on Ctrl+C /
+SIGTERM. The Docker setup (docker/docker-compose.yml) runs this same command
+inside a container.
 """
 
 import asyncio
-import subprocess
 import sys
 import os
 import logging
 from pathlib import Path
 from typing import Optional
 import click
-import yaml
 
 from ..core.config_manager import ConfigurationManager
 
 logger = logging.getLogger(__name__)
-
-
-def check_docker_available() -> bool:
-    """Check if Docker is installed and running"""
-    try:
-        # Check if Docker is installed
-        result = subprocess.run(
-            ["docker", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=2
-        )
-        if result.returncode != 0:
-            return False
-
-        # Check if Docker daemon is running
-        result = subprocess.run(
-            ["docker", "ps"],
-            capture_output=True,
-            text=True,
-            timeout=2
-        )
-        return result.returncode == 0
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
-
-
-def check_docker_compose_available() -> bool:
-    """Check if docker-compose is available"""
-    try:
-        result = subprocess.run(
-            ["docker-compose", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=2
-        )
-        return result.returncode == 0
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
 
 
 @click.command()
@@ -67,20 +28,18 @@ def check_docker_compose_available() -> bool:
 @click.option('--ui-port', type=int, default=None, help='UI port (default: from config or 8004)')
 @click.option('--dev-mode', is_flag=True, help='Enable development mode with auto-reload')
 @click.option('--no-ui', is_flag=True, help='Disable UI service')
-@click.option('--no-orchestrator', is_flag=True, help='Disable orchestrator (run API/UI only)')
+@click.option('--no-orchestrator', is_flag=True, hidden=True, help='Deprecated: no effect')
 @click.option('--restart', is_flag=True, help='Stop and restart all services')
-@click.option('--instance-name', help='Instance name for multi-instance deployments')
-@click.option('--instance-role', default='standalone', help='Instance role: standalone, coordinator, worker')
+@click.option('--instance-name', hidden=True, help='Deprecated: no effect')
+@click.option('--instance-role', default='standalone', hidden=True, help='Deprecated: no effect')
 @click.option('--port-offset', type=int, default=0, help='Port offset for multi-instance on same machine')
-@click.option('--force-native', is_flag=True, help='Force native implementation (bypass Docker)')
-@click.option('--force-docker', is_flag=True, help='Force Docker implementation (fail if Docker unavailable)')
-@click.option('--build', is_flag=True, help='Build Docker images before starting')
+@click.option('--force-native', is_flag=True, hidden=True,
+              help='Deprecated: serve always runs natively (use docker/docker-compose.yml for Docker)')
 @click.option('--api-only', is_flag=True, help='Run only API/UI services, no workers')
 @click.option('--workers-only', is_flag=True, help='Run only workers, no API/UI')
 @click.option('--redis-url', envvar='REDIS_URL', help='Redis URL (also via REDIS_URL env var)')
 @click.option('--config-url', envvar='CONFIG_URL', help='Remote config URL (http/s3) or path')
 @click.option('--log-level', type=click.Choice(['DEBUG', 'INFO', 'WARNING', 'ERROR'], case_sensitive=False), help='Override log level (DEBUG, INFO, WARNING, ERROR)')
-@click.option('--isolated', is_flag=True, help='Run in isolated network (prevents worker sharing with other instances)')
 def serve_unified(
     config_file: str,
     api_host: Optional[str],
@@ -95,44 +54,27 @@ def serve_unified(
     instance_role: str,
     port_offset: int,
     force_native: bool,
-    force_docker: bool,
-    build: bool,
     api_only: bool,
     workers_only: bool,
     redis_url: Optional[str],
     config_url: Optional[str],
-    isolated: bool,
     log_level: Optional[str]
 ):
     """
-    Start Gleitzeit services (API, UI, workers).
+    Start Gleitzeit services (API, UI, workers) on this machine.
 
-    Automatically uses Docker if available, otherwise falls back to native implementation.
+    Runs until Ctrl+C / SIGTERM, then stops all workers. To run in Docker,
+    use docker/docker-compose.yml (it runs this command in a container).
 
+    \b
     Examples:
-        # Start with defaults (auto-detect Docker)
-        gleitzeit serve
-
-        # Force Docker usage
-        gleitzeit serve --force-docker
-
-        # Force native implementation (has subprocess issues!)
-        gleitzeit serve --force-native
-
-        # Custom ports
+        gleitzeit serve                                   # API :8000, UI :8004, all workers
+        gleitzeit serve --api-host 127.0.0.1 --ui-host 127.0.0.1
         gleitzeit serve --api-port 8080 --ui-port 8081
-
-        # Development mode
-        gleitzeit serve --dev-mode
-
-        # No UI
         gleitzeit serve --no-ui
+        gleitzeit serve --workers-only --redis-url redis://coordinator:6379
+        gleitzeit serve --restart                         # stop running services first
     """
-
-    # Check for conflicting flags
-    if force_native and force_docker:
-        click.echo("❌ Cannot use both --force-native and --force-docker")
-        sys.exit(1)
 
     if api_only and workers_only:
         click.echo("❌ Cannot use both --api-only and --workers-only")
@@ -158,97 +100,21 @@ def serve_unified(
             click.echo(f"❌ Failed to load config from {config_url}: {e}")
             sys.exit(1)
 
-    # Determine which implementation to use
-    use_docker = False
-
-    # Load config using ConfigurationManager (handles fallback to packaged config)
-    config_path = Path(config_file)
-    config_manager = ConfigurationManager(str(config_path), {})
-    config = config_manager.yaml_config
-
-    # Check if config has mixed handler execution modes
-    has_mixed_modes = False
-    handlers = config.get('handlers', {})
-    if handlers:
-        # Check if handlers have different execution modes
-        modes = set()
-        for handler_config in handlers.values():
-            if 'execution' in handler_config:
-                modes.add(handler_config['execution'].get('mode', 'native'))
-        # If we have container mode mixed with other modes, use native services
-        if 'container' in modes and len(modes) > 1:
-            has_mixed_modes = True
-            click.echo("🔀 Mixed handler execution modes detected in configuration")
-
-    if force_docker:
-        use_docker = True
-        if not check_docker_available():
-            click.echo("❌ Docker is not available or not running")
-            click.echo("Please ensure Docker is installed and running")
-            click.echo("Visit https://docs.docker.com/get-docker/ for installation")
-            sys.exit(1)
-        if not check_docker_compose_available():
-            click.echo("❌ docker-compose is not available")
-            click.echo("Please install docker-compose")
-            sys.exit(1)
-    elif not force_native and not has_mixed_modes:
-        # Auto-detect Docker only if we don't have mixed modes
-        if check_docker_available() and check_docker_compose_available():
-            use_docker = True
-            click.echo("🐳 Docker detected, using Docker-based implementation")
-        else:
-            click.echo("ℹ️  Docker not available, using native async implementation")
-            click.echo("✅ Using fixed async subprocess implementation (no deadlock)")
-            click.echo("   Note: For production scaling, Docker is still recommended")
-            click.echo("   Visit https://docs.docker.com/get-docker/ for Docker installation")
-    elif has_mixed_modes:
-        # Use native services when handlers have mixed modes
-        click.echo("🔧 Using native services with mixed handler execution")
-        click.echo("   - Python handler will run in Docker containers")
-        click.echo("   - Other handlers will run natively")
-        if check_docker_available():
-            click.echo("✅ Docker is available for container-based handlers")
-        else:
-            click.echo("⚠️  Docker not available - container-based handlers will fallback to subprocess")
-
-    if use_docker:
-        # Use Docker implementation
-        from .serve_docker import serve_with_docker
-
-        # Convert parameters to Docker implementation format
-        serve_with_docker(
-            config_file=config_file,
-            host=api_host or "0.0.0.0",
-            api_port=api_port,
-            ui_port=ui_port,
-            dev_mode=dev_mode,
-            restart=restart,
-            build=build,
-            no_ui=no_ui,
-            # ADD HORIZONTAL SCALING PARAMETERS
-            api_only=api_only,
-            workers_only=workers_only,
-            redis_url=redis_url,
-            config_url=config_url,
-            isolated=isolated
-        )
-    else:
-        # Use native async implementation (fixed!)
-        asyncio.run(serve_native_async(
-            config_file=config_file,
-            api_host=api_host or "0.0.0.0",
-            api_port=api_port or 8000,
-            ui_host=ui_host or "0.0.0.0",
-            ui_port=ui_port or 8004,
-            dev_mode=dev_mode,
-            no_ui=no_ui,
-            restart=restart,
-            api_only=api_only,
-            workers_only=workers_only,
-            redis_url=redis_url,
-            port_offset=port_offset,
-            log_level=log_level
-        ))
+    asyncio.run(serve_native_async(
+        config_file=config_file,
+        api_host=api_host or "0.0.0.0",
+        api_port=api_port or 8000,
+        ui_host=ui_host or "0.0.0.0",
+        ui_port=ui_port or 8004,
+        dev_mode=dev_mode,
+        no_ui=no_ui,
+        restart=restart,
+        api_only=api_only,
+        workers_only=workers_only,
+        redis_url=redis_url,
+        port_offset=port_offset,
+        log_level=log_level
+    ))
 
 
 async def serve_native_async(

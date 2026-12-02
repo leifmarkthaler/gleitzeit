@@ -15,7 +15,7 @@ class TestShardDistribution:
     def distribute_shards(self, total_shards: int, worker_count: int, worker_index: int):
         """
         Calculate shard assignment for a specific worker instance.
-        This is the same algorithm used in serve_docker.py
+        This was the shard split used by the removed Docker compose generator (serve_docker.py)
 
         Args:
             total_shards: Total number of shards (typically 16)

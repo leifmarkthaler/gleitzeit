@@ -281,7 +281,7 @@ logging:
 
   # Loki Integration for long-term log storage
   loki:
-    enabled: true               # Enable Loki exporter
+    enabled: false              # Enable Loki exporter (needs a Loki server at url)
     url: http://localhost:3100  # Loki server URL
     batch_size: 100             # Number of logs to batch before pushing
     poll_interval: 5            # Seconds between polls for new logs

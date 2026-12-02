@@ -2,7 +2,7 @@
 
 Distributed workflow orchestration system built on Redis Streams.
 
-**Version:** 0.0.7
+**Version:** 0.0.8
 **Python:** 3.11+
 **License:** MIT
 
@@ -230,13 +230,20 @@ All communication happens through Redis Streams. Workers self-register with hear
 
 **Single Machine:**
 ```bash
-gleitzeit serve
+gleitzeit serve                  # Ctrl+C stops everything
+gleitzeit stop                   # or stop it from another terminal
 ```
+
+**Docker** (Redis + one container running `gleitzeit serve`):
+```bash
+docker compose -f docker/docker-compose.yml up -d --build    # or: make up
+```
+See [docker/README.md](docker/README.md).
 
 **Multi-Machine:**
 ```bash
 # Coordinator (API + workers)
-gleitzeit serve --instance-role coordinator
+gleitzeit serve
 
 # Workers only
 gleitzeit serve --workers-only --redis-url redis://coordinator:6379
@@ -277,4 +284,4 @@ MIT - see LICENSE file
 
 ---
 
-**Version 0.0.7** - November 2025
+**Version 0.0.8**
