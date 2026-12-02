@@ -65,18 +65,12 @@ class ProtocolRegistry:
             self._load_defaults()
 
     def _load_defaults(self):
-        """Load default protocols if Redis is not available."""
-        self._protocols = {
-            'python/v1': {'python/execute', 'python/eval'},
-            'shell/v1': {'shell/execute', 'shell/run'},
-            'http/v1': {'http/get', 'http/post', 'http/put', 'http/delete'},
-            'timer/v1': {'timer/wait', 'timer/schedule'},
-            'ollama/v1': {'ollama/generate', 'ollama/chat', 'ollama/embeddings'},
-            'openai/v1': {'openai/chat', 'openai/completion'},
-            'sql/v1': {'sql/query', 'sql/execute'},
-            'redis/v1': {'redis/get', 'redis/set', 'redis/publish'},
-            'filesystem/v1': {'filesystem/read', 'filesystem/write', 'filesystem/list'}
-        }
+        """Without Redis: the protocols of the handlers installed here (a fixed
+        list used to drift - it named methods and protocols that do not exist)."""
+        from ..handlers import HandlerRegistry, discover_handlers
+        discover_handlers()
+        self._protocols = {protocol: set(caps.get('methods', {}))
+                           for protocol, caps in HandlerRegistry.get_all_capabilities().items()}
         self._loaded = True
         logger.info("Loaded default protocol definitions")
 
