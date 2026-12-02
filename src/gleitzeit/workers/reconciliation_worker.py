@@ -15,6 +15,8 @@ from contextlib import asynccontextmanager
 
 from .base import BaseWorker, WorkerConfig
 from ..core.models import WorkflowStatus
+from ..core.resolution import resolve_task_parameters
+from ..core.task_record import finish_attempt
 from ..core.workflow_state import get_workflow_definition
 from ..core.sharding import default_sharding
 from ..core.reconciliation_sharding import ReconciliationShardAssignment
@@ -341,6 +343,9 @@ class WorkflowReconciliationWorker(BaseWorker):
             status_bytes = workflow.get(b'status', b'unknown')
             status_str = status_bytes.decode() if isinstance(status_bytes, bytes) else str(status_bytes)
 
+            if status_str in ("running", "waiting", "scheduled"):
+                await self.detect_lost_tasks(workflow_id)
+
             if status_str != WorkflowStatus.RUNNING.value:
                 return
 
@@ -374,6 +379,58 @@ class WorkflowReconciliationWorker(BaseWorker):
                 workflow_id=workflow_id,
                 shard=shard
             )
+
+    LOST_GRACE_SECONDS = 60
+
+    async def detect_lost_tasks(self, workflow_id: str) -> List[str]:
+        """Fail attempts that can no longer produce a result.
+
+        A task is "running" while its handler executes; handlers enforce the
+        task's timeout. Still "running" well past that (timeout + grace) means
+        the attempt is lost - its worker died, or its result never arrived.
+        Nothing else would ever notice: the workflow waited forever. The attempt
+        is recorded as lost and reported like any failure (task:failed with the
+        resolved payload), so the RetryWorker retries it or fails the workflow.
+        A result that still arrives later is dropped as a duplicate.
+        """
+        definition = await get_workflow_definition(self.redis, workflow_id) or {}
+        now = datetime.utcnow()
+        lost = []
+        for task in definition.get("tasks", []):
+            task_id = task.get("id")
+            if not task_id:
+                continue
+            key = default_sharding.get_task_key(task_id, workflow_id).encode()
+            status, started, executed, execution_id, reported = await self.redis.hmget(
+                key, [b"status", b"started_at", b"executed_at", b"execution_id", b"lost_execution_id"])
+            if status != b"running" or (execution_id and reported == execution_id):
+                continue
+            try:
+                started_at = datetime.fromisoformat((started or executed or b"").decode())
+            except ValueError:
+                continue
+            timeout = float(task.get("timeout") or 300)
+            age = (now - started_at).total_seconds()
+            if age < timeout + self.LOST_GRACE_SECONDS:
+                continue
+
+            error = (f"Task attempt lost: still running {age:.0f}s after it started, its timeout is "
+                     f"{timeout:.0f}s - the worker died or its result never arrived")
+            await self.redis.hset(key, b"lost_execution_id", execution_id or b"unknown")
+            await finish_attempt(self.redis, workflow_id, task_id, "lost", error)
+            payload = await resolve_task_parameters(self.redis, json.loads(json.dumps(task)), workflow_id)
+            await self.redis.xadd(default_sharding.get_stream_key("task:failed", workflow_id).encode(), {
+                b"workflow_id": workflow_id.encode(),
+                b"task_id": task_id.encode(),
+                b"error": error.encode(),
+                b"error_type": b"TaskLost",
+                b"task": json.dumps(payload).encode(),
+                b"worker_id": self.config.worker_id.encode(),
+                b"timestamp": now.isoformat().encode(),
+            })
+            logger.warning(f"Lost task {task_id} in {workflow_id}: {error}")
+            lost.append(task_id)
+        return lost
 
     async def get_workflow(self, workflow_id: str, shard: int) -> Optional[Dict]:
         """Get workflow state from Redis"""

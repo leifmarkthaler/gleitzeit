@@ -128,13 +128,14 @@ class TestBug15_TaskIDDiscovery:
             ]
         }
 
-        worker.redis.get = AsyncMock(return_value=json.dumps(workflow_data).encode())
+        # The definition is the "workflow" field of a hash (this test used to
+        # mock a GET, matching the bug: real Redis answered WRONGTYPE)
+        worker.redis.hget = AsyncMock(return_value=json.dumps(workflow_data).encode())
 
         task_ids = await worker.get_workflow_task_ids(workflow_id, shard)
 
-        # Verify correct key was used
         expected_key = default_sharding.get_workflow_key("data", workflow_id)
-        worker.redis.get.assert_called_once_with(expected_key.encode())
+        worker.redis.hget.assert_called_once_with(expected_key.encode(), b"workflow")
 
         # Verify all task IDs extracted
         assert task_ids == ['task-1', 'task-2', 'task-3']
@@ -145,7 +146,7 @@ class TestBug15_TaskIDDiscovery:
         workflow_id = "wf-missing"
         shard = 0
 
-        worker.redis.get = AsyncMock(return_value=None)
+        worker.redis.hget = AsyncMock(return_value=None)
 
         task_ids = await worker.get_workflow_task_ids(workflow_id, shard)
 
