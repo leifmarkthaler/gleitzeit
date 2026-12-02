@@ -170,8 +170,8 @@ class WorkflowReconciliationWorker(BaseWorker):
             )
 
         try:
-            # Initial delay to let system stabilize
-            await asyncio.sleep(5)
+            # Initial delay to let system stabilize (returns early on shutdown)
+            await self.sleep_unless_stopped(5)
 
             while self._running:
                 # Refresh shard assignment
@@ -192,8 +192,8 @@ class WorkflowReconciliationWorker(BaseWorker):
                         scan_duration=scan_duration
                     )
 
-                    # Wait for next scan interval
-                    await asyncio.sleep(self.scan_interval)
+                    # Wait for next scan interval - wakes up immediately on SIGTERM
+                    await self.sleep_unless_stopped(self.scan_interval)
 
                 except Exception as e:
                     await self.log_worker_error(
@@ -201,7 +201,7 @@ class WorkflowReconciliationWorker(BaseWorker):
                         e
                     )
                     # Wait before retrying
-                    await asyncio.sleep(10)
+                    await self.sleep_unless_stopped(10)
 
         finally:
             self._running = False

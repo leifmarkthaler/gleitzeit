@@ -538,6 +538,27 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         """Handle graceful shutdown"""
         self.logger.info(f"Shutdown signal received for {self.config.worker_id}")
         self._running = False
+        self._stop_event().set()
+
+    def _stop_event(self) -> asyncio.Event:
+        """Event set on shutdown (created lazily inside the running loop)."""
+        if not hasattr(self, '_stop_evt'):
+            self._stop_evt = asyncio.Event()
+            if not self._running:
+                self._stop_evt.set()
+        return self._stop_evt
+
+    async def sleep_unless_stopped(self, seconds: float) -> bool:
+        """Sleep up to `seconds`, returning early (True) as soon as shutdown starts.
+
+        Use this instead of asyncio.sleep() in worker loops with long intervals,
+        so a SIGTERM is honoured immediately instead of after the interval.
+        """
+        try:
+            await asyncio.wait_for(self._stop_event().wait(), timeout=seconds)
+            return True
+        except asyncio.TimeoutError:
+            return False
 
     async def _check_worker_commands(self):
         """
