@@ -371,7 +371,7 @@ REST API for workflow operations:
 - `GET /workflows/{id}` - Get workflow status
 - `GET /workflows/{id}/tasks` - Get workflow tasks
 - `GET /tasks/{id}/result` - Get task result
-- Authentication via sessions, JWT, or API keys
+- Authentication with one API token (see docs/api/API_AUTHENTICATION.md)
 
 ### WebSocket API
 

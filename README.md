@@ -49,11 +49,15 @@ redis-server
 gleitzeit serve
 ```
 
+On first start `serve` creates the **API token** that every API request (and
+the UI login) needs; `gleitzeit token` prints it. The client and CLI on the same
+machine find it themselves.
+
 **3. Submit a workflow:**
 ```python
 from gleitzeit.client import GleitzeitClient
 
-async with GleitzeitClient('http://localhost:8000') as client:
+async with GleitzeitClient('http://localhost:8000') as client:   # api_key=... on other machines
     workflow = {
         'name': 'Hello World',
         'tasks': [{
@@ -161,22 +165,36 @@ Edit `gleitzeit.yaml` to configure:
 
 ## API
 
-REST API on port 8000:
+REST API on port 8000 (every endpoint except `/health` needs the token):
 
 ```bash
+TOKEN=$(gleitzeit token)
+
 # Submit workflow
 curl -X POST http://localhost:8000/workflows/submit \
-  -H "Content-Type: application/json" \
+  -H "X-API-Key: $TOKEN" -H "Content-Type: application/json" \
   -d '{"workflow": {...}}'
 
 # Check status
-curl http://localhost:8000/workflows/{workflow_id}
+curl -H "X-API-Key: $TOKEN" http://localhost:8000/workflows/{workflow_id}
 
 # Get results
-curl http://localhost:8000/tasks/{task_id}/result
+curl -H "X-API-Key: $TOKEN" http://localhost:8000/tasks/{task_id}/result
 ```
 
-Web UI: http://localhost:8004
+Web UI: http://localhost:8004 (log in once with the token)
+
+## Security
+
+- One API token protects the API and the UI ([details](docs/api/API_AUTHENTICATION.md)):
+  from `$GLEITZEIT_API_TOKEN`, `auth.token` in `gleitzeit.yaml`, or
+  `~/.gleitzeit/api_token` (generated, mode 0600). There are no user accounts:
+  whoever has the token has full access.
+- The UI uses an HttpOnly, SameSite=Strict cookie and refuses cross-site requests.
+- `serve` binds to the configured hosts; API and UI speak plain HTTP - put a TLS
+  proxy in front before exposing them beyond localhost. Keep Redis private.
+- Python tasks run as the Gleitzeit user (`execution.mode: subprocess`) - only run
+  workflows you trust, or use `mode: container` for isolation.
 
 ## Documentation
 

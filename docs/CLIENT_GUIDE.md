@@ -76,7 +76,7 @@ The GleitzeitClient uses a modular mixin-based architecture:
 
 ```python
 GleitzeitClient
-├── AuthMixin          # Authentication & session management
+├── AuthMixin          # The API token
 ├── RetryMixin         # Retry logic & error handling
 ├── WorkflowMixin      # Workflow operations
 ├── TaskMixin          # Task operations
@@ -90,13 +90,14 @@ GleitzeitClient
 ```python
 from gleitzeit.client import GleitzeitClient
 
-# Basic initialization (with auto-login)
+# Basic initialization: the API token is found automatically on the machine
+# running Gleitzeit ($GLEITZEIT_API_TOKEN, gleitzeit.yaml or ~/.gleitzeit/api_token)
 client = GleitzeitClient('http://localhost:8000')
 
 # With custom configuration
 client = GleitzeitClient(
-    api_url='http://localhost:8000',
-    auto_login=True,              # Automatic session creation
+    api_url='http://gleitzeit-host:8000',
+    api_key='...',                # the API token (`gleitzeit token` prints it)
     timeout=30,                   # Request timeout in seconds
     pool_size=5,                  # Connection pool size
     retry_config={                # Custom retry configuration
@@ -110,40 +111,10 @@ client = GleitzeitClient(
 
 ## Authentication
 
-### Auto-Login (Default)
-
-The client automatically creates a session on connection:
-
-```python
-async with GleitzeitClient(auto_login=True) as client:
-    # Auto-login happens automatically
-    response = await client.submit_workflow(workflow)
-```
-
-### Manual Session Management
-
-```python
-async with GleitzeitClient(auto_login=False) as client:
-    # Create session manually
-    session_id = await client.create_session("username", "password")
-    print(f"Session ID: {session_id}")
-
-    # Use the client...
-
-    # Destroy session
-    await client.destroy_session()
-```
-
-### Session Validation
-
-```python
-# Validate existing session
-is_valid = await client.validate_session(session_id)
-
-# Get current user
-user = await client.get_current_user()
-print(f"User: {user.username}, Role: {user.role}")
-```
+Every request carries the API token (`X-API-Key`). On the machine running
+Gleitzeit the client finds it itself; elsewhere pass `api_key=`. A missing or
+wrong token raises `AuthenticationError`. See
+[API_AUTHENTICATION.md](api/API_AUTHENTICATION.md).
 
 ---
 
@@ -845,12 +816,6 @@ asyncio.run(stress_test(1000))
 - `get_resource_usage() -> ResourceUsage`
 - `check_api_version() -> str`
 
-#### Authentication Operations
-- `create_session(username, password='') -> str`
-- `validate_session(session_id) -> bool`
-- `destroy_session() -> bool`
-- `get_current_user() -> User`
-- `get_active_sessions() -> List[Session]`
 
 ---
 

@@ -498,7 +498,7 @@ can_communicate = bool(instance1_tags & instance2_tags)  # True
 ### Authentication
 - Service-to-service authentication
 - API key per instance
-- JWT tokens for cross-machine calls
+- The API token for clients on other machines (workers need only Redis); TLS proxy in front of the API
 
 ### Encryption
 - TLS for cross-machine communication

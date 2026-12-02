@@ -1373,7 +1373,7 @@ await client.get_connection_stats() -> Dict[str, Any]
 - Check if server is running: `curl http://localhost:8000/health`
 - Verify WebSocket endpoint: `curl -v http://localhost:8000/ws/events`
 - Check firewall/proxy settings
-- Try with `auto_login=False` if auth is failing
+- Check the API token (`gleitzeit token`; `api_key=` on other machines) if auth is failing
 
 ### Callbacks Not Firing
 
