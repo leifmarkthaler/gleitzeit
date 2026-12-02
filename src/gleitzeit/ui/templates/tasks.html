@@ -12,6 +12,7 @@
         .badge-completed { background: rgba(34, 197, 94, 0.1); color: var(--success-color); }
         .badge-running, .badge-pending { background: rgba(245, 158, 11, 0.1); color: var(--warning-color); }
         .badge-failed { background: rgba(239, 68, 68, 0.1); color: var(--error-color); }
+        .badge-archived { background: rgba(100, 116, 139, 0.12); color: var(--text-secondary); }
         .loading { text-align: center; padding: 2rem; color: var(--text-secondary); }
 
         /* Search and pagination styles */
@@ -172,7 +173,7 @@
                 html += `<td><code>${esc(taskId.substring(0, 12))}...</code></td>`;
                 html += `<td><span style="font-size: 0.75rem; font-weight: 600; color: var(--primary-color);">${esc(taskType)}</span></td>`;
                 html += `<td>${workflowId !== '-' ? '<code>' + esc(workflowId.substring(0, 12)) + '...</code>' : '-'}</td>`;
-                html += `<td><span class="badge badge-${esc(status)}">${esc(status)}</span></td>`;
+                html += `<td><span class="badge badge-${esc(status)}">${esc(status)}</span>${task.archived ? ' <span class="badge badge-archived">archived</span>' : ''}</td>`;
                 html += `<td style="font-size: 0.875rem; color: var(--text-secondary);">${esc(timeStr)}</td>`;
                 html += `<td><a href="/tasks/${esc(taskId)}" class="btn btn-primary btn-sm">View</a></td>`;
                 html += '</tr>';

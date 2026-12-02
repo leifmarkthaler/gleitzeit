@@ -56,8 +56,14 @@ Replays of archived runs work like replays of live ones
 taken from the manifest. The archived original is not changed - the new replay
 is recorded as a `lineage/` marker instead.
 
-Not yet: the workflow and task *lists* (`/workflows/list`, `/tasks/list`) only
-show runs in Redis.
+The workflow and task lists (`/workflows/list`, `/tasks/list`, the UI pages)
+show live and archived runs together, newest first; archived entries carry
+`"archived": true` (a badge in the UI). They read only the requested page:
+`{shard:N}:workflows:by_time` orders live runs, and archiving leaves a small
+summary per run in Redis (`{shard:N}:archive:runs`, `...:archive:summaries`,
+`{shard:0}:archive:counts` - a few hundred bytes per run, removed with the
+run when `keep_in_archive_days` expires). Metrics count live runs and these
+counters - no keyspace scan.
 
 ## Backends
 

@@ -21,6 +21,7 @@ from ..core.errors import WorkflowValidationError, ConfigurationError, Gleitzeit
 from ..core.cache import get_workflow_cache
 from ..core.file_operations import get_workflow_file_operations
 from ..core.archive import mark_finished
+from ..core.run_index import index_live
 from ..handlers import handler_loader
 
 logger = logging.getLogger(__name__)
@@ -248,6 +249,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 f"{{shard:{shard}}}:index:workflows".encode(),
                 workflow_id.encode()
             )
+            # ... and to the time-ordered index lists page through
+            await index_live(self.redis, workflow_id, data.get('submitted_at'))
 
             # Store task to workflow mappings for direct task lookups
             for task in workflow.get('tasks', []):
@@ -350,6 +353,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 f"{{shard:{shard}}}:index:workflows".encode(),
                 workflow_id.encode()
             )
+            # ... and to the time-ordered index lists page through
+            await index_live(self.redis, workflow_id, data.get('submitted_at'))
 
             # Emit failure event to workflow:load:failed stream
             await self.redis.xadd(

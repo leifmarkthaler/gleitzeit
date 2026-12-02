@@ -1,0 +1,326 @@
+"""
+Listing runs - live ones in Redis and archived ones - newest first, without
+reading every run.
+
+- `{shard:N}:workflows:by_time`   live runs (sorted set, score = submission time),
+  written by the loader, removed when a run is archived or deleted
+- `{shard:N}:archive:runs`        archived runs (same, score = submission time)
+- `{shard:N}:archive:summaries`   per archived run a small JSON summary: name,
+  status, times, task counts and per task id/key/type/status (what lists show)
+- `{shard:0}:archive:counts`      archived runs and tasks per status (metrics)
+
+A page is built by taking the newest offset+limit entries of each shard's two
+sorted sets, merging them and reading details only for that page.
+"""
+
+import json
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from .sharding import default_sharding
+
+ARCHIVE_COUNTS = b"{shard:0}:archive:counts"
+
+
+def live_index_key(shard: int) -> bytes:
+    return f"{{shard:{shard}}}:workflows:by_time".encode()
+
+
+def archived_index_key(shard: int) -> bytes:
+    return f"{{shard:{shard}}}:archive:runs".encode()
+
+
+def summaries_key(shard: int) -> bytes:
+    return f"{{shard:{shard}}}:archive:summaries".encode()
+
+
+def utc_timestamp(value) -> Optional[float]:
+    """Server timestamps are naive UTC ISO strings."""
+    if not value:
+        return None
+    text = value.decode() if isinstance(value, bytes) else str(value)
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        try:
+            return float(text)
+        except ValueError:
+            return None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment.timestamp()
+
+
+def _t(v) -> str:
+    return v.decode() if isinstance(v, bytes) else ("" if v is None else str(v))
+
+
+# --------------------------------------------------------------------------- writing
+
+async def index_live(redis, workflow_id: str, submitted_at=None) -> None:
+    shard = default_sharding.get_shard(workflow_id)
+    score = utc_timestamp(submitted_at) or datetime.now(timezone.utc).timestamp()
+    await redis.zadd(live_index_key(shard), {workflow_id.encode(): score}, nx=True)
+
+
+async def unindex_live(redis, workflow_id: str) -> None:
+    await redis.zrem(live_index_key(default_sharding.get_shard(workflow_id)), workflow_id.encode())
+
+
+def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    state = manifest.get("state") or {}
+    protocol = {t.get("id"): t.get("protocol", "") for t in (manifest.get("definition") or {}).get("tasks", [])}
+    return {
+        "workflow_id": manifest["workflow_id"],
+        "name": manifest.get("name") or state.get("name") or "",
+        "status": manifest.get("status") or state.get("status") or "unknown",
+        "submitted_at": manifest.get("submitted_at") or state.get("submitted_at") or "",
+        "completed_at": manifest.get("completed_at") or "",
+        "archived_at": manifest.get("archived_at") or "",
+        "replay_of": (manifest.get("lineage") or {}).get("replay_of") or "",
+        "tasks": [{"task_id": t["task_id"], "key": t.get("key", t["task_id"]),
+                   "type": (protocol.get(t["task_id"]) or "").split("/")[0],
+                   "status": (t.get("state") or {}).get("status", ""),
+                   "completed_at": (t.get("state") or {}).get("completed_at", ""),
+                   "executed_at": (t.get("state") or {}).get("executed_at", "")}
+                  for t in manifest.get("tasks", [])],
+    }
+
+
+async def index_archived(redis, manifest: Dict[str, Any]) -> bool:
+    """Record an archived run for lists and metrics. False if already there."""
+    summary = summary_of(manifest)
+    wf = summary["workflow_id"]
+    shard = default_sharding.get_shard(wf)
+    if not await redis.hsetnx(summaries_key(shard), wf.encode(), json.dumps(summary).encode()):
+        return False
+    score = utc_timestamp(summary["submitted_at"]) or utc_timestamp(summary["archived_at"]) or 0
+    await redis.zadd(archived_index_key(shard), {wf.encode(): score})
+    await redis.hincrby(ARCHIVE_COUNTS, f"runs:{summary['status']}".encode(), 1)
+    for task in summary["tasks"]:
+        await redis.hincrby(ARCHIVE_COUNTS, f"tasks:{task['status'] or 'unknown'}".encode(), 1)
+        await redis.hincrby(ARCHIVE_COUNTS, f"types:{task['type'] or 'unknown'}".encode(), 1)
+    return True
+
+
+async def unindex_archived(redis, workflow_id: str) -> None:
+    shard = default_sharding.get_shard(workflow_id)
+    raw = await redis.hget(summaries_key(shard), workflow_id.encode())
+    if raw is None:
+        return
+    summary = json.loads(raw)
+    await redis.hdel(summaries_key(shard), workflow_id.encode())
+    await redis.zrem(archived_index_key(shard), workflow_id.encode())
+    await redis.hincrby(ARCHIVE_COUNTS, f"runs:{summary['status']}".encode(), -1)
+    for task in summary["tasks"]:
+        await redis.hincrby(ARCHIVE_COUNTS, f"tasks:{task['status'] or 'unknown'}".encode(), -1)
+        await redis.hincrby(ARCHIVE_COUNTS, f"types:{task['type'] or 'unknown'}".encode(), -1)
+
+
+async def archive_counts(redis) -> Dict[str, Dict[str, int]]:
+    out: Dict[str, Dict[str, int]] = {"runs": {}, "tasks": {}, "types": {}}
+    for k, v in (await redis.hgetall(ARCHIVE_COUNTS)).items():
+        kind, _, status = _t(k).partition(":")
+        if int(v) > 0:
+            out.setdefault(kind, {})[status] = int(v)
+    return out
+
+
+# --------------------------------------------------------------------------- backfill
+
+async def backfill_live(redis) -> int:
+    """Index live runs from before by_time existed (from the per-shard id sets)."""
+    added = 0
+    for shard in range(default_sharding.num_shards):
+        ids = await redis.smembers(f"{{shard:{shard}}}:index:workflows".encode())
+        for raw in ids:
+            wf = _t(raw)
+            submitted = await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"submitted_at")
+            if submitted is None:
+                continue  # gone (archived / deleted)
+            before = await redis.zscore(live_index_key(shard), wf.encode())
+            if before is None:
+                await index_live(redis, wf, submitted)
+                added += 1
+    return added
+
+
+async def backfill_archived(redis, archive) -> int:
+    """Summaries for archived runs from before the summaries existed."""
+    added = 0
+    for key in await archive.store.list("runs/"):
+        wf = key[len("runs/"):-len(".json")] if key.endswith(".json") else None
+        if not wf:
+            continue
+        shard = default_sharding.get_shard(wf)
+        if await redis.hexists(summaries_key(shard), wf.encode()):
+            continue
+        manifest = await archive.get_run(wf)
+        if manifest and await index_archived(redis, manifest):
+            added += 1
+    return added
+
+
+# --------------------------------------------------------------------------- reading
+
+async def _newest(redis, count: int) -> List[Tuple[float, str, bool]]:
+    """The newest `count` runs: (score, workflow id, archived), newest first."""
+    entries = []
+    for shard in range(default_sharding.num_shards):
+        for archived, key in ((False, live_index_key(shard)), (True, archived_index_key(shard))):
+            for wf, score in await redis.zrevrange(key, 0, count - 1, withscores=True):
+                entries.append((score, _t(wf), archived))
+    entries.sort(key=lambda e: e[0], reverse=True)
+    seen, out = set(), []
+    for e in entries:                      # a run being archived can be in both briefly
+        if e[1] not in seen:
+            seen.add(e[1])
+            out.append(e)
+    return out[:count]
+
+
+async def _live_entry(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
+    state = {_t(k): _t(v) for k, v in
+             (await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode())).items()}
+    if not state:
+        return None
+    return {
+        "workflow_id": workflow_id, "archived": False,
+        "name": state.get("name", ""), "status": state.get("status", "unknown"),
+        "created_at": state.get("submitted_at", ""), "submitted_at": state.get("submitted_at", ""),
+        "completed_at": state.get("completed_at", ""), "description": state.get("description", ""),
+        "replay_of": state.get("replay_of", ""),
+        "task_count": int(state.get("total_tasks") or 0),
+        "progress": {"total": int(state.get("total_tasks") or 0),
+                     "completed": int(state.get("completed_tasks") or 0),
+                     "failed": int(state.get("failed_tasks") or 0),
+                     "running": int(state.get("running_tasks") or 0)},
+    }
+
+
+async def _archived_summary(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
+    raw = await redis.hget(summaries_key(default_sharding.get_shard(workflow_id)), workflow_id.encode())
+    return json.loads(raw) if raw else None
+
+
+def _archived_entry(summary: Dict[str, Any]) -> Dict[str, Any]:
+    tasks = summary.get("tasks", [])
+    count = lambda s: sum(1 for t in tasks if t.get("status") == s)
+    return {
+        "workflow_id": summary["workflow_id"], "archived": True,
+        "name": summary.get("name", ""), "status": summary.get("status", "unknown"),
+        "created_at": summary.get("submitted_at", ""), "submitted_at": summary.get("submitted_at", ""),
+        "completed_at": summary.get("completed_at", ""), "description": "",
+        "replay_of": summary.get("replay_of", ""), "task_count": len(tasks),
+        "progress": {"total": len(tasks), "completed": count("completed"), "failed": count("failed"),
+                     "running": 0},
+    }
+
+
+async def list_runs(redis, limit: int = 100, offset: int = 0,
+                    status: Optional[str] = None) -> Tuple[List[Dict[str, Any]], int]:
+    """A page of runs (live and archived), newest first, and the total."""
+    total = 0
+    if not status:
+        for shard in range(default_sharding.num_shards):
+            total += await redis.zcard(live_index_key(shard)) + await redis.zcard(archived_index_key(shard))
+    page, matched, window = [], 0, offset + limit
+    while True:
+        candidates = await _newest(redis, window)
+        page, matched = [], 0
+        for _, wf, archived in candidates:
+            if archived:
+                summary = await _archived_summary(redis, wf)
+                entry = _archived_entry(summary) if summary else None
+            else:
+                entry = await _live_entry(redis, wf)
+            if entry is None or (status and entry["status"] != status):
+                continue
+            matched += 1
+            if matched > offset and len(page) < limit:
+                page.append(entry)
+        exhausted = len(candidates) < window
+        if len(page) >= limit or exhausted or not status:
+            break
+        window *= 4      # a status filter needs more candidates
+    return page, (total if not status else matched + (0 if exhausted else 1))
+
+
+async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[str] = None,
+                     workflow_id: Optional[str] = None) -> Tuple[List[Dict[str, Any]], bool]:
+    """A page of tasks of the newest runs (or of one run), with details. Returns
+    (tasks, more)."""
+    from .workflow_state import get_workflow_definition
+
+    async def tasks_of(wf: str, archived: bool, run_name: str):
+        if archived:
+            summary = await _archived_summary(redis, wf) or {}
+            for t in summary.get("tasks", []):
+                yield {"task_id": t["task_id"], "workflow_id": wf, "workflow_name": summary.get("name", ""),
+                       "name": t["key"], "task_type": t.get("type", ""), "status": t.get("status", ""),
+                       "completed_at": t.get("completed_at", ""), "executed_at": t.get("executed_at", ""),
+                       "archived": True,
+                       "state": {"status": t.get("status", ""), "completed_at": t.get("completed_at", ""),
+                                 "executed_at": t.get("executed_at", "")}}
+            return
+        definition = await get_workflow_definition(redis, wf) or {}
+        for t in definition.get("tasks", []):
+            values = await redis.hmget(default_sharding.get_task_key(t["id"], wf).encode(),
+                                       [b"status", b"completed_at", b"executed_at"])
+            h = dict(zip(("status", "completed_at", "executed_at"), (_t(v) for v in values)))
+            yield {"task_id": t["id"], "workflow_id": wf, "workflow_name": run_name,
+                   "name": t.get("key", t["id"]), "task_type": (t.get("protocol") or "").split("/")[0],
+                   "status": h.get("status") or "pending", "completed_at": h.get("completed_at", ""),
+                   "executed_at": h.get("executed_at", ""), "archived": False,
+                   "state": {"status": h.get("status") or "pending", "completed_at": h.get("completed_at", ""),
+                             "executed_at": h.get("executed_at", "")}}
+
+    if workflow_id:
+        live = await redis.exists(default_sharding.get_workflow_key("state", workflow_id).encode())
+        runs = [(0.0, workflow_id, not live)]
+    else:
+        runs = None
+    page, matched, window = [], 0, max(10, (offset + limit) // 2)
+    while True:
+        candidates = runs if runs is not None else await _newest(redis, window)
+        page, matched = [], 0
+        for _, wf, archived in candidates:
+            name = ""
+            if not archived:
+                name = _t(await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"name"))
+            async for task in tasks_of(wf, archived, name):
+                if status and task["status"] != status:
+                    continue
+                matched += 1
+                if matched > offset and len(page) < limit:
+                    page.append(task)
+            if len(page) >= limit:
+                break
+        exhausted = runs is not None or len(candidates) < window
+        if len(page) >= limit or exhausted:
+            return page, not exhausted or matched > offset + limit
+        window *= 4
+
+
+async def counts(redis) -> Dict[str, Dict[str, int]]:
+    """Runs and tasks by status, tasks by type - live (bounded by the archive's
+    retention) plus archived (counters). No keyspace SCAN."""
+    from .workflow_state import get_workflow_definition
+    totals = await archive_counts(redis)
+    runs, tasks, types = dict(totals["runs"]), dict(totals["tasks"]), dict(totals.get("types", {}))
+
+    def add(d, k, n=1):
+        d[k] = d.get(k, 0) + n
+
+    for shard in range(default_sharding.num_shards):
+        for raw in await redis.zrange(live_index_key(shard), 0, -1):
+            wf = _t(raw)
+            status = await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"status")
+            if status is None:
+                continue
+            add(runs, _t(status))
+            for t in (await get_workflow_definition(redis, wf) or {}).get("tasks", []):
+                add(tasks, _t(await redis.hget(default_sharding.get_task_key(t["id"], wf).encode(), b"status"))
+                    or "pending")
+                add(types, (t.get("protocol") or "unknown").split("/")[0])
+    return {"runs": runs, "tasks": tasks, "types": types}

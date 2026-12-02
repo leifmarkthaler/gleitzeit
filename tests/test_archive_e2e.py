@@ -36,6 +36,15 @@ async def test_archived_run_is_readable_and_replayable():
         await r.aclose()
         assert left == [] and len(manifest["blobs"]) == 1
 
+        # listed as archived, with its tasks
+        listed = await c._request("GET", "/workflows/list", params={"limit": 50})
+        entry = next(w for w in listed["workflows"] if w["workflow_id"] == wf)
+        assert entry["archived"] and entry["status"] == "completed" and entry["task_count"] == 3
+        assert wf in await c.list_workflows(limit=50)                        # returned [] before
+        task_list = await c._request("GET", "/tasks/list", params={"workflow_id": wf})
+        assert sorted(t["name"] for t in task_list["tasks"]) == ["count", "doc", "double"]
+        assert all(t["archived"] and t["status"] == "completed" for t in task_list["tasks"])
+
         # everything still answers - from the archive
         workflow = await c.get_workflow(wf)
         assert workflow.get("archived") and workflow["state"]["status"] == "completed"

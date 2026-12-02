@@ -32,6 +32,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from .run_index import index_archived, unindex_archived, unindex_live, utc_timestamp
 from .sharding import default_sharding
 
 logger = logging.getLogger(__name__)
@@ -297,13 +298,7 @@ async def index_finished_runs(redis) -> int:
 
 
 def _timestamp(raw) -> Optional[float]:
-    if not raw:
-        return None
-    try:
-        text = raw.decode() if isinstance(raw, bytes) else raw
-        return datetime.fromisoformat(text).timestamp() if "T" in text else float(text)
-    except ValueError:
-        return None
+    return utc_timestamp(raw)     # server timestamps are naive UTC
 
 
 # --------------------------------------------------------------------------- a run's keys
@@ -373,6 +368,7 @@ async def delete_run(redis, workflow_id: str) -> int:
         await redis.zrem(f"{{shard:{shard}}}:workflows:by_status:{status}".encode(), wf)
     await redis.zrem(finished_index_key(shard), wf)
     await redis.srem(f"{{shard:{shard}}}:index:workflows".encode(), wf)
+    await unindex_live(redis, workflow_id)
     await redis.hdel(b"{shard:0}:index:workflow_shards", wf)
     if task_ids:
         await redis.hdel(b"{shard:0}:index:task_workflow", *[t.encode() for t in task_ids])
@@ -458,6 +454,7 @@ async def archive_run(redis, archive: Archive, workflow_id: str) -> Dict[str, An
     await archive.put_run(manifest)
     if (await archive.get_run(workflow_id) or {}).get("workflow_id") != workflow_id:
         raise RuntimeError(f"archived manifest of {workflow_id} could not be read back")
+    await index_archived(redis, manifest)        # listed as archived before it leaves Redis
     deleted = await delete_run(redis, workflow_id)
     logger.info(f"Archived {workflow_id} ({len(manifest['tasks'])} tasks, {len(manifest['blobs'])} blobs, "
                 f"{deleted} keys removed from Redis)")
@@ -481,7 +478,7 @@ async def runs_due(redis, settings: Dict[str, Any], now: Optional[float] = None,
     return due[:limit]
 
 
-async def collect_garbage(archive: Archive, now: Optional[float] = None) -> Dict[str, int]:
+async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=None) -> Dict[str, int]:
     """Drop manifests older than keep_in_archive_days, then blobs and lineage
     markers no remaining manifest refers to (mark and sweep)."""
     days = archive.settings.get("keep_in_archive_days", 0)
@@ -498,6 +495,8 @@ async def collect_garbage(archive: Archive, now: Optional[float] = None) -> Dict
             for marker in await archive.store.list(f"lineage/{manifest.get('workflow_id')}/"):
                 await archive.store.delete(marker)
             await archive.store.delete(key)
+            if redis is not None:
+                await unindex_archived(redis, manifest.get("workflow_id", ""))
             removed_runs += 1
             continue
         referenced.update(manifest.get("blobs", []))

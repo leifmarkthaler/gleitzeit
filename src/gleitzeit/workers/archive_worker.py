@@ -21,6 +21,7 @@ from typing import Dict, List
 from .base import BaseWorker, WorkerConfig
 from ..core.archive import (archive_run, archive_settings, collect_garbage, get_archive,
                             index_finished_runs, runs_due)
+from ..core.run_index import backfill_archived, backfill_live
 from ..core.sharding import default_sharding
 
 logger = logging.getLogger(__name__)
@@ -87,6 +88,11 @@ class ArchiveWorker(BaseWorker):
             indexed = await index_finished_runs(self.redis)
             if indexed:
                 logger.info(f"Indexed {indexed} finished run(s) from before the finished index")
+            listed = await backfill_live(self.redis)
+            if archive is not None:
+                listed += await backfill_archived(self.redis, archive)
+            if listed:
+                logger.info(f"Indexed {listed} run(s) for listing")
             while self._running:
                 try:
                     await self.run_once(archive)
@@ -123,7 +129,7 @@ class ArchiveWorker(BaseWorker):
 
         if archive is not None and now - self._last_gc > 86400:
             self._last_gc = now
-            gc = await collect_garbage(archive, now)
+            gc = await collect_garbage(archive, now, self.redis)
             if gc["runs"] or gc["blobs"]:
                 logger.info(f"Archive clean-up: {gc['runs']} run(s), {gc['blobs']} blob(s) removed")
         if archived or trimmed:

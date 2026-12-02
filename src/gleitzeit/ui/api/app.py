@@ -513,56 +513,14 @@ async def api_workflows_list(limit: int = 100):
 
 @app.get("/api/tasks/list")
 async def api_tasks_list(limit: int = 100):
-    """Proxy to tasks API - fetches task IDs then gets full details"""
+    """Tasks with details, newest runs first (one API call - it used to fetch
+    every task and its workflow separately)"""
     try:
-        # First get the task IDs
-        api_response = await client.get(f"/tasks/list?limit={limit}")
-        data = api_response.json()
-        task_ids = data.get("task_ids", [])
-
-        # Fetch full details for each task
-        tasks = []
-        workflows_cache = {}  # Cache workflow data to reduce API calls
-
-        for task_id in task_ids[:limit]:  # Limit to requested number
-            try:
-                task_response = await client.get(f"/tasks/{task_id}")
-                task_data = task_response.json()
-                if task_data and "error" not in task_data and "detail" not in task_data:
-                    # Enrich with task type from workflow
-                    workflow_id = task_data.get("workflow_id")
-                    if workflow_id:
-                        # Check cache first
-                        if workflow_id not in workflows_cache:
-                            try:
-                                wf_response = await client.get(f"/workflows/{workflow_id}")
-                                workflows_cache[workflow_id] = wf_response.json()
-                            except Exception:
-                                workflows_cache[workflow_id] = None
-
-                        # Extract task type from workflow
-                        wf_data = workflows_cache.get(workflow_id)
-                        if wf_data:
-                            workflow_def = wf_data.get("data", {}).get("workflow", {})
-                            for task_def in workflow_def.get("tasks", []):
-                                if task_def.get("id") == task_id:
-                                    protocol = task_def.get("protocol", "unknown")
-                                    task_data["task_type"] = protocol.split("/")[0]
-                                    break
-
-                    tasks.append(task_data)
-            except Exception as task_error:
-                logger.warning(f"Failed to fetch task {task_id}: {task_error}")
-                continue
-
-        return {
-            "tasks": tasks,
-            "total": data.get("total", len(tasks))
-        }
+        data = (await client.get("/tasks/list", params={"limit": limit})).json()
+        return {"tasks": data.get("tasks", []), "total": data.get("total", 0)}
     except Exception as e:
         logger.error(f"Failed to fetch tasks: {e}")
         return {"tasks": [], "total": 0}
-
 
 @app.get("/api/workflows/{workflow_id}")
 async def api_workflow_detail(workflow_id: str):

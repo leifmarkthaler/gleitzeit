@@ -12,6 +12,7 @@ import redis.asyncio as aioredis
 from ...core.sharding import default_sharding
 from ...core import replay
 from ...core.archive import ManifestRedis, archived_run, archived_task, get_archive
+from ...core.run_index import list_tasks
 from ...core.blobs import BlobMissing, materialize
 from ...core.task_record import get_attempts, get_input
 from ...core.workflow_state import ResumeError, get_workflow_definition, request_resume
@@ -94,119 +95,18 @@ async def list_task_ids(
     workflow_id: Optional[str] = None,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """List task identifiers with optional filtering"""
-
-    task_ids: List[str] = []
-
-    if workflow_id:
-        # Direct lookup for workflow-specific tasks
-        # First get the shard for this workflow
-        shard_bytes = await redis.hget(b"{shard:0}:index:workflow_shards", workflow_id.encode())
-
-        if shard_bytes:
-            shard = shard_bytes.decode()
-            # Get dependency graph for this workflow
-            graph_key = f"{{shard:{shard}}}:workflow:dependency:graph:{workflow_id}"
-            graph_data = await redis.hgetall(graph_key.encode())
-
-            if graph_data:
-                for task_id_bytes in graph_data.keys():
-                    task_id = task_id_bytes.decode()
-
-                    # If we need to filter by status, check it
-                    if status:
-                        # Direct lookup using shard
-                        task_key = f"{{shard:{shard}}}:task:status:{task_id}"
-                        task_status = await redis.hget(task_key.encode(), b"status")
-                        if task_status and task_status.decode() == status:
-                            task_ids.append(task_id)
-                    else:
-                        task_ids.append(task_id)
-        else:
-            # Fallback to scan if index doesn't exist
-            graph_key_pattern = f"*:workflow:dependency:graph:{workflow_id}"
-            async for key in redis.scan_iter(match=graph_key_pattern.encode(), count=10):
-                graph_data = await redis.hgetall(key)
-                for task_id_bytes in graph_data.keys():
-                    task_id = task_id_bytes.decode()
-                    if status:
-                        task_pattern = f"*:task:status:{task_id}".encode()
-                        async for task_key in redis.scan_iter(match=task_pattern, count=10):
-                            task_data = await redis.hgetall(task_key)
-                            if task_data.get(b"status", b"").decode() == status:
-                                task_ids.append(task_id)
-                            break
-                    else:
-                        task_ids.append(task_id)
-                break
-    else:
-        # List all tasks across all workflows using indexes
-        # Get all tasks from the task->workflow index
-        all_task_mappings = await redis.hgetall(b"{shard:0}:index:task_workflow")
-
-        if all_task_mappings:
-            # If filtering by status, we need to check each task
-            if status:
-                # Group tasks by workflow for efficient batch lookup
-                workflow_tasks = {}
-                for task_id_bytes, wf_id_bytes in all_task_mappings.items():
-                    wf_id = wf_id_bytes.decode()
-                    if wf_id not in workflow_tasks:
-                        workflow_tasks[wf_id] = []
-                    workflow_tasks[wf_id].append(task_id_bytes.decode())
-
-                # Check status for each workflow's tasks
-                for wf_id, wf_task_ids in workflow_tasks.items():
-                    # Get shard for this workflow
-                    shard_bytes = await redis.hget(b"{shard:0}:index:workflow_shards", wf_id.encode())
-                    if shard_bytes:
-                        shard = shard_bytes.decode()
-                        # Batch check task statuses
-                        pipe = redis.pipeline()
-                        for tid in wf_task_ids:
-                            task_key = f"{{shard:{shard}}}:task:status:{tid}"
-                            pipe.hget(task_key.encode(), b"status")
-
-                        statuses = await pipe.execute()
-                        for tid, task_status in zip(wf_task_ids, statuses):
-                            if task_status and task_status.decode() == status:
-                                task_ids.append(tid)
-            else:
-                # No status filter, return all task IDs
-                task_ids = [tid.decode() for tid in all_task_mappings.keys()]
-        else:
-            # Fallback to scanning if indexes don't exist
-            pattern = b"*:task:status:*"
-            seen_keys = set()
-            async for key in redis.scan_iter(match=pattern, count=200):
-                if key in seen_keys:
-                    continue  # Skip already processed keys
-                seen_keys.add(key)
-
-                task_id = key.decode().split(':')[-1]
-
-                # Apply filters
-                if status or workflow_id:
-                    task_data = await redis.hgetall(key)
-                    if task_data:
-                        if status and task_data.get(b"status", b"").decode() != status:
-                            continue
-                        if workflow_id and task_data.get(b"workflow_id", b"").decode() != workflow_id:
-                            continue
-
-                task_ids.append(task_id)
-
-    # Reverse to show newest tasks first
-    task_ids.reverse()
-
-    total = len(task_ids)
-    paginated = task_ids[offset: offset + limit]
-
+    """Tasks of the newest runs (or of one run), with their details - live and
+    archived. Reads only what the page needs (core/run_index.py); it used to
+    read the global task index, and the UI then fetched every task one by one."""
+    limit = max(1, min(limit, 1000))
+    tasks, more = await list_tasks(redis, limit, max(0, offset), status, workflow_id)
     return {
-        "task_ids": paginated,
-        "total": total,
+        "tasks": tasks,
+        "task_ids": [t["task_id"] for t in tasks],
+        "total": offset + len(tasks) + (1 if more else 0),
+        "more": more,
         "limit": limit,
-        "offset": offset
+        "offset": offset,
     }
 
 

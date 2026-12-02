@@ -86,8 +86,13 @@ async def test_archive_run_writes_manifest_and_blobs_then_clears_redis(r, archiv
     assert json.loads(await archive.get_blob(ref["$blob"])) == big          # content-addressed copy
     assert await archive.store.exists(A.blob_object(ref["$blob"]))
 
-    # nothing of the run is left in Redis - only the unrelated key
-    assert await r.keys("*") == [b"unrelated"]
+    # nothing of the run is left in Redis: the unrelated key stays, and the
+    # run is now listed as archived (shared index keys with its summary)
+    keys = sorted(k.decode() for k in await r.keys("*"))
+    assert not [k for k in keys if wf in k]
+    assert set(keys) == {"unrelated", "{shard:0}:archive:counts",
+                         f"{{shard:{sh.get_shard(wf)}}}:archive:runs",
+                         f"{{shard:{sh.get_shard(wf)}}}:archive:summaries"}
 
 
 async def test_blob_falls_back_to_the_archive(r, archive, monkeypatch):

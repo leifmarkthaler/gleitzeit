@@ -12,6 +12,7 @@
         .badge-completed { background: rgba(34, 197, 94, 0.1); color: var(--success-color); }
         .badge-running, .badge-submitted { background: rgba(245, 158, 11, 0.1); color: var(--warning-color); }
         .badge-failed { background: rgba(239, 68, 68, 0.1); color: var(--error-color); }
+        .badge-archived { background: rgba(100, 116, 139, 0.12); color: var(--text-secondary); }
         .loading { text-align: center; padding: 2rem; color: var(--text-secondary); }
 
         .error-banner {
@@ -220,7 +221,7 @@
 
                 html += '<tr>';
                 html += `<td><code>${esc(id.substring(0, 12))}...</code></td>`;
-                html += `<td>${esc(name)}</td>`;
+                html += `<td>${esc(name)}${workflow.archived ? ' <span class="badge badge-archived" title="Moved to the archive - still readable and replayable">archived</span>' : ''}</td>`;
                 html += `<td><span class="badge badge-${esc(status)}">${esc(status)}</span></td>`;
                 html += `<td>${esc(taskCount)}</td>`;
                 html += `<td>${esc(createdLocal)}</td>`;

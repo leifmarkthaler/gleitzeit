@@ -10,6 +10,7 @@ import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
 from ..dependencies import get_redis
+from ...core.run_index import counts as run_counts
 from ...core.worker_commands import send_worker_command
 from ...core.worker_registry import list_workers as list_registered
 
@@ -92,34 +93,14 @@ async def get_metrics(
     }
 
     try:
-        # Count workflows by status
-        async for key in redis.scan_iter(match=b"{shard:*}:workflow:state:*", count=100):
-            wf_status = await redis.hget(key, b"status")
-            if wf_status:
-                metrics["workflows"]["total"] += 1
-                status_str = wf_status.decode()
-                if status_str == "running":
-                    metrics["workflows"]["running"] += 1
-                elif status_str == "completed":
-                    metrics["workflows"]["completed"] += 1
-                elif status_str == "failed":
-                    metrics["workflows"]["failed"] += 1
-
-        # Count tasks by status
-        async for key in redis.scan_iter(match=b"{shard:*}:task:status:*", count=200):
-            task_status = await redis.hget(key, b"status")
-            if task_status:
-                metrics["tasks"]["total"] += 1
-                status_str = task_status.decode()
-                if status_str == "pending":
-                    metrics["tasks"]["pending"] += 1
-                elif status_str == "running":
-                    metrics["tasks"]["running"] += 1
-                elif status_str == "completed":
-                    metrics["tasks"]["completed"] += 1
-                elif status_str == "failed":
-                    metrics["tasks"]["failed"] += 1
-
+        # live runs via the run index, archived ones via counters (no SCAN)
+        c = await run_counts(redis)
+        metrics["workflows"]["total"] = sum(c["runs"].values())
+        for key in ("running", "completed", "failed"):
+            metrics["workflows"][key] = c["runs"].get(key, 0)
+        metrics["tasks"]["total"] = sum(c["tasks"].values())
+        for key in ("pending", "running", "completed", "failed"):
+            metrics["tasks"][key] = c["tasks"].get(key, 0)
         return metrics
 
     except Exception as e:
@@ -162,16 +143,8 @@ async def get_workflow_metrics(
     elif time_range.endswith('d'):
         hours = int(time_range[:-1]) * 24
 
-    status_counts: Dict[str, int] = {}
-    total = 0
-
-    async for key in redis.scan_iter(match=b"{shard:*}:workflow:state:*", count=100):
-        state_data = await redis.hgetall(key)
-        if not state_data:
-            continue
-        total += 1
-        status_value = state_data.get(b"status", b"unknown").decode()
-        status_counts[status_value] = status_counts.get(status_value, 0) + 1
+    status_counts: Dict[str, int] = (await run_counts(redis))["runs"]
+    total = sum(status_counts.values())
 
     return {
         "time_range": time_range,
@@ -190,20 +163,10 @@ async def get_task_metrics(
 ):
     """Get task-specific metrics"""
 
-    total = 0
-    status_counts: Dict[str, int] = {}
-    protocol_counts: Dict[str, int] = {}
-
-    async for key in redis.scan_iter(match=b"{shard:*}:task:status:*", count=200):
-        state_data = await redis.hgetall(key)
-        if not state_data:
-            continue
-        total += 1
-        status_value = state_data.get(b"status", b"unknown").decode()
-        status_counts[status_value] = status_counts.get(status_value, 0) + 1
-
-        protocol_value = state_data.get(b"protocol", b"unknown").decode()
-        protocol_counts[protocol_value] = protocol_counts.get(protocol_value, 0) + 1
+    c = await run_counts(redis)
+    status_counts: Dict[str, int] = c["tasks"]
+    protocol_counts: Dict[str, int] = c["types"]
+    total = sum(status_counts.values())
 
     return {
         "time_range": time_range,

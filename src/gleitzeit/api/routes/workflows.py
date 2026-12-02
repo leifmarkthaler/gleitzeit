@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from ...core.sharding import default_sharding
 from ...core import replay
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
+from ...core.run_index import list_runs
 from ...core.event_store import EventLevel, EventStore
 from ...core.events import EventType
 from ...core.workflow_state import (ResumeError, get_workflow_definition, get_workflow_status,
@@ -47,101 +48,17 @@ async def list_workflows(
     status: Optional[str] = None,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """List workflows with full details"""
-
-    workflows = []
-
-    # Use per-shard indexes instead of scanning
-    for shard in range(16):
-        index_key = f"{{shard:{shard}}}:index:workflows"
-        workflow_ids = await redis.smembers(index_key.encode())
-
-        if not workflow_ids:
-            continue
-
-        # Use pipeline for efficient batch fetching
-        pipe = redis.pipeline()
-        for wf_id_bytes in workflow_ids:
-            workflow_id = wf_id_bytes.decode()
-
-            # Get consolidated workflow state
-            state_key = default_sharding.get_workflow_key("state", workflow_id)
-            pipe.hgetall(state_key.encode())
-
-            # Get workflow definition (if needed for details)
-            data_key = default_sharding.get_workflow_key("data", workflow_id)
-            pipe.hget(data_key.encode(), b"workflow")
-
-        # Execute pipeline and process results in groups of 2
-        results = await pipe.execute()
-        workflow_ids_list = list(workflow_ids)
-
-        for i in range(0, len(results), 2):
-            state_data = results[i]
-            workflow_data = results[i + 1]
-
-            if not state_data:
-                continue
-
-            workflow_id = workflow_ids_list[i // 2].decode()
-
-            # Decode consolidated state data
-            decoded_state = {k.decode(): v.decode() for k, v in state_data.items()}
-
-            # Get status from consolidated state
-            status_value = decoded_state.get("status", "unknown")
-
-            workflow_info = {
-                "workflow_id": workflow_id,
-                "name": decoded_state.get("name", "Unnamed"),
-                "status": status_value,
-                "created_at": decoded_state.get("submitted_at", ""),
-                "description": decoded_state.get("description", ""),
-                "version": decoded_state.get("version", ""),
-                "progress": {}
-            }
-
-            # Add task count from workflow definition if available
-            if workflow_data:
-                try:
-                    data = json.loads(workflow_data)
-                    workflow_info["task_count"] = len(data.get("tasks", []))
-                except json.JSONDecodeError:
-                    pass
-            else:
-                # Use total_tasks from state if definition not available
-                workflow_info["task_count"] = int(decoded_state.get("total_tasks", 0))
-
-            # Use task counts from consolidated state
-            completed_count = int(decoded_state.get("completed_tasks", 0))
-            failed_count = int(decoded_state.get("failed_tasks", 0))
-            skipped_count = int(decoded_state.get("skipped_tasks", 0))
-            blocked_count = int(decoded_state.get("blocked_tasks", 0))
-            running_count = int(decoded_state.get("running_tasks", 0))
-            total_count = int(decoded_state.get("total_tasks", 0))
-
-            workflow_info["progress"] = {
-                "total": total_count,
-                "completed": completed_count,
-                "failed": failed_count,
-                "running": running_count
-            }
-
-            # Apply status filter if specified
-            if not status or workflow_info["status"] == status:
-                workflows.append(workflow_info)
-
-    # Sort by creation time (most recent first)
-    workflows.sort(key=lambda w: w.get("created_at", ""), reverse=True)
-
-    total = len(workflows)
-    paginated = workflows[offset: offset + limit]
-
+    """Runs, newest first - live ones and archived ones (`"archived": true`).
+    Reads only the requested page (core/run_index.py); it used to load every
+    run on every call."""
+    limit = max(1, min(limit, 1000))
+    workflows, total = await list_runs(redis, limit, max(0, offset), status)
     return {
-        "workflows": paginated,
+        "workflows": workflows,
+        "workflow_ids": [w["workflow_id"] for w in workflows],
         "total": total,
         "limit": limit,
-        "offset": offset
+        "offset": offset,
     }
 
 

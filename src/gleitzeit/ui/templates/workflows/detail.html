@@ -23,6 +23,12 @@
                 <span class="info-label">Submitted:</span>
                 <span id="submitted-time">{{ workflow.get('data', {}).get('workflow', {}).get('created_at') or workflow.get('state', {}).get('completed_at') or 'N/A' }}</span>
             </div>
+            {% if workflow.get('archived') %}
+            <div class="info-item">
+                <span class="info-label">Storage:</span>
+                <span>Archived - read from the archive (still replayable)</span>
+            </div>
+            {% endif %}
         </div>
     </div>
 
