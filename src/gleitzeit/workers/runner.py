@@ -31,8 +31,9 @@ def import_worker_class(class_path: str) -> Type[BaseWorker]:
 
 
 async def run_worker(args):
-    """Run a worker instance"""
+    """Run a worker instance; returns the process exit code"""
     redis = None
+    exit_code = 0
     try:
         # Initialize instance identity from environment variable
         # This is passed from the main process via GLEITZEIT_INSTANCE_ID
@@ -121,6 +122,7 @@ async def run_worker(args):
 
         # Run worker
         await worker.run()
+        exit_code = worker.exit_code
 
     except KeyboardInterrupt:
         logger.info("Worker interrupted by user")
@@ -130,6 +132,7 @@ async def run_worker(args):
     finally:
         if redis:
             await redis.aclose()
+    return exit_code
 
 
 def main():
@@ -211,7 +214,7 @@ def main():
             parser.error("--worker-id is required when not using --config-key")
 
     # Run worker
-    asyncio.run(run_worker(args))
+    sys.exit(asyncio.run(run_worker(args)))
 
 
 if __name__ == '__main__':

@@ -19,6 +19,7 @@ import uuid
 from ..core.redis_cluster import GleitzeitRedisCluster, RedisConfig
 from .pending_recovery import PendingRecoveryMixin
 from ..core.logging_mixin import LoggingMixin
+from ..core.worker_commands import EXIT_STOPPED
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,8 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
     """
 
     def __init__(self, config: WorkerConfig):
+        # Process exit code after run() returns (EXIT_STOPPED: stopped on request)
+        self.exit_code = 0
         super().__init__()  # Initialize LoggingMixin
         self.config = config
         self.logger = logging.getLogger(f"{config.worker_type}.{config.worker_id}")
@@ -622,13 +625,14 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         self.logger.info(f"Stopping worker: {reason}")
 
         # Update status
-        worker_key = f"{{shard:0}}:worker:registry:{self.config.worker_id}"
+        worker_key = f"{{shard:0}}:worker:registry:{self.config.worker_type}:{self.config.worker_id}"
         await self.redis.hset(
             worker_key.encode(),
             b"status", b"stopping"
         )
 
-        # Trigger shutdown
+        # Trigger shutdown; the exit code tells `gleitzeit serve` not to restart it
+        self.exit_code = EXIT_STOPPED
         self._running = False
 
     async def _handle_restart_command(self, command: Dict[str, Any]):
@@ -649,7 +653,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         self.logger.info(f"Restarting worker: {reason}")
 
         # Mark for restart
-        worker_key = f"{{shard:0}}:worker:registry:{self.config.worker_id}"
+        worker_key = f"{{shard:0}}:worker:registry:{self.config.worker_type}:{self.config.worker_id}"
         await self.redis.hset(
             worker_key.encode(),
             mapping={

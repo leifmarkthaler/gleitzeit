@@ -336,8 +336,8 @@
                             </td>
                             <td class="actions-cell">
                                 <button class="btn-details-sm" onclick="showWorkerDetails('{{ process.type }}', {{ process.pid }})">Details</button>
-                                {% if not process.is_current %}
-                                <button class="btn-stop-sm" onclick="stopWorker('{{ process.type }}', {{ process.pid }})">Stop</button>
+                                {% if process.stoppable %}
+                                <button class="btn-stop-sm" onclick="stopWorker('{{ process.worker_id }}')">Stop</button>
                                 {% endif %}
                             </td>
                         </tr>
@@ -1950,43 +1950,10 @@ async function showWorkerDetails(workerType, pid) {
     }
 }
 
-async function stopWorker(workerType, pid) {
-    if (!confirm(`Are you sure you want to stop ${workerType}?`)) {
-        return;
-    }
-
-    try {
-        // Extract worker name from type
-        const workerName = workerType.replace('worker_', '').replace('_server', '');
-
-        const protocol = window.location.protocol === 'https:' ? 'https:' : 'http:';
-        const response = await fetch(`${protocol}//${window.location.hostname}:{{ api_port }}/workers/stop`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-                worker_name: workerName,
-                force: false,
-                timeout: 10
-            })
-        });
-
-        if (!response.ok) {
-            const error = await response.json();
-            throw new Error(error.detail || 'Failed to stop worker');
-        }
-
-        const result = await response.json();
-        alert(`✅ Successfully stopped ${result.total_stopped} worker(s)\n` +
-              `Docker: ${result.docker_stopped}, Native: ${result.native_stopped}\n` +
-              `Registry cleaned: ${result.registry_cleaned}`);
-
-        // Refresh the page
-        window.location.reload();
-    } catch (error) {
-        alert(`❌ Failed to stop worker: ${error.message}`);
-    }
+function stopWorker(workerId) {
+    // The worker shuts down cleanly; `gleitzeit serve` does not restart it
+    postAction(`/api/workers/${workerId}/stop`,
+               `Stop worker ${workerId}? It is not restarted until Gleitzeit is restarted.`);
 }
 
 // WebSocket connection for real-time updates

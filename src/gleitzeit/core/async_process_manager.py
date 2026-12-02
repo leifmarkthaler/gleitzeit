@@ -20,6 +20,7 @@ import uuid
 import socket
 import redis
 from .sharding import validate_sharding_config, ShardingConfigurationError
+from .worker_commands import EXIT_STOPPED
 
 logger = logging.getLogger(__name__)
 
@@ -359,7 +360,10 @@ class AsyncProcessManager:
                         'died_at': datetime.now().isoformat()
                     }
 
-                    logger.error(f"Process {name} died with code {returncode}")
+                    if returncode == EXIT_STOPPED:
+                        logger.info(f"Process {name} stopped on request")
+                    else:
+                        logger.error(f"Process {name} died with code {returncode}")
 
                     # Clean up
                     del self.processes[name]
@@ -967,6 +971,10 @@ class AsyncServiceManager:
 
             for name, info in status.items():
                 if info.get('status') != 'dead':
+                    continue
+
+                if info.get('exit_code') == EXIT_STOPPED:
+                    logger.info(f"Worker {name} was stopped on request - not restarting it")
                     continue
 
                 logger.error(f"Worker {name} died with exit code {info.get('exit_code')}")

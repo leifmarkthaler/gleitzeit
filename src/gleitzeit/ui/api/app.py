@@ -15,6 +15,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from ...core.worker_commands import NOT_STOPPABLE
+
 logger = logging.getLogger(__name__)
 
 # WebSocket connection manager
@@ -192,6 +194,10 @@ async def handlers_list(request: Request):
                 process_type = "unknown"
                 process_name = "Gleitzeit Process"
                 port = None
+                worker_id = None
+                if '--worker-id' in cmdline:
+                    i = cmdline.index('--worker-id')
+                    worker_id = cmdline[i + 1] if i + 1 < len(cmdline) else None
 
                 # Determine process type
                 if 'uvicorn' in cmdline_str and 'ui.api.app' in cmdline_str:
@@ -212,6 +218,7 @@ async def handlers_list(request: Request):
                     # Extract worker type from config key
                     for part in cmdline:
                         if 'worker:config:' in part:
+                            worker_id = worker_id or part.split(':')[2]
                             worker_type = part.split(':')[2].split('-')[0]
                             process_type = f"worker_{worker_type}"
                             process_name = f"{worker_type.replace('_', ' ').title()} Worker"
@@ -227,6 +234,9 @@ async def handlers_list(request: Request):
                 processes.append({
                     'pid': proc.info['pid'],
                     'type': process_type,
+                    'worker_id': worker_id,
+                    # stopping the API/UI would cut off the page itself
+                    'stoppable': bool(worker_id) and worker_id.rsplit('-', 1)[0] not in NOT_STOPPABLE,
                     'name': process_name,
                     'cpu_percent': proc.info.get('cpu_percent', 0),
                     'memory_mb': memory_mb,
@@ -756,6 +766,12 @@ async def api_retry_task(task_id: str):
 async def api_retry_workflow(workflow_id: str):
     """Retry all failed tasks of a failed workflow"""
     return await _forward_post(f"/workflows/{workflow_id}/retry")
+
+
+@app.post("/api/workers/{worker_id}/stop")
+async def api_stop_worker(worker_id: str):
+    """Stop one worker (exact id); `gleitzeit serve` won't restart it"""
+    return await _forward_post(f"/system/workers/{worker_id}/stop?reason=stopped+from+the+UI")
 
 
 @app.get("/api/system/logs/workflow/{workflow_id}")
