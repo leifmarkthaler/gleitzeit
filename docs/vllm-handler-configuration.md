@@ -9,7 +9,7 @@ Add vLLM handler configuration to your `gleitzeit.yaml`:
 ```yaml
 handlers:
   vllm:
-    base_url: "http://localhost:8000"  # vLLM server URL
+    base_url: "http://localhost:8001"  # vLLM server URL (8000 is the Gleitzeit API)
     timeout: 300                        # Request timeout in seconds
     default_model: "meta-llama/Llama-2-7b-hf"  # Optional default model
     default_max_tokens: 256             # Optional default max tokens
@@ -31,23 +31,23 @@ handlers:
 pip install vllm
 
 # Start vLLM server with a model
-vllm serve meta-llama/Llama-2-7b-hf
+vllm serve meta-llama/Llama-2-7b-hf --port 8001
 
 # Or with specific port and GPU
-vllm serve meta-llama/Llama-2-7b-hf --port 8000 --gpu-memory-utilization 0.9
+vllm serve meta-llama/Llama-2-7b-hf --port 8001 --gpu-memory-utilization 0.9
 ```
 
 ### Advanced Options
 
 ```bash
 # Enable tensor parallelism for multi-GPU
-vllm serve meta-llama/Llama-2-70b-hf --tensor-parallel-size 4
+vllm serve meta-llama/Llama-2-70b-hf --tensor-parallel-size 4 --port 8001
 
 # Set quantization for lower memory
-vllm serve meta-llama/Llama-2-7b-hf --quantization awq
+vllm serve meta-llama/Llama-2-7b-hf --quantization awq --port 8001
 
 # Custom max model length
-vllm serve meta-llama/Llama-2-7b-hf --max-model-len 4096
+vllm serve meta-llama/Llama-2-7b-hf --max-model-len 4096 --port 8001
 ```
 
 ## Supported Methods
@@ -303,7 +303,7 @@ The vLLM handler includes:
 # gleitzeit.yaml
 handlers:
   vllm:
-    base_url: "http://localhost:8000"
+    base_url: "http://localhost:8001"
     timeout: 120
     default_model: "meta-llama/Llama-2-13b-hf"
     default_max_tokens: 512
@@ -314,7 +314,7 @@ handlers:
       reset_timeout: 30
 
 # Start vLLM (in separate terminal)
-# vllm serve meta-llama/Llama-2-13b-hf --gpu-memory-utilization 0.9 --max-model-len 4096
+# vllm serve meta-llama/Llama-2-13b-hf --gpu-memory-utilization 0.9 --max-model-len 4096 --port 8001
 
 # Workflow
 name: production-vllm-workflow

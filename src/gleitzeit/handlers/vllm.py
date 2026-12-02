@@ -67,7 +67,7 @@ class VllmHandler(BaseHandler):
         Initialize vLLM handler.
 
         Config options:
-            - base_url: vLLM server URL (default: http://localhost:8000)
+            - base_url: vLLM server URL (default: http://localhost:8001 - 8000 is Gleitzeit's own API)
             - timeout: Request timeout in seconds (default: 300)
             - default_model: Default model to use if not specified
             - default_max_tokens: Default max tokens for generation
@@ -76,7 +76,7 @@ class VllmHandler(BaseHandler):
             - api_key: Optional API key for authentication
         """
         super().__init__(config)
-        self.base_url = self.config.get('base_url', 'http://localhost:8000')
+        self.base_url = self.config.get('base_url', 'http://localhost:8001')
         # Remove trailing slash if present
         self.base_url = self.base_url.rstrip('/')
 

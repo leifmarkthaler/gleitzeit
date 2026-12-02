@@ -59,10 +59,14 @@ workflow:
       method: python/execute
       dependencies: [validate_data_quality, validate_business_rules]
       params:
+        # ${...} references belong in params; the code reads them from `inputs`
+        inputs:
+          items: "${generate_data.items}"
+          total: "${generate_data.total}"
         code: |
           # This task only runs if both validations pass
-          items = ${generate_data.items}
-          total = ${generate_data.total}
+          items = inputs['items']
+          total = inputs['total']
 
           result = {
               'processed_items': items,
@@ -79,19 +83,20 @@ workflow:
       params:
         code: |
           # This only runs if process_data runs
+          from datetime import datetime, timezone
           print("Results saved successfully")
-          result = {'saved': True, 'timestamp': '${workflow.timestamp}'}
+          result = {'saved': True, 'timestamp': datetime.now(timezone.utc).isoformat()}
 
-    # Alternative path: Handle validation failure
+    # Alternative path: runs regardless of the validation result. It depends on
+    # the data, not on the validation (a task that depends on a failed
+    # validation is skipped), and checks the data itself.
     - name: handle_invalid_data
       protocol: python/v1
       method: python/execute
-      dependencies: [validate_data_quality]
-      validation_behavior: "continue"  # Run even if validation fails
+      dependencies: [generate_data]
       params:
         code: |
-          # This runs regardless of validation result
-          validation_passed = ${validate_data_quality.valid}
+          validation_passed = inputs['generate_data']['items'] > 0
 
           if not validation_passed:
               print("Data validation failed - sending notification")

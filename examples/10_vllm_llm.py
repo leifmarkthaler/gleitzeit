@@ -8,8 +8,9 @@ This example demonstrates:
 4. Streaming responses
 
 Prerequisites:
-- vLLM server running (default: http://localhost:8000)
-  Start with: vllm serve meta-llama/Llama-2-7b-hf
+- vLLM server running on http://localhost:8001 (the handler default;
+  8000 is the Gleitzeit API). Start with:
+  vllm serve meta-llama/Llama-2-7b-hf --port 8001
 - Redis running
 - Gleitzeit running
 
@@ -21,8 +22,6 @@ import asyncio
 import sys
 from pathlib import Path
 
-# Add src to path for local development
-sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from gleitzeit.client import GleitzeitClient
 
@@ -54,15 +53,15 @@ async def example_vllm_completion():
 
     async with GleitzeitClient(auto_login=True) as client:
         # Submit workflow
-        workflow_id = await client.submit_workflow(workflow)
+        workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
 
         # Wait for completion
         result = await client.wait_for_workflow(workflow_id, timeout=120)
-        print(f"✓ Workflow completed with status: {result['status']}")
+        print(f"✓ Workflow completed with status: {result.status}")
 
         # Get task results
-        tasks = await client.list_workflow_tasks(workflow_id)
+        tasks = await client.get_workflow_tasks(workflow_id)
         for task in tasks:
             if task['status'] == 'completed' and task['result']:
                 print(f"\n📝 Generated Text:")
@@ -109,15 +108,15 @@ async def example_vllm_chat():
 
     async with GleitzeitClient(auto_login=True) as client:
         # Submit workflow
-        workflow_id = await client.submit_workflow(workflow)
+        workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
 
         # Wait for completion
         result = await client.wait_for_workflow(workflow_id, timeout=120)
-        print(f"✓ Workflow completed with status: {result['status']}")
+        print(f"✓ Workflow completed with status: {result.status}")
 
         # Get task results
-        tasks = await client.list_workflow_tasks(workflow_id)
+        tasks = await client.get_workflow_tasks(workflow_id)
         for task in tasks:
             if task['status'] == 'completed' and task['result']:
                 message = task['result'].get('message', {})
@@ -155,15 +154,15 @@ async def example_vllm_streaming():
 
     async with GleitzeitClient(auto_login=True) as client:
         # Submit workflow
-        workflow_id = await client.submit_workflow(workflow)
+        workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
 
         # Wait for completion
         result = await client.wait_for_workflow(workflow_id, timeout=120)
-        print(f"✓ Workflow completed with status: {result['status']}")
+        print(f"✓ Workflow completed with status: {result.status}")
 
         # Get task results
-        tasks = await client.list_workflow_tasks(workflow_id)
+        tasks = await client.get_workflow_tasks(workflow_id)
         for task in tasks:
             if task['status'] == 'completed' and task['result']:
                 print(f"\n📝 Streamed Text:")
@@ -193,15 +192,15 @@ async def example_list_models():
 
     async with GleitzeitClient(auto_login=True) as client:
         # Submit workflow
-        workflow_id = await client.submit_workflow(workflow)
+        workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
 
         # Wait for completion
         result = await client.wait_for_workflow(workflow_id, timeout=60)
-        print(f"✓ Workflow completed with status: {result['status']}")
+        print(f"✓ Workflow completed with status: {result.status}")
 
         # Get task results
-        tasks = await client.list_workflow_tasks(workflow_id)
+        tasks = await client.get_workflow_tasks(workflow_id)
         for task in tasks:
             if task['status'] == 'completed' and task['result']:
                 models = task['result']
@@ -256,15 +255,15 @@ async def example_multi_step_conversation():
 
     async with GleitzeitClient(auto_login=True) as client:
         # Submit workflow
-        workflow_id = await client.submit_workflow(workflow)
+        workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
 
         # Wait for completion
         result = await client.wait_for_workflow(workflow_id, timeout=180)
-        print(f"✓ Workflow completed with status: {result['status']}")
+        print(f"✓ Workflow completed with status: {result.status}")
 
         # Get task results
-        tasks = await client.list_workflow_tasks(workflow_id)
+        tasks = await client.get_workflow_tasks(workflow_id)
         for i, task in enumerate(tasks, 1):
             if task['status'] == 'completed' and task['result']:
                 message = task['result'].get('message', {})

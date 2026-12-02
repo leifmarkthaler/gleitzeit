@@ -34,17 +34,20 @@ workflow:
       method: python/execute
       dependencies: [validate_threshold]
       params:
+        # ${...} references belong in params; the code reads them from `inputs`
+        inputs:
+          value: "${create_test_data.value}"
         code: |
-          value = ${create_test_data.value}
+          value = inputs['value']
           result = {'processed_value': value * 2}
           print(f"Processing value {value} -> {value * 2}")
 
-    # This task always runs to show validation_behavior override
+    # Runs regardless of the validation result: it depends on the data, not on
+    # the validation (a task that depends on a failed validation is skipped)
     - name: always_run
       protocol: python/v1
       method: python/execute
-      dependencies: [validate_threshold]
-      validation_behavior: "continue"
+      dependencies: [create_test_data]
       params:
         code: |
           print("This task always runs regardless of validation")

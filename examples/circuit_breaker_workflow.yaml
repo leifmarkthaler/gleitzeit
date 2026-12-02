@@ -1,76 +1,70 @@
 name: circuit-breaker-demo
-description: Demonstrates circuit breaker protecting external service calls
+description: Demonstrates the circuit breaker protecting calls to Ollama
 
-# Workflow configuration
-config:
-  handlers:
-    # Configure Ollama handler with circuit breaker
-    ollama:
-      base_url: "http://localhost:11434"
-      timeout: 30
-      circuit_breaker:
-        failure_threshold: 3      # Open after 3 failures
-        success_threshold: 2       # Close after 2 successes in half-open
-        reset_timeout: 60         # Try half-open after 60 seconds
-        half_open_max_calls: 2    # Max 2 test calls in half-open state
+# Requires Ollama with the model below: ollama pull llama3.2
+#
+# The circuit breaker is configured for the Ollama handler in gleitzeit.yaml
+# (handlers.ollama.config.circuit_breaker), not per workflow:
+#
+#   handlers:
+#     ollama:
+#       config:
+#         circuit_breaker:
+#           enabled: true
+#           failure_threshold: 3   # open after 3 failures
+#           success_threshold: 2   # close after 2 successes in half-open
+#           reset_timeout: 60      # try half-open after 60 seconds
 
 tasks:
-  # This task will be protected by circuit breaker
+  # This task is protected by the circuit breaker
   - id: generate_text_1
+    type: ollama
     method: ollama/generate
     params:
-      model: llama2
+      model: llama3.2
       prompt: "Write a haiku about circuit breakers in software"
       options:
         temperature: 0.7
-        max_tokens: 50
 
-  # Another task - will fail fast if circuit is open
+  # Fails fast if the circuit is open
   - id: generate_text_2
+    type: ollama
     method: ollama/generate
+    depends_on: [generate_text_1]
     params:
-      model: llama2
-      prompt: "Explain what a circuit breaker pattern is"
-    dependencies: [generate_text_1]
+      model: llama3.2
+      prompt: "Explain what a circuit breaker pattern is, in two sentences"
 
-  # Yet another - demonstrates fast fail when service is down
   - id: generate_text_3
+    type: ollama
     method: ollama/generate
+    depends_on: [generate_text_2]
     params:
-      model: llama2
-      prompt: "Why use circuit breakers?"
-    dependencies: [generate_text_2]
+      model: llama3.2
+      prompt: "Why use circuit breakers? One sentence."
 
-  # Log the results
+  # Collect the results
   - id: log_results
-    method: python/exec
+    type: python
+    depends_on: [generate_text_1, generate_text_2, generate_text_3]
     params:
       code: |
-        import json
-        results = {
-            'text_1': workflow.get_task_result('generate_text_1'),
-            'text_2': workflow.get_task_result('generate_text_2'),
-            'text_3': workflow.get_task_result('generate_text_3')
-        }
-        print(json.dumps(results, indent=2))
-    dependencies: [generate_text_3]
+        result = {name: inputs[name].get('response') for name in
+                  ('generate_text_1', 'generate_text_2', 'generate_text_3')}
+        for name, text in result.items():
+            print(f"{name}: {text}")
 
 # Expected behavior:
 #
 # When Ollama is running normally:
-# - All tasks complete successfully
-# - Circuit breaker remains closed
+# - All tasks complete; the circuit breaker stays closed
 #
 # When Ollama is down:
-# - First task attempts and fails (counts as 1 failure)
-# - Retries fail (counts up to failure_threshold)
-# - Circuit breaker opens
-# - Subsequent tasks fail immediately with "Circuit breaker open"
-# - No unnecessary waiting or connection attempts
-# - Workflow fails fast
+# - The first task fails; its retries count towards failure_threshold
+# - The circuit opens; further calls fail immediately ("circuit breaker open")
+#   instead of waiting for connection timeouts
+# - The workflow fails fast
 #
-# After Ollama comes back up:
-# - After reset_timeout (60s), circuit enters half-open state
-# - Next workflow attempts test the connection
-# - After success_threshold successes, circuit closes
-# - Normal operation resumes
+# After Ollama is back:
+# - After reset_timeout the circuit goes half-open, test calls succeed and
+#   it closes again after success_threshold successes

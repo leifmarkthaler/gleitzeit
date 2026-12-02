@@ -229,7 +229,13 @@ class HttpHandler(BaseHandler):
 
         # Query parameters (for GET)
         if 'params' in params:
-            kwargs['params'] = params['params']
+            # Query strings only carry text: true -> "true", null -> "" (aiohttp
+            # rejects bool/None values outright)
+            def _query_value(v):
+                if isinstance(v, bool):
+                    return "true" if v else "false"
+                return "" if v is None else v
+            kwargs['params'] = {k: _query_value(v) for k, v in params['params'].items()}
 
         # JSON body
         if 'json' in params:
