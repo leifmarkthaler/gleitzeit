@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 
 from .base import BaseWorker, WorkerConfig
 from ..core.models import WorkflowStatus
+from ..core.workflow_state import get_workflow_definition
 from ..core.sharding import default_sharding
 from ..core.reconciliation_sharding import ReconciliationShardAssignment
 
@@ -603,15 +604,13 @@ class WorkflowReconciliationWorker(BaseWorker):
         """Get all task IDs for a workflow from workflow data"""
         # Bug #15: Read task IDs from workflow data, not from a non-existent set
         try:
-            # Get workflow data which contains the original task definitions
-            data_key = default_sharding.get_workflow_key("data", workflow_id)
-            workflow_data_json = await self.redis.get(data_key.encode())
-
-            if not workflow_data_json:
+            # The definition is a hash field (it was read with GET: WRONGTYPE on
+            # every pass, so task counts were never recalculated and stuck
+            # workflows never detected)
+            workflow_data = await get_workflow_definition(self.redis, workflow_id)
+            if not workflow_data:
                 logger.warning(f"No workflow data found for {workflow_id}")
                 return []
-
-            workflow_data = json.loads(workflow_data_json.decode())
             tasks = workflow_data.get('tasks', [])
 
             # Extract task IDs

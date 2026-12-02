@@ -249,23 +249,24 @@ async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
     if "workflow_id" not in workflow:
         workflow["workflow_id"] = workflow_id
     now = datetime.utcnow().isoformat().encode()
-    # State first: written after the stream entry it could overwrite a status
-    # the loader already set
-    await redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(), mapping={
-        b"workflow_id": workflow_id.encode(),
-        b"status": b"submitted",
-        b"submitted_at": now,
-    })
+    state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
     stream_key = default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id)
-    message_id = await redis.xadd(stream_key.encode(), {
-        b"workflow_id": workflow_id.encode(),
-        b"workflow": json.dumps(workflow).encode(),
-        b"metadata": json.dumps(metadata or {}).encode(),
-        b"submitted_at": now,
-        b"source": b"api",
-    })
-    await redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(),
-                     b"stream_message_id", message_id)
+    # One transaction (both keys are on the workflow's shard): the state never
+    # says "submitted" without the stream entry the loader needs (a crash in
+    # between left runs "submitted" forever), and is written before the loader
+    # can set a newer status
+    async with redis.pipeline(transaction=True) as tx:
+        tx.hset(state_key, mapping={b"workflow_id": workflow_id.encode(), b"status": b"submitted",
+                                    b"submitted_at": now})
+        tx.xadd(stream_key.encode(), {
+            b"workflow_id": workflow_id.encode(),
+            b"workflow": json.dumps(workflow).encode(),
+            b"metadata": json.dumps(metadata or {}).encode(),
+            b"submitted_at": now,
+            b"source": b"api",
+        })
+        _, message_id = await tx.execute()
+    await redis.hset(state_key, b"stream_message_id", message_id)
     return stream_key
 
 
