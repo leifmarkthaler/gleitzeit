@@ -23,16 +23,21 @@ async def is_workflow_finished(redis, workflow_id: str) -> bool:
     return await get_workflow_status(redis, workflow_id) in TERMINAL_WORKFLOW_STATUSES
 
 
-async def get_task_definition(redis, workflow_id: str, task_id: str) -> Optional[Dict[str, Any]]:
-    """The task as stored by the workflow loader (includes its `retry` settings)."""
+async def get_workflow_definition(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
+    """The workflow as stored by the loader: {workflow:data:<id>}.workflow, tasks at ["tasks"]."""
     raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
     if not raw:
         return None
     try:
-        workflow = json.loads(raw)
+        return json.loads(raw)
     except (ValueError, TypeError):
         return None
-    for task in workflow.get("tasks", []):
+
+
+async def get_task_definition(redis, workflow_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+    """The task as stored by the workflow loader (includes its `retry` settings)."""
+    workflow = await get_workflow_definition(redis, workflow_id)
+    for task in (workflow or {}).get("tasks", []):
         if task.get("id") == task_id:
             return task
     return None

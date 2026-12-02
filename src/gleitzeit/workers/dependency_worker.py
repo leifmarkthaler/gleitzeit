@@ -13,7 +13,7 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
-from ..core.workflow_state import TERMINAL_WORKFLOW_STATUSES, is_workflow_finished
+from ..core.workflow_state import TERMINAL_WORKFLOW_STATUSES, get_workflow_definition, is_workflow_finished
 from ..core.cache import LRUCache
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -442,18 +442,16 @@ class DependencyWorker(BaseWorker):
 
         # Only fail workflow if it's still active (not already failed/completed/cancelled)
         # Active states: running, waiting, scheduled, paused, pending
-        if current_status not in ["completed", "failed", "cancelled"]:
+        if current_status not in TERMINAL_WORKFLOW_STATUSES:
             logger.warning(f"Task {task_id} failed - applying HARD FAIL policy for workflow {workflow_id}")
 
-            # Mark all pending and running tasks as blocked
             total_tasks = int(workflow_state.get(b"total_tasks", b"0").decode())
-            pending_tasks = int(workflow_state.get(b"pending_tasks", b"0").decode())
-            running_tasks = int(workflow_state.get(b"running_tasks", b"0").decode())
             completed_tasks = int(workflow_state.get(b"completed_tasks", b"0").decode())
             failed_tasks = int(workflow_state.get(b"failed_tasks", b"0").decode())
 
-            # All non-completed/non-failed tasks become blocked
-            blocked_count = total_tasks - completed_tasks - failed_tasks
+            # Tasks that will never run now get an explicit "blocked" status
+            blocked = await self._block_unstarted_tasks(workflow_id, task_id)
+            blocked_count = len(blocked)
 
             # Update workflow status to failed immediately
             await self.redis.hset(
@@ -488,6 +486,43 @@ class DependencyWorker(BaseWorker):
         else:
             # Workflow already completed/failed, just check for final status
             await self.check_workflow_completion(workflow_id)
+
+    async def _block_unstarted_tasks(self, workflow_id: str, failed_task_id: str) -> List[str]:
+        """Mark every task of a failed workflow that will never run as "blocked".
+
+        That is: tasks never dispatched, and dispatched tasks only waiting for a
+        retry (the TimerWorker drops retries of finished workflows). Tasks that are
+        executing right now are left alone - they finish normally.
+        """
+        graph = await self.redis.hgetall(
+            default_sharding.get_workflow_key("dependency:graph", workflow_id).encode())
+        all_tasks = {k.decode() for k in graph}
+
+        def members(name):
+            return default_sharding.get_workflow_key(name, workflow_id).encode()
+
+        done = {t.decode() for t in await self.redis.smembers(members("tasks:completed"))}
+        done |= {t.decode() for t in await self.redis.smembers(members("tasks:failed"))}
+        dispatched = {t.decode() for t in await self.redis.smembers(members("tasks:running"))}
+
+        blocked = []
+        reason = f"Workflow failed: task {failed_task_id} failed permanently".encode()
+        for tid in sorted(all_tasks - done - {failed_task_id}):
+            task_key = default_sharding.get_task_key(tid, workflow_id).encode()
+            if tid in dispatched:
+                state = await self.redis.hmget(task_key, [b"status", b"timer_type"])
+                waiting_for_retry = state[0] == b"scheduled" and state[1] == b"retry"
+                if not waiting_for_retry:
+                    continue  # executing - let it finish
+            await self.redis.hset(task_key, mapping={
+                b"status": b"blocked",
+                b"blocked_by": failed_task_id.encode(),
+                b"blocked_reason": reason,
+                b"workflow_id": workflow_id.encode(),
+            })
+            await self.redis.sadd(members("tasks:blocked"), tid.encode())
+            blocked.append(tid)
+        return blocked
 
     async def find_ready_tasks(
         self,
@@ -634,122 +669,66 @@ class DependencyWorker(BaseWorker):
 
         return ready_tasks
 
-    async def compute_workflow_status(self, workflow_id: str) -> tuple[str, Dict[str, int]]:
+    # How each task status counts for the workflow's *in-progress* status
+    _ACTIVE_TASK_STATUSES = {"pending", "queued", "routed", "validating", "executing", "running",
+                             "retry_pending", "rewound", ""}
+    _DONE_TASK_STATUSES = {"completed", "failed", "cancelled", "skipped", "blocked"}
+
+    async def compute_workflow_status(self, workflow_id: str) -> tuple[Optional[str], Dict[str, int]]:
         """
-        Compute workflow status from actual task states in Redis (stateless).
+        Compute the in-progress status of a workflow from its tasks' states.
 
-        Returns:
-            Tuple of (workflow_status, task_counts) where task_counts has keys:
-            completed, failed, scheduled, waiting, pending, cancelled, paused
+        Returns (status, counts). status is one of "running", "waiting",
+        "scheduled", "paused" - or None when there is nothing to change: the
+        workflow definition can't be read, or every task is done (finishing a
+        workflow is check_workflow_completion's job, not this one's).
         """
-        # Initialize counters
-        counts = {
-            "completed": 0,
-            "failed": 0,
-            "scheduled": 0,
-            "waiting": 0,
-            "pending": 0,
-            "cancelled": 0,
-            "paused": 0
-        }
+        counts = {"active": 0, "waiting": 0, "scheduled": 0, "paused": 0, "done": 0}
 
-        # Get workflow data to access tasks
-        shard = default_sharding.get_shard(workflow_id)
-        workflow_key = f"{{shard:{shard}}}:workflow:{workflow_id}"
-        workflow_data = await self.redis.hgetall(workflow_key.encode())
-
-        if not workflow_data:
-            logger.warning(f"Workflow {workflow_id} not found")
-            return "pending", counts
-
-        # Parse workflow tasks
-        workflow_json = workflow_data.get(b"data")
-        if not workflow_json:
-            logger.warning(f"Workflow {workflow_id} has no data field")
-            return "pending", counts
-
-        workflow = json.loads(workflow_json.decode())
-        tasks = workflow.get("workflow", {}).get("tasks", [])
-
+        workflow = await get_workflow_definition(self.redis, workflow_id)
+        tasks = (workflow or {}).get("tasks", [])
         if not tasks:
-            return "pending", counts
+            # Don't invent a status from missing data (this used to return "pending"
+            # for every workflow because it read a key that is never written).
+            return None, counts
 
-        # Check each task's actual status from Redis
         for task in tasks:
             task_id = task.get("id")
             if not task_id:
                 continue
+            raw = await self.redis.hget(
+                default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+            status = raw.decode() if raw else None
 
-            # Query task status from Redis
-            task_status_key = f"{{shard:{shard}}}:task:status:{task_id}"
-            task_status_data = await self.redis.hgetall(task_status_key.encode())
-
-            if task_status_data:
-                # Task has explicit status in Redis
-                status = task_status_data.get(b"status", b"pending").decode()
-
-                if status == "completed":
-                    counts["completed"] += 1
-                elif status == "failed":
-                    counts["failed"] += 1
-                elif status == "scheduled":
-                    counts["scheduled"] += 1
-                elif status == "waiting":
-                    counts["waiting"] += 1
-                elif status == "cancelled":
-                    counts["cancelled"] += 1
-                elif status == "paused":
-                    counts["paused"] += 1
-                else:
-                    counts["pending"] += 1
-            else:
-                # Task has no status yet - infer from protocol
-                protocol = task.get("protocol", "python/v1")
-
+            if status is None:
+                # Not started yet - timers/signals will wait, everything else will run
+                protocol = task.get("protocol", "")
                 if protocol.startswith("timer/"):
                     counts["scheduled"] += 1
                 elif protocol.startswith("signal/"):
                     counts["waiting"] += 1
                 else:
-                    # Regular tasks that haven't started yet
-                    counts["pending"] += 1
+                    counts["active"] += 1
+            elif status in self._DONE_TASK_STATUSES:
+                counts["done"] += 1
+            elif status in ("waiting", "waiting_signal"):
+                counts["waiting"] += 1
+            elif status in ("scheduled", "sleeping"):
+                counts["scheduled"] += 1
+            elif status == "paused":
+                counts["paused"] += 1
+            else:  # pending, queued, executing, running, ... and anything unknown
+                counts["active"] += 1
 
-        # Determine workflow status based on actual task states
-        total_tasks = sum(counts.values())
-
-        # Hard fail policy: any failed task fails the whole workflow
-        if counts["failed"] > 0:
-            return "failed", counts
-
-        # All tasks cancelled
-        if counts["cancelled"] == total_tasks:
-            return "cancelled", counts
-
-        # All tasks completed
-        if counts["completed"] == total_tasks:
-            return "completed", counts
-
-        # Determine status based on what's remaining
-        active_tasks = counts["pending"]
-
-        if active_tasks > 0:
-            # Has tasks ready to run or that could become ready
+        if counts["active"]:
             return "running", counts
-        elif counts["waiting"] > 0 and counts["scheduled"] == 0:
-            # Only waiting for signals
-            return "waiting", counts
-        elif counts["scheduled"] > 0 and counts["waiting"] == 0:
-            # Only waiting for timers
-            return "scheduled", counts
-        elif counts["scheduled"] > 0 or counts["waiting"] > 0:
-            # Has both scheduled and waiting tasks - prioritize waiting
-            return "waiting", counts
-        elif counts["paused"] > 0:
+        if counts["waiting"]:
+            return "waiting", counts      # waiting for a signal (possibly timers too)
+        if counts["scheduled"]:
+            return "scheduled", counts    # only timers / retry delays left
+        if counts["paused"]:
             return "paused", counts
-        else:
-            # Shouldn't reach here
-            logger.warning(f"Workflow {workflow_id} in unexpected state: {counts}")
-            return "pending", counts
+        return None, counts               # all done - check_workflow_completion decides
 
     async def check_workflow_status_transition(self, workflow_id: str):
         """Check if workflow status should transition based on actual task states (stateless)"""
@@ -764,14 +743,14 @@ class DependencyWorker(BaseWorker):
             current_status = workflow_state.get(b"status", b"running").decode()
 
             # Only check transitions for active workflows
-            if current_status not in ["running", "waiting", "scheduled", "pending"]:
+            if current_status not in ["running", "waiting", "scheduled", "pending", "paused"]:
                 return
 
             # Compute workflow status from actual task states
             new_status, task_counts = await self.compute_workflow_status(workflow_id)
 
             # Update status if it changed
-            if new_status != current_status:
+            if new_status is not None and new_status != current_status:
                 shard = default_sharding.get_shard(workflow_id)
                 logger.info(
                     f"Transitioning workflow {workflow_id} from {current_status} to {new_status} "
