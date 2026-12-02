@@ -17,6 +17,8 @@ from ..core.sharding import default_sharding
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.cache import get_workflow_cache
 from ..core.config_manager import load_config
+from ..core.timers import schedule_timer
+from .signal_worker import SIGNALS_ANNOUNCED
 from ..core.workflow_state import is_workflow_finished
 # Retry is now handled by RetryWorker - no local retry imports needed
 from ..core.events import EventType
@@ -584,23 +586,15 @@ class TaskExecutionWorker(BaseWorker):
             }
         )
 
-        # Store timer metadata (NO TTL, NO bucket, NO registry)
-        metadata_key = default_sharding.get_timer_key("metadata", workflow_id, task_id)
-        await self.redis.hset(
-            metadata_key.encode(),
-            mapping={
-                b"workflow_id": workflow_id.encode(),
-                b"task_id": task_id.encode(),
-                b"shard": str(shard).encode(),
-                b"wake_time": str(wake_time).encode(),
-                b"timer_type": result.metadata.get('timer_type', 'sleep').encode(),
-                b"created_at": datetime.utcnow().isoformat().encode()
-            }
-        )
-
-        # Add to pending set for reconciliation
-        pending_key = default_sharding.get_timer_key("pending", workflow_id)
-        await self.redis.sadd(pending_key, task_id)
+        # Store the timer, indexed by wake time (the TimerWorker fires it)
+        await schedule_timer(self.redis, workflow_id, task_id, wake_time, {
+            b"workflow_id": workflow_id.encode(),
+            b"task_id": task_id.encode(),
+            b"shard": str(shard).encode(),
+            b"wake_time": str(wake_time).encode(),
+            b"timer_type": result.metadata.get('timer_type', 'sleep').encode(),
+            b"created_at": datetime.utcnow().isoformat().encode()
+        })
 
         # Publish timer created event (full audit trail)
         await self.event_store.store_event(
@@ -705,7 +699,7 @@ class TaskExecutionWorker(BaseWorker):
         marker = ":signal:waiters:"
         suffix = f":{signal_name}"
         found = set()
-        async for key in self.redis.scan_iter(match=f"{{shard:*}}{marker}*{suffix}".encode()):
+        async for key in self.redis.scan_iter(match=f"{{shard:*}}{marker}*{suffix}".encode(), count=1000):
             key = key.decode() if isinstance(key, bytes) else key
             if key.endswith(suffix) and marker in key and await self.redis.scard(key.encode()):
                 found.add(key.split(marker, 1)[1][:-len(suffix)])
@@ -748,6 +742,8 @@ class TaskExecutionWorker(BaseWorker):
 
         # Use TTL loaded from config during initialization
         await self.redis.setex(registry_entry_key, self.signal_registry_ttl, "1")
+        # ...and list it in the index the SignalWorker reads (no keyspace SCAN)
+        await self.redis.sadd(SIGNALS_ANNOUNCED, registry_entry_key)
 
         # Publish signal sent event
         await self.event_store.store_event(

@@ -19,6 +19,10 @@ from ..core.event_store import EventStore, EventLevel
 
 logger = logging.getLogger(__name__)
 
+# Set of the `signal:registry:<workflow>:<name>` keys of signals sent but not yet
+# delivered - the SignalWorker reads this instead of scanning the keyspace
+SIGNALS_ANNOUNCED = "signal:announced"
+
 
 class SignalWorker(BaseWorker):
     """
@@ -38,6 +42,10 @@ class SignalWorker(BaseWorker):
         self.leader_ttl = 10  # seconds
         self.last_heartbeat = 0
         self.check_interval = 0.5  # Check more frequently than timers
+        # Safety net: list announced signals missing from the index (the registry
+        # keys are the source of truth) - a lost index entry delays, never loses
+        self.reindex_interval = 300.0
+        self._last_reindex = 0.0
 
     async def on_initialize(self):
         """Initialize signal worker resources"""
@@ -46,6 +54,9 @@ class SignalWorker(BaseWorker):
             'max_events_per_workflow': 10000,
             'event_ttl_seconds': 86400 * 30  # 30 days
         })
+
+        # Signals announced before the index existed (or orphaned): list them
+        await self._reindex()
 
         # Initialize atomic leader election
         self.leader_election = LeaderElection(
@@ -119,6 +130,9 @@ class SignalWorker(BaseWorker):
                     logger.info(f"Signal processing loop iteration {iteration}")
 
                 if self.leader_election and self.leader_election.is_leader:
+                    if time.time() - self._last_reindex >= self.reindex_interval:
+                        await self._reindex()
+
                     # Process workflow signal streams with timeout to prevent hanging
                     try:
                         await asyncio.wait_for(
@@ -139,6 +153,15 @@ class SignalWorker(BaseWorker):
 
         logger.info(f"Signal processing loop ended for {self.config.worker_id}")
 
+    async def _reindex(self):
+        """Add announced signals missing from the index (startup + every 5 min)."""
+        self._last_reindex = time.time()
+        added = 0
+        async for key in self.redis.scan_iter(match=b"signal:registry:*", count=1000):
+            added += await self.redis.sadd(SIGNALS_ANNOUNCED, key)
+        if added:
+            logger.info(f"Indexed {added} announced signal(s) missing from the index")
+
     async def _process_workflow_signals(self):
         """Deliver pending signals to the tasks waiting for them.
 
@@ -148,9 +171,13 @@ class SignalWorker(BaseWorker):
         waiting later still receives it. Only the elected leader runs this.
         """
         try:
-            registry_keys = [k async for k in self.redis.scan_iter(match=b"signal:registry:*")]
-            for registry_key in registry_keys:
+            # The index of announced signals (a keyspace SCAN here ran twice a
+            # second and cost time proportional to every key in Redis)
+            for registry_key in await self.redis.smembers(SIGNALS_ANNOUNCED):
                 key_str = registry_key.decode() if isinstance(registry_key, bytes) else registry_key
+                if not await self.redis.exists(registry_key):
+                    await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)  # delivered or expired
+                    continue
                 try:
                     # signal:registry:<workflow_id>:<signal_name>
                     _, _, workflow_id, signal_name = key_str.split(":", 3)
@@ -177,6 +204,7 @@ class SignalWorker(BaseWorker):
                       if data.get(b"signal", b"").decode() == signal_name), None)
         if match is None:
             await self.redis.delete(registry_key)  # announced signal no longer exists
+            await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)
             return
 
         msg_id, data = match
@@ -186,6 +214,7 @@ class SignalWorker(BaseWorker):
         if not any(d.get(b"signal", b"").decode() == signal_name
                    for mid, d in messages if mid != msg_id):
             await self.redis.delete(registry_key)
+            await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)
 
     async def _handle_signal(self, workflow_id: str, msg_id, signal_data: Dict):
         """Resume the tasks of `workflow_id` waiting for this signal."""

@@ -2,20 +2,30 @@
 
 ## Overview
 
-The Gleitzeit timer system provides reliable, auditable time-based task scheduling with sub-second precision. Tasks can schedule timers using the `timer/v1` protocol handler, which creates metadata that the TimerWorker scans and fires when expired.
+The Gleitzeit timer system provides reliable, auditable time-based task scheduling with sub-second precision. Tasks schedule timers with the `timer/v1` protocol handler (sleeps), and the RetryWorker schedules retry delays the same way; the TimerWorker fires them when due.
 
 ## Architecture
 
-### Simple Direct-Scan Design
+### Metadata + due index
 
-The timer system uses a straightforward architecture:
+1. **Timer created** → metadata hash `{shard:N}:timer:metadata:<workflow>:<task>`
+   (the source of truth) and an entry in the shard's due index
+   `{shard:N}:timer:due` (sorted set, score = wake time) - written in one
+   transaction (same shard = same hash slot); see `core/timers.py`
+2. **TimerWorker** → every second asks each shard's index for due entries
+   (`ZRANGEBYSCORE -inf now`); cost depends on the number of due timers, not
+   on the size of Redis
+3. **Timer due** → the Lua script re-checks the metadata, deletes metadata and
+   index entry atomically, and the timer fires (exactly once with several workers)
+4. **Task completes** (sleep) or is re-queued (retry)
 
-1. **Task creates timer** → Timer metadata stored in Redis
-2. **TimerWorker scans** → Every 1 second, scans all timer metadata
-3. **Timer expires** → Atomically deleted via Lua script and fired
-4. **Task completes** → Workflow continues execution
+No TTLs: nothing expires on its own. The index can never lose a timer - the
+metadata stays authoritative: the Lua script repairs stale index entries, and
+every 5 minutes (and at startup) metadata without an index entry is re-indexed,
+so a lost entry only delays a timer.
 
-**No buckets. No registry keys. No TTLs. Just simple metadata scanning.**
+(Until 0.0.8 the worker SCANned the whole keyspace every second, once per
+shard - two idle timer workers used ~30% CPU each on a Redis with 27k keys.)
 
 ### Key Components
 
@@ -50,7 +60,7 @@ Worker that scans for expired timers and fires them.
 ```
 
 **Behavior:**
-- Scans all shards every 1 second
+- Reads every shard's due index every second (re-indexes orphaned metadata every 5 min)
 - Fires timers where `wake_time <= current_time`
 - Uses Lua script for atomic deletion (prevents duplicate firing)
 - Logs every timer fired with full details
@@ -118,9 +128,10 @@ async def _timer_scan_loop(self):
 ```
 
 For each shard:
-1. Get all timer metadata keys: `SCAN cursor MATCH {shard:N}:timer:metadata:*`
-2. For each key, try to fire timer using Lua script
-3. If Lua script returns metadata, fire the timer
+1. Due timers from the index: `ZRANGEBYSCORE {shard:N}:timer:due -inf <now> LIMIT 0 100`
+2. For each, try to fire it with the Lua script (KEYS: metadata, index)
+3. If the script returns metadata, fire the timer; a failed firing puts the
+   metadata and index entry back (up to 5 attempts)
 
 ### 3. Timer Firing
 
@@ -245,7 +256,7 @@ Accuracy:        94.6%
 **Horizontal scaling:**
 - Multiple TimerWorkers can run concurrently
 - Lua script ensures atomic deletion (no duplicate firing)
-- Each worker scans all shards independently
+- Each worker reads all shards' due indexes
 
 **Recommended configuration:**
 - **Small deployments:** 1-2 TimerWorkers
@@ -254,15 +265,15 @@ Accuracy:        94.6%
 
 **Sharding:**
 - Timers are sharded by workflow_id
-- Each worker scans all shards (no shard assignment needed)
+- Each worker reads all shards (no shard assignment needed)
 - Lua script prevents race conditions across workers
 
 ### Resource Usage
 
-**Redis operations per scan cycle:**
-- SCAN commands: 1 per shard (16 shards = 16 SCAN calls)
-- EVALSHA commands: 1 per timer found
-- Typical scan cycle: <100ms with 1000 active timers
+**Redis operations per cycle (every second):**
+- ZRANGEBYSCORE: 1 per shard (16), independent of the number of keys in Redis
+- EVALSHA: 1 per due timer
+- Safety-net re-index: one SCAN of the timer metadata every 5 minutes
 
 **Memory:**
 - Each timer: ~200 bytes metadata

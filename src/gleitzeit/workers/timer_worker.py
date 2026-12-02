@@ -1,8 +1,8 @@
 """
 Timer worker for Gleitzeit 0.0.7
 
-Simple, direct-scanning timer system.
-No buckets, no time_advance events, just scan and fire.
+Timer worker: fires due timers (task sleeps, retry delays) from the per-shard
+due index; timer metadata stays the source of truth (see core/timers.py).
 """
 
 import asyncio
@@ -15,6 +15,7 @@ import time
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core.timers import due_index_key, index_existing_timers
 from ..core.workflow_state import is_workflow_finished
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -24,15 +25,13 @@ logger = logging.getLogger(__name__)
 
 class TimerWorker(BaseWorker):
     """
-    Worker that scans for expired timers and fires them.
+    Worker that fires due timers (task sleeps and retry delays).
 
-    Features:
-    - Scans all timer metadata every 1 second
-    - Fires timers where wake_time <= current_time
-    - Atomic check-and-delete using Lua script (prevents duplicate firing)
+    - Every second, asks each shard's due index (sorted set by wake time, see
+      core/timers.py) for timers whose wake time has passed - cost depends on
+      the number of due timers, not on the size of Redis
+    - Atomic check-and-delete in Lua, so each timer fires once with several workers
     - Full audit trail for every timer
-    - No buckets, no registry keys, no TTLs
-    - Handles both regular timers and retry timers
     """
 
     MAX_FIRE_ATTEMPTS = 5  # a timer whose firing keeps failing is dropped after this
@@ -40,7 +39,11 @@ class TimerWorker(BaseWorker):
     def __init__(self, config: WorkerConfig):
         super().__init__(config)
         self.timers_fired = 0
-        self.scan_interval = 1.0  # Scan every 1 second
+        self.scan_interval = 1.0  # fire due timers every second
+        # Safety net: re-index timer metadata missing from the due index (see
+        # core/timers.py) - a lost index entry delays a timer, never loses it
+        self.reindex_interval = 300.0
+        self._last_reindex = 0.0
         self.lua_script = None
         self.lua_script_sha = None
 
@@ -55,7 +58,10 @@ class TimerWorker(BaseWorker):
         # Load and register Lua script for atomic timer deletion
         await self._load_lua_script()
 
-        logger.info(f"TimerWorker initialized (direct-scan mode, {self.scan_interval}s interval)")
+        # Timers created before the due index existed (or orphaned): index them
+        await self._reindex()
+
+        logger.info(f"TimerWorker initialized (due index, {self.scan_interval}s interval)")
 
     async def _load_lua_script(self):
         """Load Lua script for atomic timer check-and-delete"""
@@ -126,6 +132,8 @@ class TimerWorker(BaseWorker):
         while self._running:
             try:
                 current_time = time.time()
+                if current_time - self._last_reindex >= self.reindex_interval:
+                    await self._reindex()
                 await self._scan_all_shards_for_expired_timers(current_time)
                 await asyncio.sleep(self.scan_interval)
 
@@ -136,11 +144,18 @@ class TimerWorker(BaseWorker):
 
         logger.info("Timer scan loop ended")
 
+    async def _reindex(self):
+        """Index timer metadata that has no due-index entry (startup + every 5 min)."""
+        self._last_reindex = time.time()
+        added = await index_existing_timers(self.redis)
+        if added:
+            logger.warning(f"Re-indexed {added} timer(s) that were missing from the due index")
+
     async def _scan_all_shards_for_expired_timers(self, current_time: float):
         """Scan all shards for expired timers"""
         fired_count = 0
 
-        for shard in range(16):  # Assuming 16 shards
+        for shard in range(default_sharding.num_shards):
             shard_fired = await self._scan_shard_for_expired_timers(shard, current_time)
             fired_count += shard_fired
 
@@ -149,35 +164,24 @@ class TimerWorker(BaseWorker):
             logger.info(f"Fired {fired_count} timers (total: {self.timers_fired})")
 
     async def _scan_shard_for_expired_timers(self, shard: int, current_time: float) -> int:
-        """Scan one shard for expired timers"""
-        pattern = f"{{shard:{shard}}}:timer:metadata:*"
+        """Fire the due timers of one shard (from its due index)"""
+        index = due_index_key(shard).encode()
         fired_count = 0
-
-        cursor = 0
-        while True:
-            try:
-                cursor, keys = await self.redis.scan(
-                    cursor,
-                    match=pattern.encode(),
-                    count=100
-                )
-
-                # Process each timer key atomically
-                for key in keys:
-                    metadata = await self._try_fire_timer(key, current_time)
-                    if metadata:
-                        fired_count += 1
-
-                if cursor == 0:
+        try:
+            while True:
+                keys = await self.redis.zrangebyscore(index, "-inf", current_time, start=0, num=100)
+                if not keys:
                     break
-
-            except Exception as e:
-                logger.error(f"Error scanning shard {shard}: {e}", exc_info=True)
-                break
-
+                for key in keys:
+                    if await self._try_fire_timer(key, current_time, index):
+                        fired_count += 1
+                if len(keys) < 100:
+                    break
+        except Exception as e:
+            logger.error(f"Error scanning shard {shard}: {e}", exc_info=True)
         return fired_count
 
-    async def _try_fire_timer(self, key: bytes, current_time: float) -> Optional[Dict]:
+    async def _try_fire_timer(self, key: bytes, current_time: float, index: bytes) -> Optional[Dict]:
         """
         Atomically check if timer is expired and delete it.
         Returns metadata if timer was fired, None otherwise.
@@ -186,8 +190,9 @@ class TimerWorker(BaseWorker):
             # Use Lua script for atomic check-and-delete
             result = await self.redis.evalsha(
                 self.lua_script_sha,
-                1,
+                2,
                 key,
+                index,
                 str(current_time).encode()
             )
 
@@ -212,6 +217,7 @@ class TimerWorker(BaseWorker):
                 if attempts < self.MAX_FIRE_ATTEMPTS:
                     metadata['fire_attempts'] = str(attempts)
                     await self.redis.hset(key, mapping={k.encode(): str(v).encode() for k, v in metadata.items()})
+                    await self.redis.zadd(index, {key: float(metadata.get('wake_time', current_time))})
                     logger.warning(f"Firing timer {key.decode()} failed (attempt {attempts}), will retry: {e}")
                 else:
                     logger.error(f"Giving up on timer {key.decode()} after {attempts} attempts: {e}")

@@ -14,7 +14,7 @@ from datetime import datetime
 
 # Import the workers we're testing
 from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
-from gleitzeit.workers.signal_worker import SignalWorker
+from gleitzeit.workers.signal_worker import SIGNALS_ANNOUNCED, SignalWorker
 from gleitzeit.workers.base import WorkerConfig
 
 
@@ -237,273 +237,63 @@ class TestSignalRegistryTTL:
             assert mock_load_config.call_count == 1
 
 
-class TestSignalWorkerScan:
-    """Test SignalWorker uses SCAN to find registry keys"""
+@pytest_asyncio.fixture
+async def real_redis():
+    """Redis database 15 (a running `gleitzeit serve` uses database 0)."""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    client = aioredis.from_url(REDIS_URL, db=15)
+    await client.flushdb()
+    yield client
+    await client.flushdb()
+    await client.aclose()
 
-    @pytest_asyncio.fixture
-    async def redis_mock_with_scan(self):
-        """Create a mock Redis client with SCAN support"""
-        mock = AsyncMock()
 
-        # Track registry keys
-        mock.registry_keys = [
-            b"signal:registry:workflow_1:signal_a",
-            b"signal:registry:workflow_2:signal_b",
-            b"signal:registry:workflow_3:signal_c"
-        ]
+@pytest.mark.redis
+class TestAnnouncedSignalsIndex:
+    """The SignalWorker reads an index of announced signals instead of SCANning
+    the whole keyspace twice a second (regression: ~1000s of SCAN calls/s)."""
 
-        # Mock SCAN to return keys
-        async def mock_scan(cursor, match=None, count=100):
-            if cursor == 0:
-                # Return all keys and cursor 0 (done)
-                return (0, mock.registry_keys)
-            return (0, [])
+    async def _emit(self, client, workflow, name):
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as cfg:
+            cfg.return_value = {'handlers': {'signal': {'config': {'signal_registry_ttl': 60}}}}
+            worker = TaskExecutionWorker(WorkerConfig(worker_id="te-t", worker_type="task_execution",
+                                                      consumer_group="g"))
+        worker.redis = client
+        worker.event_store = AsyncMock()
+        await worker._emit_signal(sender_workflow_id=workflow, signal_name=name, payload={})
+        return f"signal:registry:{workflow}:{name}".encode()
 
-        mock.scan = mock_scan
-
-        # Mock smembers for waiters (no waiters for these tests)
-        async def mock_smembers(key):
-            return []
-
-        mock.smembers = mock_smembers
-
-        # Track delete calls
-        mock.delete_calls = []
-
-        async def track_delete(key):
-            mock.delete_calls.append(key)
-            return 1
-
-        mock.delete = track_delete
-
-        return mock
+    def _signal_worker(self, client):
+        worker = SignalWorker(WorkerConfig(worker_id="sig-t", worker_type="signal", consumer_group="g"))
+        worker.redis = client
+        worker.event_store = AsyncMock()
+        return worker
 
     @pytest.mark.asyncio
-    async def test_signal_worker_uses_scan(self, redis_mock_with_scan):
-        """Test that SignalWorker uses SCAN to find registry keys"""
-
-        config = WorkerConfig(
-            worker_id="signal-worker-1",
-            worker_type="signal",
-            consumer_group="signal-group",
-            redis_url="redis://localhost:6379",
-            assigned_shards=[0, 1, 2, 3],
-            max_concurrent=5,
-            batch_size=10,
-            block_timeout=5000
-        )
-
-        worker = SignalWorker(config)
-        worker.redis = redis_mock_with_scan
-
-        # Process signals (should use SCAN)
-        await worker._process_workflow_signals()
-
-        # Verify SCAN was called with correct pattern
-        # (We can't easily verify the exact call, but we know it would fail if SCAN wasn't used)
-        # The test passes if no exception is raised
+    async def test_emitted_signal_is_indexed(self, real_redis):
+        key = await self._emit(real_redis, "wf-a", "ready")
+        assert 0 < await real_redis.ttl(key) <= 60
+        assert await real_redis.sismember(SIGNALS_ANNOUNCED, key)
 
     @pytest.mark.asyncio
-    async def test_signal_worker_parses_keys_correctly(self, redis_mock_with_scan):
-        """Test that SignalWorker correctly parses workflow_id and signal_name from keys"""
-
-        # This test verifies the key parsing logic
-        # Key format: "signal:registry:workflow_id:signal_name"
-
-        test_keys = [
-            "signal:registry:wf1:sig1",
-            "signal:registry:workflow-123:my_signal",
-            "signal:registry:wf:with:colons:signal:with:colons"
-        ]
-
-        for key in test_keys:
-            # Parse using split with max 4 parts
-            parts = key.split(":", 3)
-
-            if len(parts) >= 4:
-                workflow_id = parts[2]
-                signal_name = parts[3]
-
-                # Verify parsing
-                assert "signal" in parts[0]
-                assert "registry" in parts[1]
-                assert workflow_id is not None
-                assert signal_name is not None
+    async def test_signal_without_waiter_stays_announced(self, real_redis):
+        key = await self._emit(real_redis, "wf-a", "ready")
+        await self._signal_worker(real_redis)._process_workflow_signals()
+        assert await real_redis.exists(key) and await real_redis.sismember(SIGNALS_ANNOUNCED, key)
 
     @pytest.mark.asyncio
-    async def test_signal_worker_uses_delete_not_srem(self, redis_mock_with_scan):
-        """Test that SignalWorker uses DELETE instead of SREM to remove registry entries
-
-        When there ARE waiters but no message in stream, the signal worker should
-        DELETE the registry key (not SREM from a set).
-        """
-
-        # Create mock with stream data
-        mock = AsyncMock()
-
-        # Registry entry for signal_a in workflow_1
-        async def mock_scan_iter(match=None, count=None):
-            yield b"signal:registry:workflow_1:signal_a"
-
-        mock.scan_iter = mock_scan_iter
-
-        # There IS a waiter for the signal (this is the key difference)
-        async def mock_scard(key):
-            return 1
-
-        mock.scard = mock_scard
-
-        # Track delete calls
-        delete_calls = []
-
-        async def track_delete(key):
-            delete_calls.append(key)
-            return 1
-
-        mock.delete = track_delete
-
-        # ...but the workflow's signal mailbox has no such message
-        async def mock_xrange(*args, **kwargs):
-            return []
-
-        mock.xrange = mock_xrange
-
-        config = WorkerConfig(
-            worker_id="signal-worker-1",
-            worker_type="signal",
-            consumer_group="signal-group",
-            redis_url="redis://localhost:6379",
-            assigned_shards=[0, 1, 2, 3],
-            max_concurrent=5,
-            batch_size=10,
-            block_timeout=5000
-        )
-
-        worker = SignalWorker(config)
-        worker.redis = mock
-
-        # Process signals
-        await worker._process_workflow_signals()
-
-        # Verify DELETE was called (because waiters exist but no messages in stream)
-        assert len(delete_calls) > 0
-
-
-class TestSignalRegistryIntegration:
-    """Integration tests for signal registry with TTL"""
+    async def test_expired_signal_leaves_the_index(self, real_redis):
+        key = await self._emit(real_redis, "wf-a", "ready")
+        await real_redis.delete(key)                       # TTL ran out
+        await self._signal_worker(real_redis)._process_workflow_signals()
+        assert not await real_redis.sismember(SIGNALS_ANNOUNCED, key)
 
     @pytest.mark.asyncio
-    async def test_signal_lifecycle_with_ttl(self):
-        """Test complete signal lifecycle: emit, register with TTL, scan, delete"""
-
-        # Create a mock Redis that tracks both setex and scan
-        redis_mock = AsyncMock()
-
-        # Track registry state
-        registry = {}
-
-        async def mock_setex(key, ttl, value):
-            registry[key] = {'ttl': ttl, 'value': value}
-            return True
-
-        async def mock_scan(cursor, match=None, count=100):
-            if cursor == 0:
-                matching_keys = [k.encode() for k in registry.keys() if match is None or k.startswith(match.rstrip('*'))]
-                return (0, matching_keys)
-            return (0, [])
-
-        async def mock_delete(key):
-            if isinstance(key, bytes):
-                key = key.decode()
-            if key in registry:
-                del registry[key]
-                return 1
-            return 0
-
-        async def mock_xadd(stream, data):
-            return b"1234567890-0"
-
-        async def mock_smembers(key):
-            return []
-
-        redis_mock.setex = mock_setex
-        redis_mock.scan = mock_scan
-        redis_mock.delete = mock_delete
-        redis_mock.xadd = mock_xadd
-        redis_mock.smembers = mock_smembers
-
-        # Create TaskExecutionWorker and emit signal
-        with patch('gleitzeit.workers.task_execution_worker.load_config') as mock_load_config:
-            mock_load_config.return_value = {
-                'handlers': {
-                    'signal': {
-                        'config': {
-                            'signal_registry_ttl': 3600
-                        }
-                    }
-                }
-            }
-
-            task_worker_config = WorkerConfig(
-                worker_id="task-worker-1",
-                worker_type="task_execution",
-                consumer_group="task-group",
-                redis_url="redis://localhost:6379",
-                assigned_shards=[0, 1, 2, 3],
-                max_concurrent=5,
-                batch_size=10,
-                block_timeout=5000,
-                enabled_task_types=['all']
-            )
-
-            task_worker = TaskExecutionWorker(task_worker_config)
-            task_worker.redis = redis_mock
-            task_worker.event_store = AsyncMock()  # normally created in on_initialize()
-
-            # Emit signal
-            await task_worker._emit_signal(
-                sender_workflow_id="workflow_test",
-                signal_name="integration_signal",
-                payload={"test": "data"}
-            )
-
-        # Verify signal was registered with TTL
-        assert "signal:registry:workflow_test:integration_signal" in registry
-        assert registry["signal:registry:workflow_test:integration_signal"]['ttl'] == 3600
-
-        # Create SignalWorker and scan for signals
-        signal_worker_config = WorkerConfig(
-            worker_id="signal-worker-1",
-            worker_type="signal",
-            consumer_group="signal-group",
-            redis_url="redis://localhost:6379",
-            assigned_shards=[0, 1, 2, 3],
-            max_concurrent=5,
-            batch_size=10,
-            block_timeout=5000
-        )
-
-        signal_worker = SignalWorker(signal_worker_config)
-        signal_worker.redis = redis_mock
-
-        # Mock xreadgroup and xgroup_create
-        async def mock_xreadgroup(*args, **kwargs):
-            return []
-
-        async def mock_xgroup_create(*args, **kwargs):
-            pass
-
-        redis_mock.xreadgroup = mock_xreadgroup
-        redis_mock.xgroup_create = mock_xgroup_create
-
-        # Process signals (should find the registered signal)
-        await signal_worker._process_workflow_signals()
-
-        # Verify signal was found but KEPT in registry (because no waiters yet)
-        # The TTL will handle cleanup if the signal remains orphaned
-        assert "signal:registry:workflow_test:integration_signal" in registry
-        assert registry["signal:registry:workflow_test:integration_signal"]['ttl'] == 3600
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+    async def test_no_keyspace_scan(self, real_redis, monkeypatch):
+        await self._emit(real_redis, "wf-a", "ready")
+        scan = AsyncMock(side_effect=AssertionError("SCAN used"))
+        monkeypatch.setattr(real_redis, "scan", scan)
+        monkeypatch.setattr(real_redis, "scan_iter", scan)
+        await self._signal_worker(real_redis)._process_workflow_signals()
+        assert scan.call_count == 0

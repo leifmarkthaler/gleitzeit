@@ -21,6 +21,7 @@ from ..core.stateless_retry_service import (
     RetryDecision
 )
 from ..core.sharding import default_sharding
+from ..core.timers import schedule_timer
 from ..core.workflow_state import get_task_definition, is_workflow_finished
 
 logger = logging.getLogger(__name__)
@@ -271,26 +272,18 @@ class RetryWorker(BaseWorker):
             }
         )
 
-        # Store timer metadata (NO TTL, NO bucket, NO registry)
-        metadata_key = default_sharding.get_timer_key("metadata", workflow_id, task_id)
-        await self.redis.hset(
-            metadata_key.encode(),
-            mapping={
-                b"workflow_id": workflow_id.encode(),
-                b"task_id": task_id.encode(),
-                b"shard": str(shard).encode(),
-                b"wake_time": str(wake_time).encode(),
-                b"timer_type": b"retry",
-                b"created_at": datetime.utcnow().isoformat().encode(),
-                b"retry_attempt": str(next_attempt).encode(),
-                b"last_error": error_msg.encode(),
-                **({b"task_payload": task_payload.encode()} if task_payload else {})
-            }
-        )
-
-        # Add to pending set for reconciliation
-        pending_key = default_sharding.get_timer_key("pending", workflow_id)
-        await self.redis.sadd(pending_key, task_id)
+        # Store the retry timer, indexed by wake time (the TimerWorker fires it)
+        await schedule_timer(self.redis, workflow_id, task_id, wake_time, {
+            b"workflow_id": workflow_id.encode(),
+            b"task_id": task_id.encode(),
+            b"shard": str(shard).encode(),
+            b"wake_time": str(wake_time).encode(),
+            b"timer_type": b"retry",
+            b"created_at": datetime.utcnow().isoformat().encode(),
+            b"retry_attempt": str(next_attempt).encode(),
+            b"last_error": error_msg.encode(),
+            **({b"task_payload": task_payload.encode()} if task_payload else {})
+        })
 
         # Emit retry scheduled event
         if hasattr(self, 'event_store'):
