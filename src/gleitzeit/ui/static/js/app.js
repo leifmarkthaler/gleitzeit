@@ -86,3 +86,27 @@ function copyToClipboard(text) {
         setTimeout(() => msg.remove(), 2000);
     });
 }
+
+// POST an action (retry, ...) to the UI server; reload on success, show the API's reason otherwise.
+async function postAction(url, question) {
+    if (question && !confirm(question)) return;
+    try {
+        const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}});
+        const data = await response.json().catch(() => ({}));
+        if (response.ok) {
+            location.reload();
+        } else {
+            alert(data.detail || data.error || data.message || `Request failed (${response.status})`);
+        }
+    } catch (error) {
+        alert('Request failed: ' + error);
+    }
+}
+
+function retryTask(taskId) {
+    postAction(`/api/tasks/${taskId}/retry`, 'Retry this task? Its workflow continues from here.');
+}
+
+function retryWorkflow(workflowId) {
+    postAction(`/api/workflows/${workflowId}/retry`, 'Retry the failed tasks of this workflow?');
+}

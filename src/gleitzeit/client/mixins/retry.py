@@ -114,6 +114,10 @@ class RetryMixin:
                 if e.__class__.__name__ in ['AuthenticationError', 'AuthorizationError']:
                     raise  # Don't retry auth errors
 
+                # A 4xx answer won't change on retry (it is a ClientError too)
+                if isinstance(e, aiohttp.ClientResponseError) and 400 <= e.status < 500:
+                    raise
+
                 # Handle client/timeout errors with retry
                 if not isinstance(e, (aiohttp.ClientError, asyncio.TimeoutError)):
                     raise  # Don't retry unexpected errors

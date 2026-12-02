@@ -169,28 +169,4 @@
     color: var(--text-secondary);
 }
 </style>
-
-<script>
-function retryTask(taskId) {
-    if (confirm('Retry this task?')) {
-        fetch(`/api/tasks/${taskId}/retry`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            }
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (data.status === 'success') {
-                location.reload();
-            } else {
-                alert('Failed to retry task: ' + (data.message || 'Unknown error'));
-            }
-        })
-        .catch(error => {
-            alert('Error retrying task: ' + error);
-        });
-    }
-}
-</script>
 {% endblock %}

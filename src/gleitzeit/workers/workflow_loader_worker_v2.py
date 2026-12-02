@@ -623,6 +623,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             errors.append("Workflow must have at least one task")
             return errors
 
+        # Errors name tasks by the id the author wrote (kept as `key`), not the internal one
+        names = {t.get('id'): t.get('key') or t.get('id') for t in tasks}
+
         task_ids = set()
         for idx, task in enumerate(tasks):
             task_id = task.get('id')
@@ -631,7 +634,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 continue
 
             if task_id in task_ids:
-                errors.append(f"Duplicate task ID: {task_id}")
+                errors.append(f"Duplicate task ID: {names.get(task_id, task_id)}")
             else:
                 task_ids.add(task_id)
 
@@ -643,14 +646,14 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 # Map type to protocol
                 protocol = self.type_to_protocol.get(task_type)
                 if not protocol:
-                    errors.append(f"Task {task_id}: unsupported type '{task_type}'")
+                    errors.append(f"Task {names.get(task_id, task_id)}: unsupported type '{task_type}'")
             elif not protocol:
-                errors.append(f"Task {task_id} must have either 'type' or 'protocol' field")
+                errors.append(f"Task {names.get(task_id, task_id)} must have either 'type' or 'protocol' field")
             else:
                 # Validate that the protocol is supported
                 if protocol not in self.supported_methods:
                     errors.append(
-                        f"Task {task_id}: unsupported protocol '{protocol}'. "
+                        f"Task {names.get(task_id, task_id)}: unsupported protocol '{protocol}'. "
                         f"Available protocols: {', '.join(sorted(self.supported_methods.keys()))}"
                     )
 
@@ -659,7 +662,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             method = task.get('method') or (self._get_method_for_task(task, task_type) if task_type and protocol else None)
             if method and protocol in self.supported_methods and method not in self.supported_methods[protocol]:
                 errors.append(
-                    f"Task {task_id}: method '{method}' is not supported by {protocol}. "
+                    f"Task {names.get(task_id, task_id)}: method '{method}' is not supported by {protocol}. "
                     f"Available: {', '.join(sorted(self.supported_methods[protocol]))}"
                 )
             elif method and method in self.method_requirements:
@@ -668,7 +671,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
                 for param in required_params:
                     if param not in params:
-                        errors.append(f"Task {task_id}: missing required parameter '{param}' for method '{method}'")
+                        errors.append(f"Task {names.get(task_id, task_id)}: missing required parameter '{param}' for method '{method}'")
 
         # Validate dependencies reference existing tasks
         for task in tasks:
@@ -679,7 +682,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             dependencies = task.get('depends_on', task.get('dependencies', []))
             for dep in dependencies:
                 if dep not in task_ids:
-                    errors.append(f"Task {task_id} has unknown dependency: {dep}")
+                    errors.append(f"Task {names.get(task_id, task_id)} has unknown dependency: {names.get(dep, dep)}")
 
         return errors
 

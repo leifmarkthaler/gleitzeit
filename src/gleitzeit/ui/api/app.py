@@ -736,6 +736,42 @@ async def api_submit_workflow(request: Request):
         )
 
 
+async def _forward_post(path: str):
+    """POST to the API and pass its status code and JSON body through."""
+    try:
+        response = await client.post(path)
+        return JSONResponse(status_code=response.status_code, content=response.json())
+    except Exception as e:
+        logger.error(f"POST {path} failed: {e}")
+        return JSONResponse(status_code=502, content={"detail": f"API not reachable: {e}"})
+
+
+@app.post("/api/tasks/{task_id}/retry")
+async def api_retry_task(task_id: str):
+    """Retry a failed task (resumes its workflow)"""
+    return await _forward_post(f"/tasks/{task_id}/retry")
+
+
+@app.post("/api/workflows/{workflow_id}/retry")
+async def api_retry_workflow(workflow_id: str):
+    """Retry all failed tasks of a failed workflow"""
+    return await _forward_post(f"/workflows/{workflow_id}/retry")
+
+
+@app.get("/api/system/logs/workflow/{workflow_id}")
+async def api_workflow_logs(workflow_id: str, level: Optional[str] = None, limit: int = 50):
+    """Proxy to the workflow log API (optionally filtered by level)"""
+    try:
+        params = {"limit": limit}
+        if level:
+            params["level"] = level
+        response = await client.get(f"/system/logs/workflow/{workflow_id}", params=params)
+        return response.json()
+    except Exception as e:
+        logger.error(f"Failed to fetch logs for workflow {workflow_id}: {e}")
+        return {"logs": [], "total": 0}
+
+
 @app.post("/api/workflows/{workflow_id}/cancel")
 async def api_cancel_workflow(workflow_id: str):
     """Proxy to workflow cancellation API"""

@@ -46,7 +46,7 @@
                     </td>
                     <td>
                         <a href="/workflows/{{ workflow['workflow_id'] }}" class="btn btn-sm btn-primary">View</a>
-                        {% if status in ['failed', 'validation_failed', 'cancelled'] %}
+                        {% if status == 'failed' %}
                         <button onclick="retryWorkflow('{{ workflow['workflow_id'] }}')" class="btn btn-sm btn-secondary">Retry</button>
                         {% elif status in ['running', 'submitted'] %}
                         <button onclick="cancelWorkflow('{{ workflow['workflow_id'] }}')" class="btn btn-sm btn-danger">Cancel</button>
@@ -183,28 +183,6 @@ function submitWorkflow(workflow) {
     .catch(error => {
         alert('Error submitting workflow: ' + error);
     });
-}
-
-function retryWorkflow(workflowId) {
-    if (confirm('Retry this workflow?')) {
-        fetch(`/api/workflows/${workflowId}/retry`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            }
-        })
-        .then(response => response.json())
-        .then(data => {
-            if (data.status === 'success') {
-                location.reload();
-            } else {
-                alert('Failed to retry workflow: ' + (data.message || 'Unknown error'));
-            }
-        })
-        .catch(error => {
-            alert('Error retrying workflow: ' + error);
-        });
-    }
 }
 
 function cancelWorkflow(workflowId) {
