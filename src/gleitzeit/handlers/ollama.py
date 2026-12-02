@@ -42,12 +42,12 @@ class OllamaHandler(BaseHandler):
                 'ollama/generate': {
                     'description': 'Generate text from a prompt',
                     'required': ['prompt', 'model'],
-                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw']
+                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw', 'think']
                 },
                 'ollama/chat': {
                     'description': 'Chat completion with conversation history',
                     'required': ['messages', 'model'],
-                    'optional': ['options', 'template', 'stream']
+                    'optional': ['options', 'template', 'stream', 'think']
                 },
                 'ollama/embeddings': {
                     'description': 'Generate embeddings for text',
@@ -220,6 +220,10 @@ class OllamaHandler(BaseHandler):
             request_data['context'] = context
         if raw:
             request_data['raw'] = raw
+        # Reasoning models (qwen3, deepseek-r1, ...): think=False answers directly,
+        # which is much faster; unset leaves the model's default
+        if 'think' in task.params:
+            request_data['think'] = task.params['think']
 
         # Execute request through circuit breaker
         try:
@@ -334,6 +338,8 @@ class OllamaHandler(BaseHandler):
 
         if template:
             request_data['template'] = template
+        if 'think' in task.params:
+            request_data['think'] = task.params['think']
 
         # Make request
         async with aiohttp.ClientSession() as session:

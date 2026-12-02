@@ -312,10 +312,14 @@ class TaskExecutionWorker(BaseWorker):
             import uuid
             execution_id = f"exec_{uuid.uuid4().hex[:12]}"
 
-            # Store execution metadata
+            # Store execution metadata - and mark the task as running while its
+            # handler executes (it used to keep its previous status: none on the
+            # first attempt, "pending" on a retry)
             await self.redis.hset(
                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                 mapping={
+                    b"status": b"running",
+                    b"started_at": datetime.utcnow().isoformat().encode(),
                     b"execution_id": execution_id.encode(),
                     b"executed_at": datetime.utcnow().isoformat().encode(),
                     b"handler_id": handler.handler_id.encode(),
