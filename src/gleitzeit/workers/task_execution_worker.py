@@ -439,6 +439,17 @@ class TaskExecutionWorker(BaseWorker):
             logger.warning(f"Unknown result status: {result.status} for task {task_id}")
             return False  # Unknown status, retry
 
+    @staticmethod
+    def _encode_result(value) -> bytes:
+        """Store a task result as JSON exactly as returned.
+
+        0, False, "" and [] are real results (they used to be stored as {}).
+        Bytes (e.g. a binary HTTP body) are stored as text.
+        """
+        if isinstance(value, (bytes, bytearray)):
+            value = value.decode("utf-8", errors="replace")
+        return json.dumps(value, default=str).encode()
+
     async def emit_task_completed(
         self,
         task_id: str,
@@ -456,7 +467,7 @@ class TaskExecutionWorker(BaseWorker):
             task_id=task_id,
             level=EventLevel.CRITICAL,
             data={
-                'result': result.result if result.result else {},
+                'result': result.result,
                 'handler_id': result.handler_id if hasattr(result, 'handler_id') else None,
                 'protocol': protocol,
                 'worker_id': self.config.worker_id
@@ -498,7 +509,7 @@ class TaskExecutionWorker(BaseWorker):
             default_sharding.get_task_key(task_id, workflow_id).encode(),
             mapping={
                 b"status": TaskStatus.COMPLETED.encode(),
-                b"result": json.dumps(result.result).encode() if result.result else b"{}",
+                b"result": self._encode_result(result.result),
                 b"completed_at": datetime.utcnow().isoformat().encode(),
                 b"handler_id": result.handler_id.encode() if hasattr(result, 'handler_id') and result.handler_id else b"",
                 b"worker_id": self.config.worker_id.encode(),
@@ -510,7 +521,7 @@ class TaskExecutionWorker(BaseWorker):
         message = {
             b"workflow_id": workflow_id.encode(),
             b"task_id": task_id.encode(),
-            b"result": json.dumps(result.result).encode() if result.result else b"{}",
+            b"result": self._encode_result(result.result),
             b"timestamp": datetime.utcnow().isoformat().encode(),
             # Handler tracking (new fields)
             b"worker_id": self.config.worker_id.encode(),

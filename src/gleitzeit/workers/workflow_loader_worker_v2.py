@@ -530,10 +530,16 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             )
 
         # Create protocol-based task structure
+        # The id the user gave the task ("fetch", "process", ...). Results are
+        # exposed under it: inputs["fetch"] and ${fetch.field}. Internally tasks
+        # are addressed by the generated UUID.
+        task_key = raw_task.get('id') or raw_task.get('name') or task_id
+
         task = {
             'id': task_id,
+            'key': task_key,
             'workflow_id': workflow_id,
-            'name': raw_task.get('name', task_id),
+            'name': raw_task.get('name') or task_key,
             'description': raw_task.get('description', ''),
             'protocol': protocol,
             'method': self._get_method_for_task(raw_task, task_type),

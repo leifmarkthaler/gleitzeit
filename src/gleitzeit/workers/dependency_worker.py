@@ -592,49 +592,31 @@ class DependencyWorker(BaseWorker):
 
                 # Check if all dependencies are satisfied
                 if all(dep in completed_tasks for dep in dependencies):
-                    # Check validation dependencies
-                    should_skip = await self._check_validation_dependencies(
+                    # Validation outcome: None (run it), or "skipped" / "blocked" /
+                    # "failed" (status already recorded by the check)
+                    outcome = await self._check_validation_dependencies(
                         workflow_id, task_id, dependencies
                     )
 
-                    if should_skip:
-                        # Mark task as skipped due to validation failure
-                        await self.redis.hset(
-                            default_sharding.get_task_key(task_id, workflow_id).encode(),
-                            mapping={
-                                b"status": b"skipped",
-                                b"skipped_reason": b"validation_failed",
-                                b"skipped_at": datetime.utcnow().isoformat().encode()
-                            }
-                        )
-                        # Update skipped count in consolidated state
-                        await self.redis.hincrby(
-                            default_sharding.get_workflow_key("state", workflow_id).encode(),
-                            b"skipped_tasks",
-                            1
-                        )
-                        # Decrement pending tasks
-                        await self.redis.hincrby(
-                            default_sharding.get_workflow_key("state", workflow_id).encode(),
-                            b"pending_tasks",
-                            -1
-                        )
-                        logger.info(f"Task {task_id} skipped due to validation failure")
+                    if outcome in ("skipped", "blocked"):
+                        # Resolved without running: resolve everything downstream
+                        # the same way, so the workflow can finish.
+                        await self._resolve_without_running(
+                            workflow_id, task_id, outcome, dependency_graph)
                         continue
+                    if outcome == "failed":
+                        continue  # RetryWorker -> permanent failure -> workflow fails
 
-                    # Check if not already running
-                    is_running = await self.redis.sismember(
+                    # Claim the task atomically: SADD returns 1 only for the caller
+                    # that added it. (A separate SISMEMBER + SADD let two
+                    # dependencies completing at the same time both dispatch it.)
+                    claimed = await self.redis.sadd(
                         default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
                         task_id.encode()
                     )
 
-                    if not is_running:
+                    if claimed:
                         ready_tasks.append(task_id)
-                        # Mark as running
-                        await self.redis.sadd(
-                            default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
-                            task_id.encode()
-                        )
 
                         # Get workflow data to check task protocol
                         workflow_data = await self.redis.hget(
@@ -933,6 +915,11 @@ class DependencyWorker(BaseWorker):
                 return task
         return None
 
+    async def _task_keys(self, workflow_id: str) -> Dict[str, str]:
+        """{user task id: internal task id} for a workflow."""
+        workflow = await get_workflow_definition(self.redis, workflow_id)
+        return {t['key']: t['id'] for t in (workflow or {}).get('tasks', []) if t.get('key')}
+
     async def resolve_task_parameters(self, task: Dict, workflow_id: str) -> Dict:
         """
         Resolve parameter references in task parameters.
@@ -962,13 +949,16 @@ class DependencyWorker(BaseWorker):
                 resolved_args.append(resolved_arg)
             task['params']['args'] = resolved_args
 
-        # Automatically inject dependency results as inputs for convenience
+        # Automatically inject dependency results as inputs, keyed by the id the
+        # user gave each dependency (inputs["fetch"]), not the internal UUID
         dependencies = task.get('dependencies', [])
         if dependencies:
             inputs = task['params'].get('inputs', {})
+            id_to_key = {v: k for k, v in (await self._task_keys(workflow_id)).items()}
 
             # Fetch results from each dependency
             for dep_id in dependencies:
+                dep_key = id_to_key.get(dep_id, dep_id)
                 task_status = await self.redis.hgetall(
                     default_sharding.get_task_key(dep_id, workflow_id).encode()
                 )
@@ -977,12 +967,11 @@ class DependencyWorker(BaseWorker):
                     # Parse the result
                     try:
                         result_data = json.loads(task_status[b'result'].decode())
-                        # Add to inputs using the task ID as key
-                        inputs[dep_id] = result_data
-                        logger.debug(f"Injected {dep_id} result into inputs for task {task.get('id')}")
+                        inputs[dep_key] = result_data
+                        logger.debug(f"Injected {dep_key} result into inputs for task {task.get('id')}")
                     except json.JSONDecodeError:
                         # If result is not JSON, add as string
-                        inputs[dep_id] = task_status[b'result'].decode()
+                        inputs[dep_key] = task_status[b'result'].decode()
 
             # Update task params with inputs
             if inputs:
@@ -1062,8 +1051,9 @@ class DependencyWorker(BaseWorker):
             Resolved value or None if not found
         """
         parts = reference.split('.')
-        ref_task_id = parts[0]
-        field_path = parts[1:] if len(parts) > 1 else ['result']
+        # References use the user's task id (${fetch.status}); a raw UUID also works
+        ref_task_id = (await self._task_keys(workflow_id)).get(parts[0], parts[0])
+        field_path = parts[1:]
 
         # Get task result from Redis
         task_status = await self.redis.hgetall(default_sharding.get_task_key(ref_task_id, workflow_id).encode())
@@ -1074,6 +1064,12 @@ class DependencyWorker(BaseWorker):
 
         # Parse the result
         result_data = json.loads(task_status[b'result'].decode())
+
+        # ${task} is the whole result. A leading ".result" that is not a key of the
+        # result also means the result itself (${task.result}, ${task.result.id}).
+        if field_path and field_path[0] == 'result' and not (
+                isinstance(result_data, dict) and 'result' in result_data):
+            field_path = field_path[1:]
 
         # Navigate through field path
         current = result_data
@@ -1086,12 +1082,50 @@ class DependencyWorker(BaseWorker):
 
         return current
 
+    async def _resolve_without_running(self, workflow_id: str, task_id: str, outcome: str,
+                                       dependency_graph: Dict[str, List[str]]) -> None:
+        """A task was skipped/blocked instead of run: give every task downstream of
+        it the same final state (it can never get its inputs), so nothing waits
+        forever and check_workflow_completion can account for every task.
+        """
+        state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
+        set_key = default_sharding.get_workflow_key(f"tasks:{outcome}", workflow_id).encode()
+        counter = f"{outcome}_tasks".encode()
+        reason_field = f"{outcome}_reason".encode()
+
+        # The task itself (its status was recorded by the validation check)
+        if await self.redis.sadd(set_key, task_id.encode()):
+            await self.redis.hincrby(state_key, counter, 1)
+            await self.redis.hincrby(state_key, b"pending_tasks", -1)
+
+        resolved, frontier = {task_id}, [task_id]
+        while frontier:
+            upstream = frontier.pop()
+            for tid, deps in dependency_graph.items():
+                if upstream not in deps or tid in resolved:
+                    continue
+                resolved.add(tid)
+                frontier.append(tid)
+                if not await self.redis.sadd(set_key, tid.encode()):
+                    continue  # already resolved this way
+                await self.redis.hset(
+                    default_sharding.get_task_key(tid, workflow_id).encode(),
+                    mapping={
+                        b"status": outcome.encode(),
+                        reason_field: f"Upstream task {task_id} was {outcome}".encode(),
+                        b"workflow_id": workflow_id.encode(),
+                    })
+                await self.redis.hincrby(state_key, counter, 1)
+                await self.redis.hincrby(state_key, b"pending_tasks", -1)
+        if len(resolved) > 1:
+            logger.info(f"Task {task_id} {outcome}: {len(resolved) - 1} downstream task(s) {outcome} too")
+
     async def _check_validation_dependencies(
         self,
         workflow_id: str,
         task_id: str,
         dependencies: List[str]
-    ) -> bool:
+    ) -> Optional[str]:
         """
         Check if any validation dependencies failed.
         Convention: Tasks depending on validation/v1 tasks are skipped if validation fails.
@@ -1102,7 +1136,8 @@ class DependencyWorker(BaseWorker):
             dependencies: List of dependency task IDs
 
         Returns:
-            True if task should be skipped due to validation failure
+            None if the task should run, otherwise the outcome already recorded
+            for it: "skipped", "blocked" or "failed"
         """
         # Get workflow data to check task protocols
         workflow_data = await self.redis.hget(
@@ -1111,7 +1146,7 @@ class DependencyWorker(BaseWorker):
         )
 
         if not workflow_data:
-            return False
+            return None
 
         workflow = json.loads(workflow_data)
 
@@ -1169,7 +1204,7 @@ class DependencyWorker(BaseWorker):
                                 default_sharding.get_workflow_key("tasks:skipped", workflow_id).encode(),
                                 task_id.encode()
                             )
-                            return True
+                            return "skipped"
 
                         elif on_failure == 'fail':
                             logger.info(f"Validation {dep_id} returned valid=false, failing {task_id}")
@@ -1198,7 +1233,7 @@ class DependencyWorker(BaseWorker):
                                     b"timestamp": datetime.utcnow().isoformat().encode()
                                 }
                             )
-                            return True
+                            return "failed"
 
                         elif on_failure == 'block':
                             logger.info(f"Validation {dep_id} returned valid=false, blocking {task_id}")
@@ -1241,28 +1276,27 @@ class DependencyWorker(BaseWorker):
                                     b"timestamp": datetime.utcnow().isoformat().encode()
                                 }
                             )
-                            return True
+                            return "blocked"
 
                         # Check for gate control directives
                         control = result_data.get('control', {})
                         if control:
                             skip_tasks = control.get('skip_tasks', [])
                             # Find current task to get its name
-                            current_task = self.find_task_by_id(workflow, task_id)
-                            task_name = current_task.get('name') if current_task else task_id
-                            if task_name in skip_tasks:
-                                logger.info(f"Task {task_name} in skip list from validation gate {dep_id}")
+                            current_task = self.find_task_by_id(workflow, task_id) or {}
+                            names = {current_task.get('key'), current_task.get('name'), task_id}
+                            if names & set(skip_tasks):
                                 await self.redis.hset(
                                     default_sharding.get_task_key(task_id, workflow_id).encode(),
                                     mapping={
-                                        b"status": b"blocked",
-                                        b"blocked_reason": f"Blocked by validation gate {dep_id}".encode(),
-                                        b"blocked_at": datetime.utcnow().isoformat().encode()
+                                        b"status": b"skipped",
+                                        b"skipped_reason": f"Skipped by validation gate {dep_id}".encode(),
+                                        b"skipped_at": datetime.utcnow().isoformat().encode()
                                     }
                                 )
-                                return True
+                                return "skipped"
 
-        return False
+        return None
 
     async def handle_task_cancellation(self, workflow_id: str, data: Dict):
         """Handle task cancellation - with hard fail policy, cancel dependent tasks and workflow"""

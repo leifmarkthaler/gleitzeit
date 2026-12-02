@@ -119,32 +119,14 @@ class TaskBuilder:
         if self._uses_input and 'code' in params and self.protocol.startswith('python/'):
             user_code = params['code']
 
-            # Generate helper code to extract results from inputs
-            # The dependency worker injects results into inputs dict with UUID keys
-            # We need to find those results and assign them to the user's task name variables
-            helper_lines = [
-                "# Auto-injected by Easy Client .input() method",
-                "# The dependency worker injects task results into 'inputs' dict",
-                "# Extract results and assign to task name variables",
-            ]
-
-            # For each task name, find the corresponding result in inputs
-            # Since inputs contains both UUID keys (with results) and potentially
-            # other keys (from user params), we look for dict values that look like results
-            for var_name in self._input_vars:
-                helper_lines.extend([
-                    f"# Find result for task '{var_name}'",
-                    f"{var_name} = None",
-                    f"if 'inputs' in dir() and isinstance(inputs, dict):",
-                    f"    # Look for result dict in inputs (dependency worker injects with UUID key)",
-                    f"    for key, value in inputs.items():",
-                    f"        if isinstance(value, dict) and ('_stdout' in value or 'result' in str(type(value))):",
-                    f"            {var_name} = value",
-                    f"            break",
-                    f"if {var_name} is None:",
-                    f"    {var_name} = {{}}  # Default to empty dict if not found",
-                    "",
-                ])
+            # Results of dependencies arrive in `inputs`, keyed by task id;
+            # expose each one as a variable named after the task.
+            helper_lines = ["# Auto-injected by Easy Client .input()"]
+            for task_name in self._input_vars:
+                var_name = re.sub(r'\W', '_', task_name)
+                if var_name[:1].isdigit():
+                    var_name = f"_{var_name}"
+                helper_lines.append(f"{var_name} = inputs.get({task_name!r})")
 
             helper_lines.append("")  # Blank line before user code
 
