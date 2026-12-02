@@ -6,6 +6,8 @@ This service can be called from any worker without coordination issues.
 """
 
 import asyncio
+import random
+import re
 import time
 import json
 import logging
@@ -125,6 +127,7 @@ class StatelessRetryService:
 
         # Budget defaults
         self.default_budget_per_minute = self.config.get('budget_per_minute', 100)
+        self.BUDGET_DEFER_SECONDS = float(self.config.get('budget_defer_seconds', 60))
         self.default_budget_per_hour = self.config.get('budget_per_hour', 3000)
 
         # Non-retryable error types (centralized error types)
@@ -137,24 +140,13 @@ class StatelessRetryService:
             'NotFoundError',         # Resource not found
             'ConfigurationError',    # Misconfiguration (e.g. no handler for the task type)
             'SignalTimeoutError',    # Waited for a signal that never came
-            'ChildWorkflowFailed',   # A child workflow failed (it had its own retries)
+            # errors in code fail at once (by type - not by words in the message)
+            'ValueError', 'TypeError', 'KeyError', 'IndexError', 'AttributeError', 'NameError',
+            'SyntaxError', 'ZeroDivisionError', 'AssertionError', 'NotImplementedError',
+            'ImportError', 'ModuleNotFoundError', 'RecursionError', 'UnicodeError',
         }
 
         # Non-retryable error patterns in error messages
-        self.non_retryable_patterns = [
-            '[TASK_EXECUTION_FAILED]',
-            '[INVALID_PARAMS]',
-            '[TASK_PARAMETER_ERROR]',
-            '[VALIDATION_FAILED]',
-            'HandlerExecutionError',
-            'Missing required parameter',
-            'validation',
-            'invalid',
-            'not found',
-            'permission denied',
-            'unauthorized',
-            'forbidden'
-        ]
 
     async def should_retry(
         self,
@@ -185,34 +177,61 @@ class StatelessRetryService:
                 'current_attempt': context.current_attempt
             }
 
-        # Check budget
-        if not await self._check_budget(context):
-            return RetryDecision.BUDGET_EXHAUSTED, {
-                'workflow_id': context.workflow_id,
-                'service': context.service_name
-            }
+        delay = await self.calculate_delay(context, config)
+
+        # The budget limits retry *storms* (many tasks of one service failing
+        # together). When it is used up the retry is deferred - a longer,
+        # spread-out delay - instead of failing the task for good (it used to
+        # fail every task beyond ~25 retries/minute of a service permanently,
+        # although the error was transient and the task had attempts left).
+        # max_retries still bounds it.
+        deferred = not await self._check_budget(context)
+        if deferred:
+            delay = max(delay, self.BUDGET_DEFER_SECONDS) * random.uniform(1.0, 2.0)
 
         # Record metrics
         await self._record_retry_attempt(context)
 
         return RetryDecision.RETRY, {
-            'delay': await self.calculate_delay(context, config),
-            'config': config
+            'delay': delay,
+            'config': config,
+            'budget_deferred': deferred,
         }
 
+    # Error codes ("[CODE] message", core/errors.py) of failures that can go away
+    # by themselves. Every other code (code errors, invalid parameters, missing
+    # files, validation, ...) fails the task at once.
+    TRANSIENT_CODES = frozenset({
+        "PROVIDER_NOT_AVAILABLE", "PROVIDER_UNHEALTHY", "PROVIDER_TIMEOUT", "PROVIDER_OVERLOADED",
+        "TASK_TIMEOUT", "RATE_LIMIT_EXCEEDED", "RESOURCE_EXHAUSTED", "NETWORK_UNREACHABLE",
+        "CONNECTION_REFUSED", "CONNECTION_TIMEOUT", "CONNECTION_LOST", "PERSISTENCE_CONNECTION_FAILED",
+        "FILE_LOCKED", "FILE_IO_ERROR", "QUEUE_FULL", "SYSTEM_SHUTDOWN", "HEALTH_CHECK_FAILED",
+    })
+    # A provider error / HTTP failure is decided by its status code
+    STATUS_CODED = frozenset({"PROVIDER_ERROR", "INTERNAL_ERROR"})
+    _CODE = re.compile(r"^\[([A-Z_]+)\]")
+    _STATUS = re.compile(r"(?:\(status |\bHTTP )(\d{3})\b")
+
     def _is_retryable_error(self, context: RetryContext) -> bool:
-        """Check if error type should be retried."""
-        # Check non-retryable error types
+        """Retry transient failures only.
+
+        Decided by the error code Gleitzeit puts in front of a message, and for
+        provider/HTTP failures by the status code: 4xx (except 408 and 429) is
+        permanent, 5xx is transient. It used to match words anywhere in the
+        message ("not found", "invalid", "validation"), so e.g. a 503 whose body
+        said "not found" was never retried.
+        """
         if context.error_type in self.non_retryable_errors:
             return False
-
-        # Check non-retryable patterns
-        error_msg_lower = context.error_msg.lower()
-        for pattern in self.non_retryable_patterns:
-            if pattern.lower() in error_msg_lower:
-                return False
-
-        return True
+        message = (context.error_msg or "").strip()
+        code = self._CODE.match(message)
+        if code and code.group(1) not in self.STATUS_CODED:
+            return code.group(1) in self.TRANSIENT_CODES
+        status = self._STATUS.search(message)
+        if status:
+            value = int(status.group(1))
+            return not (400 <= value < 500) or value in (408, 429)
+        return True           # no code, no status: network errors, timeouts, lost attempts
 
     async def _get_retry_config(
         self,

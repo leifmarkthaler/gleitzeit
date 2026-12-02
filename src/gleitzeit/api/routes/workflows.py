@@ -565,48 +565,15 @@ async def cancel_workflow(
         }
     )
 
-    # Get all tasks for this workflow
-    tasks_key = default_sharding.get_workflow_key("tasks", workflow_id)
-    task_ids = await redis.smembers(tasks_key.encode())
-
+    # The DependencyWorker cancels the open tasks (workflow:cancelled above).
+    # Count them for the answer (this used to loop over a task set nothing
+    # writes - it reported 0 and changed nothing).
+    definition = await get_workflow_definition(redis, workflow_id) or {}
     cancelled_count = 0
-    for task_id_bytes in task_ids:
-        task_id = task_id_bytes.decode()
-        task_state_key = default_sharding.get_task_key(task_id, workflow_id)
-        task_state = await redis.hgetall(task_state_key.encode())
-
-        if task_state:
-            status = task_state.get(b"status", b"").decode()
-            # Only cancel tasks that are not in terminal states
-            if status not in ["completed", "failed", "cancelled", "blocked"]:
-                # Update task state to cancelled
-                await redis.hset(
-                    task_state_key.encode(),
-                    mapping={
-                        b"status": b"cancelled",
-                        b"cancelled_at": datetime.utcnow().isoformat().encode(),
-                        b"cancelled_reason": b"workflow_cancelled"
-                    }
-                )
-
-                # Add to workflow's cancelled tasks set
-                await redis.sadd(
-                    default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
-                    task_id.encode()
-                )
-
-                # Emit task cancellation event
-                task_stream_key = default_sharding.get_stream_key("task:cancelled", workflow_id)
-                await redis.xadd(
-                    task_stream_key.encode(),
-                    {
-                        b"task_id": task_id.encode(),
-                        b"workflow_id": workflow_id.encode(),
-                        b"reason": b"workflow_cancelled",
-                        b"timestamp": datetime.utcnow().isoformat().encode()
-                    }
-                )
-                cancelled_count += 1
+    for task in definition.get("tasks", []):
+        status = await redis.hget(default_sharding.get_task_key(task["id"], workflow_id).encode(), b"status")
+        if not status or status.decode() not in ("completed", "failed", "cancelled", "blocked", "skipped"):
+            cancelled_count += 1
 
     return {
         "workflow_id": workflow_id,

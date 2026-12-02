@@ -34,7 +34,6 @@ def ctx(error_type="Exception", error_msg="boom", attempt=0, wf=None):
     ("HandlerExecutionError", "[TASK_EXECUTION_FAILED] Python execution failed: ValueError: x"),
     ("ConfigurationError", "No handler for protocol foo/v1"),
     ("SignalTimeoutError", "Signal wait timed out"),
-    ("ChildWorkflowFailed", "Child workflow failed"),
     ("ValidationError", "Validation dependency v failed"),
 ])
 async def test_not_retried(service, error_type, error_msg):

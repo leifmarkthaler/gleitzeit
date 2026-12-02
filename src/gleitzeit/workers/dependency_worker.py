@@ -1,5 +1,5 @@
 """
-Dependency resolution worker for Gleitzeit 0.0.7
+Dependency resolution worker Gleitzeit
 
 Resolves task dependencies within workflow shards for maximum locality.
 """
@@ -1366,6 +1366,12 @@ class DependencyWorker(BaseWorker):
             task_id.encode()
         )
 
+        # The workflow is being cancelled already: this is one of its tasks -
+        # marking it is all there is to do. (Each task used to cancel the
+        # workflow again, which re-cancelled all open tasks: ~n^2 messages.)
+        if await is_workflow_finished(self.redis, workflow_id):
+            return
+
         # Get dependency graph to find dependent tasks
         graph_key = default_sharding.get_workflow_key("dependency:graph", workflow_id)
         dependency_graph = {}
@@ -1417,19 +1423,9 @@ class DependencyWorker(BaseWorker):
         """Handle workflow cancellation - cancel all non-terminal tasks"""
         logger.info(f"Processing workflow cancellation: {workflow_id}")
 
-        # Get all tasks in the workflow
-        tasks_key = default_sharding.get_workflow_key("tasks", workflow_id)
-        task_ids = await self.redis.smembers(tasks_key.encode())
-
-        if not task_ids:
-            # Get tasks from workflow data if not in tasks set
-            workflow_data = await self.redis.hget(
-                default_sharding.get_workflow_key("data", workflow_id).encode(),
-                b"workflow"
-            )
-            if workflow_data:
-                workflow = json.loads(workflow_data.decode())
-                task_ids = [task['id'].encode() for task in workflow.get('tasks', [])]
+        # The workflow's tasks (from its definition)
+        workflow = await get_workflow_definition(self.redis, workflow_id) or {}
+        task_ids = [task['id'] for task in workflow.get('tasks', [])]
 
         cancelled_count = 0
         for task_id_bytes in task_ids:
@@ -1455,15 +1451,18 @@ class DependencyWorker(BaseWorker):
 
         logger.info(f"Emitted cancellation for {cancelled_count} tasks in workflow {workflow_id}")
 
-        # Update workflow status
+        # Workflow status (in the workflow state - this used to go to a legacy
+        # workflow:status key nothing reads; a cancel via the API sets it already)
+        await mark_finished(self.redis, workflow_id)
         await self.redis.hset(
-            default_sharding.get_workflow_key("status", workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
             mapping={
                 b"status": b"cancelled",
-                b"cancelled_at": datetime.utcnow().isoformat().encode(),
-                b"cancelled_reason": data.get('reason', b'user_requested')
+                b"cancelled_reason": str(data.get('reason') or 'user_requested').encode(),
             }
         )
+        await self.redis.hsetnx(default_sharding.get_workflow_key("state", workflow_id).encode(),
+                                b"cancelled_at", datetime.utcnow().isoformat().encode())
 
         # Store cancellation event
         await self.event_store.store_event(

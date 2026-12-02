@@ -101,10 +101,10 @@ class TestStatelessRetryService:
         assert metadata['current_attempt'] == 5
 
     @pytest.mark.asyncio
-    async def test_budget_exhaustion(self, redis_client):
-        """Test retry decision when budget is exhausted"""
-        # Mock budget check to fail
-        redis_client.eval = AsyncMock(return_value=0)
+    async def test_budget_exhaustion_defers_instead_of_failing(self, redis_client):
+        """An exhausted retry budget delays the retry (spreading a retry storm)
+        instead of failing the task for good - it still has attempts left."""
+        redis_client.eval = AsyncMock(return_value=0)      # budget used up
 
         service = StatelessRetryService(redis_client)
 
@@ -118,8 +118,18 @@ class TestStatelessRetryService:
 
         decision, metadata = await service.should_retry(context)
 
-        assert decision == RetryDecision.BUDGET_EXHAUSTED
-        assert 'workflow_id' in metadata
+        assert decision == RetryDecision.RETRY
+        assert metadata['budget_deferred'] is True
+        assert 60 <= metadata['delay'] <= 120
+
+    @pytest.mark.asyncio
+    async def test_deferred_retries_still_end_at_max_attempts(self, redis_client):
+        redis_client.eval = AsyncMock(return_value=0)
+        service = StatelessRetryService(redis_client)
+        context = RetryContext(task_id="t", workflow_id="wf1", error_type="ConnectionError",
+                               error_msg="Connection refused", current_attempt=5)
+        decision, _ = await service.should_retry(context, {"max_retries": 2})
+        assert decision == RetryDecision.MAX_ATTEMPTS
 
     @pytest.mark.asyncio
     async def test_delay_calculation(self, redis_client):
@@ -318,3 +328,26 @@ class TestRetryWorker:
                                             failure(wf, task, "HTTP request timed out after 30s")) is True
         assert await client.exists(sh.get_timer_key("metadata", wf, task))
         assert await worker.process_message("{shard:0}:unknown", "1-0", {}) is True
+
+
+@pytest.mark.parametrize("message,retryable", [
+    ("[TASK_EXECUTION_FAILED] Python execution failed: ValueError: x", False),
+    ("[TASK_PARAMETER_ERROR] missing code", False),
+    ("[FILE_NOT_FOUND] File not found: /x", False),
+    ("[PROVIDER_ERROR] Ollama API error (status 404): model 'x' not found", False),
+    ("[PROVIDER_ERROR] Ollama API error (status 503): overloaded", True),
+    ("[PROVIDER_NOT_AVAILABLE] Ollama service unavailable: circuit open", True),
+    # words in the message no longer decide (it used to match "not found", "invalid")
+    ("HTTP 503 from http://x/: <html>upstream not found</html>", True),
+    ("HTTP client error: Cannot connect to host invalid-host:80", True),
+    ("HTTP 404 from http://x/: missing", False),
+    ("HTTP 429 from http://x/: slow down", True),
+    ("HTTP request timed out after 30s", True),
+    ("Task attempt lost: still running 900s after it started", True),
+    ("vLLM API error (status 400): invalid request", False),
+])
+def test_retryable_by_error_code_and_status(message, retryable):
+    service = StatelessRetryService(AsyncMock(), {})
+    context = RetryContext(task_id="t", workflow_id="w", error_type="Exception",
+                           error_msg=message, current_attempt=0)
+    assert service._is_retryable_error(context) is retryable

@@ -279,3 +279,25 @@ async def test_task_logs_and_events():
 def test_client_can_be_created_outside_an_event_loop():
     client = GleitzeitClient(API_URL)          # raised "no running event loop" before
     assert client.api_url == API_URL
+
+
+@pytest.mark.asyncio
+async def test_cancel_cancels_open_tasks_once():
+    tasks = [py(f"slow{i}", "import time; time.sleep(4); result = 1") for i in range(6)]
+    tasks += [py(f"after{i}", "result = 2", deps=[f"slow{i}"]) for i in range(6)]
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "cancel-me", "tasks": tasks})).workflow_id
+        await asyncio.sleep(1.5)
+        response = await c.cancel_workflow(wf)
+        await asyncio.sleep(6)          # the running ones finish their sleep
+        status, final = await finish(c, wf, timeout=5)
+        events = await c.get_workflow_events_history(wf, event_types=["workflow:cancelled"], limit=100)
+    assert status == "cancelled" and response["tasks_cancelled"] == 12
+    # never-started tasks are cancelled; nothing after the cancel ran
+    assert all(final[f"after{i}"]["status"] == "cancelled" for i in range(6))
+    assert len(events) == 1         # one per task (+1) before: each task re-cancelled the workflow
+
+
+def test_partial_retry_config_keeps_the_defaults():
+    client = GleitzeitClient(API_URL, retry_config={"max_retries": 5})
+    assert client.retry_config["max_retries"] == 5 and client.retry_config["initial_delay"] == 1.0
