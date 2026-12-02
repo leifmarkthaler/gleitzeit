@@ -2,30 +2,33 @@
 
 ## Overview
 
-Validation tasks control downstream task execution through the `on_failure` parameter. There are three behaviors when validation returns `valid: false`:
+Validation tasks control downstream task execution through the `on_failure` parameter. There are four behaviors when validation returns `valid: false`:
 
 1. **`skip`** - Task doesn't run (wasn't needed)
 2. **`fail`** - Task can't run (critical failure)
-3. **`block`** - Task is blocked (waiting/prevented)
+3. **`block`** - Task is blocked (prevented for good)
+4. **`continue`** - Task runs anyway
+
+A skipped or blocked task resolves every task downstream of it the same way (they can never get their inputs).
 
 ## Behavior Definitions
 
 ### Skip (Default)
 - **Status**: `SKIPPED`
 - **Meaning**: Task was optional and conditions weren't met
-- **Workflow Impact**: Continues normally, task is just skipped
+- **Workflow Impact**: Continues normally, task (and its downstream tasks) is just skipped; the workflow ends as `completed_with_skips`
 - **Use When**: Task is conditional/optional
 
 ### Fail
 - **Status**: `FAILED`
 - **Meaning**: Task was required but can't proceed
-- **Workflow Impact**: Can cause workflow failure
+- **Workflow Impact**: The workflow fails at once (hard-fail policy); the task is not retried automatically
 - **Use When**: Critical validations, mandatory requirements
 
 ### Block
 - **Status**: `BLOCKED`
-- **Meaning**: Task is prevented from running (unrecoverable)
-- **Workflow Impact**: Causes workflow to FAIL (like failed tasks)
+- **Meaning**: Task is prevented from running (unrecoverable - it does not wait)
+- **Workflow Impact**: Other branches keep running; the workflow ends as FAILED (like failed tasks)
 - **Use When**: Gate control failed, manual intervention would be needed
 
 ## Configuration
@@ -57,8 +60,8 @@ Set `on_failure` in the validation task:
   method: validation/evaluate
   params:
     conditions:
-      - expression: "approval_received == true"
-    on_failure: "block"  # Wait for approval
+      - expression: "approval_received == True"
+    on_failure: "block"  # No approval: blocked for good, workflow fails
 ```
 
 ## Examples
@@ -94,7 +97,7 @@ tasks:
     params:
       conditions:
         - expression: "api_key is not None"
-        - expression: "api_key_valid == true"
+        - expression: "api_key_valid == True"
       mode: "all"
       on_failure: "fail"
 
@@ -102,10 +105,12 @@ tasks:
     dependencies: [security_check]
     # FAILED if security check fails - workflow stops
     protocol: http/v1
-    method: post
+    method: http/post
 ```
 
-### Example 3: Block Until Approval
+### Example 3: Block Without Approval
+
+Expressions use Python syntax: `True`/`False`/`None` (a lowercase `true` is an unknown name, so the condition evaluates to false).
 
 ```yaml
 tasks:
@@ -114,12 +119,13 @@ tasks:
     method: validation/evaluate
     params:
       conditions:
-        - expression: "manager_approved == true"
+        - expression: "manager_approved == True"
       on_failure: "block"
 
   - name: execute_transaction
     dependencies: [approval_gate]
-    # BLOCKED until approval received
+    # BLOCKED if not approved (it does not wait - to wait for an approval,
+    # use a signal/v1 wait task before the validation)
     protocol: python/v1
     method: python/execute
 ```
@@ -132,7 +138,7 @@ Different behaviors affect overall workflow status differently:
 Scenario 1: Tasks with "skip"
 ├── validate_optional (valid=false)
 └── optional_task (SKIPPED)
-Workflow Status: COMPLETED (with skips)
+Workflow Status: COMPLETED_WITH_SKIPS
 
 Scenario 2: Tasks with "fail"
 ├── validate_critical (valid=false)
@@ -169,7 +175,7 @@ Workflow Status: FAILED (has blocked tasks)
 
 1. **Default to skip** for most conditional logic
 2. **Use fail sparingly** - only for critical failures
-3. **Use block** for external dependencies
+3. **Use block** for permanent gates where the rest of the workflow may still run
 4. **Document your choice** in task description
 5. **Test all paths** - valid and invalid cases
 
@@ -177,9 +183,10 @@ Workflow Status: FAILED (has blocked tasks)
 
 | Behavior | Status | Recoverable | Workflow Result | Use Case |
 |----------|--------|-------------|-----------------|----------|
-| **skip** | SKIPPED | N/A | Continues normally | Optional tasks |
-| **fail** | FAILED | Via retry | Fails | Critical requirements |
-| **block** | BLOCKED | No | Fails | Permanent gates |
+| **skip** | SKIPPED | N/A | completed_with_skips | Optional tasks |
+| **fail** | FAILED | Via resume (`POST /workflows/{id}/retry`) | Fails | Critical requirements |
+| **block** | BLOCKED | No (a resume keeps validation blocks) | Fails | Permanent gates |
+| **continue** | runs | N/A | Continues normally | Informational checks |
 
 ## Implementation Notes
 

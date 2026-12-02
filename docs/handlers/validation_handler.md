@@ -19,7 +19,8 @@ Validation is implemented as a first-class task type, not a field or property. T
 Tasks that depend on `validation/v1` protocol tasks automatically respect validation results:
 - If validation returns `valid: false` → dependent task is skipped (default)
 - If validation returns `valid: true` → dependent task proceeds normally
-- Override behavior with `validation_behavior` field on dependent task
+- The behavior is set on the validation task with `on_failure` (`skip`, `block`, `fail`, `continue`); there is no per-dependent override
+- A task that is skipped or blocked resolves everything downstream of it the same way (those tasks can never get their inputs)
 
 ## Protocol Definition
 
@@ -42,8 +43,9 @@ Evaluates one or more conditions and returns a validation result.
   - `"custom"`: Custom evaluation logic
 - `context` (dict): Variables available to expressions
 - `on_failure` (string): What happens when validation fails
-  - `"skip"`: Skip dependent tasks (default)
-  - `"fail"`: Fail dependent tasks
+  - `"skip"`: Skip dependent tasks (default); the workflow can still finish as `completed_with_skips`
+  - `"block"`: Block dependent tasks; a workflow with blocked tasks ends as `failed`
+  - `"fail"`: Fail dependent tasks (not retried); the workflow fails at once (hard-fail policy)
   - `"continue"`: Allow dependent tasks to proceed
 
 **Returns:**
@@ -91,8 +93,10 @@ Controls multiple downstream tasks based on rules.
 - `rules` (list): Gating rules to evaluate
   - `name` (string): Rule name
   - `condition` (string): Condition expression
-  - `enable_tasks` (list): Task names to enable if condition is true
-  - `disable_tasks` (list): Task names to disable if condition is true
+  - `enable_tasks` (list): Task ids (the ids you wrote) to enable if condition is true
+  - `disable_tasks` (list): Task ids to disable if condition is true
+
+A rule whose condition is false does the inverse (its `enable_tasks` are skipped, its `disable_tasks` enabled); enable wins over skip. The gate always returns `valid: true`; only tasks that depend on the gate and appear in `control.skip_tasks` are skipped (and everything downstream of them).
 - `context` (dict): Variables available to expressions
 
 **Returns:**
@@ -155,32 +159,36 @@ The ValidationHandler uses SimpleEval for safe expression evaluation.
 
 ### Basic Validation
 
+Tasks are referenced by the ids you wrote (`id:`, or `name:` if there is no `id`): in `depends_on` and in `${task.field}`, where `field` is a key of that task's result (`${task}` is the whole result).
+
 ```yaml
 tasks:
-  - name: fetch_data
+  - id: fetch_data
     protocol: http/v1
-    method: get
+    method: http/get
     params:
       url: "https://api.example.com/data"
+    # result: the parsed response body, e.g. {"items": [...]}
+    # (HTTP 5xx fails the task and is retried)
 
-  - name: validate_response
+  - id: validate_response
     protocol: validation/v1
     method: validation/evaluate
-    dependencies: [fetch_data]
+    depends_on: [fetch_data]
     params:
       conditions:
-        - expression: "status_code == 200"
-          name: "success_response"
         - expression: "len(items) > 0"
           name: "has_data"
       mode: "all"
       context:
-        status_code: "${fetch_data.status_code}"
-        items: "${fetch_data.result.items}"
+        items: "${fetch_data.items}"
 
-  - name: process_data
+  - id: process_data
     protocol: python/v1
-    dependencies: [validate_response]
+    depends_on: [fetch_data, validate_response]
+    params:
+      code: |
+        result = len(inputs["fetch_data"]["items"])
     # Automatically skipped if validation fails
 ```
 
@@ -227,7 +235,7 @@ tasks:
     # Only runs if BOTH validations pass
 ```
 
-### Validation with Override
+### Validation That Does Not Stop Dependents
 
 ```yaml
 tasks:
@@ -239,11 +247,11 @@ tasks:
         - expression: "risk_score < 50"
       context:
         risk_score: 75
+      on_failure: continue   # dependents run even if validation fails
 
   - name: process_anyway
     protocol: python/v1
     dependencies: [check_conditions]
-    validation_behavior: "continue"  # Run even if validation fails
     params:
       code: |
         print("Processing with elevated risk")
@@ -263,13 +271,13 @@ tasks:
         - expression: "len(api_key) == 32"
           name: "api_key_valid_length"
       context:
-        api_key: "${config.api_key}"
+        api_key: "${load_config.api_key}"   # result of an upstream task "load_config"
 
   - name: call_external_api
     protocol: http/v1
     dependencies: [assert_prerequisites]
     # Task only runs if ALL assertions pass
-    # Workflow fails if any assertion fails
+    # A failed assertion fails the assert task (not retried) - and with it the workflow
 ```
 
 ### Gating for Branch Control
@@ -327,9 +335,13 @@ When validation tasks control execution:
 
 2. Dependent task checks validation:
    - If valid=true → PENDING → EXECUTING → COMPLETED
-   - If valid=false & on_failure="skip" → SKIPPED
-   - If valid=false & on_failure="fail" → FAILED
+   - If valid=false & on_failure="skip" → SKIPPED (and everything downstream)
+   - If valid=false & on_failure="block" → BLOCKED (and everything downstream; workflow ends failed)
+   - If valid=false & on_failure="fail" → FAILED (workflow fails)
    - If valid=false & on_failure="continue" → PENDING → EXECUTING
+
+3. Workflow result: completed (nothing skipped), completed_with_skips (some
+   skipped), failed (any failed or blocked task)
 ```
 
 ## Integration with DependencyWorker
@@ -338,8 +350,8 @@ The DependencyWorker automatically checks validation results:
 
 1. When resolving dependencies, identifies `validation/v1` protocol tasks
 2. Checks the validation result (`valid` field)
-3. Applies the appropriate behavior based on `on_failure` setting
-4. Updates task status accordingly (SKIPPED, FAILED, or proceed)
+3. Applies the appropriate behavior based on `on_failure` setting (or the gate's `control.skip_tasks`)
+4. Updates task status accordingly (SKIPPED, BLOCKED, FAILED, or proceed) and resolves skipped/blocked tasks downstream the same way
 
 ## Best Practices
 
@@ -427,7 +439,7 @@ context:
 
 ## Performance Considerations
 
-1. **Validation Caching**: Results are stored in Redis and not re-evaluated
+1. **Validation Caching**: Results are stored with the task and not re-evaluated (a replay can reuse them)
 2. **Parallel Validation**: Multiple validation tasks can run in parallel
 3. **Early Exit**: Failed assertions stop immediately
 4. **Minimal Overhead**: SimpleEval is lightweight and fast
@@ -438,7 +450,7 @@ context:
 
 All validation expressions are fully preserved in multiple locations:
 
-1. **Workflow Definition**: Complete workflow with all expressions stored in Redis
+1. **Workflow Definition**: Complete workflow with all expressions stored in Redis (and in the archive manifest once the run is archived)
 2. **Task Streams**: Full task definitions in `task:ready` messages
 3. **Validation Results**: Original expressions included in results
 
@@ -451,14 +463,14 @@ This ensures:
 ### Retrieving Persisted Expressions
 
 ```python
-# From workflow definition
-workflow_key = f"{shard}:workflow:data:{workflow_id}"
+# From workflow definition (live run)
+workflow_key = f"{{shard:{shard}}}:workflow:data:{workflow_id}"
 workflow_data = redis.hget(workflow_key, "workflow")
 workflow = json.loads(workflow_data)
 
-# From task results
-task_key = f"{shard}:task:{task_id}"
-result = json.loads(redis.hget(task_key, "result"))
+# From task results - via the client (works for live and archived runs,
+# and resolves large results stored as blobs); task_id is the internal id
+result = await client.get_task_result(task_id)
 for detail in result['details']:
     print(f"Expression: {detail['expression']}")
     print(f"Result: {detail['result']}")
@@ -475,9 +487,9 @@ logging.getLogger('gleitzeit.handlers.validation').setLevel(logging.DEBUG)
 
 ### Check Validation Results
 
-Validation results are stored in Redis:
+Validation results are stored with the task (`GET /tasks/{id}/result`, with the `X-API-Key` header). In Redis:
 ```
-Key: {shard}:task:{task_id}
+Key: {shard:N}:task:status:{task_id}   (internal task id)
 Field: result
 ```
 
@@ -485,7 +497,7 @@ Field: result
 
 1. **Expression returns None**: Check for None values in context
 2. **All tasks skipped**: Verify validation logic and context values
-3. **Unexpected skips**: Check `on_failure` settings and `validation_behavior`
+3. **Unexpected skips**: Check the validation task's `on_failure` setting and upstream skips (a skip propagates downstream)
 
 ## Migration Guide
 
@@ -544,13 +556,13 @@ After:
 A: Yes, validation tasks are normal tasks and can depend on other tasks for their input data.
 
 **Q: What happens if validation task itself fails?**
-A: If a validation task fails (not returns valid=false, but actually fails), dependent tasks are blocked and the workflow may fail.
+A: If a validation task fails (not returns valid=false, but actually fails - e.g. a failed assertion), the workflow fails (hard-fail policy) and dependent tasks that had not started are blocked.
 
 **Q: Can I have multiple validation dependencies?**
-A: Yes, a task can depend on multiple validation tasks. All must pass for the task to run (unless using `validation_behavior: continue`).
+A: Yes, a task can depend on multiple validation tasks. All must pass for the task to run (unless a validation uses `on_failure: continue`). The first failing validation decides the outcome.
 
 **Q: How do I test validation logic?**
-A: Use the test script in `test_validation_flow.py` or write unit tests for your validation expressions.
+A: Validate the workflow with `POST /workflows/validate`, and run it with test contexts; or write unit tests for your validation expressions.
 
 **Q: Can validation tasks be retried?**
-A: Yes, validation tasks can be retried like any other task if they fail (not if they return valid=false).
+A: Only transient errors are retried automatically, as for any task; a failed assertion or expression error is not. A failed workflow can be resumed with `POST /workflows/{id}/retry` (not when the validation returned valid=false - that is a result, not a failure).

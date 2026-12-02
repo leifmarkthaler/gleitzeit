@@ -1,0 +1,100 @@
+# Changelog
+
+## 0.0.8
+
+A stabilisation release: startup and shutdown, retries, data flow, signals and
+the Python handler work as documented; the API and UI are secured; finished runs
+move into an archive; replay, attempts and lineage are new. 0.0.7 data in Redis
+is picked up (indexes are backfilled on first start).
+
+### Upgrading from 0.0.7 - breaking changes
+
+- **API token required.** Every API endpoint except `/health`, `/health/ready`
+  and `/health/live` needs `X-API-Key: <token>` (or `Authorization: Bearer`).
+  `gleitzeit serve` creates the token on first start (`~/.gleitzeit/api_token`);
+  `gleitzeit token` prints it. The Python client and CLI find it themselves; on
+  other machines pass `GleitzeitClient(api_key=...)`. The UI asks for it once.
+  See [docs/api/API_AUTHENTICATION.md](docs/api/API_AUTHENTICATION.md).
+- **Removed:** users, roles, JWT, sessions and auto-login (`/auth/*`, client
+  `auto_login`/`session_id`/`jwt_token`/`username`/`password`,
+  `create_session`, ...); `POST /workers/stop` (use
+  `POST /system/workers/{id}/stop`); `GET /system/sessions`; nested workflows
+  (`type: workflow`) and the legacy orchestrator; the never-working replay
+  worker and `gleitzeit replay` CLI; unreachable workers (file loader, health
+  monitor, time advance); rate limiting, audit and IP-allowlist middleware
+  (they were never active).
+- **Retries:** only transient errors are retried (network errors, timeouts,
+  HTTP 5xx, lost task attempts). Errors in task code (e.g. a Python exception)
+  fail the task at once, regardless of `retry:`.
+- **Data flow:** `inputs[...]` and `${task.field}` use the task ids you wrote
+  (not internal UUIDs); `${task}` is the whole result.
+- **`gleitzeit submit`** goes through the API (and has `--wait`); it no longer
+  starts an orchestrator.
+- **Large results** (over 64 KB) are stored once as blobs: the raw task state
+  holds a reference `{"$blob": ..., "size": ..., "run": ...}`.
+  `GET /tasks/{id}/result` and `client.get_task_result()` return the value;
+  handlers always receive values.
+- **Config** (`gleitzeit.yaml`): `auth:` now only has an optional `token`;
+  new `storage:` and `archive:` sections; new worker type `archive`.
+- **Python tasks** run in a subprocess by default (as the Gleitzeit user);
+  `handlers.python.execution.mode: container` runs each task in a hardened container and fails
+  instead of silently running unisolated when Docker is unavailable.
+
+### Added
+
+- **Archive** of finished runs: after `archive.keep_in_redis_days` (completed 7,
+  failed/cancelled 30) a run is written as an immutable manifest plus
+  content-addressed blobs to a directory or any S3-compatible store (RustFS,
+  MinIO, AWS S3), then removed from Redis. Archived runs stay readable,
+  listable and replayable. Work streams are trimmed safely.
+  [docs/features/archive.md](docs/features/archive.md)
+- **Replay** as new runs linked to the original: from a task, with a
+  corrected definition, or a single task with its exact input; lineage; the
+  original is never changed. **Attempts**: every attempt of a task with
+  worker, times, status and error; inputs are reconstructed exactly.
+  [docs/features/replay.md](docs/features/replay.md)
+- **Resume** of failed workflows: `POST /workflows/{id}/retry` /
+  `POST /tasks/{id}/retry` continue a failed run in place.
+- **Blob store** for large values (`storage.blob_threshold_kb`,
+  `storage.max_value_mb`).
+- **Lost-task detection:** a task still running well past its timeout is
+  reported as failed (and retried) instead of hanging its workflow forever.
+- **Worker commands** by exact id: stop (not restarted by `serve`), restart,
+  reload - API, UI and `gleitzeit worker stop`.
+- **Docker:** one image running `gleitzeit serve`, Redis, and RustFS as the
+  archive; `make up` creates random archive credentials.
+- **UI:** login, attempts and input, replay buttons, lineage, archived badges;
+  times in local time.
+- Ollama `think` parameter (reasoning models answer directly).
+
+### Fixed (selection - see the commit history for all)
+
+- `serve`: started duplicate workers, ignored `count`, could not be stopped
+  with Ctrl+C; `gleitzeit stop` killed unrelated processes.
+- A worker could freeze when it logged a line longer than 64 KB (the API
+  stopped answering).
+- Pending messages were never recovered (lost tasks after crashes); workers
+  ignored SIGTERM during long sleeps.
+- Workflow status flipped back to "pending"; fan-in tasks could run twice;
+  skipped/blocked tasks did not resolve downstream.
+- Signals: broadcasts only reached the sender; `wait_any`/`wait_all` and
+  timeouts did not work.
+- Simultaneous task failures could leave a task "running" forever.
+- Idle CPU: timer, signal and registry lookups SCANned the whole keyspace
+  (two timer workers used ~30 % CPU each; Redis served ~15,000 commands/s
+  idle - now ~100).
+- Lists and metrics loaded every run; the UI task list made up to 2000 API
+  calls per page; several endpoints SCANned the keyspace on every call.
+- The reconciliation worker failed on every workflow (WRONGTYPE).
+- Security: any API key was accepted, a default JWT secret, unauthenticated
+  worker control, CSRF and stored XSS in the UI.
+- Deleting a workflow left most of its keys and two global indexes grew
+  forever; nothing in Redis was ever removed (the event TTL was never applied).
+
+### Upgrade notes
+
+- On first start the archive worker indexes existing runs and archives those
+  past their retention into `~/.gleitzeit/archive` (configurable).
+- Workflows stuck from 0.0.7 (e.g. waiting for a broken signal) can be
+  cancelled (`POST /workflows/{id}/cancel`); lost running tasks are now
+  detected automatically.

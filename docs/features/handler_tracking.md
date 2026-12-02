@@ -2,7 +2,7 @@
 
 ## Overview
 
-Gleitzeit 0.0.7 includes comprehensive handler tracking that provides full visibility into which handler instances process each task. This feature enables debugging, performance monitoring, and capacity planning across distributed deployments.
+Gleitzeit (since 0.0.7) includes comprehensive handler tracking that provides full visibility into which handler instances process each task. This feature enables debugging, performance monitoring, and capacity planning across distributed deployments.
 
 ## Features
 
@@ -82,7 +82,7 @@ Fields:
 
 ### Task-to-Handler Mapping
 ```
-Key: task:handler:{task_id}
+Key: task:handler:{task_id}      (internal task id)
 Type: String
 Value: handler_id
 TTL: 24 hours
@@ -97,6 +97,8 @@ New fields:
   handler_id: Handler that processed the task
   worker_id: Worker that executed the task
 ```
+
+The task hash stays in Redis until the run is archived (after `archive.keep_in_redis_days`); then it is part of the run's archive manifest and still readable via `GET /tasks/{id}` and `GET /tasks/{id}/attempts` (each attempt records its worker). Entries of the `task:completed` stream are trimmed by the archive worker once they are processed and older than `archive.keep_stream_entries_days`, so the stream-based queries below only see recent tasks.
 
 ### Enhanced Stream Messages
 ```
@@ -204,20 +206,20 @@ async def analyze_task_distribution():
 ### Worker Configuration with Handler Tracking
 
 ```yaml
-# worker-config.yaml
-worker:
-  id: exec-worker-1
-  type: TaskExecutionWorker
-  
-  # Handler configurations
-  handler_configs:
-    ollama/v1:
-      base_url: http://ollama-1:11434
-      timeout: 300
-    
-    python/v1:
-      sandbox: true
-      max_memory: 512MB
+# gleitzeit.yaml
+workers:
+  - worker_type: task_execution
+    worker_class: gleitzeit.workers.task_execution_worker.TaskExecutionWorker
+    count: 2
+
+    # Handler configurations (override the global handler settings)
+    handler_configs:
+      "ollama/v1":
+        base_url: http://ollama-1:11434
+        timeout: 300
+
+      "python/v1":
+        default_timeout: 600
 ```
 
 ### Programmatic Configuration
@@ -227,7 +229,7 @@ from gleitzeit.workers import TaskExecutionWorker, WorkerConfig
 
 config = WorkerConfig(
     worker_id="exec-1",
-    worker_type="TaskExecutionWorker",
+    worker_type="task_execution",
     consumer_group="executors"
 )
 
@@ -247,18 +249,22 @@ worker = TaskExecutionWorker(config)
 ### Running Multiple Ollama Instances
 
 ```bash
-# Start multiple Ollama servers
-ollama serve --port 11434 &  # Instance 1
-ollama serve --port 11435 &  # Instance 2
+# Start multiple Ollama servers (e.g. one per machine)
+OLLAMA_HOST=0.0.0.0:11434 ollama serve &   # Instance 1 (machine A)
+OLLAMA_HOST=0.0.0.0:11434 ollama serve &   # Instance 2 (machine B)
+```
 
-# Start workers with different instances
-python -m gleitzeit.workers.runner \
-  --worker-id exec-1 \
-  --handler-config ollama/v1:base_url=http://localhost:11434
+Point the task execution workers of each machine at one instance in that machine's `gleitzeit.yaml` and start them with `gleitzeit serve` (one per machine, all sharing one Redis). Keep `worker_type: task_execution` on every machine: the consumer group is derived from the worker type, so workers with another type would receive every task a second time.
 
-python -m gleitzeit.workers.runner \
-  --worker-id exec-2 \
-  --handler-config ollama/v1:base_url=http://localhost:11435
+```yaml
+# gleitzeit.yaml on machine A (machine B: base_url http://machine-b:11434)
+workers:
+  - worker_type: task_execution
+    worker_class: gleitzeit.workers.task_execution_worker.TaskExecutionWorker
+    count: 2
+    handler_configs:
+      "ollama/v1":
+        base_url: http://machine-a:11434
 ```
 
 ### Load Distribution
@@ -279,7 +285,7 @@ async def check_instance_distribution():
         messages = await redis.xrange(stream, "-", "+")
         
         for msg_id, data in messages:
-            instance_url = data.get(b"instance_url")
+            instance_url = data.get(b"provider_url")
             if instance_url:
                 url = instance_url.decode()
                 instance_counts[url] = instance_counts.get(url, 0) + 1

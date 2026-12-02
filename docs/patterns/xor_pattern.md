@@ -9,7 +9,7 @@ The XOR (exclusive OR) pattern ensures exactly one of multiple paths executes in
 1. **Each path gets a validation task** that checks if it should run
 2. **Validation conditions are mutually exclusive** - only one can be true
 3. **Failed validations cause tasks to skip** using `on_failure: "skip"`
-4. **Downstream tasks can depend on all paths** - skipped dependencies are ignored
+4. **A skip propagates downstream** - every task that depends (directly or indirectly) on a skipped task is skipped too, so the branches cannot be joined again with `depends_on` (see [Converging after an XOR](#converging-after-an-xor))
 
 ## Basic XOR Example
 
@@ -103,18 +103,21 @@ workflow:
           print(f"Processing ${amount} in cryptocurrency")
           result = {'method': 'crypto', 'charged': amount}
 
-    # ===== CONVERGENCE - Continue after XOR =====
-
-    - name: send_receipt
-      protocol: python/v1
-      method: python/execute
-      dependencies: [process_credit_card, process_paypal, process_crypto]
-      # Exactly ONE dependency will have completed, others will be SKIPPED
-      params:
-        code: |
-          print("Payment processed successfully, sending receipt")
-          result = {'receipt_sent': True}
 ```
+
+The workflow ends as `completed_with_skips` (two of the three paths are skipped).
+
+### Converging after an XOR
+
+A task that depends on all paths does **not** run:
+
+```yaml
+    - name: send_receipt
+      dependencies: [process_credit_card, process_paypal, process_crypto]
+      # SKIPPED: two of its dependencies are skipped, and a skip propagates downstream
+```
+
+Put the follow-up steps into each path instead (e.g. `send_receipt_paypal` depending on `process_paypal`), or make the decision inside one task.
 
 ## Multi-Condition XOR
 
@@ -285,8 +288,8 @@ context:
 When a validation fails with `on_failure: "skip"`:
 1. The validation task itself completes successfully
 2. Tasks depending on it are marked as SKIPPED
-3. Skipped tasks don't block downstream execution
-4. Tasks can depend on multiple paths - skipped ones are ignored
+3. Every task downstream of a skipped task is marked SKIPPED as well (it can never get its inputs) - including tasks that also depend on a path that ran
+4. The workflow still finishes: it ends as `completed_with_skips`
 
 ## Patterns Enabled
 
@@ -358,7 +361,7 @@ When a validation fails with `on_failure: "skip"`:
 
 ## Testing XOR Patterns
 
-The test file `test_xor_simple.py` demonstrates that XOR patterns work correctly:
+The (unmaintained) test file `old_needs_check/test_xor_simple.py` demonstrates the validation side of the pattern:
 
 ```python
 # Test results show exactly one validation passes:
@@ -383,7 +386,7 @@ Passed count: 1
 ## Performance Considerations
 
 - Validations run in parallel when they have the same dependencies
-- Validation results are cached in Redis
+- Validation results are stored with the task and read, not re-evaluated
 - Skipped tasks have minimal overhead
 - The pattern scales well with many paths
 
@@ -391,6 +394,7 @@ Passed count: 1
 
 - Conditions must be deterministic (same input = same output)
 - All paths evaluate even if one already matched (no short-circuit)
+- Paths cannot be joined again with `depends_on` (skips propagate downstream)
 - Complex conditions may be hard to debug
 
 ## Conclusion

@@ -19,9 +19,11 @@ The Gleitzeit retry mechanism provides a robust, stateless, and scalable approac
 - **Centralized retry management** via dedicated RetryWorker
 - **Stateless operation** with all state stored in Redis
 - **Configurable retry strategies** (exponential backoff, linear, fixed)
+- **Only transient errors are retried** (network errors, timeouts, HTTP 5xx,
+  lost task attempts); errors in task code or parameters fail the task at once,
+  regardless of `retry:`
 - **Retry budgeting** to prevent retry storms
-- **Circuit breaker integration** for cascading failure prevention
-- **Comprehensive metrics** for monitoring and alerting
+- **Metrics** in Redis for monitoring
 
 ### Key Components
 
@@ -29,6 +31,8 @@ The Gleitzeit retry mechanism provides a robust, stateless, and scalable approac
 2. **StatelessRetryService** - Core retry logic and state management
 3. **TimerWorker** - Manages delayed retry execution
 4. **TaskExecutionWorker** - Executes retried tasks
+5. **WorkflowReconciliationWorker** - Reports lost task attempts (still running
+   past `timeout` + 60 s) as failures with `error_type: TaskLost`, which are retried
 
 ## Architecture
 
@@ -36,20 +40,20 @@ The Gleitzeit retry mechanism provides a robust, stateless, and scalable approac
 
 ```mermaid
 graph TD
-    A[Task Fails in TaskExecutionWorker] -->|Emit failure| B[task:failed stream]
+    A[Task Fails in TaskExecutionWorker<br/>or lost attempt found by ReconciliationWorker] -->|Emit failure| B[task:failed stream]
     B --> C[RetryWorker processes failure]
     C --> D{Should Retry?}
     D -->|Yes| E[Schedule via Timer]
     D -->|No| F[Mark as Permanently Failed]
-    E --> G[Redis Sorted Set<br/>timers:pending]
-    G --> H[TimerWorker polls timers]
+    E --> G[Timer metadata + due index<br/>shard:N:timer:due]
+    G --> H[TimerWorker reads due index]
     H -->|Timer expires| I[Emit to task:ready stream]
     I --> J[TaskExecutionWorker executes retry]
     J -->|Success| K[Task Completed]
     J -->|Failure| A
     F --> L[Add to tasks:failed set]
     F --> M[Emit to task:permanently_failed]
-    M --> N[DependencyWorker blocks<br/>dependent tasks]
+    M --> N[DependencyWorker fails workflow<br/>and blocks tasks not yet run]
 ```
 
 ### Component Interactions
@@ -84,7 +88,8 @@ retry:config:task:{workflow_id}:{task_id} # Task-specific overrides
 # Retry Budgets (Token Buckets)
 retry:budget:workflow:{workflow_id}      # Per-workflow budget
 retry:budget:service:{service_name}      # Per-service budget
-retry:budget:refill:{identifier}         # Last refill timestamp
+retry:budget:refill:workflow:{workflow_id}  # Last refill timestamp
+retry:budget:refill:service:{service_name}
 
 # Metrics
 retry:metrics:{workflow_id}              # Hash of retry counters
@@ -92,9 +97,9 @@ retry:metrics:window:{workflow_id}       # Sliding window (sorted set)
 retry:events:{workflow_id}               # Event stream for audit
 
 # Task State
-{shard:N}:task:status:{task_id}         # Task status including retry_count
-{shard:N}:task:{workflow_id}:{task_id}  # Task metadata
-{shard:0}:global:timers:pending         # Sorted set of scheduled retries
+{shard:N}:task:status:{task_id}         # Task status including retry_count, last_error
+{shard:N}:timer:metadata:{workflow_id}:{task_id}  # Scheduled retry (timer_type: retry)
+{shard:N}:timer:due                     # Due index of the shard's timers (sorted set)
 {shard:N}:workflow:tasks:failed:{workflow_id}  # Set of permanently failed tasks
 {shard:N}:workflow:tasks:blocked:{workflow_id} # Set of blocked tasks
 ```
@@ -118,6 +123,21 @@ tasks:
       url: https://api.example.com/data
 ```
 
+Accepted keys in a task's `retry:` (`_create_retry_config` in
+`workers/workflow_loader_worker_v2.py`):
+
+| Key | Meaning | Default |
+|-----|---------|---------|
+| `max_attempts` | total runs (retries = `max_attempts - 1`) | - |
+| `max_retries` | number of retries (used if `max_attempts` is absent) | 2 |
+| `backoff` (or `strategy`) | `exponential` (always with jitter), `linear`, `fixed` | `exponential` |
+| `delay` (or `base_delay`) | base delay in seconds | 1.0 |
+| `max_delay` | cap in seconds | 30.0 |
+| `multiplier` | backoff multiplier | 2.0 |
+
+Other keys (e.g. `initial_delay`, `backoff_multiplier`) are ignored; `jitter`
+is stored but has no effect (exponential backoff always uses full jitter).
+
 Tasks without `retry:` get 2 retries. Remember that only transient errors are
 retried (see [Retry Decision Logic](#retry-decision-logic)) - an exception in a
 Python task fails it immediately regardless of `retry:`.
@@ -129,6 +149,11 @@ Resolution order (most specific wins):
 3. **Runtime workflow override** - `retry:config:workflow:{workflow_id}`
 4. **Global runtime config** - `retry:config:global`
 5. **Defaults** - 2 retries, 1s base delay, exponential backoff with jitter, 30s max
+
+Note: the workflow loader stores a `retry` setting for *every* task (with the
+defaults when the task has no `retry:`), so levels 3 and 4 are currently never
+reached for tasks of submitted workflows; only a runtime task override (level 1)
+takes precedence over the task's own settings.
 
 ### Configuration Options
 
@@ -149,33 +174,25 @@ Resolution order (most specific wins):
     # Retry strategy
     'strategy': 'exponential_jitter',  # Options: exponential, exponential_jitter,
                                        #          linear, fixed
-
-    # Jitter factor (0.0 to 1.0)
-    'jitter': 0.1,                 # Default: 0.1
-
-    # Budget limits
-    'budget_per_minute': 100,      # Max retries per minute
-    'budget_per_hour': 3000,       # Max retries per hour
 }
 ```
 
+These are the keys of the stored retry configuration (the loader maps a task's
+`retry:` to them). Budgets are not part of it: the token buckets use the
+service's built-in default of 100 retries/minute (see [Budget System](#budget-system)).
+
 ### Setting Configuration
 
-#### Via Component Orchestrator
-```yaml
-# In gleitzeit configuration
-workers:
-  - worker_type: retry
-    count: 2
-    config:
-      retry:
-        max_retries: 3
-        base_delay: 2.0
-        strategy: exponential_jitter
-        budget_per_minute: 50
-```
+#### Via the worker configuration
 
-#### Via API (Runtime)
+Not supported: the RetryWorker creates its `StatelessRetryService` with the
+built-in defaults; retry settings in the `workers:` section of `gleitzeit.yaml`
+are not read. Configure retries on the task (`retry:`) instead.
+
+#### Via `StatelessRetryService` (Runtime)
+
+There is no HTTP API for retry configuration; these calls write the Redis keys
+directly (see the note on the resolution order above):
 ```python
 # Set global configuration
 await retry_service.set_retry_config({
@@ -199,8 +216,8 @@ await retry_service.set_retry_config(
 
 #### Via Configuration Stream
 ```python
-# Emit configuration update
-await redis.xadd('retry:configure:shard0', {
+# Emit configuration update (stream "{shard:N}:retry:configure", consumed by the RetryWorker)
+await redis.xadd('{shard:0}:retry:configure', {
     b'type': b'workflow',
     b'workflow_id': b'workflow_123',
     b'config': json.dumps({
@@ -222,14 +239,16 @@ delay = base_delay * (multiplier ** attempt)
 ```
 
 ### 2. Exponential Backoff with Jitter
-Adds randomization to prevent thundering herd.
+Adds randomization to prevent thundering herd ("full jitter"). This is what
+`backoff: exponential` (the default) uses.
 
 ```python
-delay = base_delay * (multiplier ** attempt)
-jitter = random.uniform(0, delay * jitter_factor)
-final_delay = min(delay + jitter, max_delay)
-# Example: 1.1s, 2.3s, 4.2s, 8.5s...
+exp_delay = base_delay * (multiplier ** attempt)
+final_delay = min(random.uniform(0, exp_delay), max_delay)
+# Example: a random delay in [0, 1s], [0, 2s], [0, 4s], [0, 8s]...
 ```
+
+(`attempt` is the number of retries so far, starting at 0.)
 
 ### 3. Linear Backoff
 Delay increases linearly.
@@ -259,14 +278,27 @@ graph TD
     D -->|Yes| E[MAX_ATTEMPTS: Too many retries]
     D -->|No| F{Budget Available?}
     F -->|No| G[BUDGET_EXHAUSTED: Rate limited]
-    F -->|Yes| H{Circuit Open?}
-    H -->|Yes| I[SKIP: Circuit breaker open]
-    H -->|No| J[RETRY: Schedule retry]
+    F -->|Yes| J[RETRY: Schedule retry]
 ```
+
+Any decision other than RETRY marks the task as permanently failed. A workflow
+that has already finished (e.g. another task failed) gets no retries.
 
 ### Non-Retryable Errors
 
-The system uses centralized error types for retry decisions. The following errors are NOT retried:
+A failure is not retried if its `error_type` is in `non_retryable_errors` or its
+error message contains one of `non_retryable_patterns`
+(`core/stateless_retry_service.py`). Everything else is treated as transient.
+
+`non_retryable_errors`: `CircuitOpenError`, `HandlerExecutionError`,
+`ValidationError`, `AuthenticationError`, `AuthorizationError`, `NotFoundError`,
+`ConfigurationError`, `SignalTimeoutError`, `ChildWorkflowFailed`.
+
+`non_retryable_patterns` (case-insensitive substring of the error message):
+`[TASK_EXECUTION_FAILED]`, `[INVALID_PARAMS]`, `[TASK_PARAMETER_ERROR]`,
+`[VALIDATION_FAILED]`, `HandlerExecutionError`, `Missing required parameter`,
+`validation`, `invalid`, `not found`, `permission denied`, `unauthorized`,
+`forbidden`.
 
 #### Handler-Level Errors (Non-Retryable)
 - `HandlerExecutionError` - Handler code execution failures (wraps underlying errors)
@@ -278,8 +310,10 @@ The system uses centralized error types for retry decisions. The following error
 - `AuthenticationError` - Authentication failures (wrong credentials)
 - `AuthorizationError` - Permission denied
 - `NotFoundError` - Resource not found
-- `ConfigurationError` - Misconfiguration
-- `CircuitOpenError` - Circuit breaker is open
+- `ConfigurationError` - Misconfiguration (e.g. no handler for the task type)
+- `SignalTimeoutError` - A signal wait timed out
+- `CircuitOpenError` - Circuit breaker is open (note: the Ollama/vLLM handlers
+  currently report an open circuit as a plain failure, which *is* retried)
 
 #### Error Propagation
 When a handler encounters an error, it's wrapped in `HandlerExecutionError`:
@@ -296,14 +330,26 @@ ZeroDivisionError: division by zero
 
 ### Retryable Errors
 
-Common retryable errors include:
+Transient errors are retried, for example:
 
-- `ConnectionError` - Network connectivity issues
-- `TimeoutError` - Request timeouts
-- `HTTPError` (5xx) - Server errors
-- `TemporaryError` - Explicitly marked temporary failures
-- Database connection errors
-- Rate limit errors (with backoff)
+- Network errors (connection refused/reset, DNS errors)
+- Timeouts (e.g. `HTTP request timed out after 30s`)
+- HTTP 5xx responses (the HTTP handler reports them as failures unless the task
+  sets `expected_status`; 4xx responses are returned as a normal result)
+- Lost task attempts (`error_type: TaskLost`, see [Lost Task Attempts](#lost-task-attempts))
+
+Note the message patterns: a transient error whose message contains e.g.
+`not found` or `invalid` is not retried.
+
+### Lost Task Attempts
+
+A task that is still `running` longer than its `timeout` + 60 s (default
+timeout 300 s) can no longer produce a result - its worker died, or its result
+was lost. The WorkflowReconciliationWorker (every 60 s) records the attempt as
+`lost` and emits a failure with `error_type: TaskLost` and the resolved task
+payload to `task:failed`. The RetryWorker treats it like any transient failure:
+it is retried according to the task's `retry:`, or the workflow fails when no
+retries are left. A result that still arrives later is dropped as a duplicate.
 
 ## Budget System
 
@@ -318,41 +364,37 @@ The retry budget system prevents retry storms using a token bucket algorithm.
 
 ### Budget Levels
 
+Each retry consumes a token from exactly one bucket:
+
 ```python
-# Workflow-level budget
-retry:budget:workflow:{workflow_id}  # Default: 100/minute
+# Service-level budget (the task's method has a service prefix, e.g. "http/get" -> "http";
+# shared across workflows) - almost every task
+retry:budget:service:{service_name}  # 25 tokens, refilled at 25/minute
 
-# Service-level budget (shared across workflows)
-retry:budget:service:{service_name}  # Default: 25/minute per service
-
-# Global budget (system-wide limit)
-retry:budget:global                  # Default: 500/minute
+# Workflow-level budget (tasks whose method has no "/")
+retry:budget:workflow:{workflow_id}  # 50 tokens, refilled at 50/minute
 ```
 
 ### Budget Configuration
 
-```python
-# Set budget limits
-config = {
-    'budget_per_minute': 50,    # Short-term limit
-    'budget_per_hour': 2000,    # Long-term limit
-    'budget_burst': 10          # Allow burst of 10 immediate retries
-}
-```
+The bucket sizes derive from the service's `budget_per_minute` (default 100:
+service = 1/4, workflow = 1/2). The RetryWorker always uses the default; it is
+not configurable through `gleitzeit.yaml` or the retry configuration.
+`budget_per_hour` exists in the service but is not used.
 
 ### Emergency Budget Reset
 
 ```python
 # Reset budget for a workflow
-await redis.xadd('retry:configure:shard0', {
+await redis.xadd('{shard:0}:retry:configure', {
     b'type': b'reset_budget',
     b'workflow_id': b'workflow_123'
 })
 
-# Reset all budgets
-await redis.xadd('retry:configure:shard0', {
+# Reset a service budget
+await redis.xadd('{shard:0}:retry:configure', {
     b'type': b'reset_budget',
-    b'workflow_id': b''  # Empty = global reset
+    b'service_name': b'http'
 })
 ```
 
@@ -368,23 +410,16 @@ metrics = await retry_worker.get_retry_metrics('workflow_123')
 
 # Metrics include:
 {
+    'workflow_id': 'workflow_123',
     'total_retries': 42,
-    'successful_retries': 38,
-    'failed_retries': 4,
-    'retry_rate': 2.5,  # retries per minute
-    'success_rate': 90.5,  # percentage
+    'successful_retries': 0,     # record_retry_success() is not called by the workers
+    'failed_retries': 4,         # tasks that failed permanently
+    'recent_retries_count': 12,  # retries in the last hour
+    'success_rate': 0.0,
     'error_distribution': {
-        'ConnectionError': 20,
-        'TimeoutError': 15,
-        'HTTPError': 7
-    },
-    'task_distribution': {
-        'task_1': 10,
-        'task_2': 25,
-        'task_3': 7
-    },
-    'budget_remaining': 58,
-    'budget_consumption_rate': 42  # per minute
+        'Exception': 35,
+        'TaskLost': 7
+    }
 }
 ```
 
@@ -400,32 +435,17 @@ redis-cli GET retry:budget:workflow:workflow_123
 # View retry events (last 10)
 redis-cli XREVRANGE retry:events:workflow_123 + - COUNT 10
 
-# Check scheduled retries
-redis-cli ZRANGE timers 0 -1 WITHSCORES
+# Check scheduled retries (timers of shard N; retries have timer_type "retry")
+redis-cli ZRANGE "{shard:N}:timer:due" 0 -1 WITHSCORES
 ```
 
 ### Alerting Thresholds
 
-Set up alerts for:
+Suggested alerts (there is no built-in alerting):
 
-```yaml
-alerts:
-  - name: high_retry_rate
-    condition: retry_rate > 10/minute
-    severity: warning
-
-  - name: budget_exhausted
-    condition: budget_remaining == 0
-    severity: critical
-
-  - name: low_success_rate
-    condition: success_rate < 50%
-    severity: warning
-
-  - name: retry_storm
-    condition: total_retries > 1000 in 5 minutes
-    severity: critical
-```
+- many retries per minute (`recent_retries_count`, `total_retries`)
+- tasks failing with `retry_decision: budget_exhausted`
+- a growing number of `TaskLost` failures (workers dying)
 
 ## Error Registry
 
@@ -479,7 +499,7 @@ class HandlerExecutionError(TaskError):
                  original_error: Optional[str] = None,
                  original_error_type: Optional[str] = None):
         # Stores original error details in metadata
-        # Marks as non-retryable in retry service
+        # Non-retryable: error_type HandlerExecutionError / [TASK_EXECUTION_FAILED]
 ```
 
 ### Error Flow Example
@@ -499,7 +519,7 @@ graph LR
 
 ### Overview
 
-When a task permanently fails after exhausting its retries, the system automatically blocks any tasks that depend on it. This prevents wasted computation and maintains workflow integrity.
+When a task permanently fails (retries exhausted or a non-retryable error), the workflow fails (hard-fail policy) and the tasks that will not run are marked `blocked`. A failed workflow can be resumed in place with `POST /workflows/{id}/retry` (or a single task with `POST /tasks/{id}/retry`).
 
 ### How It Works
 
@@ -522,10 +542,11 @@ Tasks can be in the following states related to failure and blocking:
 
 - **pending**: Task is waiting to be executed
 - **running**: Task is currently being executed
+- **scheduled**: Task waits for a timer (e.g. a retry delay)
 - **completed**: Task finished successfully
-- **failed**: Task permanently failed after exhausting retries
-- **blocked**: Task cannot run because a dependency failed
-- **skipped**: Task was skipped due to validation or conditional logic
+- **failed**: Task failed permanently (retries exhausted or non-retryable error)
+- **blocked**: Task will not run because the workflow failed
+- **skipped**: Task was skipped due to validation
 
 ### Redis Keys for Tracking
 
@@ -537,7 +558,7 @@ Tasks can be in the following states related to failure and blocking:
 {shard:N}:workflow:tasks:blocked:{workflow_id}
 
 # Task status (includes blocked_by and blocked_reason)
-{shard:N}:task:{workflow_id}:{task_id}
+{shard:N}:task:status:{task_id}
 ```
 
 ### Example Scenario
@@ -545,23 +566,35 @@ Tasks can be in the following states related to failure and blocking:
 ```yaml
 # Workflow with dependencies
 tasks:
-  - task1:
-      name: "Database Connection"
-      retry:
-        max_retries: 2
-  - task2:
-      name: "Fetch Data"
-      depends_on: [task1]
-  - task3:
-      name: "Process Data"
-      depends_on: [task2]
+  - id: task1
+    name: "Fetch Data"
+    type: http
+    method: http/get
+    params:
+      url: https://api.example.com/data
+    retry:
+      max_retries: 2
+  - id: task2
+    name: "Process Data"
+    type: python
+    depends_on: [task1]
+    params:
+      code: |
+        result = {"rows": len(inputs["task1"])}
+  - id: task3
+    name: "Store Data"
+    type: python
+    depends_on: [task2]
+    params:
+      code: |
+        result = {"stored": True}
 ```
 
-If `task1` fails after 2 retries:
+If `task1` fails after 2 retries (e.g. the API keeps answering 503):
 1. `task1` is marked as `failed` and added to `tasks:failed`
-2. `task2` is marked as `blocked` with reason "Dependencies failed: task1"
-3. `task3` is never attempted since `task2` is blocked
-4. Workflow completes with status `failed`
+2. The workflow is marked `failed` immediately
+3. `task2` and `task3` are marked as `blocked` with reason "Workflow failed: task task1 failed permanently"
+4. Once the API is back, `POST /workflows/{id}/retry` runs `task1` again and unblocks the others
 
 ### Querying Blocked Tasks
 
@@ -573,7 +606,7 @@ blocked_tasks = await redis.smembers(
 
 # Get blocking details for a specific task
 task_data = await redis.hgetall(
-    f"{{shard:{shard}}}:task:{workflow_id}:{task_id}"
+    f"{{shard:{shard}}}:task:status:{task_id}"
 )
 blocked_by = task_data.get(b'blocked_by')
 blocked_reason = task_data.get(b'blocked_reason')
@@ -583,42 +616,42 @@ blocked_reason = task_data.get(b'blocked_reason')
 
 ### Example 1: Basic Retry Configuration
 
-```python
-# Configure a workflow with aggressive retry
-await retry_service.set_retry_config(
-    {
-        'max_retries': 5,
-        'base_delay': 0.5,
-        'max_delay': 10.0,
-        'strategy': 'exponential_jitter',
-        'budget_per_minute': 20
-    },
-    workflow_id='critical_data_processing'
-)
+```yaml
+tasks:
+  - id: fetch
+    type: http
+    method: http/get
+    params:
+      url: https://api.example.com/data
+    retry:
+      max_attempts: 6      # up to 5 retries
+      delay: 0.5
+      max_delay: 10
+      backoff: exponential
 ```
 
 ### Example 2: Handling Connection Errors
 
 ```python
-# Task fails with connection error
-error = "ConnectionError: Unable to connect to database"
+# Task fails with a connection error
+error = "HTTP client error: Cannot connect to host api.example.com:443"
 
 # RetryWorker automatically:
-# 1. Identifies as retryable error
+# 1. Identifies as retryable error (no non-retryable type or pattern)
 # 2. Checks retry count (attempt 0)
 # 3. Verifies budget available
 # 4. Schedules retry with exponential backoff
-# 5. Retry executes after 1.1s (1s + jitter)
+# 5. Retry executes after a random delay between 0 and 1s (full jitter)
 ```
 
 ### Example 3: HandlerExecutionError (Non-Retryable)
 
-```python
+```yaml
 # Python task with division by zero
-task:
-  id: calculate_average
-  handler: python
-  method: python/execute
+- id: calculate_average
+  type: python
+  retry:
+    max_attempts: 5        # has no effect for this error
   params:
     code: |
       total = 100
@@ -632,44 +665,38 @@ task:
 # 4. RetryWorker sees error_type: HandlerExecutionError
 # 5. Immediately marks as non-retryable (retry_decision: skip)
 # 6. Task marked as permanently failed
-# 7. Dependent tasks are blocked
+# 7. The workflow fails; tasks not yet run are blocked
 ```
 
-### Example 4: Custom Error Handling
+### Example 4: Disabling Retries for a Task
 
-```python
-# Mark specific error as non-retryable for a task
-await retry_service.set_retry_config(
-    {
-        'max_retries': 0,  # No retries
-        'non_retryable_patterns': ['CRITICAL_DATA_ERROR']
-    },
-    workflow_id='workflow_123',
-    task_id='validation_task'
-)
+```yaml
+- id: send_payment
+  type: http
+  method: http/post
+  params:
+    url: https://payments.example.com/charge
+  retry:
+    max_attempts: 1      # run once, never retry
 ```
 
-### Example 4: Manual Retry Trigger
+The list of non-retryable errors and patterns is fixed in
+`StatelessRetryService`; it cannot be changed per task.
 
-```python
-# Manually trigger retry for a failed task
-await redis.xadd('retry:check:shard0', {
-    b'task_id': b'task_123',
-    b'workflow_id': b'workflow_456',
-    b'reason': b'manual_intervention'
-})
+### Example 5: Manual Retry (Resume)
+
+```bash
+# Resume a failed workflow: its failed tasks run again, blocked tasks are unblocked
+curl -X POST -H "X-API-Key: $(gleitzeit token)" \
+  http://localhost:8000/workflows/<workflow_id>/retry
+
+# Or a single failed task
+curl -X POST -H "X-API-Key: $(gleitzeit token)" \
+  http://localhost:8000/tasks/<task_id>/retry
 ```
 
-### Example 5: Circuit Breaker Integration
-
-```python
-# When circuit opens, retries are skipped
-if error_type == "CircuitOpenError":
-    # No retry scheduled
-    # Task marked as permanently failed
-    # Circuit must be manually reset
-    pass
-```
+(The RetryWorker's `retry:check` stream still exists, but the retry it schedules
+is dropped when the workflow has already failed - use the endpoints above.)
 
 ## Troubleshooting
 
@@ -681,37 +708,29 @@ if error_type == "CircuitOpenError":
 
 **Check**:
 ```bash
-# Is RetryWorker running?
-ps aux | grep RetryWorker
+# Are RetryWorker and TimerWorker running?
+gleitzeit ps
 
-# Is TimerWorker running?
-ps aux | grep TimerWorker
+# Why was the task not retried? (skip = non-retryable error,
+# max_attempts, budget_exhausted)
+redis-cli HGET "{shard:N}:task:status:{task_id}" retry_decision
+redis-cli HGET "{shard:N}:task:status:{task_id}" retry_metadata
 
-# Check retry configuration
-redis-cli HGETALL retry:config:global
-
-# Check if task has pending timers
-redis-cli ZRANGE "{shard:0}:global:timers:pending" 0 -1 WITHSCORES
+# Check if task has a pending retry timer
+redis-cli HGETALL "{shard:N}:timer:metadata:{workflow_id}:{task_id}"
 
 # Check task retry count
 redis-cli HGET "{shard:N}:task:status:{task_id}" retry_count
 
 # Check budget
-redis-cli GET retry:budget:workflow:{workflow_id}
-
-# Check if error is retryable
-redis-cli xread count 1 STREAMS "{shard:N}:task:failed" 0 | grep error_type
-
-# Check for HandlerExecutionError (non-retryable)
-redis-cli hget "{shard:N}:task:status:{task_id}" error | grep "TASK_EXECUTION_FAILED"
+redis-cli GET retry:budget:service:{service_name}
 ```
 
 **Solutions**:
 - Ensure both RetryWorker and TimerWorker are running
-- Increase max_retries configuration if retry_count reached limit
+- Increase `max_attempts` in the task's `retry:` if retry_count reached the limit
 - Reset budget if exhausted
-- Check if error is `HandlerExecutionError` (programming errors are not retried)
-- Verify error is not in non-retryable list (HandlerExecutionError, ValidationError, etc.)
+- Check if the error is non-retryable (code errors, parameter errors, the message patterns listed above)
 
 #### 2. Retry Storm
 
@@ -727,19 +746,9 @@ redis-cli GET retry:budget:workflow:{workflow_id}
 ```
 
 **Solutions**:
-```python
-# Reduce retry frequency
-await retry_service.set_retry_config({
-    'budget_per_minute': 10,  # Reduce from default
-    'base_delay': 5.0,        # Increase delay
-    'max_retries': 2          # Reduce attempts
-})
-
-# Emergency stop
-await retry_service.set_retry_config({
-    'max_retries': 0  # Disable retries
-})
-```
+- Increase `delay` / reduce `max_attempts` in the tasks' `retry:`
+- The service budgets (25 retries/minute per service) already cap retry storms
+- To stop retries of a running workflow, cancel it (`POST /workflows/{id}/cancel`)
 
 #### 3. Retries Delayed or Stuck
 
@@ -747,24 +756,25 @@ await retry_service.set_retry_config({
 
 **Check**:
 ```bash
-# Check timer queue
-redis-cli ZRANGE timers 0 10 WITHSCORES
+# Check the shard's timer index (score = wake time)
+redis-cli ZRANGE "{shard:N}:timer:due" 0 10 WITHSCORES
 
 # Check TimerWorker status
-redis-cli XREAD STREAMS timer:worker:heartbeat 0
-
-# Check task:retry stream
-redis-cli XLEN task:retry:shard0
+gleitzeit ps
+redis-cli ZRANGE "{shard:0}:workers:alive" 0 -1 WITHSCORES
 ```
 
 **Solutions**:
 - Restart TimerWorker if down
 - Check system clock synchronization
-- Verify Redis sorted set operations
+- See [timer-system.md](timer-system.md)
 
 #### 4. Tasks Blocked But Dependencies Succeeded
 
-**Symptoms**: Tasks marked as blocked even though dependencies completed
+**Symptoms**: Tasks marked as blocked even though their own dependencies completed
+
+(Expected under the hard-fail policy: when any task fails permanently, all tasks
+not yet run are blocked. Resume with `POST /workflows/{id}/retry`.)
 
 **Check**:
 ```bash
@@ -780,21 +790,11 @@ redis-cli HGETALL "{shard:N}:task:{workflow_id}:{task_id}"
 
 **Solutions**:
 - Ensure DependencyWorker is running
-- Check if dependency actually failed (not just temporarily)
-- Verify dependency graph is correct
-- Manual unblock if needed:
+- Check which task failed (`blocked_by` on the blocked task)
+- Resume the workflow instead of editing Redis by hand:
 ```bash
-# Remove from blocked set
-redis-cli SREM "{shard:N}:workflow:tasks:blocked:{workflow_id}" "{task_id}"
-
-# Update task status to pending
-redis-cli HSET "{shard:N}:task:{workflow_id}:{task_id}" status pending
-
-# Re-emit to task:ready
-redis-cli XADD "{shard:N}:task:ready" "*" \
-  workflow_id "{workflow_id}" \
-  task_id "{task_id}" \
-  task "{task_json}"
+curl -X POST -H "X-API-Key: $(gleitzeit token)" \
+  http://localhost:8000/workflows/{workflow_id}/retry
 ```
 
 #### 5. Budget Always Exhausted
@@ -804,26 +804,17 @@ redis-cli XADD "{shard:N}:task:ready" "*" \
 **Check**:
 ```bash
 # Monitor budget refill
-redis-cli GET retry:budget:refill:workflow:{workflow_id}
+redis-cli GET retry:budget:service:{service_name}
+redis-cli GET retry:budget:refill:service:{service_name}
 
 # Check consumption pattern
 redis-cli XRANGE retry:events:{workflow_id} - + COUNT 100
 ```
 
 **Solutions**:
-```python
-# Increase budget limits
-await retry_service.set_retry_config({
-    'budget_per_minute': 200,
-    'budget_per_hour': 6000
-})
-
-# Implement service-specific budgets
-await retry_service.set_retry_config(
-    {'budget_per_minute': 50},
-    service_name='unreliable_api'
-)
-```
+- Budget limits are not configurable (see [Budget System](#budget-system));
+  refill the bucket with a `reset_budget` message on `{shard:N}:retry:configure`
+- Reduce the number of retries / increase delays in the tasks' `retry:`
 
 ### Debug Commands
 
@@ -831,11 +822,11 @@ await retry_service.set_retry_config(
 # Enable debug logging
 export GLEITZEIT_LOG_LEVEL=DEBUG
 
-# Trace retry decision
-redis-cli XREAD STREAMS retry:trace:{workflow_id} 0
+# Retry attempts of a workflow (task, error type, attempt)
+redis-cli XRANGE retry:events:{workflow_id} - +
 
-# Check retry worker logs
-tail -f logs/retry_worker.log | grep -E "retry_decision|budget|schedule"
+# Check retry worker logs ("Retry decision for ...")
+gleitzeit logs
 
 # Monitor retry events in real-time
 redis-cli --csv MONITOR | grep retry
@@ -845,44 +836,33 @@ redis-cli --csv MONITOR | grep retry
 
 ### 1. Configure Appropriately
 
-```python
-# For critical, reliable services
-config_reliable = {
-    'max_retries': 5,
-    'base_delay': 0.5,
-    'strategy': 'exponential_jitter',
-    'budget_per_minute': 100
-}
+```yaml
+# For reliable services: quick retries
+retry:
+  max_attempts: 6
+  delay: 0.5
 
-# For unreliable third-party APIs
-config_unreliable = {
-    'max_retries': 2,
-    'base_delay': 5.0,
-    'max_delay': 60.0,
-    'strategy': 'exponential_jitter',
-    'budget_per_minute': 10
-}
+# For unreliable third-party APIs: fewer, slower retries
+retry:
+  max_attempts: 3
+  delay: 5.0
+  max_delay: 60.0
 
-# For non-critical background tasks
-config_background = {
-    'max_retries': 10,
-    'base_delay': 60.0,
-    'strategy': 'fixed',
-    'budget_per_hour': 100
-}
+# For non-critical background tasks: fixed delay
+retry:
+  max_attempts: 11
+  delay: 60.0
+  max_delay: 60.0
+  backoff: fixed
 ```
 
-### 2. Use Appropriate Error Types
+### 2. Know Which Errors Are Retried
 
-```python
-# Retryable - temporary failures
-raise ConnectionError("Database temporarily unavailable")
-raise TimeoutError("Request timed out")
-
-# Non-retryable - permanent failures
-raise ValueError("Invalid input data")
-raise CircuitOpenError("Service circuit breaker is open")
-```
+Exceptions raised in a Python task are wrapped as `HandlerExecutionError` and
+never retried - whatever their type (`ConnectionError` included). Retries are
+for failures outside the task's code: network errors and timeouts of the HTTP,
+Ollama and vLLM handlers, HTTP 5xx, lost attempts. If Python code should retry
+a flaky call, retry inside the code.
 
 ### 3. Monitor and Alert
 
@@ -891,14 +871,11 @@ raise CircuitOpenError("Service circuit breaker is open")
 async def monitor_retry_health():
     metrics = await retry_service.get_retry_metrics(workflow_id)
 
-    if metrics['success_rate'] < 50:
-        alert("Low retry success rate", severity="warning")
+    if metrics['recent_retries_count'] > 100:
+        alert("High retry rate detected", severity="warning")
 
-    if metrics['budget_remaining'] < 10:
-        alert("Budget nearly exhausted", severity="warning")
-
-    if metrics['retry_rate'] > 20:
-        alert("High retry rate detected", severity="critical")
+    if metrics['error_distribution'].get('TaskLost', 0) > 0:
+        alert("Lost task attempts (workers dying?)", severity="warning")
 ```
 
 ### 4. Test Retry Behavior
@@ -916,90 +893,16 @@ async def test_retry_behavior():
     )
 
     decision, metadata = await retry_service.should_retry(context)
-    assert decision == RetryDecision.RETRY
+    assert decision == RetryDecision.RETRY  # (budget permitting)
     assert metadata['delay'] > 0
 ```
 
-### 5. Handle Edge Cases
+### 5. Handle Permanent Failures
 
-```python
-# Implement graceful degradation
-if decision == RetryDecision.BUDGET_EXHAUSTED:
-    # Fall back to dead letter queue
-    await emit_to_dlq(task)
-
-elif decision == RetryDecision.MAX_ATTEMPTS:
-    # Trigger manual intervention
-    await notify_ops_team(task)
-```
-
-### 6. Document Service Expectations
-
-```yaml
-# Service retry requirements
-services:
-  payment_api:
-    retry:
-      max_retries: 3
-      expected_errors: [ConnectionError, TimeoutError]
-      sla: 99.9%
-
-  email_service:
-    retry:
-      max_retries: 5
-      expected_errors: [RateLimitError, ServiceUnavailable]
-      sla: 99.0%
-```
-
-## Advanced Topics
-
-### Custom Retry Strategies
-
-Implement custom retry logic:
-
-```python
-class CustomRetryStrategy:
-    async def calculate_delay(self, context: RetryContext) -> float:
-        # Custom logic based on error type
-        if "RateLimit" in context.error_type:
-            # Parse rate limit reset time
-            return parse_rate_limit_reset(context.error_msg)
-
-        # Fibonacci sequence delays
-        if context.current_attempt <= 1:
-            return 1.0
-        return fibonacci(context.current_attempt)
-```
-
-### Cross-Workflow Retry Coordination
-
-Share retry budgets across related workflows:
-
-```python
-# Create workflow group budget
-await retry_service.set_retry_config(
-    {'budget_per_minute': 50},
-    workflow_group='data_pipeline_*'
-)
-```
-
-### Adaptive Retry Timing
-
-Learn optimal retry delays from historical data:
-
-```python
-# Analyze success patterns
-success_delays = await redis.zrange(
-    f"retry:success:delays:{service}",
-    0, -1, withscores=True
-)
-
-optimal_delay = calculate_percentile(success_delays, 75)
-await retry_service.set_retry_config(
-    {'base_delay': optimal_delay},
-    service_name=service
-)
-```
+Every decision other than RETRY (`skip`, `max_attempts`, `budget_exhausted`)
+fails the task permanently and the workflow with it. Fix the cause and resume
+the workflow with `POST /workflows/{id}/retry`, or replay it (see
+[features/replay.md](features/replay.md)).
 
 ## Summary
 
@@ -1009,7 +912,6 @@ The Gleitzeit retry mechanism provides:
 - **Scalability**: Stateless design enables horizontal scaling
 - **Flexibility**: Configurable strategies and budgets
 - **Observability**: Comprehensive metrics and events
-- **Safety**: Budget system prevents retry storms
-- **Integration**: Works seamlessly with circuit breakers
+- **Safety**: Only transient errors are retried; the budget system prevents retry storms
 
 For additional support, refer to the troubleshooting guide or contact the platform team.

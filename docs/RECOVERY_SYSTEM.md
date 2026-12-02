@@ -1,8 +1,14 @@
-# Gleitzeit 0.0.7 Recovery System Documentation
+# Gleitzeit Recovery System Documentation
 
 ## Overview
 
-Gleitzeit implements a comprehensive 4-level recovery system that ensures no messages are lost and all failures are automatically recovered. The system is designed to be stateless, self-healing, and requires no manual intervention.
+Gleitzeit recovers from failures at several levels so that messages are not lost
+and failed or lost tasks are either retried or reported as failed. All recovery
+state lives in Redis; workers keep none of it.
+
+Delivery is **at-least-once**: a message can be processed more than once (e.g.
+after a crash between processing and ACK), so message handlers are written to be
+idempotent (a late or duplicate task result is dropped).
 
 ## Table of Contents
 
@@ -20,14 +26,18 @@ Gleitzeit implements a comprehensive 4-level recovery system that ensures no mes
 
 - **Redis Streams**: Message queue with consumer groups
 - **BaseWorker**: Core worker implementation with recovery capabilities
-- **PendingRecoveryMixin**: XCLAIM-based recovery for stuck messages
-- **ComponentOrchestrator**: Worker lifecycle management
-- **RetryManager**: Exponential backoff retry logic
+- **PendingRecoveryMixin** (`workers/pending_recovery.py`): re-processes a worker's
+  own pending messages and XCLAIMs the pending messages of dead workers
+- **Worker registry** (`core/worker_registry.py`): which workers are alive
+- **`gleitzeit serve`**: supervisor - starts the workers and restarts crashed ones
+- **RetryWorker + StatelessRetryService**: retries transient task failures with backoff
+- **WorkflowReconciliationWorker**: fixes inconsistent workflow status and detects lost task attempts
 
 ### Design Principles
 
 1. **Stateless**: No persistent failure tracking in workers
-2. **Exactly-once delivery**: Consumer groups prevent duplicate processing
+2. **At-least-once delivery**: Consumer groups hand each message to one worker of
+   the group; un-ACKed messages are delivered again
 3. **Self-healing**: Automatic recovery at multiple levels
 4. **No message loss**: Every failure path is covered
 
@@ -36,8 +46,8 @@ Gleitzeit implements a comprehensive 4-level recovery system that ensures no mes
 ### Level 1: ACK Control (Immediate)
 
 **When**: Message processing fails
-**How**: Worker returns `False` from `process_message()`
-**Result**: Message stays pending in Redis Stream
+**How**: Worker returns `False` from `process_message()` (or raises)
+**Result**: Message stays pending in Redis Stream and is processed again
 
 ```python
 async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
@@ -53,13 +63,13 @@ async def process_message(self, stream: str, message_id: str, data: Dict) -> boo
 **Benefits**:
 - No data loss on failure
 - Message remains in stream
-- Available for retry
+- Re-processed by the worker's own-pending drain (Level 3)
 
 ### Level 2: New and Undelivered Message Processing
 
-**When**: Worker starts or restarts
+**When**: Normal operation
 **How**: Workers read with `">"` cursor for new messages
-**Result**: Worker processes all undelivered messages (including pre-existing ones)
+**Result**: Worker processes all messages not yet delivered to its group
 
 ```python
 def get_stream_patterns(self) -> Dict[bytes, bytes]:
@@ -72,95 +82,118 @@ def get_stream_patterns(self) -> Dict[bytes, bytes]:
     return patterns
 ```
 
-**Important Note**: Using `"0"` only reads *pending* messages (previously delivered but not ACKed). This causes a **silent fail** when messages exist in the stream before the consumer group is created - they are neither pending nor new to the group. Using `">"` ensures all undelivered messages are processed.
+Consumer groups are created with start id `0` (`XGROUP CREATE ... 0 MKSTREAM`),
+so messages that were already in the stream when the group was created count as
+undelivered and are read with `">"`.
 
-**Benefits**:
-- Handles bootstrap case (messages before group creation)
-- No silent message loss
-- Works with pending recovery for complete coverage
+### Level 3: Own Pending Messages (startup and every 30 seconds)
 
-### Level 3: XCLAIM Recovery (Every 60 seconds)
+**When**: A worker restarts after a crash or stop, or a message's processing returned `False`
+**How**: The worker re-reads its own pending entries list (PEL) with `XREADGROUP ... "0"`
+**Result**: Messages that were in flight are processed again
 
-**When**: Worker dies permanently (messages stuck > 5 minutes)
-**How**: Healthy workers claim stuck messages via XCLAIM
-**Result**: Orphaned messages are redistributed
+A worker's consumer name is its `worker_id`, which is stable across restarts
+(e.g. `task_execution-0`), so after a restart it finds the messages its previous
+run was holding. The drain runs in the main loop **between** batches, so a
+message is never processed twice concurrently. On shutdown a worker does *not*
+remove itself from its consumer groups - that would discard its pending messages.
+
+### Level 4: XCLAIM Recovery of Dead Workers (every 30 seconds)
+
+**When**: A worker is gone for good (no worker registry entry, i.e. no heartbeat
+for 60 s) and its messages have been idle for at least 60 s
+**How**: A live worker of the same group claims them via XCLAIM
+**Result**: The claimed messages land in the claimer's PEL and are processed by its next own-pending drain
 
 ```python
 class PendingRecoveryMixin:
-    CLAIM_IDLE_TIME = 300000  # 5 minutes in milliseconds
-    RECOVERY_INTERVAL = 60    # Check every 60 seconds
+    OWN_PENDING_INTERVAL = 30.0   # seconds between re-reads of the own PEL
+    RECOVERY_INTERVAL = 30.0      # seconds between dead-consumer checks
+    CLAIM_MIN_IDLE_MS = 60_000    # only claim messages idle at least this long
+    MAX_DELIVERIES = 5            # after this many deliveries -> dead letter queue
 
     async def recover_pending_messages(self):
-        # Find messages idle > 5 minutes
-        pending = await self.redis.execute_command(
-            b"XPENDING", stream_key, group, b"IDLE", b"300000", b"-", b"+", b"100"
-        )
-
-        # Claim ownership
-        if pending:
-            await self.redis.execute_command(
-                b"XCLAIM", stream_key, group, worker_id, b"300000", *message_ids
-            )
+        live = await self._live_consumers()          # registry index, no SCAN
+        pending = await self._xpending_range(stream_key, group, min_idle_ms=self.CLAIM_MIN_IDLE_MS)
+        ids = [msg_id for msg_id, consumer, _, _ in pending
+               if consumer != me and not await self._consumer_alive(consumer, live)]
+        await self.redis.execute_command(
+            b"XCLAIM", stream_key, group, me, b"60000", *ids, b"JUSTID")
 ```
 
-**Benefits**:
-- Handles permanently dead workers
-- Prevents message abandonment
-- Automatic redistribution
+Live workers' messages are never claimed - they may still be working on them.
+Whether a worker is alive is decided by its registry entry (see
+[Worker Registry](#worker-registry)).
 
-### Level 4: Exponential Backoff Retry (Configurable)
+### Level 5: Retry of Failed Tasks (Configurable)
 
-**When**: Task fails but has retries remaining
-**How**: Timer-based scheduling with exponential delays
+**When**: A task fails with a **transient** error (network error, timeout,
+HTTP 5xx, lost attempt) and has retries left
+**How**: The RetryWorker consumes `task:failed`, decides via `StatelessRetryService`
+and schedules a retry timer; the TimerWorker re-queues the task to `task:ready`
 **Result**: Automatic retry with increasing delays
 
+Errors in the task's code or parameters (e.g. a Python exception, a validation
+error) fail the task at once, regardless of `retry:`. A permanent failure is
+emitted to `task:permanently_failed`; the DependencyWorker then fails the
+workflow (hard-fail policy) and marks the tasks that will not run as `blocked`.
+A failed workflow can be resumed with `POST /workflows/{id}/retry`.
+
 ```python
-async def handle_task_failure(self, task_id: str, workflow_id: str, error: str):
-    retry_manager = RetryManager(task.retry_config)
-
-    if retry_manager.should_retry(current_attempt, exception):
-        delay = retry_manager.calculate_delay(current_attempt)
-
-        # Schedule retry via timer
-        await self.redis.zadd(
-            "timers:pending",
-            {f"{workflow_id}:{task_id}:retry": time.time() + delay}
-        )
+# RetryWorker (simplified)
+decision, metadata = await self.retry_service.should_retry(context, task_retry)
+if decision == RetryDecision.RETRY:
+    # Retry timer: metadata hash + entry in the shard's due index {shard:N}:timer:due
+    await schedule_timer(self.redis, workflow_id, task_id,
+                         time.time() + metadata['delay'], {...})
+else:
+    await self._mark_permanently_failed(...)   # -> task:permanently_failed
 ```
 
-**Retry Configuration**:
+**Retry Configuration** (on the task):
 ```yaml
 retry:
-  max_attempts: 3
-  strategy: exponential  # or 'linear', 'fixed'
-  base_delay: 1.0        # seconds
-  max_delay: 60.0        # maximum delay
+  max_attempts: 3        # 1 run + up to 2 retries (or: max_retries: 2)
+  backoff: exponential   # exponential (with jitter) | linear | fixed
+  delay: 1.0             # base delay, seconds
+  max_delay: 30.0        # maximum delay
   multiplier: 2.0        # exponential multiplier
-  jitter: 0.1            # randomization factor
 ```
+
+See [retry_mechanism.md](retry_mechanism.md) for details.
+
+### Level 6: Lost Task Attempts (Reconciliation, every 60 seconds)
+
+**When**: A task is still `running` longer than its `timeout` + 60 s (default
+timeout 300 s) - its worker died or its result never arrived
+**How**: The ReconciliationWorker records the attempt as `lost` and reports it
+on `task:failed` with `error_type: TaskLost` (and the resolved task payload)
+**Result**: The RetryWorker retries it like any transient failure, or fails the
+workflow when no retries are left. A result that still arrives later is dropped
+as a duplicate.
+
+The ReconciliationWorker also corrects workflow status/counters that disagree
+with the task states.
 
 ## Understanding Redis Streams Cursors
 
-### Critical Distinction: "0" vs ">"
+### "0" vs ">"
 
 Redis Streams consumer groups use cursors to determine what messages to read:
 
-- **`"0"`**: Read only **pending** messages (previously delivered to this consumer but not ACKed)
-  - Does NOT read messages that existed before the consumer group was created
-  - Only useful for recovering messages after a worker crash
-  - **Can cause silent message loss** if used as the primary cursor
+- **`"0"`**: Read only this consumer's **pending** messages (delivered to it but not ACKed)
+  - Used for the own-pending drain (startup, failed messages, claimed messages)
+  - Never returns new messages, so it cannot be the primary cursor
 
 - **`">"`**: Read **new** messages (not yet delivered to any consumer in the group)
-  - Includes messages that existed before the consumer group was created
-  - Ensures all undelivered messages are eventually processed
-  - **Recommended as the default cursor**
+  - With the group created at id `0`, this includes messages that existed before the group
+  - The primary cursor of every worker
 
 ### Why This Matters
 
-When a consumer group is created on an existing stream with existing messages:
-1. Those messages are neither "pending" (never delivered) nor "new" (already in stream)
-2. Using `"0"` will skip them entirely (silent fail)
-3. Using `">"` will correctly process them
+Reading only with `"0"` would never see new messages; reading only with `">"`
+would never re-process messages that were in flight when a worker stopped. The
+worker loop uses both: `">"` for new messages and `"0"` for its own pending ones.
 
 ## Message Flow
 
@@ -171,25 +204,34 @@ New Message → XREADGROUP (">") → Process → Success → XACK → Complete
 
 ### Failure Paths
 
-#### Transient Failure (Retry)
+#### Processing Failure
 ```
 New Message
   → XREADGROUP (becomes pending)
-  → Process → Failure
+  → Process → returns False / raises
   → Don't ACK (stays pending)
-  → Schedule exponential backoff
-  → Timer expires
-  → Emit to retry stream
+  → Next own-pending drain (≤ 30s) re-reads it with "0"
   → Process again → Success → XACK
+  (after 5 deliveries → dead letter queue + ACK)
+```
+
+#### Task Failure (Transient Error)
+```
+task:ready → TaskExecutionWorker → handler fails (e.g. timeout)
+  → XADD task:failed, XACK task:ready
+  → RetryWorker: should_retry → RETRY
+  → retry timer in {shard:N}:timer:due
+  → TimerWorker fires → XADD task:ready (same task message)
+  → TaskExecutionWorker → Success
 ```
 
 #### Worker Crash
 ```
 New Message
-  → XREADGROUP (becomes pending for worker-1)
-  → Worker-1 crashes
-  → ComponentOrchestrator restarts worker-1
-  → Worker-1 reads with "0" cursor
+  → XREADGROUP (becomes pending for task_execution-0)
+  → task_execution-0 crashes
+  → gleitzeit serve restarts it (same worker_id)
+  → own-pending drain at startup reads with "0"
   → Gets its pending message
   → Process → Success → XACK
 ```
@@ -199,11 +241,19 @@ New Message
 New Message
   → XREADGROUP (becomes pending for worker-1)
   → Worker-1 dies permanently
-  → 5 minutes pass
-  → Worker-2's recovery task runs
-  → XPENDING finds stuck message
-  → XCLAIM transfers to worker-2
-  → Worker-2 processes → Success → XACK
+  → Its registry entry expires (60s without heartbeat)
+  → Worker-2's recovery task runs (every 30s)
+  → XPENDING finds the message (idle ≥ 60s), consumer not alive
+  → XCLAIM transfers it to worker-2
+  → Worker-2's own-pending drain processes it → Success → XACK
+```
+
+#### Lost Task Attempt
+```
+Task running, its worker dies after XACK (or its result is lost)
+  → ReconciliationWorker: running > timeout + 60s
+  → attempt recorded as "lost", XADD task:failed (error_type TaskLost)
+  → RetryWorker retries it (or the workflow fails when no retries are left)
 ```
 
 ## Configuration
@@ -215,39 +265,33 @@ New Message
 class WorkerConfig:
     worker_type: str
     worker_id: str
-    consumer_group: str
+    consumer_group: str          # default: "<worker_type>-group"
     max_concurrent: int = 10
     batch_size: int = 10
-    block_timeout: int = 5000  # milliseconds
-    heartbeat_interval: int = 30  # seconds
+    block_timeout: int = 5000    # milliseconds
+    heartbeat_interval: int = 30 # seconds
 ```
 
 ### Recovery Configuration
 
 ```python
 class PendingRecoveryMixin:
-    # When to claim stuck messages
-    CLAIM_IDLE_TIME = 300000  # 5 minutes in milliseconds
-
-    # How often to check for stuck messages
-    RECOVERY_INTERVAL = 60    # seconds
-
-    # Maximum messages to claim at once
-    MAX_CLAIM_BATCH = 100
+    OWN_PENDING_INTERVAL = 30.0   # seconds between re-reads of the own PEL
+    RECOVERY_INTERVAL = 30.0      # seconds between dead-consumer checks
+    CLAIM_MIN_IDLE_MS = 60_000    # only claim messages idle at least this long
+    MAX_DELIVERIES = 5            # after this many deliveries -> dead letter queue
+    PENDING_BATCH = 100           # messages per XREADGROUP/XPENDING page
 ```
+
+These are class constants, not configuration file settings. The registry entry
+TTL is `HEARTBEAT_TTL = 60` seconds (`core/worker_registry.py`); the lost-task
+grace period is `LOST_GRACE_SECONDS = 60` (`workers/reconciliation_worker.py`).
 
 ### Retry Configuration
 
-```python
-@dataclass
-class RetryConfig:
-    max_retries: int = 3
-    strategy: BackoffStrategy = BackoffStrategy.EXPONENTIAL
-    base_delay: float = 1.0
-    max_delay: float = 60.0
-    multiplier: float = 2.0
-    jitter: float = 0.1
-```
+Retries are configured per task with `retry:` in the workflow definition (see
+above and [retry_mechanism.md](retry_mechanism.md)). Without `retry:` a task gets
+2 retries (exponential backoff with jitter, 1 s base delay, 30 s maximum).
 
 ## Implementation Details
 
@@ -257,24 +301,36 @@ All workers of the same type share a consumer group:
 
 ```python
 # Multiple TaskExecutionWorkers in same group
-TaskExecutionWorker-1 ─┐
-TaskExecutionWorker-2 ─┼─→ "task-execution-group"
-TaskExecutionWorker-3 ─┘
+task_execution-0 ─┐
+task_execution-1 ─┼─→ "task_execution-group"
+task_execution-2 ─┘
 ```
 
-Redis ensures each message goes to exactly one worker in the group.
+Redis delivers each message to one consumer of the group.
 
 ### Pending Entries List (PEL)
 
 When a worker reads a message with XREADGROUP:
 1. Message immediately becomes "pending" for that worker
 2. Message stays pending until ACK'd
-3. Other workers cannot see this message
-4. XCLAIM can transfer ownership after timeout
+3. Other workers of the group do not receive it with `">"`
+4. XCLAIM can transfer ownership once the owner is dead
+
+### Worker Registry
+
+Every heartbeat (30 s) refreshes the worker's registry entry
+`{shard:0}:worker:registry:<worker_type>:<worker_id>` (60 s TTL) and its score
+in the index `{shard:0}:workers:alive` (sorted set: registry key -> time of the
+last heartbeat). The **registry entry is the source of truth**: a worker is
+alive exactly while its entry exists. The index only makes "which workers are
+alive?" cheap (no keyspace SCAN); before claiming a consumer's messages, a worker
+not found in the index is checked against its registry entry, so a lost index
+entry never gets a live worker's messages claimed.
 
 ### Dead Letter Queue
 
-Failed messages are also logged to DLQ for monitoring:
+A message delivered more than `MAX_DELIVERIES` (5) times is a poison message: it
+is copied to the dead letter stream and ACKed so it stops blocking:
 
 ```python
 async def _emit_to_dead_letter_queue(self, stream: str, msg_id: str, data: Any, error: str):
@@ -283,9 +339,12 @@ async def _emit_to_dead_letter_queue(self, stream: str, msg_id: str, data: Any, 
         {
             b"original_stream": stream.encode(),
             b"message_id": msg_id.encode(),
-            b"error": error.encode(),
+            b"workflow_id": workflow_id.encode(),
+            b"task_id": task_id.encode(),
+            b"error": error.encode(),          # e.g. "Gave up after 5 deliveries"
             b"failed_at": datetime.utcnow().isoformat().encode(),
-            b"worker_id": self.config.worker_id.encode()
+            b"worker_id": self.config.worker_id.encode(),
+            b"original_data": data_str.encode()
         }
     )
 ```
@@ -294,49 +353,29 @@ async def _emit_to_dead_letter_queue(self, stream: str, msg_id: str, data: Any, 
 
 ### Health Checks
 
-ComponentOrchestrator monitors worker health:
+`gleitzeit serve` supervises the worker processes and restarts crashed ones.
+Live workers are listed by the API (`GET /system/workers`, with the API token)
+and by `gleitzeit worker list`; both read the worker registry.
 
-```python
-async def check_worker_health(self, worker_id: str) -> bool:
-    # Check heartbeat timestamp
-    last_heartbeat = await self.redis.hget(
-        f"worker:metrics:{worker_id}",
-        "last_heartbeat"
-    )
+Each worker also writes metrics on its heartbeat to
+`{shard:0}:worker:metrics:<worker_id>` (`processed`, `failed`, `last_heartbeat`, ...).
 
-    if not last_heartbeat:
-        return False
+### Recovery Events
 
-    age = datetime.utcnow() - datetime.fromisoformat(last_heartbeat)
-    return age.total_seconds() < 60  # Healthy if heartbeat < 60s old
-```
-
-### Recovery Metrics
-
-Recovery events are logged to metrics stream:
-
-```python
-await self.redis.xadd(
-    b"metrics:recovery",
-    {
-        b"event": b"pending_recovery",
-        b"stream": stream_key,
-        b"claimed_count": str(claimed_count).encode(),
-        b"claimer": worker_id.encode(),
-        b"timestamp": datetime.utcnow().isoformat().encode()
-    }
-)
-```
+Recovery is logged by the workers (logger `gleitzeit.workers.pending_recovery`):
+re-processed own pending messages, messages claimed from dead consumers, and
+messages moved to the dead letter queue. Lost task attempts appear as attempts
+with status `lost` and as task failures with `error_type: TaskLost`.
 
 ### Monitoring Queries
 
 Check pending messages:
 ```bash
 # Count pending messages per stream
-redis-cli XPENDING {shard:0}:task:ready task-execution-group
+redis-cli XPENDING "{shard:0}:task:ready" task_execution-group
 
 # Get detailed pending list
-redis-cli XPENDING {shard:0}:task:ready task-execution-group IDLE 300000 - + 100
+redis-cli XPENDING "{shard:0}:task:ready" task_execution-group IDLE 60000 - + 100
 ```
 
 Check dead letter queue:
@@ -345,10 +384,13 @@ Check dead letter queue:
 redis-cli XRANGE dead_letter:tasks - + COUNT 10
 ```
 
-Check worker metrics:
+Check workers:
 ```bash
-# Get worker status
-redis-cli HGETALL "worker:metrics:exec-worker-1"
+# Live workers (registry index)
+redis-cli ZRANGE "{shard:0}:workers:alive" 0 -1 WITHSCORES
+
+# Worker metrics
+redis-cli HGETALL "{shard:0}:worker:metrics:task_execution-0"
 ```
 
 ## Troubleshooting
@@ -358,52 +400,55 @@ redis-cli HGETALL "worker:metrics:exec-worker-1"
 #### Messages Stuck as Pending
 
 **Symptom**: Messages remain pending indefinitely
-**Cause**: Worker died without recovery running
+**Cause**: The owning worker is still registered as alive (e.g. its process hangs
+but keeps heartbeating), or no other worker of the group is running
 **Solution**:
-- Ensure PendingRecoveryMixin is enabled
-- Check CLAIM_IDLE_TIME setting
-- Manually XCLAIM if needed
+- Check the owner in `XPENDING` and whether it is in `{shard:0}:workers:alive`
+- Restart or stop the worker (`POST /system/workers/{id}/restart` / `.../stop`, or `gleitzeit worker stop`)
+- A stopped worker's messages are claimed after its registry entry expired (60 s) and they were idle for 60 s
 
-#### Infinite Retry Loop
+#### Task Keeps Retrying / Never Retries
 
-**Symptom**: Task keeps retrying forever
-**Cause**: Missing max_retries configuration
+**Symptom**: A task is retried more or less often than expected
+**Cause**: Only transient errors are retried; the number of retries comes from the task's `retry:`
 **Solution**:
-- Set max_retries in task configuration
-- Check RetryManager.should_retry logic
+- Check the task's `retry:` (`max_attempts` / `max_retries`)
+- Check the task's `error`/`retry_decision` fields: `skip` means the error was not retryable
 
-#### Messages Not Being Processed (Silent Fail)
+#### Task "Running" Forever
+
+**Symptom**: A task stays `running`
+**Cause**: Its worker died after taking the message, or its result was lost
+**Solution**:
+- Wait: the ReconciliationWorker reports it as lost after `timeout` + 60 s
+- Ensure the ReconciliationWorker is running
+
+#### Messages Not Being Processed
 
 **Symptom**: Messages exist in stream but workers don't process them
-**Cause**: Messages added before consumer group creation with "0" cursor
-**Solution**:
-- Use ">" cursor in BaseWorker.get_stream_patterns
-- This reads all undelivered messages, not just pending ones
-- Critical for bootstrap scenarios
-
+**Cause**: No worker of that type is running for the shard, or the consumer group was created/moved past the messages
 **Diagnosis**:
 ```bash
-# Check if consumer group has read messages
-redis-cli XINFO GROUPS {shard:0}:workflow:load
+# Check the consumer group
+redis-cli XINFO GROUPS "{shard:0}:workflow:load"
 
-# If last-delivered-id is "0-0", group hasn't read any messages
-# Even though messages exist in the stream
+# last-delivered-id vs. the stream's last entry; "lag" = undelivered messages
 ```
 
 #### Workers Not Processing Their Own Pending
 
 **Symptom**: Worker doesn't recover its own pending messages after restart
-**Cause**: No pending recovery mechanism
+**Cause**: The worker was restarted with a different `worker_id` (consumer name)
 **Solution**:
-- Ensure PendingRecoveryMixin is enabled
-- XCLAIM will recover stuck messages after timeout
+- Keep worker ids stable (as `gleitzeit serve` does)
+- Otherwise the old consumer's messages are claimed once it counts as dead (Level 4)
 
 ### Manual Recovery
 
 Force claim stuck messages:
 ```python
 # Emergency manual claim
-async def manual_claim(redis, stream, group, new_owner, min_idle=300000):
+async def manual_claim(redis, stream, group, new_owner, min_idle=60000):
     pending = await redis.execute_command(
         b"XPENDING", stream, group, b"IDLE", str(min_idle), b"-", b"+", b"1000"
     )
@@ -413,9 +458,12 @@ async def manual_claim(redis, stream, group, new_owner, min_idle=300000):
     if message_ids:
         await redis.execute_command(
             b"XCLAIM", stream, group, new_owner,
-            str(min_idle), *message_ids, b"FORCE"
+            str(min_idle), *message_ids
         )
 ```
+
+The claimed messages are processed when `new_owner` (a running worker's id)
+drains its own pending messages.
 
 ### Debug Logging
 
@@ -428,20 +476,17 @@ logging.getLogger("gleitzeit.workers.base").setLevel(logging.DEBUG)
 
 ## Best Practices
 
-1. **Set appropriate timeouts**:
-   - CLAIM_IDLE_TIME: 5-10 minutes for production
-   - RECOVERY_INTERVAL: 30-60 seconds
-   - Heartbeat: 30 seconds
+1. **Set appropriate task timeouts**:
+   - A task's `timeout` also decides when a lost attempt is detected (`timeout` + 60 s)
 
-2. **Configure retry limits**:
-   - Always set max_retries
-   - Use exponential backoff for transient failures
-   - Set reasonable max_delay
+2. **Configure retries for transient failures**:
+   - Use `retry:` on tasks that call external services
+   - Exponential backoff (the default) for network errors and HTTP 5xx
 
-3. **Monitor metrics**:
+3. **Monitor**:
    - Track pending queue depth
    - Alert on DLQ growth
-   - Monitor recovery events
+   - Watch for lost task attempts
 
 4. **Test failure scenarios**:
    - Kill workers during processing
@@ -450,14 +495,13 @@ logging.getLogger("gleitzeit.workers.base").setLevel(logging.DEBUG)
 
 ## Summary
 
-The Gleitzeit recovery system provides comprehensive failure handling:
+The Gleitzeit recovery system provides failure handling at several levels:
 
-- **No message loss**: Every failure path covered, including bootstrap scenarios
-- **Automatic recovery**: No manual intervention needed
-- **Configurable**: Tune timeouts and retries for your needs
-- **Observable**: Metrics and monitoring built-in
-- **Battle-tested**: Handles worker crashes, network issues, and permanent failures
+- **No message loss**: un-ACKed messages are re-processed by their worker or claimed from dead workers
+- **Automatic recovery**: no manual intervention needed for crashes and transient errors
+- **Lost attempts detected**: tasks never hang a workflow forever
+- **Observable**: logs, the dead letter queue and task attempts show what happened
 
-**Critical Implementation Note**: Always use `">"` as the XREADGROUP cursor in BaseWorker to avoid silent message loss. The combination of `">"` for reading new messages and PendingRecoveryMixin for claiming stuck messages ensures complete coverage.
-
-The system ensures that every message is eventually processed successfully or explicitly marked as permanently failed after exhausting retries.
+Every message is eventually processed successfully, moved to the dead letter
+queue after 5 deliveries, or - for tasks - marked as permanently failed after
+exhausting retries (or at once for non-transient errors).

@@ -1,7 +1,29 @@
 # Signals vs Timers: Architecture Comparison
 
-**Date**: 2025-10-26
+**Date**: 2025-10-26 (analysis of 0.0.7; status note updated for 0.0.8)
 **Context**: Understanding different async coordination mechanisms in Gleitzeit
+
+> **Historical document.** This analysis was written against 0.0.7. The timer
+> key mismatch it describes, the `StatelessTimerManager`/`timers:pending` design,
+> and the SCAN/consumer-group based signal loop no longer exist. The sections
+> "Code Walkthrough", "Key Naming Comparison", "Why Signals Work and Retry
+> Timers Don't" and "Design Recommendations" describe the old code. Current
+> behaviour (0.0.8):
+>
+> - **Timers** (sleeps and retry delays): one metadata hash per timer,
+>   `{shard:N}:timer:metadata:<workflow>:<task>`, indexed in the per-shard due
+>   index `{shard:N}:timer:due` (sorted set by wake time), written in one
+>   transaction (`core/timers.py`). Every TimerWorker asks each shard's due index
+>   every second and fires due timers with an atomic Lua check-and-delete, so
+>   several TimerWorkers can run without leader election and each timer fires
+>   once. A re-index every 5 minutes (and at start) is a safety net. Retry timers
+>   use the same mechanism. See [timer-system.md](timer-system.md).
+> - **Signals**: sending writes the workflow's signal stream, the registry key
+>   `signal:registry:<workflow>:<name>` and the index set `signal:announced`; the
+>   elected SignalWorker leader reads the index every 0.5 s (no keyspace SCAN),
+>   delivers to waiting tasks (`wait`, `wait_any`, `wait_all`) and fails tasks
+>   whose timeout passed. Broadcasts reach every workflow that is waiting for the
+>   signal. See [SIGNAL_SEND_BROADCAST.md](SIGNAL_SEND_BROADCAST.md).
 
 ---
 
@@ -9,10 +31,10 @@
 
 Gleitzeit has **two completely different mechanisms** for async task coordination:
 
-1. **Timers** - Time-based task waking (polling sorted sets) ⚠️ HAS KEY MISMATCH BUG
-2. **Signals** - Event-based task waking (registry + streams) ✅ USES PROPER SHARDING
+1. **Timers** - Time-based task waking (per-shard due index, sorted set by wake time)
+2. **Signals** - Event-based task waking (registry + index + streams)
 
-**Key Insight**: Signals work correctly because they use the sharding system properly throughout. Timers are broken for retries because they have inconsistent key naming.
+*(0.0.7: timers had a key mismatch bug for retries; fixed - both now use sharded keys consistently.)*
 
 ---
 
@@ -23,6 +45,11 @@ Gleitzeit has **two completely different mechanisms** for async task coordinatio
 **Use Case**: Wait for a specific duration or until a specific time
 
 **Mechanism**: Polling sorted sets
+
+*(The diagram and data structures below are the 0.0.7 design. Now: step 2 writes
+`{shard:N}:timer:metadata:<workflow>:<task>` plus its entry in
+`{shard:N}:timer:due`; step 3 is every TimerWorker (no leader) reading each
+shard's due index; step 5 uses the metadata's `timer_type` field (`retry` -> re-queue).)*
 
 ```
 ┌─────────────────────────────────────────────────────────────────────┐
@@ -99,7 +126,7 @@ Gleitzeit has **two completely different mechanisms** for async task coordinatio
    Writes to REGISTRY: signal:registry:workflow123:signal-name ✅
    ↓
 4. Signal Worker (leader) polls registry every 0.5 seconds
-   SCAN "signal:registry:*"
+   SMEMBERS "signal:announced" (index of registry keys; 0.0.7 used SCAN "signal:registry:*")
    ↓
 5. For each registry entry:
    - Check waiters SET
@@ -155,13 +182,15 @@ Gleitzeit has **two completely different mechanisms** for async task coordinatio
 - ✅ Supports multiple waiters for same signal
 - ✅ Supports timeouts
 - ✅ Workflow-scoped isolation
-- ⚠️ Still requires polling (registry scan every 0.5s)
+- ⚠️ Still requires polling (index read every 0.5s)
 - ⚠️ More complex data structures
 - ⚠️ Leader election required
 
 ---
 
 ## Code Walkthrough
+
+> Historical (0.0.7) code - see the note at the top for the current design.
 
 ### Timer Flow: Task Execution Worker
 
@@ -426,6 +455,10 @@ async def _check_signal_timeouts(self):
 
 ## Key Naming Comparison
 
+> Historical (0.0.7). Timer keys are now `{shard:N}:timer:metadata:<wf>:<task>`,
+> `{shard:N}:timer:due` and `{shard:N}:timer:pending:<wf>`, used by both writers
+> (TaskExecutionWorker, RetryWorker) and the TimerWorker via `core/timers.py`.
+
 ### Timer Keys
 
 | Key Type | Writer | Key Used | Correct? |
@@ -459,6 +492,9 @@ async def _check_signal_timeouts(self):
 ---
 
 ## Why Signals Work and Retry Timers Don't
+
+> Historical (0.0.7) - fixed: retry timers and regular timers now share the same
+> sharded keys and due index.
 
 ### Signals: Consistent Sharding
 
@@ -542,6 +578,9 @@ await StatelessTimerManager.process_due_timers(...)
 
 ### Design Recommendations
 
+> Historical (0.0.7). Done differently in 0.0.8: timers use sharded keys and a
+> per-shard due index (`core/timers.py`).
+
 #### For Timers (Immediate Fix)
 
 **Option 1**: Update `StatelessTimerManager` to use sharded keys:
@@ -617,10 +656,10 @@ Signal wait tasks support timeouts natively:
 **Flow**:
 1. Task Execution Worker adds entry to `{shard:0}:global:signal:timeouts` sorted set
 2. Signal Worker polls this sorted set every 0.5 seconds
-3. When timeout expires, task is marked as **failed** and emitted to `task:failed` stream
-4. Retry Worker can then handle the failure (with retry logic if configured)
+3. When timeout expires, task is marked as **failed** and emitted to `task:failed` stream with `error_type: SignalTimeoutError`
+4. The Retry Worker does not retry `SignalTimeoutError` (regardless of `retry:`): the task fails permanently and, under the hard-fail policy, the workflow fails
 
-**This is a KEY difference**: Signal timeouts result in task failures that go through the retry system. Timer delays do not timeout - they always eventually fire.
+**This is a KEY difference**: Signal timeouts result in final task failures. Timer delays do not timeout - they always eventually fire.
 
 ---
 
@@ -632,19 +671,17 @@ Signal wait tasks support timeouts natively:
 |--------|-------|-------|
 | Polling interval | 1 second | Configured in timer_worker.py |
 | Time resolution | ~1 second | Can't fire faster than polling interval |
-| Scale limit | ~10,000/sec | Limited by ZRANGEBYSCORE performance |
-| Leader required | Yes | Only one worker processes timers |
-| Redis operations/poll | 1 (ZRANGEBYSCORE) | Very efficient |
+| Leader required | No | Several TimerWorkers can run; an atomic Lua check-and-delete fires each timer once |
+| Redis operations/poll | 1 ZRANGEBYSCORE per shard (16) + 1 script call per due timer | Cost depends on due timers, not on the size of Redis |
 
 ### Signals
 
 | Metric | Value | Notes |
 |--------|-------|-------|
 | Polling interval | 0.5 seconds | Configured in signal_worker.py |
-| Time resolution | ~0.5 seconds | Registry scan + stream read |
-| Scale limit | ~1,000/sec | Limited by SCAN + XREADGROUP |
+| Time resolution | ~0.5 seconds | Index read + stream read |
 | Leader required | Yes | Only one worker processes signals |
-| Redis operations/poll | 2-3 per signal | SCAN + XREADGROUP + (optional ACK) |
+| Redis operations/poll | 1 SMEMBERS + a few per announced signal | `signal:announced` index + XRANGE/XDEL on the workflow's signal stream |
 
 **Timeout checks** (signal only):
 - Interval: Every 0.5 seconds
@@ -694,8 +731,8 @@ Signal wait tasks support timeouts natively:
 **Flow**:
 1. `notify` task completes
 2. `wait` task handler returns `SCHEDULED` with `wake_time = now + 300`
-3. Task Execution Worker creates timer in `timers:pending`
-4. Timer Worker polls every 1 second, finds timer after 300 seconds
+3. Task Execution Worker stores the timer metadata and its entry in `{shard:N}:timer:due`
+4. Timer Worker reads the due index every second, finds the timer after 300 seconds
 5. Timer Worker marks `wait` as completed
 6. Dependency Worker unblocks `check` task
 
@@ -725,10 +762,10 @@ Signal wait tasks support timeouts natively:
     },
     {
       "id": "deploy",
-      "protocol": "kubernetes/v1",
-      "method": "kubernetes/apply",
+      "protocol": "http/v1",
+      "method": "http/post",
       "params": {
-        "manifest": "deployment.yaml"
+        "url": "https://deploy.example.com/apply"
       },
       "dependencies": ["wait_approval"]
     }
@@ -741,18 +778,18 @@ Signal wait tasks support timeouts natively:
 2. `wait_approval` handler returns `WAITING` with `signal_name = "deployment-approved"`
 3. Task Execution Worker registers waiter in `{shard:N}:signal:waiters:...`
 4. Task Execution Worker adds timeout entry to `{shard:0}:global:signal:timeouts`
-5. (External system sends signal via API: POST /workflows/{id}/signal/deployment-approved)
-6. API writes to stream `{shard:N}:workflow:signals:{workflow_id}`
-7. API writes to registry `signal:registry:{workflow_id}:deployment-approved`
-8. Signal Worker polls registry, finds entry, matches with waiters
+5. Another workflow sends the signal with a `signal/send` task (`target_workflows: [<workflow_id>]`) or `signal/broadcast` (there is no API endpoint for sending signals)
+6. Task Execution Worker writes to stream `{shard:N}:workflow:signals:{workflow_id}`
+7. Task Execution Worker writes the registry key `signal:registry:{workflow_id}:deployment-approved` and adds it to `signal:announced`
+8. Signal Worker reads the index, finds the entry, matches with waiters
 9. Signal Worker marks `wait_approval` as completed
 10. Dependency Worker unblocks `deploy` task
 
 **If timeout occurs**:
 - Signal Worker finds expired entry in `{shard:0}:global:signal:timeouts`
 - Marks `wait_approval` as **failed**
-- Emits to `task:failed` stream
-- Retry Worker handles failure (retry if configured, else mark workflow failed)
+- Emits to `task:failed` stream (`SignalTimeoutError`)
+- Retry Worker does not retry it: the task fails permanently and the workflow fails
 
 ---
 
@@ -761,15 +798,14 @@ Signal wait tasks support timeouts natively:
 | Feature | Timers | Signals |
 |---------|--------|---------|
 | **Use Case** | Time-based delays | Event-based coordination |
-| **Mechanism** | Sorted set + polling | Registry + streams |
-| **Sharding** | ❌ Inconsistent (bug) | ✅ Consistent |
+| **Mechanism** | Per-shard due index + polling | Registry + index + streams |
+| **Sharding** | ✅ Consistent (fixed in 0.0.8) | ✅ Consistent |
 | **Polling Interval** | 1 second | 0.5 seconds |
 | **Timeout Support** | ❌ No | ✅ Yes |
-| **Scale Limit** | ~10K/sec | ~1K/sec |
 | **Complexity** | Low | Medium |
 | **Data Structures** | Sorted set, hash | Set, hash, stream, registry, sorted set |
-| **Leader Election** | Yes | Yes |
-| **Status** | ⚠️ Regular timers work, retry timers broken | ✅ Working correctly |
+| **Leader Election** | No (atomic firing) | Yes |
+| **Status** | ✅ Working (retry timers fixed in 0.0.8) | ✅ Working (broadcast, wait_any/wait_all and timeouts fixed in 0.0.8) |
 
 ---
 
@@ -777,11 +813,13 @@ Signal wait tasks support timeouts natively:
 
 **Signals and timers are completely different architectures**:
 
-1. **Timers** use sorted sets and polling - simple but has key mismatch bug for retries
-2. **Signals** use registry + streams - more complex but properly sharded throughout
+1. **Timers** use a per-shard due index (sorted set) and polling - simple
+2. **Signals** use registry + index + streams - more complex
 
-**Why signals work and retry timers don't**: Signals use the sharding system (`get_signal_key()`, `get_global_key()`) consistently throughout the codebase. Retry timers mix sharded keys (writer) with unsharded keys (reader).
+*The rest of this conclusion refers to 0.0.7, where retry timers were broken; this is fixed.*
+
+**Why signals worked and retry timers didn't (0.0.7)**: Signals use the sharding system (`get_signal_key()`, `get_global_key()`) consistently throughout the codebase. Retry timers mix sharded keys (writer) with unsharded keys (reader).
 
 **Key lesson**: When building distributed systems, **centralized key management** (like `get_signal_key()`) prevents bugs like the timer key mismatch. Hardcoded string constants (like `PENDING_TIMERS_KEY = "timers:pending"`) are dangerous when mixed with dynamic key generation.
 
-**Fix priority**: Update timer keys to use sharding system consistently (either all sharded or all unsharded, but not mixed).
+**Fix (done in 0.0.8)**: Timer keys use the sharding system consistently (`core/timers.py`).

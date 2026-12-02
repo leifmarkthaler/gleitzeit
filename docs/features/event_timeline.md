@@ -13,6 +13,7 @@ Gleitzeit provides comprehensive event tracking for workflow execution, enabling
 | `WORKFLOW_STARTED` | Workflow submission accepted | worker_id, timestamp |
 | `WORKFLOW_COMPLETED` | All tasks finished successfully | completed_tasks, skipped_tasks, blocked_tasks |
 | `WORKFLOW_FAILED` | Workflow failed (has failed/blocked tasks) | failed_tasks, blocked_tasks, status |
+| `WORKFLOW_CANCELLED` | Workflow cancelled | reason, tasks_cancelled |
 
 ### Task Lifecycle Events
 
@@ -23,14 +24,16 @@ Gleitzeit provides comprehensive event tracking for workflow execution, enabling
 | `TASK_COMPLETED` | Task succeeds | result, handler_id, worker_id |
 | `TASK_FAILED` | Task fails | error, worker_id |
 | `TASK_SKIPPED` | Validation causes skip | reason, validation_task, on_failure |
-| `TASK_CANCELLED` | Task blocked by validation | reason, validation_task, status |
+| `TASK_CANCELLED` | Task blocked by validation (`on_failure: block`; there is no separate blocked event) | reason, validation_task, on_failure, status |
 
 ### Special Events
 
 | Event | When Emitted | Data Captured |
 |-------|--------------|---------------|
-| `TASK_SLEEPING` | Timer task waiting | duration, wake_time |
-| `TASK_WAITING` | Signal task waiting | signal_name, timeout |
+| `TIMER_CREATED` | Timer task starts sleeping (level INFO) | timer_type, wake_time, duration_seconds |
+| `TIMER_FIRED` | Timer expired, task woken | timer_type, wake_time, fired_at |
+| `TASK_WAITING` | Signal task waiting (level INFO) | signal_name, signal_type, timeout |
+| `SIGNAL_SENT` / `SIGNAL_RECEIVED` / `SIGNAL_TIMEOUT` | Signal sent, delivered to a waiter, or wait timed out | signal details |
 | `WORKFLOW_RESUMED` | Failed workflow resumed in place (`POST /workflows/{id}/retry` or `POST /tasks/{id}/retry`) | retried_tasks, unblocked_tasks, dispatched_tasks |
 | `WORKFLOW_REPLAYED` | A replay (new linked run) was started; written to the original's timeline | replay_id, from_task, definition_changed, rerun, reused |
 
@@ -40,6 +43,7 @@ Events are categorized by importance:
 
 - **CRITICAL** - State changes (started, completed, failed)
 - **IMPORTANT** - Task ready, skipped, blocked
+- **INFO** - General information (timer created, signal waiting)
 - **DETAIL** - Parameter resolution, validation checks
 - **DEBUG** - Internal state, timing details
 
@@ -52,18 +56,24 @@ There is no CLI command for timelines. Use the API, the Python client, or the we
 Both endpoints need the API token header:
 
 ```bash
-# Complete timeline of a workflow (workflow and task events)
-curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/workflows/<workflow_id>/events
+# Timeline of a workflow (workflow and task events), newest first.
+# limit: at most this many (the last 100 events are read); event_types: comma-separated filter
+curl -H "X-API-Key: $(gleitzeit token)" \
+  "http://localhost:8000/workflows/<workflow_id>/events?limit=50&event_types=task:completed,task:failed"
 
-# Events of a single task
+# Events of a single task (internal task id)
 curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task_id>/events
 ```
+
+For an archived run both endpoints read the events from the run's archive manifest and add `"archived": true` to the response.
 
 ### Python Client
 
 ```python
 async with GleitzeitClient() as client:
-    events = await client.get_workflow_events_history(workflow_id)
+    events = await client.get_workflow_events_history(
+        workflow_id, event_types=["task:completed", "task:failed"], limit=50)
+    task_events = await client.get_task_events(task_id)
 ```
 
 ### Web UI
@@ -118,6 +128,8 @@ Summary:
 
 ### Python API
 
+`EventStore` reads the Redis event stream only; for archived runs use the API (or `gleitzeit.core.archive`).
+
 ```python
 from gleitzeit.core.event_store import EventStore, EventLevel
 from gleitzeit.core.events import EventType
@@ -137,9 +149,9 @@ timeline = await event_store.get_timeline(
     event_types=[EventType.TASK_FAILED, EventType.TASK_SKIPPED]
 )
 
-# Get execution order
+# Get execution order (internal task ids; the user ids are the tasks' `key`
+# in the stored definition)
 task_order = await event_store.get_task_execution_order('payment_flow_123')
-# Returns: ['get_payment_info', 'validate_credit_card', 'validate_paypal', 'process_credit_card']
 
 # Get execution summary
 summary = await event_store.get_execution_summary('payment_flow_123')
@@ -160,20 +172,22 @@ Events are stored in Redis streams with automatic trimming:
 
 ```
 Key: {shard:N}:events:{workflow_id}
-Max Length: 10,000 events per workflow
-TTL: 30 days (configurable)
+Max Length: 10,000 events per workflow (approximate trimming)
 ```
+
+No TTL is set on the stream. Retention comes from the archive: when a finished run is archived (after `archive.keep_in_redis_days`: completed 7 days, failed/cancelled 30 by default), its events are written into the run's archive manifest and the stream is removed from Redis. See [Archive](archive.md).
 
 ### Configuration
 
 ```python
 # In worker initialization
 event_store = EventStore(redis_client, config={
-    'max_events_per_workflow': 10000,    # Maximum events to keep
-    'event_ttl_seconds': 86400 * 30,     # 30 days retention
+    'max_events_per_workflow': 10000,    # Maximum events to keep per stream
     'batch_size': 100                    # Batch size for retrieval
 })
 ```
+
+(`event_ttl_seconds` is still accepted but not applied.)
 
 ## Use Cases
 
@@ -246,7 +260,7 @@ Replay does not re-run events from the stream. A replay is a new run linked to t
 1. **Use Appropriate Levels** - Emit CRITICAL for state changes, IMPORTANT for decisions
 2. **Include Context** - Add relevant data to events for debugging
 3. **Structured Data** - Use consistent event data formats
-4. **Retention Policy** - Configure based on compliance/debugging needs
+4. **Retention Policy** - Set `archive.keep_in_redis_days` and the archive storage based on compliance/debugging needs
 5. **Query Optimization** - Filter by level and type for performance
 
 ## Architecture & Scalability
@@ -277,7 +291,7 @@ task_execution_worker:
 Key properties:
 - **Append-only operations** - O(1) complexity
 - **Sharded by workflow** - Events follow task sharding
-- **Bounded growth** - Auto-trimming prevents unbounded storage
+- **Bounded growth** - Per-run trimming, and archiving removes finished runs' streams from Redis
 - **Async emission** - Events don't block task execution
 
 ## Performance Considerations
@@ -296,7 +310,7 @@ Key properties:
 
 If events are missing:
 1. Check worker has EventStore initialized
-2. Verify Redis stream exists: `{shard:N}:events:{workflow_id}`
+2. Verify Redis stream exists: `{shard:N}:events:{workflow_id}` (if the run was archived, its events are in the archive manifest)
 3. Check max_events_per_workflow setting
 
 ### Timeline Gaps
@@ -304,7 +318,7 @@ If events are missing:
 If timeline has gaps:
 1. Some workers may not emit events (add event emission)
 2. Event level filtering may exclude events
-3. Events may have been trimmed (check retention)
+3. Events may have been trimmed (check `max_events_per_workflow`)
 
 ## Task-Specific Timeline
 

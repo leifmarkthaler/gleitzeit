@@ -70,8 +70,8 @@ workflow:
       params:
         url: https://auth.example.com/token
         json:
-          client_id: "${env.CLIENT_ID}"
-          client_secret: "${env.CLIENT_SECRET}"
+          client_id: "my-client-id"
+          client_secret: "my-client-secret"
 
     - name: fetch_protected_data
       protocol: http/v1
@@ -81,10 +81,20 @@ workflow:
         url: https://api.example.com/protected
         auth:
           type: bearer
-          token: "${get_auth_token.result.access_token}"
+          token: "${get_auth_token.access_token}"
 ```
 
+`${task.field}` reads a field of an upstream task's result, using the task id
+(or `name`) you wrote; `${task}` is the whole result (`${task.result.field}` is
+accepted too). The result of an HTTP task is the parsed response body. Only task
+references are resolved - there is no `${env.*}`, `${workflow.*}` or
+`${input.*}`; an unresolved reference stays in the text as written.
+
 ## Authentication
+
+Credentials are given as literal values (or as `${task.field}` from an upstream
+task). They are part of the workflow definition, which is stored in Redis and in
+the archive.
 
 ### Bearer Token
 
@@ -93,7 +103,7 @@ params:
   url: https://api.example.com/protected
   auth:
     type: bearer
-    token: "${env.API_TOKEN}"
+    token: "my-api-token"
 ```
 
 ### Basic Authentication
@@ -103,8 +113,8 @@ params:
   url: https://api.example.com/admin
   auth:
     type: basic
-    username: "${env.API_USER}"
-    password: "${env.API_PASS}"
+    username: "api-user"
+    password: "api-password"
 ```
 
 ### API Key
@@ -114,7 +124,7 @@ params:
   url: https://api.example.com/data
   auth:
     type: api_key
-    key: "${env.API_KEY}"
+    key: "my-api-key"
     header_name: X-API-Key  # Optional, defaults to X-API-Key
 ```
 
@@ -122,18 +132,20 @@ params:
 
 ### Rate Limiting
 
-Prevent overwhelming external APIs:
+Prevent overwhelming external APIs (enforced per worker process, not across
+workers or machines):
 
 ```yaml
 params:
   url: https://api.example.com/search
-  rate_limit: 10  # Max 10 requests per second
-  rate_limit_key: "example_api"  # Group rate limits by key
+  rate_limit: 10  # About 10 requests per second
+  rate_limit_key: "example_api"  # Group rate limits by key (default: the URL)
 ```
 
 ### Response Validation
 
-Ensure expected status codes:
+Without `expected_status`, a 4xx response completes the task (the result is
+the response body); only 5xx responses fail it. Ensure expected status codes:
 
 ```yaml
 params:
@@ -153,7 +165,7 @@ params:
 params:
   url: https://api.example.com/user
   response_type: json
-  extract_path: "$.data.user.email"  # JSONPath expression
+  extract_path: "$.data.user.email"  # JSONPath expression (needs: pip install jsonpath-ng)
 ```
 
 ### Custom Headers
@@ -164,7 +176,7 @@ params:
   headers:
     Accept: application/json
     X-Custom-Header: my-value
-    User-Agent: Gleitzeit/0.0.7
+    User-Agent: Gleitzeit/0.0.8
 ```
 
 ### Query Parameters
@@ -181,9 +193,9 @@ params:
 ### Form Data
 
 ```yaml
+# task method: http/post
 params:
   url: https://api.example.com/upload
-  method: http/post
   data:  # Form encoded data
     field1: value1
     field2: value2
@@ -209,7 +221,9 @@ params:
 
 ### Automatic Retry
 
-The HTTP handler integrates with Gleitzeit's retry system:
+The HTTP handler integrates with Gleitzeit's retry system. Only transient
+failures are retried: connection errors, timeouts and HTTP 5xx responses (a 5xx
+counts as a failure unless `expected_status` is set):
 
 ```yaml
 tasks:
@@ -229,10 +243,13 @@ tasks:
 
 The handler uses standard Gleitzeit error codes:
 
-- `PROVIDER_ERROR`: HTTP status code mismatch or API errors
-- `CONNECTION_REFUSED`: Cannot connect to server
-- `INVALID_CONFIGURATION`: Missing or invalid authentication
+- `PROVIDER_ERROR`: HTTP status code not in `expected_status`
+- `INVALID_CONFIGURATION`: Missing or invalid authentication, unknown `response_type`
+- `VALIDATION_FAILED`: `extract_path` not found
 - `METHOD_NOT_SUPPORTED`: Unknown HTTP method
+
+Connection errors and timeouts fail the task with an `HTTP client error: ...` /
+`HTTP request timed out after ...s` message; a 5xx response with `HTTP <status> from <url>: ...`.
 
 ### Validation with Conditional Tasks
 
@@ -247,12 +264,13 @@ tasks:
 
   - name: validate_healthy
     protocol: validation/v1
+    method: validation/evaluate
     dependencies: [check_service]
     params:
       conditions:
         - expression: "result.status == 'healthy'"
       context:
-        result: "${check_service.result}"
+        result: "${check_service}"
       on_failure: skip  # Skip dependent tasks if unhealthy
 
   - name: main_api_call
@@ -290,7 +308,7 @@ tasks:
             }
           }
         variables:
-          id: "${user_id}"
+          id: "123"
 ```
 
 ### Webhook with Callback
@@ -304,64 +322,22 @@ tasks:
       url: https://api.example.com/jobs
       json:
         type: "process_data"
-        callback_url: "${workflow.callback_url}"
-        data: "${input.data}"
+        callback_url: "https://my-service.example.com/callback"
 
   - name: wait_for_completion
     protocol: signal/v1
+    method: signal/wait
     dependencies: [trigger_async_job]
     params:
-      signal: "job_complete_${trigger_async_job.result.job_id}"
+      signal_name: "job_complete_${trigger_async_job.job_id}"
       timeout: 3600  # Wait up to 1 hour
 ```
 
-### Pagination Loop (using workflow-per-page pattern)
+### Pagination
 
-```yaml
-# Parent workflow
-workflow:
-  name: Fetch All Pages
-  tasks:
-    - name: get_page_count
-      protocol: http/v1
-      method: http/get
-      params:
-        url: https://api.example.com/data
-        params:
-          page: 1
-          limit: 1
-
-    - name: spawn_page_workflows
-      protocol: python/v1
-      dependencies: [get_page_count]
-      method: python/execute
-      params:
-        code: |
-          import json
-          total_pages = result['pagination']['total_pages']
-
-          for page in range(1, total_pages + 1):
-              # Spawn workflow for each page
-              workflow = {
-                  'workflow_id': f'page_{page}',
-                  'workflow': {
-                      'name': f'Process Page {page}',
-                      'tasks': [{
-                          'name': 'fetch_page',
-                          'protocol': 'http/v1',
-                          'method': 'http/get',
-                          'params': {
-                              'url': 'https://api.example.com/data',
-                              'params': {'page': page, 'limit': 100}
-                          }
-                      }]
-                  }
-              }
-              # Emit to workflow loader
-              emit_workflow(workflow)
-        context:
-          result: "${get_page_count.result}"
-```
+A task cannot submit further workflows. Fetch the page count first, then submit
+one workflow per page from your client (e.g. `client.submit_workflows_batch()`),
+or list the pages as separate tasks in one workflow.
 
 ### Health Check Pattern
 
@@ -376,18 +352,11 @@ tasks:
       expected_status: [200]
     retry:
       max_attempts: 1  # Don't retry health checks
-
-  - name: alert_if_down
-    protocol: http/v1
-    method: http/post
-    when: "${health_check.status == 'failed'}"
-    params:
-      url: https://alerts.example.com/webhook
-      json:
-        service: "API Service"
-        status: "down"
-        error: "${health_check.error}"
 ```
+
+There is no `when:` condition on tasks. To branch on a result, use a
+`validation/v1` task (see [Validation with Conditional Tasks](#validation-with-conditional-tasks)):
+tasks depending on a failed validation are skipped.
 
 ## API Reference
 
@@ -439,13 +408,15 @@ auth = {
 
 ### Response Format
 
-The handler returns a TaskResult with:
+The task result is the parsed response body (JSON, text, or binary), so
+`${task.field}` and `inputs['task']` address the body directly. Status code,
+headers and the final URL are in the TaskResult metadata:
 
 ```python
-result = {
-    'status': 200,  # HTTP status code
-    'headers': {...},  # Response headers
-    'data': ...,  # Parsed response (JSON, text, or binary)
+result = ...  # parsed body
+metadata = {
+    'status_code': 200,
+    'headers': {...},
     'url': 'https://...'  # Final URL after redirects
 }
 ```
@@ -476,21 +447,21 @@ tasks:
     protocol: http/v1
     method: http/get
     params:
-      url: https://api.example.com/job/${job_id}/status
+      url: https://api.example.com/job/42/status
 
-  - name: wait_if_pending
+  - name: wait_a_bit
     protocol: timer/v1
+    method: timer/sleep
     dependencies: [check_status]
-    when: "${check_status.result.data.status == 'pending'}"
     params:
-      delay: 10
+      duration: 10
 
-  - name: retry_check
+  - name: check_again
     protocol: http/v1
     method: http/get
-    dependencies: [wait_if_pending]
+    dependencies: [wait_a_bit]
     params:
-      url: https://api.example.com/job/${job_id}/status
+      url: https://api.example.com/job/42/status
 ```
 
 ### With Validation Handler
@@ -505,14 +476,13 @@ tasks:
 
   - name: validate_config
     protocol: validation/v1
+    method: validation/evaluate
     dependencies: [fetch_config]
     params:
       conditions:
         - expression: "version >= 2.0"
-        - expression: "features.includes('required_feature')"
       context:
-        version: "${fetch_config.result.data.version}"
-        features: "${fetch_config.result.data.features}"
+        version: "${fetch_config.version}"
 ```
 
 ### With Signal Handler
@@ -525,24 +495,22 @@ tasks:
     params:
       url: https://api.example.com/process/start
       json:
-        callback_signal: "process_${workflow_id}"
+        callback_signal: "process_done"
 
   - name: wait_for_callback
     protocol: signal/v1
+    method: signal/wait
     dependencies: [start_long_process]
     params:
-      signal: "process_${workflow_id}"
+      signal_name: "process_done"
       timeout: 7200  # 2 hours
 ```
 
 ## Best Practices
 
-1. **Use Environment Variables for Secrets**
-   ```yaml
-   auth:
-     type: bearer
-     token: "${env.API_TOKEN}"  # Not hardcoded
-   ```
+1. **Mind Where Secrets End Up**
+   - Credentials in `params` are stored with the workflow (Redis, archive)
+   - Prefer short-lived tokens, e.g. fetched by an upstream task (`${get_token.access_token}`)
 
 2. **Set Appropriate Timeouts**
    - Short for health checks (5s)
@@ -557,13 +525,12 @@ tasks:
    - Catch API changes early
    - Fail fast on errors
 
-5. **Handle Pagination with Workflow-per-Page**
-   - Spawn separate workflow for each page
-   - Maintains isolation and parallelism
+5. **Handle Pagination from the Client**
+   - Submit one workflow per page (tasks cannot submit workflows)
 
 6. **Add Retry Logic**
    - Use exponential backoff
-   - Set max attempts based on API
+   - Set max attempts based on API (only connection errors, timeouts and 5xx are retried)
 
 7. **Monitor with Event Store**
    - All requests/responses logged
@@ -605,10 +572,8 @@ params:
 params:
   rate_limit: 2  # Fewer requests per second
 
-# Or add retry with backoff
-retry:
-  strategy: exponential
-  base_delay: 60  # Wait 1 minute on 429
+# Note: a 429 response is a 4xx - without expected_status the task
+# completes with the response body, and it is not retried
 ```
 
 ### Timeout Issues

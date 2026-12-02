@@ -1,8 +1,52 @@
-# Multi-Machine Deployment for Gleitzeit 0.0.7
+# Multi-Machine Deployment
 
 ## Overview
 
-Gleitzeit 0.0.7 introduces comprehensive multi-machine deployment support, enabling distributed workflow orchestration across multiple servers, datacenters, and network zones. This document covers the architecture, configuration, and usage of multi-machine deployments.
+Gleitzeit can run on several machines. All coordination happens through one
+shared Redis; there is no direct communication between the machines.
+
+### Running Gleitzeit on several machines
+
+What every setup needs:
+
+1. **One Redis** reachable from all machines (keep it on a private network -
+   Redis has no authentication of its own here).
+2. **One shared archive.** Finished runs are moved from Redis into the archive,
+   and every machine running Gleitzeit must reach the same one - use the `s3`
+   backend (RustFS, MinIO, AWS S3, ...) or a shared directory. See
+   [features/archive.md](features/archive.md).
+3. **The API token** for clients on other machines. Workers on other machines
+   don't need it (they talk to Redis, not the API). Put a TLS proxy in front of
+   the API before exposing it. See [api/API_AUTHENTICATION.md](api/API_AUTHENTICATION.md).
+
+```yaml
+# gleitzeit.yaml on every machine
+archive:
+  backend: s3
+  s3:
+    endpoint: http://archive-host:9000
+    bucket: gleitzeit
+# credentials: GLEITZEIT_S3_ACCESS_KEY / GLEITZEIT_S3_SECRET_KEY
+```
+
+```bash
+# Coordinator (API, UI and workers)
+gleitzeit serve --redis-url redis://redis-host:6379
+gleitzeit token                     # the token for clients elsewhere
+
+# Further machines: workers only
+gleitzeit serve --workers-only --redis-url redis://redis-host:6379
+```
+
+```python
+# A client on another machine
+async with GleitzeitClient("http://coordinator:8000", api_key=token) as client:
+    ...
+```
+
+The rest of this document describes the machine/instance identity and the
+discovery API (`/discovery/*`). They are informational - a deployment as above
+does not depend on them.
 
 ## Architecture
 
@@ -10,9 +54,8 @@ Gleitzeit 0.0.7 introduces comprehensive multi-machine deployment support, enabl
 
 The API server (`src/gleitzeit/api/main.py`) has been enhanced to support multi-machine deployments:
 
-1. **Instance Initialization**: Automatically initializes instance identity from environment variables
-2. **Discovery API**: New REST endpoints for service discovery and topology management
-3. **Environment Integration**: Receives instance metadata from CLI via environment variables
+1. **Instance Initialization**: Initializes instance identity if `GLEITZEIT_INSTANCE_NAME` is set
+2. **Discovery API**: REST endpoints for service discovery and topology (they need the API token)
 
 For detailed API server documentation, see [API Server Multi-Machine Support](./api-server-multi-machine.md).
 
@@ -71,9 +114,6 @@ export GLEITZEIT_NETWORK_ZONE="production"
 
 # Instance Configuration
 export GLEITZEIT_ENVIRONMENT="production"
-export GLEITZEIT_REGION="us-west"
-export GLEITZEIT_ZONE="us-west-1a"
-export GLEITZEIT_CLUSTER="main"
 ```
 
 ### Network Tags
@@ -132,7 +172,8 @@ GET /discovery/services/{service_type}
 Find all instances of a service type across machines:
 
 ```bash
-curl http://localhost:8000/discovery/services/api
+TOKEN=$(gleitzeit token)
+curl -H "X-API-Key: $TOKEN" http://localhost:8000/discovery/services/api
 
 # Response
 {
@@ -166,13 +207,13 @@ Find machines with optional filtering:
 
 ```bash
 # All machines
-curl http://localhost:8000/discovery/machines
+curl -H "X-API-Key: $TOKEN" http://localhost:8000/discovery/machines
 
 # Machines in specific datacenter
-curl http://localhost:8000/discovery/machines?datacenter=us-west-1
+curl -H "X-API-Key: $TOKEN" "http://localhost:8000/discovery/machines?datacenter=us-west-1"
 
 # Machines in specific rack
-curl http://localhost:8000/discovery/machines?rack=rack-42
+curl -H "X-API-Key: $TOKEN" "http://localhost:8000/discovery/machines?rack=rack-42"
 ```
 
 #### Get Topology Map
@@ -221,18 +262,21 @@ Check health of all instances of a service type.
 GET /discovery/instance/current
 ```
 
-Get detailed information about the current instance.
+Get detailed information about the current instance (only if the API server was
+started with `GLEITZEIT_INSTANCE_NAME` set; otherwise "Instance not initialized").
 
 ## Deployment Scenarios
+
+`--instance-name` is deprecated and has no effect.
 
 ### Single Machine, Multiple Instances
 
 ```bash
 # Instance 1 - Main API
-gleitzeit serve --instance-name "api-main" --port-offset 0
+gleitzeit serve --port-offset 0
 
 # Instance 2 - Secondary API
-gleitzeit serve --instance-name "api-secondary" --port-offset 10
+gleitzeit serve --port-offset 10
 ```
 
 ### Multi-Machine, Same Datacenter
@@ -241,14 +285,14 @@ gleitzeit serve --instance-name "api-secondary" --port-offset 10
 ```bash
 export GLEITZEIT_DATACENTER="us-west-1"
 export GLEITZEIT_RACK="rack-42"
-gleitzeit serve --instance-name "prod-1"
+gleitzeit serve --redis-url redis://redis-host:6379
 ```
 
 **Machine B (192.168.1.11)**
 ```bash
 export GLEITZEIT_DATACENTER="us-west-1"
 export GLEITZEIT_RACK="rack-42"
-gleitzeit serve --instance-name "prod-2"
+gleitzeit serve --workers-only --redis-url redis://redis-host:6379
 ```
 
 ### Multi-Datacenter Deployment
@@ -257,15 +301,18 @@ gleitzeit serve --instance-name "prod-2"
 ```bash
 export GLEITZEIT_DATACENTER="us-west-1"
 export GLEITZEIT_NETWORK_ZONE="production"
-gleitzeit serve --instance-name "us-west-api"
+gleitzeit serve --redis-url redis://redis-host:6379
 ```
 
 **EU Central Datacenter**
 ```bash
 export GLEITZEIT_DATACENTER="eu-central-1"
 export GLEITZEIT_NETWORK_ZONE="production"
-gleitzeit serve --instance-name "eu-api"
+gleitzeit serve --workers-only --redis-url redis://redis-host:6379
 ```
+
+All machines still share one Redis and one archive; across datacenters the
+Redis round-trip time adds to every task.
 
 ## Service Selection Strategy
 
@@ -345,13 +392,15 @@ This allows:
 ```python
 import requests
 
+HEADERS = {"X-API-Key": "..."}   # `gleitzeit token` prints it
+
 # Get topology
-topology = requests.get("http://localhost:8000/discovery/topology").json()
+topology = requests.get("http://localhost:8000/discovery/topology", headers=HEADERS).json()
 print(f"Machines: {topology['total_machines']}")
 print(f"Instances: {topology['total_instances']}")
 
 # Get API services
-apis = requests.get("http://localhost:8000/discovery/services/api").json()
+apis = requests.get("http://localhost:8000/discovery/services/api", headers=HEADERS).json()
 for api in apis['services']:
     print(f"API at {api['url']} on {api['machine_id']}")
 ```
@@ -389,10 +438,9 @@ redis-cli SMEMBERS "datacenter:us-west-1:machines"
 - Reserve port ranges for services
 - Document port allocations
 
-### 4. Service Discovery
-- Always use discovery API for cross-machine communication
-- Cache discovery results appropriately
-- Implement retry logic for failed connections
+### 4. Shared State
+- One Redis and one archive (S3 or a shared directory) for all machines
+- Clients on other machines pass the API token (`api_key=`)
 
 ### 5. Monitoring
 - Monitor machine registration in Redis
@@ -431,8 +479,8 @@ redis-cli GET "port:allocated:machine-id:8000"
 
 Test discovery API:
 ```bash
-curl http://localhost:8000/discovery/services/api
-curl http://localhost:8000/discovery/machines
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/discovery/services/api
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/discovery/machines
 ```
 
 Check instance registration:
@@ -454,19 +502,17 @@ can_communicate = bool(instance1_tags & instance2_tags)  # True
 
 ### From Single-Machine to Multi-Machine
 
-1. **Update Configuration**
-   - Set datacenter/rack environment variables
-   - Configure network tags
+1. **Move Redis** to a host all machines can reach (private network)
 
-2. **Update Service Discovery**
-   - Replace hardcoded URLs with discovery API
-   - Implement nearest-service selection
+2. **Switch the archive** to S3 (or a shared directory) on every machine -
+   see [features/archive.md](features/archive.md)
 
-3. **Test Communication**
-   - Verify instances can discover each other
-   - Test cross-machine API calls
+3. **Start workers** on the other machines with
+   `gleitzeit serve --workers-only --redis-url ...`
 
-4. **Monitor Deployment**
+4. **Give remote clients the API token** (`gleitzeit token` on the coordinator)
+
+5. **Monitor Deployment**
    - Check topology map
    - Verify balanced distribution
 
@@ -479,8 +525,6 @@ can_communicate = bool(instance1_tags & instance2_tags)  # True
 - Cross-datacenter: 20-100ms+
 
 ### Service Selection
-- Discovery API caches results
-- TTL-based cache expiration
 - Periodic health checks
 
 ### Redis Load
@@ -496,14 +540,14 @@ can_communicate = bool(instance1_tags & instance2_tags)  # True
 - Separate production/development networks
 
 ### Authentication
-- Service-to-service authentication
-- API key per instance
-- The API token for clients on other machines (workers need only Redis); TLS proxy in front of the API
+- One API token for the API, the UI and clients on other machines (workers need only Redis)
+- No users or roles: everyone with the token has full access
+- See [api/API_AUTHENTICATION.md](api/API_AUTHENTICATION.md)
 
 ### Encryption
-- TLS for cross-machine communication
-- Redis AUTH for coordination
-- Encrypted environment variables
+- The API and UI speak plain HTTP: put a TLS-terminating proxy in front
+- Keep Redis on a private network
+- Archive credentials via `GLEITZEIT_S3_ACCESS_KEY` / `GLEITZEIT_S3_SECRET_KEY`
 
 ## Future Enhancements
 

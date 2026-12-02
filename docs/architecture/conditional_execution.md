@@ -4,6 +4,8 @@
 
 Gleitzeit implements conditional task execution through a validation task pattern. This document describes the architectural design and implementation details.
 
+> Updated for 0.0.8. Parts of this document (scalability patterns, performance numbers, future enhancements) are design notes; where they describe something that is not implemented, that is said below. For the behavior of `on_failure` see [validation_behavior.md](../handlers/validation_behavior.md).
+
 ## Design Philosophy
 
 ### Everything is a Task
@@ -17,7 +19,7 @@ Rather than adding conditional fields to tasks, Gleitzeit treats conditions as f
 
 ### Convention Over Configuration
 
-Tasks depending on `validation/v1` protocol tasks automatically respect validation results without explicit configuration. This convention-based approach reduces boilerplate while remaining flexible through override options.
+Tasks depending on `validation/v1` protocol tasks automatically respect validation results without explicit configuration. The behavior on `valid: false` is set once on the validation task (`on_failure`: `skip`, `block`, `fail`, `continue`); there is no per-dependent override.
 
 ## Architecture Components
 
@@ -48,8 +50,9 @@ The DependencyWorker (`src/gleitzeit/workers/dependency_worker.py`) checks valid
 async def find_ready_tasks():
     # 1. Check all dependencies completed
     # 2. Check validation dependencies
-    # 3. Apply validation decisions (skip/fail/continue)
-    # 4. Emit ready tasks or skip them
+    # 3. Apply validation decisions (skip/block/fail/continue, gate skip_tasks)
+    # 4. Emit ready tasks - or resolve skipped/blocked tasks and everything
+    #    downstream of them without running them
 ```
 
 ### Task Status Extensions
@@ -82,8 +85,8 @@ sequenceDiagram
     DW->>DW: Check validation result
     alt valid = true
         DW->>R: task:ready (dependent_task)
-    else valid = false
-        DW->>R: task:skipped (dependent_task)
+    else valid = false (on_failure: skip)
+        DW->>R: status skipped + task:skipped event (dependent_task and downstream)
     end
 ```
 
@@ -114,23 +117,30 @@ Multiple validation tasks can execute in parallel:
 ### Redis Keys Structure
 
 ```
-# Workflow data
-{shard}:workflow:data:{workflow_id}
+# Workflow definition
+{shard:N}:workflow:data:{workflow_id}
   - workflow: JSON workflow definition
-  - status: running/completed/failed
 
-# Task states
-{shard}:task:{task_id}
-  - status: executing/completed/skipped/blocked
+# Workflow state (status, task counts)
+{shard:N}:workflow:state:{workflow_id}
+  - status: running/completed/completed_with_skips/failed/...
+
+# Task states (internal task id)
+{shard:N}:task:status:{task_id}
+  - status: executing/completed/skipped/blocked/failed
   - result: JSON result including validation outcome
+  - skipped_reason / blocked_reason
 
 # Workflow tracking
-{shard}:workflow:tasks:completed:{workflow_id}  # Set of completed tasks
-{shard}:workflow:tasks:skipped:{workflow_id}    # Set of skipped tasks
-{shard}:workflow:tasks:blocked:{workflow_id}    # Set of blocked tasks
+{shard:N}:workflow:tasks:completed:{workflow_id}  # Set of completed tasks
+{shard:N}:workflow:tasks:skipped:{workflow_id}    # Set of skipped tasks
+{shard:N}:workflow:tasks:blocked:{workflow_id}    # Set of blocked tasks
+{shard:N}:workflow:tasks:failed:{workflow_id}     # Set of failed tasks
 ```
 
 ### Validation Result Structure
+
+`validation/evaluate`:
 
 ```json
 {
@@ -142,7 +152,16 @@ Multiple validation tasks can execute in parallel:
     "passed": 2,
     "failed": 1
   },
-  "details": [...],
+  "details": [...]
+}
+```
+
+`validation/gate` (always `valid: true`; tasks are named by the ids you wrote):
+
+```json
+{
+  "valid": true,
+  "gate_results": [...],
   "control": {
     "skip_tasks": ["task_a"],
     "enable_tasks": ["task_b"]
@@ -158,19 +177,18 @@ Validation expressions are fully preserved at multiple levels for auditability, 
 
 #### 1. Workflow Definition Storage
 
-The complete workflow, including all validation expressions, is persisted when submitted:
+The complete workflow, including all validation expressions, is persisted when it is loaded (by the WorkflowLoader, and again by the DependencyWorker at workflow start):
 
 ```python
-# In DependencyWorker.handle_workflow_submission()
 await self.redis.hset(
     default_sharding.get_workflow_key("data", workflow_id).encode(),
     mapping={
-        b"workflow": json.dumps(workflow_data).encode(),  # Full workflow with expressions
-        b"submitted_at": datetime.utcnow().isoformat().encode(),
-        b"status": b"running"
+        b"workflow": json.dumps(workflow_data).encode()  # Full workflow with expressions
     }
 )
 ```
+
+When the run is archived, the definition moves into its archive manifest.
 
 #### 2. Task Stream Messages
 
@@ -218,6 +236,8 @@ Here's how a validation task is persisted through its lifecycle:
     "name": "Example Workflow",
     "tasks": [
       {
+        "id": "3f2c9a1e-...",          // internal id
+        "key": "validate_order",       // the id you wrote
         "name": "validate_order",
         "protocol": "validation/v1",
         "method": "validation/evaluate",
@@ -246,8 +266,8 @@ Here's how a validation task is persisted through its lifecycle:
 // 2. In task:ready stream message
 {
   "task": {
-    "id": "task_abc123",
-    "name": "validate_order",
+    "id": "3f2c9a1e-...",
+    "key": "validate_order",
     "params": {
       "conditions": [...]  // Full conditions preserved
     }
@@ -256,7 +276,7 @@ Here's how a validation task is persisted through its lifecycle:
 
 // 3. In task result after execution
 {
-  "task_id": "task_abc123",
+  "task_id": "3f2c9a1e-...",
   "status": "completed",
   "result": {
     "valid": false,
@@ -283,7 +303,7 @@ Here's how a validation task is persisted through its lifecycle:
 
 1. **Complete Auditability**: Can trace exactly what conditions were evaluated and why tasks were skipped
 2. **Debugging Support**: Can examine the exact expressions that led to validation decisions
-3. **Replay Capability**: Can re-run workflows with identical validation logic
+3. **Replay Capability**: Can re-run workflows with identical (or corrected) validation logic - see [Replay](../features/replay.md)
 4. **Historical Analysis**: Can analyze validation patterns and failure rates over time
 5. **Compliance**: Provides full audit trail for regulatory requirements
 
@@ -292,9 +312,9 @@ Here's how a validation task is persisted through its lifecycle:
 To retrieve persisted expressions:
 
 ```python
-# Get original workflow definition
+# Get original workflow definition (live run; archived runs: from the archive)
 workflow_data = await redis.hget(
-    f"{shard}:workflow:data:{workflow_id}",
+    f"{{shard:{shard}}}:workflow:data:{workflow_id}",
     "workflow"
 )
 workflow = json.loads(workflow_data)
@@ -307,12 +327,12 @@ for task in workflow['tasks']:
             for cond in task['params']['conditions']
         ]
 
-# Get validation results with expressions
+# Get validation results with expressions (internal task id)
 task_result = await redis.hget(
-    f"{shard}:task:{task_id}",
+    f"{{shard:{shard}}}:task:status:{task_id}",
     "result"
 )
-result = json.loads(task_result)
+result = json.loads(task_result)   # or: GET /tasks/{task_id}/result
 evaluated_expressions = [
     detail['expression']
     for detail in result['details']
@@ -342,44 +362,19 @@ if should_skip:
     mark_task_skipped(task_id)
 ```
 
-### Event Replay
+### Replay
 
-The system can rebuild state from events:
-
-```python
-# Replay from events
-for event in redis.get_stream_events():
-    if event.type == 'task:completed':
-        if is_validation_task(event.task):
-            reapply_validation_decisions(event)
-```
+State is not rebuilt from events. A replay is a new run linked to the original: the validation tasks either run again or reuse the original's results, and the DependencyWorker applies the same decisions to them. See [Replay, attempts and lineage](../features/replay.md).
 
 ## Scalability Patterns
 
 ### Validation Caching
 
-Results are cached in Redis with TTL:
-
-```python
-cache_key = f"validation:cache:{task_id}:{input_hash}"
-if cached := redis.get(cache_key):
-    return cached
-result = evaluate_validation()
-redis.setex(cache_key, ttl=300, value=result)
-```
+Not implemented as a separate cache: a validation task's result is stored with the task like any result and is read (not re-evaluated) whenever a dependent becomes ready. A replay can reuse it.
 
 ### Distributed Validation
 
-Validation tasks distribute across workers:
-
-```yaml
-# Worker specialization
-worker_1:
-  enabled_protocols: [validation/v1]
-
-worker_2:
-  enabled_protocols: [python/v1]
-```
+Validation tasks distribute across all TaskExecutionWorkers like any other task. (Workers accept an `enabled_task_types` setting, but the shipped `gleitzeit.yaml` does not use worker specialization because it caused routing issues.)
 
 ### Parallel Evaluation
 
@@ -412,13 +407,18 @@ for dep_id in dependencies:
             handle_validation_failure(task_id, dep_id)
 ```
 
-### Override Mechanism
+### Behavior Setting
 
 ```yaml
-# Task can override validation behavior
-- name: process_anyway
-  dependencies: [validate_data]
-  validation_behavior: "continue"  # Override convention
+# The validation task decides what its dependents do on valid: false
+- name: validate_data
+  protocol: validation/v1
+  method: validation/evaluate
+  params:
+    conditions: ["value > 100"]
+    context:
+      value: "${fetch.value}"
+    on_failure: continue   # skip (default) | block | fail | continue
 ```
 
 ### Expression Evaluation
@@ -474,7 +474,7 @@ Validation tasks:
 ### Optimization Strategies
 
 1. **Batch Validations**: Group related checks in single task
-2. **Cache Results**: Reuse validation outcomes
+2. **Reuse Results**: Validation outcomes are stored with the task (and reused by replays)
 3. **Parallel Execution**: Run independent validations concurrently
 4. **Early Exit**: Stop on first assertion failure
 
@@ -483,7 +483,6 @@ Validation tasks:
 ```
 Simple validation (1 condition):     1.2ms
 Complex validation (10 conditions):  3.8ms
-Cached validation lookup:            0.3ms
 Dependency resolution with validation: 2.1ms
 ```
 
@@ -513,20 +512,9 @@ SimpleEval provides safe evaluation:
 - No network operations
 - Restricted to safe operations
 
-### Input Validation
-
-```python
-# Validate expression before evaluation
-if not is_safe_expression(expression):
-    raise ValueError("Unsafe expression")
-```
-
 ### Context Isolation
 
-Each validation has isolated context:
-```python
-evaluator.names = context.copy()  # Isolated copy
-```
+Each evaluation uses its own copy of the task's `context` as the names available to expressions (there is no separate expression pre-check; SimpleEval rejects unsafe constructs at evaluation).
 
 ## Troubleshooting
 
@@ -534,8 +522,8 @@ evaluator.names = context.copy()  # Isolated copy
 
 1. **All tasks skipping**: Check validation logic and context values
 2. **Validation not triggering**: Verify protocol is `validation/v1`
-3. **Unexpected behavior**: Check `validation_behavior` overrides
-4. **Performance issues**: Enable validation caching
+3. **Unexpected behavior**: Check the validation task's `on_failure`, and upstream skips/blocks (they propagate downstream)
+4. **Expression always false**: Check for unknown names (e.g. lowercase `true`) - an unknown name makes the condition false
 
 ### Debug Strategies
 
@@ -551,7 +539,6 @@ Key metrics to track:
 - Validation pass/fail rates
 - Skip/block frequencies
 - Validation execution times
-- Cache hit rates
 
 ## Conclusion
 

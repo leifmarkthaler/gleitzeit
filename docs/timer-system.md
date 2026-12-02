@@ -31,15 +31,19 @@ shard - two idle timer workers used ~30% CPU each on a Redis with 27k keys.)
 
 #### 1. Timer Handler (`timer/v1`)
 
-Protocol handler that creates timer metadata when a task executes.
+Protocol handler for timer tasks. It returns `SCHEDULED` with a wake time; the
+TaskExecutionWorker then stores the timer (`schedule_timer` in `core/timers.py`).
 
 **Methods:**
-- `timer/sleep` - Sleep for a specified duration
+- `timer/sleep` - Sleep for a specified duration (`duration`, seconds)
+- `timer/wait_until` - Wait until a point in time (`timestamp`: ISO 8601 string or Unix timestamp)
+- `timer/schedule` - accepts `interval` (`max_runs`, `start_time`), but currently
+  fires only once (after the first interval); recurring runs are not implemented
 
 **Example Task:**
 ```yaml
 - id: wait_5_seconds
-  protocol: timer/v1
+  type: timer
   method: timer/sleep
   params:
     duration: 5  # seconds
@@ -47,7 +51,7 @@ Protocol handler that creates timer metadata when a task executes.
 
 #### 2. TimerWorker
 
-Worker that scans for expired timers and fires them.
+Worker that fires due timers (from the per-shard due indexes).
 
 **Configuration:**
 ```yaml
@@ -69,11 +73,11 @@ Worker that scans for expired timers and fires them.
 
 `get_and_delete_timer_if_expired.lua` ensures multiple TimerWorkers don't fire the same timer.
 
-**How it works:**
-1. Check if timer metadata exists
-2. Parse `wake_time` from metadata
-3. If `wake_time <= current_time`, atomically delete and return metadata
-4. Otherwise, return nil (timer not ready or already fired)
+**How it works** (KEYS: the metadata key and the shard's due index):
+1. Check if timer metadata exists - if not (already fired), remove the stale index entry and return nil
+2. Parse `wake_time` from metadata (missing: remove the index entry, return nil)
+3. If `wake_time <= current_time`, atomically delete metadata and index entry and return the metadata
+4. Otherwise (rescheduled), update the index entry to the metadata's wake time and return nil
 
 This allows horizontal scaling of TimerWorkers without coordination overhead.
 
@@ -84,18 +88,16 @@ This allows horizontal scaling of TimerWorkers without coordination overhead.
 When a task executes a timer method:
 
 ```python
-# TaskExecutionWorker creates timer metadata
-await self.redis.hset(
-    metadata_key.encode(),
-    mapping={
-        b"workflow_id": workflow_id.encode(),
-        b"task_id": task_id.encode(),
-        b"shard": str(shard).encode(),
-        b"wake_time": str(wake_time).encode(),
-        b"timer_type": b"sleep",  # or "retry"
-        b"created_at": datetime.utcnow().isoformat().encode()
-    }
-)
+# TaskExecutionWorker stores the timer: metadata hash + due-index entry
+# (+ pending set) in one transaction
+await schedule_timer(self.redis, workflow_id, task_id, wake_time, {
+    b"workflow_id": workflow_id.encode(),
+    b"task_id": task_id.encode(),
+    b"shard": str(shard).encode(),
+    b"wake_time": str(wake_time).encode(),
+    b"timer_type": b"sleep",  # or "wait_until", "schedule"; the RetryWorker uses "retry"
+    b"created_at": datetime.utcnow().isoformat().encode()
+})
 
 # Publish timer created event (audit trail)
 await self.event_store.store_event(
@@ -113,11 +115,12 @@ await self.event_store.store_event(
 
 **Redis Keys:**
 - Metadata: `{shard:N}:timer:metadata:{workflow_id}:{task_id}`
+- Due index: `{shard:N}:timer:due` (member = metadata key, score = wake time)
 - Pending set: `{shard:N}:timer:pending:{workflow_id}`
 
-### 2. Timer Scanning
+### 2. Finding Due Timers
 
-TimerWorker scans every 1 second:
+TimerWorker checks every 1 second:
 
 ```python
 async def _timer_scan_loop(self):
@@ -141,8 +144,9 @@ When a timer expires:
 # Use Lua script for atomic check-and-delete
 result = await self.redis.evalsha(
     self.lua_script_sha,
-    1,
-    key,
+    2,
+    key,      # {shard:N}:timer:metadata:<workflow>:<task>
+    index,    # {shard:N}:timer:due
     str(current_time).encode()
 )
 
@@ -158,7 +162,8 @@ if result:
 - Publish `TIMER_FIRED` event
 
 **For retry timers:**
-- Re-queue task to `task:ready` stream
+- Re-queue the exact task message that failed (resolved parameters and inputs)
+  to the `task:ready` stream - unless the workflow has finished meanwhile
 - Remove from pending set
 - Publish `TIMER_FIRED` event
 
@@ -187,21 +192,23 @@ Created by `timer/sleep` method for workflow delays.
 ```yaml
 tasks:
   - id: step1
-    protocol: python/v1
-    method: process_data
-    params: {}
+    type: python
+    params:
+      code: |
+        result = {"processed": True}
 
   - id: wait_30s
-    protocol: timer/v1
+    type: timer
     method: timer/sleep
     params:
       duration: 30
     depends_on: [step1]
 
   - id: step2
-    protocol: python/v1
-    method: send_notification
-    params: {}
+    type: python
+    params:
+      code: |
+        result = {"notified": True}
     depends_on: [wait_30s]
 ```
 
@@ -215,20 +222,22 @@ Created by RetryWorker for automatic task retry with exponential backoff.
 ```yaml
 tasks:
   - id: flaky_api_call
-    protocol: http/v1
-    method: request
+    type: http
+    method: http/get
     params:
       url: https://api.example.com/data
     retry:
-      max_attempts: 5
-      backoff_multiplier: 2.0
-      initial_delay: 1.0
+      max_attempts: 5      # 1 run + up to 4 retries
+      delay: 1.0           # base delay
+      multiplier: 2.0
       max_delay: 60.0
 ```
 
 **Behavior:**
-1. Task fails
-2. RetryWorker calculates delay: `min(initial_delay * (backoff_multiplier ^ attempt), max_delay)`
+1. Task fails with a transient error (network error, timeout, HTTP 5xx, lost
+   attempt - other errors fail at once, see [retry_mechanism.md](retry_mechanism.md))
+2. RetryWorker calculates delay: exponential with full jitter,
+   `min(random(0, delay * multiplier ^ attempt), max_delay)`
 3. Creates retry timer with calculated delay
 4. When timer fires, task is re-queued for execution
 
@@ -338,7 +347,8 @@ redis-cli SCRIPT EXISTS <sha>
 
 If timer creation fails:
 1. Task fails with error
-2. RetryWorker schedules retry (if retry policy configured)
+2. RetryWorker schedules a retry if the error is transient (e.g. a Redis
+   connection error); invalid parameters fail the task at once
 3. Event published: `task:failed` with error details
 
 ### Timer Firing Failures
@@ -346,15 +356,16 @@ If timer creation fails:
 If timer firing fails:
 1. Error logged by TimerWorker
 2. Worker error event published
-3. Timer metadata remains (will retry next scan)
-4. ReconciliationWorker will eventually clean up stuck timers
+3. The Lua script already deleted the metadata, so the worker writes metadata and
+   index entry back (with a `fire_attempts` counter) and tries again on the next
+   cycle; after 5 failed attempts the timer is dropped
 
 ### Cleanup and Recovery
 
-**ReconciliationWorker:**
-- Scans for timers older than configured threshold
-- Removes orphaned timer metadata
-- Publishes reconciliation events
+- Index entries whose metadata is gone are removed by the Lua script.
+- Metadata without an index entry is re-indexed at worker start and every 5 minutes.
+- Retry timers of a workflow that has finished are dropped when they fire.
+- The ReconciliationWorker does not touch timers.
 
 **Manual cleanup:**
 ```bash
@@ -393,7 +404,7 @@ redis-cli SREM "{shard:N}:timer:pending:{workflow_id}" "{task_id}"
 ```yaml
 # Wait exactly 60 seconds between API calls
 - id: rate_limit_wait
-  protocol: timer/v1
+  type: timer
   method: timer/sleep
   params:
     duration: 60
@@ -403,7 +414,7 @@ redis-cli SREM "{shard:N}:timer:pending:{workflow_id}" "{task_id}"
 ```yaml
 # Wait for webhook callback (indefinite)
 - id: wait_for_payment
-  protocol: signal/v1
+  type: signal
   method: signal/wait
   params:
     signal_name: payment_confirmed
@@ -425,7 +436,8 @@ Start with 2 workers for redundancy. Scale up if timer firing latency increases.
 
 ## Migration from Old System
 
-The timer system was refactored in v0.0.7 to remove the bucket-based architecture.
+The timer system was refactored in v0.0.7 to remove the bucket-based
+architecture; in 0.0.8 the keyspace scan was replaced by the per-shard due index.
 
 ### Key Changes
 
@@ -436,7 +448,7 @@ The timer system was refactored in v0.0.7 to remove the bucket-based architectur
 - `time_advance` events
 
 **Added:**
-- Direct metadata scanning
+- Direct metadata scanning (0.0.7), replaced by the due index `{shard:N}:timer:due` (0.0.8)
 - Lua script for atomic deletion
 - EventLevel.INFO for timer:created events
 - 1-second scan granularity
@@ -445,13 +457,14 @@ The timer system was refactored in v0.0.7 to remove the bucket-based architectur
 
 **None.** The timer API remains the same:
 ```yaml
-protocol: timer/v1
+type: timer
 method: timer/sleep
 params:
   duration: <seconds>
 ```
 
-Existing workflows continue to work without modification.
+Existing workflows continue to work without modification. Timers created by 0.0.7
+are indexed when the TimerWorker starts.
 
 ### Performance Improvements
 
@@ -495,19 +508,19 @@ tail -f logs/worker_timer_*.log
 
 **If it occurs:**
 1. Check Lua script SHA matches
-2. Verify Redis is single-instance (not cluster)
-3. Check for Redis connection issues
-4. Review TimerWorker logs for errors
+2. Check for Redis connection issues
+3. Review TimerWorker logs for errors
 
 ### Memory leak from timer metadata
 
 **Check pending timers:**
 ```bash
-redis-cli SCAN 0 MATCH "{shard:*}:timer:metadata:*" COUNT 1000
+redis-cli ZCARD "{shard:N}:timer:due"                    # timers of one shard
+redis-cli ZRANGE "{shard:N}:timer:due" 0 10 WITHSCORES   # earliest wake times
 ```
 
 **If growing unbounded:**
-- Check ReconciliationWorker is running
+- Check a TimerWorker is running (`gleitzeit ps`)
 - Check for stuck workflows
 - Manually clean up old timers:
 ```bash
@@ -530,20 +543,21 @@ done
 name: delayed_notification
 tasks:
   - id: process
-    protocol: python/v1
-    method: process_data
-    params: {}
+    type: python
+    params:
+      code: |
+        result = {"processed": True}
 
   - id: wait
-    protocol: timer/v1
+    type: timer
     method: timer/sleep
     params:
       duration: 300  # 5 minutes
     depends_on: [process]
 
   - id: notify
-    protocol: http/v1
-    method: request
+    type: http
+    method: http/post
     params:
       url: https://api.example.com/notify
     depends_on: [wait]
@@ -555,35 +569,35 @@ tasks:
 name: api_batch_with_rate_limit
 tasks:
   - id: call_1
-    protocol: http/v1
-    method: request
+    type: http
+    method: http/post
     params:
       url: https://api.example.com/batch/1
 
   - id: wait_1
-    protocol: timer/v1
+    type: timer
     method: timer/sleep
     params:
       duration: 2  # 2 seconds between calls
     depends_on: [call_1]
 
   - id: call_2
-    protocol: http/v1
-    method: request
+    type: http
+    method: http/post
     params:
       url: https://api.example.com/batch/2
     depends_on: [wait_1]
 
   - id: wait_2
-    protocol: timer/v1
+    type: timer
     method: timer/sleep
     params:
       duration: 2
     depends_on: [call_2]
 
   - id: call_3
-    protocol: http/v1
-    method: request
+    type: http
+    method: http/post
     params:
       url: https://api.example.com/batch/3
     depends_on: [wait_2]
@@ -595,23 +609,24 @@ tasks:
 name: resilient_api_call
 tasks:
   - id: api_call
-    protocol: http/v1
-    method: request
+    type: http
+    method: http/get
     params:
       url: https://flaky-api.example.com/data
       timeout: 30
     retry:
       max_attempts: 5
-      initial_delay: 1.0      # Start with 1 second
-      backoff_multiplier: 2.0  # Double each time
+      delay: 1.0              # Start with 1 second
+      multiplier: 2.0         # Double each time
       max_delay: 60.0         # Cap at 60 seconds
 ```
 
-**Retry schedule:**
-1. Attempt 1 fails → wait 1s
-2. Attempt 2 fails → wait 2s
-3. Attempt 3 fails → wait 4s
-4. Attempt 4 fails → wait 8s
+**Retry schedule** (for transient errors such as timeouts or HTTP 5xx; delays
+are randomized between 0 and the value shown - full jitter):
+1. Attempt 1 fails → wait up to 1s
+2. Attempt 2 fails → wait up to 2s
+3. Attempt 3 fails → wait up to 4s
+4. Attempt 4 fails → wait up to 8s
 5. Attempt 5 fails → task fails permanently
 
 ### Parallel timers with dependencies
@@ -620,40 +635,44 @@ tasks:
 name: parallel_delays
 tasks:
   - id: start
-    protocol: python/v1
-    method: initialize
-    params: {}
+    type: python
+    params:
+      code: |
+        result = {"step": "initialize"}
 
   - id: wait_short
-    protocol: timer/v1
+    type: timer
     method: timer/sleep
     params:
       duration: 5
     depends_on: [start]
 
   - id: wait_long
-    protocol: timer/v1
+    type: timer
     method: timer/sleep
     params:
       duration: 30
     depends_on: [start]
 
   - id: after_short
-    protocol: python/v1
-    method: handle_short
-    params: {}
+    type: python
+    params:
+      code: |
+        result = {"step": "handle_short"}
     depends_on: [wait_short]
 
   - id: after_long
-    protocol: python/v1
-    method: handle_long
-    params: {}
+    type: python
+    params:
+      code: |
+        result = {"step": "handle_long"}
     depends_on: [wait_long]
 
   - id: combine
-    protocol: python/v1
-    method: combine_results
-    params: {}
+    type: python
+    params:
+      code: |
+        result = {"step": "combine_results"}
     depends_on: [after_short, after_long]  # Waits for both
 ```
 
@@ -673,12 +692,13 @@ Pause workflow execution for a specified duration.
 - `duration` (float, required): Sleep duration in seconds
 
 **Returns:**
-- Result: `"completed"`
-- Metadata: `{"wake_time": <unix_timestamp>}`
+- When the timer fires, the task's result is
+  `{"timer_fired": true, "timer_type": "sleep", "fired_at": "<ISO time>"}`
+  (a `duration` of 0 or less completes at once with `{"slept": 0, "actual_duration": 0}`)
 
 **Example:**
 ```yaml
-protocol: timer/v1
+type: timer
 method: timer/sleep
 params:
   duration: 10.5  # 10.5 seconds
@@ -734,8 +754,18 @@ Published when a timer expires and fires.
 - `created_at`: ISO 8601 timestamp
 - `retry_attempt`: (retry timers only) Attempt number
 - `last_error`: (retry timers only) Error message
+- `task_payload`: (retry timers only) The task message to re-queue
+- `fire_attempts`: (only after a failed firing) Number of failed attempts
 
 **Lifecycle:** Created on timer creation, deleted atomically on firing
+
+#### Due Index
+
+**Key:** `{shard:N}:timer:due`
+
+**Type:** Sorted set (member = metadata key, score = wake time)
+
+**Lifecycle:** Entry written together with the metadata, removed atomically on firing
 
 #### Pending Set
 
@@ -749,19 +779,22 @@ Published when a timer expires and fires.
 
 ## Architecture Decisions
 
-### Why Direct Scanning?
+### Why a Due Index?
 
 **Alternatives considered:**
-1. **Sorted sets (ZSET)** - Better for very large timer counts (>100k), but adds complexity
+1. **Direct scanning of the metadata keys** - the 0.0.7 design: a SCAN of the
+   whole keyspace every second, once per shard; its cost grew with the size of
+   Redis (two idle timer workers used ~30% CPU each)
 2. **Pub/Sub notifications** - No persistence, can lose timers on worker restart
-3. **Time buckets** - Original design, too coarse (60s granularity)
+3. **Time buckets** - Original design, too coarse (60s granularity), and timers
+   were lost when its secondary keys expired
 
-**Why direct scanning wins:**
-- Simple implementation
-- Full auditability (metadata always in Redis)
-- Easy to debug (just check metadata keys)
-- Scales well to 10k+ timers per worker
-- Works with existing sharding scheme
+**Why metadata + per-shard sorted set:**
+- Finding due timers costs one ZRANGEBYSCORE per shard, independent of the keyspace
+- Full auditability (metadata always in Redis, the source of truth)
+- Easy to debug (just check metadata keys and the index)
+- Metadata and index entry share a hash slot, so they are written atomically (also in Redis Cluster)
+- A lost index entry only delays a timer (re-index every 5 minutes)
 
 ### Why Lua Script?
 
@@ -780,8 +813,9 @@ if metadata['wake_time'] <= current_time:
 **With Lua:**
 ```lua
 local metadata = redis.call('HGETALL', key)
-if metadata['wake_time'] <= current_time then
-    redis.call('DEL', key)  # Atomic!
+if wake_time <= current_time then   -- wake_time parsed from metadata
+    redis.call('DEL', key)          -- Atomic!
+    redis.call('ZREM', index, key)
     return metadata
 end
 ```
@@ -795,14 +829,12 @@ end
 - **Slower (5s):** Lower load, but 0-5s latency unacceptable for short timers
 - **1 second:** Sweet spot - low overhead, acceptable latency
 
-**Benchmark (10,000 timers, 16 shards):**
-- Scan time: ~80ms
-- CPU usage: <1%
-- Redis load: <100 ops/sec
+Each cycle costs 16 ZRANGEBYSCORE calls (one per shard) plus one script call
+per due timer, regardless of how many keys Redis holds.
 
 ## See Also
 
-- [Signal System Documentation](signal-system.md) - For event-driven workflows
-- [Retry System Documentation](retry-system.md) - For automatic retry policies
-- [Event Store Documentation](event-store.md) - For audit trail queries
-- [Worker Architecture](worker-architecture.md) - For worker implementation patterns
+- [Signal Send and Broadcast](SIGNAL_SEND_BROADCAST.md) - For event-driven workflows
+- [Retry Mechanism](retry_mechanism.md) - For automatic retry policies
+- [Event Timeline](features/event_timeline.md) - For audit trail queries
+- [Architecture Overview](ARCHITECTURE_OVERVIEW.md) - For the workers

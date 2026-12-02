@@ -15,19 +15,21 @@ This ensures validation sees exactly what execution will see.
 ```
 User submits workflow (YAML/JSON)
    ↓
-UI → POST /api/workflows/validate
+UI → POST /api/workflows/validate (UI backend) → API POST /workflows/validate
    ↓
 API creates temporary WorkflowLoaderWorkerV2 instance
    ↓
 WorkflowLoaderWorkerV2.transform_workflow()
    ├─ Maps simplified schema → protocol-based schema
    ├─ Resolves task types → protocols + methods
-   └─ Transforms task parameters
+   ├─ Assigns internal task ids (user id kept as `key`), maps depends_on → dependencies
+   └─ Passes `params` through unchanged
    ↓
 WorkflowLoaderWorkerV2.validate_workflow()
    ├─ Checks workflow structure
    ├─ Validates task IDs and dependencies
-   └─ Validates protocols exist in handler registry
+   ├─ Validates protocols exist in handler registry
+   └─ Checks required parameters of the method
    ↓
 Returns validation result to user
 ```
@@ -40,26 +42,32 @@ name: Simple Python Task
 tasks:
   - id: hello
     type: python
-    code: |
-      print("Hello from Gleitzeit!")
-      return {"message": "Success"}
+    params:
+      code: |
+        print("Hello from Gleitzeit!")
+        result = {"message": "Success"}
 ```
 
 ### After Transform (Protocol-Based Schema)
 ```yaml
 name: Simple Python Task
 tasks:
-  - id: a1b2c3d4  # Generated UUID
+  - id: 3f2c9a1e-...   # Generated UUID (internal id)
+    key: hello            # the id you wrote: inputs["hello"], ${hello.field}
+    name: hello
     workflow_id: validation_xyz789
     protocol: python/v1
     method: python/execute
     params:
       code: |
         print("Hello from Gleitzeit!")
-        return {"message": "Success"}
-    dependencies: []
+        result = {"message": "Success"}
+    dependencies: []      # depends_on, as internal ids
     timeout: 300
+    retry: {max_retries: 2, strategy: exponential_jitter, base_delay: 1.0, ...}
 ```
+
+Task parameters must be under `params:` - the loader passes `params` through unchanged and ignores other task fields.
 
 ## Handler Registry Architecture
 
@@ -165,59 +173,48 @@ Capabilities available for entire application lifetime
 ### API Endpoint (`src/gleitzeit/api/routes/workflows.py`)
 
 ```python
+Like every API endpoint except `/health`, it needs the API token (`X-API-Key` header).
+
+```python
+async def _check_workflow(raw_workflow):
+    """Run the loader's transform + validation (what the WorkflowLoader will do)."""
+    worker = WorkflowLoaderWorkerV2(WorkerConfig(
+        worker_type="workflow_loader", worker_id="validation_worker", consumer_group="validation",
+        redis_url="redis://localhost:6379",  # not used: transform/validate need no Redis
+        batch_size=1,
+    ))
+    try:
+        transformed = await worker.transform_workflow(copy.deepcopy(raw_workflow),
+                                                      f"validation_{uuid.uuid4().hex[:12]}")
+    except Exception as e:
+        return None, [str(e)]
+    return transformed, worker.validate_workflow(transformed)
+
+
 @router.post("/validate")
-async def validate_workflow(
-    request: WorkflowValidateRequest,
-    user: User = Depends(get_current_user_auto)
-):
-    """
-    Validate workflow using WorkflowLoaderWorkerV2.
-    Uses same transform + validate logic as actual submission.
-    """
-    from ...workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
-    from ...workers.base import WorkerConfig
-    import uuid
-
-    # Create minimal worker config
-    config = WorkerConfig(
-        name="validation_worker",
-        streams=[],
-        redis_url="redis://localhost:6379",  # Not used - validation doesn't touch Redis
-        batch_size=1
-    )
-
-    # Create worker instance (loads handler registry)
-    worker = WorkflowLoaderWorkerV2(config)
-
-    # Generate temporary ID for validation
-    workflow_id = f"validation_{uuid.uuid4().hex[:12]}"
-
-    # Transform: simplified → protocol-based
-    transformed_workflow = await worker.transform_workflow(
-        request.workflow,
-        workflow_id
-    )
-
-    # Validate: check structure, protocols, dependencies
-    validation_errors = worker.validate_workflow(transformed_workflow)
-
-    if validation_errors:
-        return {
-            "valid": False,
-            "errors": validation_errors
-        }
-
-    # Return summary
+async def validate_workflow(request: WorkflowValidateRequest):
+    transformed, errors = await _check_workflow(request.workflow)
+    if errors:
+        return {"valid": False, "errors": errors}
+    tasks = transformed.get('tasks', [])
     return {
         "valid": True,
         "message": "Workflow validation passed",
         "summary": {
-            'name': transformed_workflow.get('name'),
-            'task_count': len(transformed_workflow.get('tasks', [])),
-            'has_dependencies': any(t.get('dependencies') for t in transformed_workflow.get('tasks', []))
-        }
+            'name': transformed.get('name', 'Unnamed'),
+            'task_count': len(tasks),
+            'has_dependencies': any(task.get('dependencies') for task in tasks),
+        },
     }
 ```
+
+```bash
+curl -X POST http://localhost:8000/workflows/validate \
+  -H "X-API-Key: $(gleitzeit token)" -H "Content-Type: application/json" \
+  -d '{"workflow": {"name": "Simple", "tasks": [{"id": "hello", "type": "python", "params": {"code": "result = 1"}}]}}'
+```
+
+`POST /workflows/submit` does not run this check itself - the WorkflowLoader runs the same transform + validation when it picks up the workflow; a run that fails it gets status `failed` with the errors in `error`.
 
 ### Why This Approach Works
 
@@ -258,7 +255,7 @@ The pattern is universal: **Static code metadata lives in memory, runtime state 
 ### Single Instance
 ```
 API Server (port 8000)
-├── In-memory handler registry (python, http, timer, signal, ollama)
+├── In-memory handler registry (python, http, timer, signal, validation, ollama, vllm, file, metrics)
 ├── Validates workflows
 └── Submits to Redis streams
 ```
@@ -309,7 +306,7 @@ Each instance has its own in-memory registry with the **same handlers** because 
 
 ### Possible Improvements
 
-1. **Deep Parameter Validation**: Currently validates structure and protocols, could validate parameter types/formats
+1. **Deep Parameter Validation**: Currently validates structure, protocols and required parameters, could validate parameter types/formats
 2. **Dependency Cycle Detection**: Could detect circular dependencies during validation
 3. **Resource Estimation**: Could estimate memory/CPU requirements before submission
 4. **Capability Caching**: Could cache transformed workflows for repeated validations
@@ -505,7 +502,6 @@ custom = "my_custom_handler:CustomHandler"
 
 ## Related Documentation
 
-- [Workflow Submission Flow](./WORKFLOW_SUBMISSION.md)
-- [Handler Development Guide](./HANDLER_DEVELOPMENT.md)
-- [Worker Architecture](./WORKER_ARCHITECTURE.md)
-- [Redis Streams Design](./REDIS_STREAMS.md)
+- [Architecture Overview](./ARCHITECTURE_OVERVIEW.md)
+- [Unified Worker Architecture](./UNIFIED_WORKER_ARCHITECTURE.md)
+- [Consolidated State Architecture](./CONSOLIDATED_STATE_ARCHITECTURE.md)

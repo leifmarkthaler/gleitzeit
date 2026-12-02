@@ -8,7 +8,7 @@ Gleitzeit provides granular task-level event tracking that enables detailed visi
 
 ### Task Timeline Retrieval
 
-Get all events related to a specific task within a workflow:
+Get all events related to a specific task within a workflow. Events are stored under the task's internal id (the UUID the WorkflowLoader assigns; the id you wrote in the workflow is the task's `key`). `GET /workflows/{id}/tasks` lists each task's internal `task_id` with its `name` (the `name` you gave, else your id).
 
 ```python
 from gleitzeit.core.event_store import EventStore
@@ -18,7 +18,7 @@ event_store = EventStore(redis_client)
 # Get timeline for a specific task
 events = await event_store.get_task_timeline(
     workflow_id="payment_flow_123",
-    task_id="process_payment"
+    task_id="3f2c9a1e-..."   # internal task id
 )
 
 # Returns list of WorkflowEvent objects for this task
@@ -34,7 +34,7 @@ Get comprehensive execution information for a task:
 # Get detailed task execution info
 details = await event_store.get_task_execution_details(
     workflow_id="payment_flow_123",
-    task_id="process_payment"
+    task_id="3f2c9a1e-..."
 )
 
 # Returns dictionary with:
@@ -42,7 +42,7 @@ details = await event_store.get_task_execution_details(
 # - Timing (start_time, end_time, duration_ms)
 # - Execution details (protocol, execution_id, handler_id)
 # - Results or errors
-# - Retry information
+# - retry_count (number of resumes that retried the task, see below)
 # - Complete event history
 ```
 
@@ -50,19 +50,22 @@ details = await event_store.get_task_execution_details(
 
 ### Task Timeline Events
 
-The `get_task_timeline()` method returns events that:
+The `get_task_timeline()` method reads the run's Redis event stream (events of level IMPORTANT and above; INFO events such as `TIMER_CREATED` or `TASK_WAITING` are not included) and returns events that:
 1. Have `task_id` matching the requested task
 2. Are workflow-level events that reference the task in their data:
    - `failed_tasks` - Task failed in workflow
    - `completed_tasks` - Task completed in workflow
    - `skipped_tasks` - Task was skipped
    - `blocked_tasks` - Task was blocked
+   - `retried_tasks` - Task was retried by a resume (`WORKFLOW_RESUMED`)
+
+For an archived run the stream is no longer in Redis; use `GET /tasks/{id}/events`, which reads the events from the archive manifest.
 
 ### Task Execution Details Structure
 
 ```python
 {
-    'task_id': 'process_payment',
+    'task_id': '3f2c9a1e-...',
     'workflow_id': 'payment_flow_123',
     'status': 'completed',  # completed/failed/skipped/blocked/unknown
     'start_time': '2024-01-20T10:30:00.123',
@@ -70,7 +73,7 @@ The `get_task_timeline()` method returns events that:
     'duration_ms': 1333.0,
     'execution_id': 'exec_abc123',
     'protocol': 'python/v1',
-    'handler_id': 'payment_processor',
+    'handler_id': 'python-handler',
     'worker_id': 'worker_001',
     'result': {'payment_id': 'pay_123', 'status': 'success'},
     'error': None,
@@ -94,8 +97,11 @@ The `get_task_timeline()` method returns events that:
 There is no CLI command for task timelines. Use the API (needs the API token header) or the task page in the web UI:
 
 ```bash
-# Events of a single task
+# Events of a single task (live runs from Redis, archived runs from the archive manifest)
 curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task_id>/events
+
+# Log entries of the task (taken from its workflow's logs)
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task_id>/logs
 
 # Recorded input and every attempt of the task
 curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task_id>/attempts
@@ -105,7 +111,7 @@ Example of the information shown:
 ```
 📊 Task Execution Details
 ============================================================
-Task ID: process_payment
+Task: process_payment
 Workflow ID: payment_flow_123
 Status: COMPLETED
 Protocol: python/v1
@@ -143,7 +149,8 @@ if details['status'] == 'failed':
     print(f"Failed at: {details['end_time']}")
     print(f"Worker: {details['worker_id']}")
 
-    # Check if it was retried
+    # Check if it was retried by a resume (automatic retries of transient
+    # errors are attempts - see get_task_attempts())
     if details['retry_count'] > 0:
         print(f"Task was retried {details['retry_count']} times")
 ```
@@ -270,8 +277,7 @@ Tasks can have the following events in their timeline:
 | `TASK_FAILED` | Execution failed | `error`, `worker_id` |
 | `TASK_SKIPPED` | Skipped due to validation | `reason`, `validation_task` |
 | `TASK_CANCELLED` | Blocked by validation | `reason`, `validation_task` |
-| `TASK_SLEEPING` | Timer waiting | `duration`, `wake_time` |
-| `TASK_WAITING` | Signal waiting | `signal_name`, `timeout` |
+| `TIMER_FIRED` | Timer expired | `timer_type`, `wake_time`, `fired_at` |
 | `WORKFLOW_RESUMED` | Failed workflow resumed in place via retry | `retried_tasks`, `unblocked_tasks`, `dispatched_tasks` |
 
 ## Advanced Features
@@ -299,14 +305,20 @@ execution_events = [
 
 ### Task Comparison Across Workflows
 
-Compare same task across different workflow runs:
+Compare the same task across different workflow runs. Every run gets new internal task ids, so look the task up by its `key` (the id you wrote) in each run's stored definition:
 
 ```python
-async def compare_task_performance(task_id: str, workflow_ids: List[str]):
+from gleitzeit.core.workflow_state import get_workflow_definition
+
+async def compare_task_performance(task_key: str, workflow_ids: List[str]):
     """Compare task performance across multiple workflow runs"""
     results = []
 
     for workflow_id in workflow_ids:
+        definition = await get_workflow_definition(redis_client, workflow_id) or {}
+        task_id = next((t['id'] for t in definition.get('tasks', []) if t.get('key') == task_key), None)
+        if not task_id:
+            continue
         details = await event_store.get_task_execution_details(workflow_id, task_id)
         if details['status'] != 'unknown':
             results.append({
@@ -323,7 +335,7 @@ async def compare_task_performance(task_id: str, workflow_ids: List[str]):
         max_duration = max(durations)
         min_duration = min(durations)
 
-        print(f"Task '{task_id}' performance across {len(results)} workflows:")
+        print(f"Task '{task_key}' performance across {len(results)} workflows:")
         print(f"  Average duration: {avg_duration:.2f}ms")
         print(f"  Min/Max: {min_duration:.2f}ms / {max_duration:.2f}ms")
 ```
@@ -372,14 +384,12 @@ all_task_events = await monitor.get_event_centric_timeline(
     time_window=timedelta(hours=1)
 )
 
-# Filter for specific task name
-task_name = "process_payment"
+# Filter for a specific (internal) task id - task names are not part of the
+# event, use the run's stored definition to map `key` -> id
 task_instances = [
     e for e in all_task_events
-    if e.task_id and task_name in e.task_id
+    if e.task_id == task_id
 ]
-
-print(f"Found {len(task_instances)} instances of '{task_name}' in last hour")
 ```
 
 ## Performance Considerations
@@ -387,7 +397,7 @@ print(f"Found {len(task_instances)} instances of '{task_name}' in last hour")
 - **Timeline Retrieval**: O(n) where n is events in workflow (filtered in-memory)
 - **Detail Extraction**: Single pass through task events
 - **Duration Calculation**: Automatic, based on start/end timestamps
-- **Storage**: No additional storage beyond existing event stream
+- **Storage**: No additional storage beyond existing event stream (moved into the archive manifest when the run is archived)
 
 ## Best Practices
 
@@ -408,7 +418,7 @@ print(f"Found {len(task_instances)} instances of '{task_name}' in last hour")
 If `get_task_execution_details()` returns status 'unknown':
 - Verify the workflow_id and task_id are correct
 - Check if events are being properly emitted by workers
-- Ensure Redis stream hasn't been trimmed or expired
+- Ensure the Redis stream hasn't been trimmed, and that the run has not been archived (then its stream is gone from Redis; use `GET /tasks/{id}/events`)
 
 ### Missing Duration
 
@@ -420,15 +430,13 @@ If `duration_ms` is None:
 ### Incorrect Retry Count
 
 If retry count seems wrong:
-- Check for multiple WORKFLOW_RESUMED events
-- Verify task_id is in their `retried_tasks` list
+- `retry_count` counts only WORKFLOW_RESUMED events with the task in their `retried_tasks` list; automatic retries of transient errors are not counted
 - Use `get_task_attempts()` for the recorded attempts of the task
 
 ## Future Enhancements
 
 - **Task Metrics Aggregation**: Average duration, success rate per task type
 - **Task Dependencies Visualization**: Show upstream/downstream tasks
-- **Live Task Streaming**: WebSocket endpoint for real-time updates
 - **Task Performance Alerts**: Notify when tasks exceed duration thresholds
 
 ## Conclusion

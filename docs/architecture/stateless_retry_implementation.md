@@ -1,5 +1,14 @@
 # Stateless Retry Implementation Summary
 
+> **Historical implementation note.** The migration it describes is complete:
+> there is no feature flag and no legacy retry code in the TaskExecutionWorker
+> any more - every failure goes through the RetryWorker. Since 0.0.8 only
+> transient errors (network errors, timeouts, HTTP 5xx, lost task attempts) are
+> retried; errors in task code or parameters fail at once regardless of `retry:`.
+> Retry delays are timers in the per-shard due index (`{shard:N}:timer:due`).
+> For current behaviour and configuration see
+> [../retry_mechanism.md](../retry_mechanism.md).
+
 ## Overview
 
 Successfully refactored Gleitzeit's retry mechanism to be **completely stateless**, maintaining all state in Redis. This ensures true horizontal scalability and consistency across workers.
@@ -41,8 +50,7 @@ Successfully refactored Gleitzeit's retry mechanism to be **completely stateless
 
 - Now emits failures to `task:failed` stream
 - RetryWorker handles retry decisions
-- Backward compatible with feature flag
-- Legacy retry code retained for migration
+- (The feature flag and legacy retry code of the migration have since been removed)
 
 ## Architecture Comparison
 
@@ -87,7 +95,9 @@ retry:metrics:window:{wf_id}           # Sliding window (sorted set)
 retry:events:{wf_id}                   # Event stream
 
 # Task Retry State
-task:{wf_id}:{task_id}                 # Task hash with retry_count
+{shard:N}:task:status:{task_id}        # Task hash with retry_count
+{shard:N}:timer:metadata:{wf_id}:{task_id}  # Scheduled retry (timer_type: retry)
+{shard:N}:timer:due                    # The shard's timer due index
 ```
 
 ## Key Improvements
@@ -104,7 +114,7 @@ task:{wf_id}:{task_id}                 # Task hash with retry_count
 
 ### 3. Distributed Coordination ✅
 - Shared budgets across workers
-- Global rate limiting
+- Per-service and per-workflow rate limiting (token buckets)
 - Consistent configuration
 
 ### 4. Scalability ✅
@@ -112,50 +122,46 @@ task:{wf_id}:{task_id}                 # Task hash with retry_count
 - No coordination overhead
 - Linear scaling characteristics
 
-## Migration Path
+## Migration Path (completed)
 
-### Step 1: Deploy RetryWorker
-```bash
-gleitzeit worker start --type retry --count 2
-```
-
-### Step 2: Enable Feature Flag
-```bash
-redis-cli SET feature:use_retry_worker true
-```
-
-### Step 3: Monitor
-- Check retry metrics
-- Verify budget enforcement
-- Watch for any issues
-
-### Step 4: Remove Legacy Code
-Once stable, remove old retry logic from TaskExecutionWorker
+The RetryWorker is part of the default configuration (`worker_type: retry` in
+`gleitzeit.yaml`, started by `gleitzeit serve`). The feature flag
+(`feature:use_retry_worker`) and the legacy retry logic in the
+TaskExecutionWorker no longer exist.
 
 ## Configuration
 
-### Global Configuration
+### Per-Task Configuration (the usual way)
 ```yaml
-workers:
-  - worker_type: retry
-    count: 2
-    config:
-      retry:
-        max_retries: 2
-        base_delay: 1.0
-        max_delay: 30.0
-        budget_per_minute: 100
-        budget_per_hour: 3000
+tasks:
+  - id: fetch
+    type: http
+    method: http/get
+    params:
+      url: https://api.example.com/data
+    retry:
+      max_attempts: 4      # 1 run + up to 3 retries
+      delay: 1.0
+      backoff: exponential
+      max_delay: 30
 ```
 
-### Per-Workflow Configuration
+### Global Configuration
+
+The RetryWorker uses the service defaults (2 retries, 1 s base delay, 30 s max,
+100 retries/minute budget); retry settings in the `workers:` section of
+`gleitzeit.yaml` are not read.
+
+### Runtime Overrides
 ```python
-# Set via API or CLI
+# Written directly to Redis (there is no API or CLI command for this)
 await retry_service.set_retry_config(
     {'max_retries': 3, 'strategy': 'exponential_jitter'},
     workflow_id='critical_workflow'
 )
 ```
+Note: a task's own `retry` setting (which the loader stores for every task)
+takes precedence over workflow and global overrides.
 
 ## Monitoring
 
@@ -163,11 +169,12 @@ await retry_service.set_retry_config(
 ```python
 metrics = await retry_worker.get_retry_metrics('workflow_123')
 print(f"Total retries: {metrics['total_retries']}")
-print(f"Success rate: {metrics['success_rate']}%")
+print(f"Permanently failed: {metrics['failed_retries']}")
 ```
 
 ### Check Budget Status
 ```bash
+redis-cli GET retry:budget:service:http      # most tasks use their service's budget
 redis-cli GET retry:budget:workflow:wf123
 ```
 
@@ -186,7 +193,7 @@ redis-cli XRANGE retry:events:wf123 - +
 
 ## Testing
 
-Created comprehensive tests in `tests/test_stateless_retry.py`:
+Tests in `tests/test_stateless_retry.py` and `tests/test_retry_policy.py`:
 - Retry decision logic
 - Budget enforcement
 - Metrics collection
@@ -217,4 +224,4 @@ The retry mechanism is now **fully stateless** and **architecturally aligned** w
 - **Centralized retry management**
 - **Complete observability**
 
-The implementation maintains backward compatibility while providing a clear migration path to the new architecture.
+The migration to this architecture is complete.

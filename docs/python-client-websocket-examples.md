@@ -77,6 +77,15 @@ The Gleitzeit server publishes events via WebSocket for real-time monitoring:
 - **`task:completed`** - Task finished successfully
 - **`task:failed`** - Task execution failed
 
+Events carry the task's internal ID in `task_id` (a UUID, not the `id` you gave
+the task); `get_workflow_tasks()` maps it to the task's `name`. A large result
+(over 64 KB) appears in events as a blob reference (`{"$blob": ...}`) -
+`get_task_result(task_id)` returns the value.
+
+The WebSocket (`/ws/events`) needs the API token like every other endpoint; the
+client sends it as the `X-API-Key` header (see
+[API_AUTHENTICATION.md](api/API_AUTHENTICATION.md)).
+
 ### Already-Completed Detection
 
 **Smart Feature:** The client automatically detects if a workflow/task has already completed before you subscribe to events. If so, it fires your callback immediately with the current state!
@@ -170,8 +179,8 @@ asyncio.run(monitor_with_callbacks())
 **Output:**
 ```
 💼 Continuing with other tasks...
-⚡ Task completed: extract
-⚡ Task completed: transform
+⚡ Task completed: 3f2a...   (internal task id)
+⚡ Task completed: 9c41...
 ✅ Pipeline completed successfully!
    Timestamp: 2025-10-19T12:00:00.123456
 ```
@@ -401,7 +410,10 @@ async def dynamic_monitoring():
         parsed = urlparse(client.api_url)
         ws_url = f"ws://{parsed.netloc}/ws/events"
 
-        async with websockets.connect(ws_url) as websocket:
+        # The token goes in a header (never in the URL)
+        async with websockets.connect(
+            ws_url, additional_headers={"X-API-Key": client.api_key}
+        ) as websocket:
             await websocket.recv()  # connection msg
 
             # Subscribe to workflow1
@@ -431,8 +443,8 @@ async def get_history():
             limit=50
         )
 
-        for event in events:
-            print(f"{event['event_type']}: {event['timestamp']}")
+        for event in events:   # newest first; the type is in event['type']
+            print(f"{event['type']}: {event['timestamp']}")
 ```
 
 ### Signal Task Monitoring
@@ -1108,7 +1120,6 @@ async def ml_pipeline():
                     "method": "python/execute",
                     "params": {
                         "code": """
-import pandas as pd
 # Prepare training data
 result = {'samples': 10000, 'features': 50}
 """
@@ -1155,16 +1166,10 @@ result = {'validation_accuracy': 0.93, 'passed': True}
         task_results = {}
 
         def on_task_complete(event):
-            task_id = event.get('task_id')
+            task_id = event.get('task_id')   # internal task id (UUID)
             result = event.get('data', {}).get('result')
             task_results[task_id] = result
-
-            # Get task name from workflow definition
-            task_name = next(
-                (t['id'] for t in workflow['tasks'] if t['id'] in str(task_id)),
-                'unknown'
-            )
-            print(f"✓ {task_name} completed")
+            print(f"✓ Task {task_id} completed")
             print(f"  Result: {result}\n")
 
         def on_success(event):
@@ -1174,7 +1179,8 @@ result = {'validation_accuracy': 0.93, 'passed': True}
                 print(f"  {task_id}: {result}")
 
             # Deploy model to production
-            model_id = task_results.get('train_model', {}).get('model_id')
+            model_id = next((r['model_id'] for r in task_results.values()
+                             if isinstance(r, dict) and r.get('model_id')), None)
             if model_id:
                 print(f"\n🚀 Deploying {model_id} to production...")
 
@@ -1399,10 +1405,6 @@ await client.get_connection_stats() -> Dict[str, Any]
 
 ## Next Steps
 
-- Check out [workflow-examples.md](workflow-examples.md) for workflow definition examples
-- See [python-client-rest-api.md](python-client-rest-api.md) for REST API usage
-- Read [architecture.md](architecture.md) to understand the system design
-
----
-
-**Questions or issues?** Report them at https://github.com/anthropics/gleitzeit/issues
+- See [CLIENT_GUIDE.md](CLIENT_GUIDE.md) for the rest of the Python client
+- See [api/QUICK_START.md](api/QUICK_START.md) for REST API usage
+- Read [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md) to understand the system design

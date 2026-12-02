@@ -193,8 +193,8 @@ Web UI: http://localhost:8004 (log in once with the token)
 - The UI uses an HttpOnly, SameSite=Strict cookie and refuses cross-site requests.
 - `serve` binds to the configured hosts; API and UI speak plain HTTP - put a TLS
   proxy in front before exposing them beyond localhost. Keep Redis private.
-- Python tasks run as the Gleitzeit user (`execution.mode: subprocess`) - only run
-  workflows you trust, or use `mode: container` for isolation.
+- Python tasks run as the Gleitzeit user (`handlers.python.execution.mode:
+  subprocess`) - only run workflows you trust, or use `container` for isolation.
 
 ## Documentation
 

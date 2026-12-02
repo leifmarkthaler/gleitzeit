@@ -19,7 +19,7 @@ All workers:
 - Maintain their own heartbeat loop (30s interval, 60s TTL)
 - Use `os.getpid()` for stateless registration (always current PID)
 - Gracefully unregister on shutdown
-- Are monitored and auto-restarted by AsyncServiceManager
+- Are monitored and auto-restarted by AsyncServiceManager (at most 3 restarts per worker within 5 minutes; a worker stopped on request via the API/UI/`gleitzeit worker stop` is not restarted)
 
 ## Architecture Diagram
 
@@ -31,7 +31,7 @@ All workers:
 │  - Loads config                                         │
 │  - Builds CLI override dict                             │
 │  - Creates AsyncServiceManager                          │
-│  - Calls start_all_workers(overrides)                   │
+│  - Calls manager.start_all(...)                         │
 └─────────────────────────────────────────────────────────┘
                          │
                          ↓
@@ -39,8 +39,8 @@ All workers:
 │          AsyncServiceManager (Simplified)                │
 │       (async_process_manager.py)                        │
 │                                                         │
-│  1. start_all_workers(overrides):                       │
-│     - Check for existing workers in Redis               │
+│  1. start_all() → start_essential_workers(overrides):   │
+│     - Check for live workers of this host in Redis      │
 │     - If workers exist: show message, exit              │
 │     - Iterate workers from config                       │
 │     - Apply CLI overrides (--api-port, etc.)            │
@@ -145,7 +145,7 @@ gleitzeit serve --no-ui
 
 ## Worker Types
 
-Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.md)** organized into core execution workers (1-6), infrastructure workers (7-8), and support workers (9-11). The replay, file loader, health monitor, time advance and workflow submission/monitor workers were removed in 0.0.8. All workers follow the same self-registration pattern.
+Gleitzeit 0.0.8 has **12 worker types** organized into core execution workers (1-6), infrastructure workers (7-8), and support workers (9-12: reconciliation, archive, and the optional Loki exporter and Redis monitor). The replay, file loader, health monitor, time advance and workflow submission/monitor workers were removed in 0.0.8. All workers follow the same self-registration pattern.
 
 ### Core Execution Workers
 
@@ -167,14 +167,16 @@ Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.
 #### 2. **Dependency Worker**
 **File:** `dependency_worker.py`
 **Purpose:** Manages task dependencies and readiness
-**Listens to:** `{shard:X}:task:completed`, `{shard:X}:task:failed`, `{shard:X}:workflow:submitted`
+**Listens to:** `{shard:X}:workflow:submitted`, `{shard:X}:task:completed`, `{shard:X}:task:permanently_failed`, `{shard:X}:task:cancelled`, `{shard:X}:workflow:cancelled`, `{shard:X}:workflow:resume`
 **Count:** 1-2
 
 **Responsibilities:**
-- Track task completion status
+- Track task completion status (task sets `tasks:completed`, `tasks:failed`, ...)
 - Check if task dependencies are satisfied
-- Resolve input variables from dependency outputs
+- Resolve input variables from dependency outputs (`inputs[...]`, `${task.field}` by user task id)
 - Move ready tasks to execution queue
+- Apply validation outcomes (skip/block downstream tasks) and the hard-fail policy (a task that fails for good fails the workflow; unstarted tasks are blocked)
+- Resume failed workflows in place (`workflow:resume`) and apply replay plans at workflow start
 - Update consolidated workflow state
 
 **Related Docs:** [CONSOLIDATED_STATE_ARCHITECTURE.md](CONSOLIDATED_STATE_ARCHITECTURE.md)
@@ -189,7 +191,7 @@ Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.
 - Validate workflow structure and syntax
 - Transform tasks from simplified to protocol-based schema
 - Verify handler capabilities for all tasks
-- Create task records in Redis
+- Store the definition (`workflow:data`) and the workflow/task indexes
 - Emit `workflow:submitted` event
 
 **Related Docs:** [WORKFLOW_VALIDATION_ARCHITECTURE.md](WORKFLOW_VALIDATION_ARCHITECTURE.md)
@@ -199,22 +201,21 @@ Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.
 #### 4. **Timer Worker**
 **File:** `timer_worker.py`
 **Purpose:** Manages timer tasks (sleep, delayed execution)
-**Listens to:** Direct Redis scan of timer metadata
+**Listens to:** Per-shard due index of timers (sorted set by wake time; no stream, no keyspace SCAN)
 **Count:** 2+ (horizontally scalable)
 
 **Responsibilities:**
-- Scan timer metadata every 1 second
-- Check for expired timers
-- Atomically delete expired timers and wake tasks
+- Every second, read the timers whose wake time has passed from each shard's due index
+- Atomically delete expired timers and wake tasks (each timer fires once, even with several workers)
 - Support sleep and retry timer types
-- No buckets or registry (simple direct-scan design)
+- Timer metadata stays the source of truth; the index is rebuilt from it periodically
 
 **Related Docs:** [timer-system.md](timer-system.md)
 
 #### 5. **Signal Worker**
 **File:** `signal_worker.py`
 **Purpose:** Manages signal communication (wait/send/broadcast)
-**Listens to:** Direct Redis scan of signal metadata
+**Listens to:** The set of announced (sent, not yet delivered) signals and the signal timeout index (no keyspace SCAN)
 **Count:** 1 (uses leader election)
 
 **Responsibilities:**
@@ -229,15 +230,14 @@ Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.
 #### 6. **Retry Worker**
 **File:** `retry_worker.py`
 **Purpose:** Handles task retries with exponential backoff
-**Listens to:** `{shard:X}:task:retry`
+**Listens to:** `{shard:X}:task:failed`
 **Count:** 1-2
 
 **Responsibilities:**
-- Classify errors (retryable vs non-retryable)
+- Classify errors: only transient errors are retried (network errors, timeouts, HTTP 5xx, lost task attempts); errors in task code fail the task at once
 - Implement exponential backoff with jitter
 - Track retry attempts and history
-- Move to failed state after max retries
-- Dead letter queue for non-retryable errors
+- Emit `task:permanently_failed` after max retries or for non-retryable errors (the DependencyWorker then fails the workflow)
 
 **Related Docs:** [retry_mechanism.md](retry_mechanism.md), [RECOVERY_SYSTEM.md](RECOVERY_SYSTEM.md)
 
@@ -247,12 +247,12 @@ Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.
 **File:** `api_worker.py`
 **Purpose:** Serves REST API and WebSocket connections
 **Port:** 8000 (default, configurable)
-**Count:** 1+ (horizontally scalable with load balancing)
+**Count:** 1 per machine (several machines behind a load balancer)
 
 **Responsibilities:**
 - Serve FastAPI REST API
 - Handle WebSocket connections
-- Session-based authentication
+- API token authentication (`X-API-Key` or `Authorization: Bearer`; all endpoints except `/health`, `/health/ready`, `/health/live`)
 - Workflow submission endpoint
 - Status and monitoring endpoints
 - Port conflict detection
@@ -278,16 +278,16 @@ Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.
 
 #### 9. **Reconciliation Worker**
 **File:** `reconciliation_worker.py`
-**Purpose:** Cleanup and garbage collection
+**Purpose:** Keeps workflow status consistent and finds stuck workflows
 **Scan Interval:** 60 seconds (configurable)
-**Count:** 1
+**Count:** 1 (several instances coordinate with per-shard locks)
 
 **Responsibilities:**
-- Clean up orphaned tasks
-- Remove expired workflows
-- Prune old events from streams
-- Maintain Redis memory usage
-- Detect and recover zombie workflows
+- Re-check workflows by status index and correct task counts and status (hard fail, completion, waiting/scheduled)
+- Detect lost task attempts (a task still running well past its timeout) and report them as failed, so they are retried
+- Detect zombie workflows (no activity past `zombie_threshold`)
+
+It does not delete anything - finished runs leave Redis through the archive worker.
 
 **Configuration:**
 ```yaml
@@ -299,7 +299,21 @@ Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.
     zombie_threshold: 600
 ```
 
-#### 10. **Loki Exporter Worker**
+#### 10. **Archive Worker**
+**File:** `archive_worker.py`
+**Purpose:** Moves finished runs from Redis into the archive
+**Interval:** `archive.interval_seconds`
+**Count:** 1
+
+**Responsibilities:**
+- Archive runs finished longer ago than `archive.keep_in_redis_days` (completed 7, failed/cancelled 30 by default) as an immutable manifest plus content-addressed blobs, then remove them from Redis
+- Trim fully processed work-stream entries older than `archive.keep_stream_entries_days`
+- Drop archived runs past `archive.keep_in_archive_days` (0 = keep forever) and sweep unreferenced blobs
+- On first start: index existing runs (backfill)
+
+**Related Docs:** [features/archive.md](features/archive.md)
+
+#### 11. **Loki Exporter Worker**
 **File:** `loki_exporter_worker.py`
 **Purpose:** Exports logs to Grafana Loki
 **Poll Interval:** 5 seconds (configurable)
@@ -324,10 +338,10 @@ logging:
     poll_interval: 5
 ```
 
-#### 11. **Redis Monitor Worker**
+#### 12. **Redis Monitor Worker**
 **File:** `redis_monitor_worker.py`
 **Purpose:** Monitors Redis metrics
-**Status:** Available but not in default config
+**Status:** Optional, started as a standalone process when `redis.monitoring.enabled: true`
 **Count:** 0-1 (optional)
 
 **Responsibilities:**
@@ -409,8 +423,8 @@ Summary: 5 healthy, 0 stale | Total registered: 5
 ```
 {shard:0}:worker:registry:api:api-instance-a
 {shard:0}:worker:registry:ui:ui-instance-a
-{shard:0}:worker:registry:python:python-1
-{shard:0}:worker:registry:timer:timer-1
+{shard:0}:worker:registry:task_execution:<worker_id>
+{shard:0}:worker:registry:timer:<worker_id>
 ```
 
 **Old pattern (deprecated):**
@@ -423,17 +437,14 @@ service:registry:ui
 
 ### Multiple API Instances
 
-Run multiple API workers on different ports:
+Run API workers on several machines that share the same Redis (`gleitzeit serve` refuses to start a second set of workers on a host where Gleitzeit is already running, and `count` is ignored for the API/UI workers because they bind a fixed port):
 
 ```bash
-# Instance A
-gleitzeit serve --api-only --api-port 8000
+# Machine A
+gleitzeit serve --api-only --redis-url redis://redis-host:6379
 
-# Instance B
-gleitzeit serve --api-only --api-port 8001
-
-# Instance C
-gleitzeit serve --api-only --api-port 8002
+# Machine B
+gleitzeit serve --api-only --redis-url redis://redis-host:6379
 ```
 
 All instances share:
@@ -447,9 +458,8 @@ Use a load balancer (nginx, HAProxy) to distribute traffic:
 
 ```nginx
 upstream gleitzeit_api {
-    server localhost:8000;
-    server localhost:8001;
-    server localhost:8002;
+    server machine-a:8000;
+    server machine-b:8000;
 }
 
 server {
@@ -462,38 +472,27 @@ server {
 
 ## Idempotent Behavior
 
-### Native Mode is Now Idempotent
+### Native Mode is Safe to Run Twice
 
-Like Docker mode, native mode is safe to run multiple times:
+A second `gleitzeit serve` on the same machine does not start duplicate workers:
 
 ```bash
-# First run - starts services
+# Second run - detects the running workers and exits
 $ gleitzeit serve
-✅ Started worker_api (PID: 12345)
-✅ Started worker_ui (PID: 12346)
+❌ Gleitzeit is already running on this machine (12 workers):
+   - ... (PID 12345)
+   Stop it first (Ctrl+C in its terminal), or use: gleitzeit serve --restart
 
-# Second run - detects existing, doesn't fail!
-$ gleitzeit serve
-⚠️  Found 2 services already running
-   Services are already registered in Redis
-   Use --restart to force restart, or stop services first
-
-   To stop: pkill -f 'gleitzeit'
-   Or use: gleitzeit ps
-
-# Force restart if needed
+# Stop the running services, then start again
 $ gleitzeit serve --restart
-🔄 Restarting services...
-✅ Started worker_api (PID: 12347)
-✅ Started worker_ui (PID: 12348)
+🔄 Restarting: stopping running services...
 ```
 
 ### How It Works
 
-1. **Check existing workers** - Scans `{shard:0}:worker:registry:*` keys
-2. **Verify they're alive** - Checks PIDs with `psutil`
-3. **Clean up stale entries** - Removes dead workers from registry
-4. **Exit gracefully** - If workers exist and no `--restart` flag
+1. **Check existing workers** - Reads the worker registry in Redis
+2. **Verify they're alive** - Only entries of this host whose PID is a live Gleitzeit worker process (checked with `psutil`) count; entries of other hosts are ignored
+3. **Exit** - If such workers exist and no `--restart` flag (`--restart` stops them first and cleans the local registry entries)
 
 ## Port Conflict Detection
 
@@ -556,7 +555,7 @@ class AsyncServiceManager:
         """Start ANY worker (API, UI, or processing)"""
         # Same code path for all workers!
 
-    async def start_all_workers(self, cli_overrides):
+    async def start_essential_workers(self, cli_overrides):
         """Start all workers from config"""
         for worker_config in self.config.get('workers', []):
             config = self._apply_overrides(worker_config, cli_overrides)
@@ -580,15 +579,10 @@ await manager.start_essential_workers()
 heartbeat_task = asyncio.create_task(manager._service_heartbeat_loop())
 ```
 
-**New code (0.0.7):**
+**New code (0.0.7+):**
 ```python
 # Everything is a worker
-cli_overrides = {
-    'api_port': 8000,
-    'ui_port': 8004,
-    'dev_mode': False,
-}
-await manager.start_all_workers(cli_overrides)
+await manager.start_all(api_port=8000, ui_port=8004, dev_mode=False)
 
 # No external heartbeat - workers manage themselves!
 ```
@@ -614,7 +608,7 @@ await manager.start_all_workers(cli_overrides)
 **Solution:**
 ```bash
 # Stop existing services
-pkill -f gleitzeit
+gleitzeit stop
 
 # Or force restart
 gleitzeit serve --restart
@@ -628,23 +622,18 @@ gleitzeit serve --restart
 
 **Solution:**
 ```bash
-# Registry auto-cleans on next startup
-gleitzeit serve
+# Registry entries expire on their own (60s TTL without heartbeat);
+# show only live ones:
+gleitzeit ps
 
-# Or manually clean
-redis-cli KEYS "{shard:0}:worker:registry:*" | xargs redis-cli DEL
+# `gleitzeit serve --restart` also cleans this host's entries
 ```
 
 ### Multiple Instances Conflict
 
-**Problem:** Running multiple instances on same machine with same ports
+**Problem:** A second `gleitzeit serve` on the same machine
 
-**Solution:**
-```bash
-# Use different ports for each instance
-gleitzeit serve --api-port 8000 --ui-port 8004  # Instance A
-gleitzeit serve --api-port 8001 --ui-port 8005  # Instance B
-```
+**Solution:** One `gleitzeit serve` per machine - it refuses to start next to running workers. Scale processing workers on one machine with their `count` in `gleitzeit.yaml`, or run further instances on other machines (`--port-offset` shifts the API/UI ports if needed).
 
 ## Performance Characteristics
 
@@ -720,13 +709,14 @@ gleitzeit serve --restart --dev-mode
 ### Horizontal Scaling
 
 ```bash
-# Dedicated API instances (high availability)
-gleitzeit serve --api-only --api-port 8000  # Instance 1
-gleitzeit serve --api-only --api-port 8001  # Instance 2
+# One serve per machine, all sharing one Redis
+# Dedicated API machines (high availability)
+gleitzeit serve --api-only      # Machine 1
+gleitzeit serve --api-only      # Machine 2
 
-# Dedicated worker instances (processing power)
-gleitzeit serve --workers-only  # Instance 3
-gleitzeit serve --workers-only  # Instance 4
+# Dedicated worker machines (processing power)
+gleitzeit serve --workers-only  # Machine 3
+gleitzeit serve --workers-only  # Machine 4
 ```
 
 ## Summary

@@ -8,8 +8,9 @@ The Ollama handler provides integration with Ollama for local LLM inference in G
 - **Chat Completion**: Multi-turn conversations with context preservation
 - **Embeddings**: Generate text embeddings for semantic analysis
 - **Model Management**: List and pull available models
-- **Streaming Support**: Stream responses for real-time output
-- **Error Handling**: Robust error handling with retry-compatible error codes
+- **Streaming Support**: `stream: true` - the handler collects the streamed chunks into one result (no live output)
+- **Reasoning models**: `think: false` makes reasoning models (qwen3, deepseek-r1, ...) answer directly
+- **Error Handling**: Error codes plus a circuit breaker; connection errors and timeouts are transient and retried, other errors fail the task
 
 ## Installation
 
@@ -19,17 +20,25 @@ The Ollama handler provides integration with Ollama for local LLM inference in G
 
 ## Configuration
 
-```python
-config = {
-    'base_url': 'http://localhost:11434',  # Ollama server URL
-    'timeout': 300,                         # Request timeout in seconds
-    'default_model': 'llama2',             # Default model to use
-    'default_options': {                    # Default generation options
-        'temperature': 0.7,
-        'num_predict': 100
-    }
-}
+In `gleitzeit.yaml` (handler configuration):
+
+```yaml
+handlers:
+  ollama:
+    config:
+      base_url: http://localhost:11434   # Ollama server URL
+      timeout: 300                       # Default request timeout in seconds
+      default_model: llama3.2:latest
+      default_options:                   # Used when a task gives no `options`
+        temperature: 0.7
+      circuit_breaker:
+        failure_threshold: 3
+        success_threshold: 2
+        reset_timeout: 60
 ```
+
+The request timeout is the task's `timeout` (default 300 s). `model` is required
+on `generate`, `chat` and `embeddings` tasks.
 
 ## Supported Methods
 
@@ -45,6 +54,9 @@ Generate text from a prompt.
 - `context` (optional): Context from previous generation
 - `stream` (optional): Enable streaming (default: false)
 - `raw` (optional): Raw mode without formatting
+- `think` (optional): `false` lets reasoning models answer without thinking first
+
+**Result:** `{"response": "...", "model": ..., "created_at": ..., "total_duration": ..., "eval_count": ..., ...}`
 
 **Example:**
 ```python
@@ -73,6 +85,9 @@ Chat completion with conversation history.
 - `options` (optional): Generation options
 - `template` (optional): Custom template
 - `stream` (optional): Enable streaming
+- `think` (optional): see above
+
+**Result:** `{"message": {"role": "assistant", "content": "..."}, "model": ..., ...}`
 
 **Example:**
 ```python
@@ -154,6 +169,7 @@ task = Task(
 The handler uses Gleitzeit error codes for consistency:
 
 - `PROVIDER_ERROR`: API errors from Ollama
+- `PROVIDER_NOT_AVAILABLE`: Circuit breaker open (Ollama failed repeatedly)
 - `CONNECTION_REFUSED`: Cannot connect to Ollama server
 - `TASK_TIMEOUT`: Request timeout
 - `INVALID_PARAMS`: Invalid parameters
@@ -189,7 +205,7 @@ tasks:
         - role: system
           content: "You are a programming teacher"
         - role: user
-          content: "Explain this code: {{ tasks.generate-code.result.response }}"
+          content: "Explain this code: ${generate-code.response}"
     depends_on:
       - generate-code
 ```
@@ -230,24 +246,19 @@ params = {
 ```
 
 ### Context Preservation
-```python
-# First generation
-result1 = await handler.execute(task1)
-context = result1.result.get('context')
 
-# Continue with context
-task2.params['context'] = context
-result2 = await handler.execute(task2)
-```
+The `context` parameter is passed through to Ollama, but the result of
+`ollama/generate` does not include Ollama's `context`, so it cannot be chained
+from one task to the next. Use `ollama/chat` with the earlier messages instead.
 
-### Streaming with Progress
+### Streaming
 ```python
 params = {
     'model': 'llama2',
     'prompt': 'Long story prompt',
     'stream': True
 }
-# Handler collects streamed chunks automatically
+# Handler collects streamed chunks into one result
 ```
 
 ## Models
@@ -263,5 +274,5 @@ Popular models for different use cases:
 ## See Also
 
 - [Ollama Documentation](https://github.com/ollama/ollama)
-- [Gleitzeit Handlers Guide](../handlers.md)
-- [Example Scripts](../../examples/ollama_example.py)
+- [HTTP Handler](HTTP_HANDLER.md), [Python Handler](PYTHON_HANDLER.md)
+- [Example Scripts](../../examples/07_ollama_llm.py), [ollama_example.py](../../examples/ollama_example.py)

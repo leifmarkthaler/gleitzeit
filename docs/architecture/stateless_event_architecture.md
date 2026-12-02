@@ -48,17 +48,18 @@ class EventStore:
     """Not a state container - just a Redis writer"""
 
     async def store_event(self, event_type, workflow_id, task_id, data):
-        # Simply appends to Redis stream
+        # Simply appends to the run's Redis stream (and publishes it for WebSocket clients)
         await self.redis.xadd(
-            f"events:{workflow_id}",
-            {"type": event_type, "task": task_id, "data": json.dumps(data)}
+            f"{{shard:{shard}}}:events:{workflow_id}",
+            {"event_type": event_type, "task_id": task_id, "data": json.dumps(data)},
+            maxlen=10000, approximate=True
         )
         # No state maintained in EventStore!
 ```
 
 The EventStore:
 - ✅ Writes to Redis streams (stateless operation)
-- ✅ Fire-and-forget pattern (no waiting for confirmation)
+- ✅ One XADD + PUBLISH per event; nothing is read back during execution
 - ❌ Does NOT maintain any in-memory state
 - ❌ Does NOT coordinate between workers
 
@@ -160,12 +161,10 @@ async def complete_task(task_id, result):
         "result": result
     })  # ~0.5ms
 
-    # Event emission is async/fire-and-forget
-    asyncio.create_task(
-        event_store.store_event(EventType.TASK_COMPLETED, ...)
-    )  # ~0.5ms but doesn't block
+    # Event emission: one more awaited Redis write
+    await event_store.store_event(EventType.TASK_COMPLETED, ...)  # ~0.5ms
 
-    # Total blocking time: still ~0.5ms
+    # Total: ~1ms - the event adds one round trip, no coordination
 ```
 
 ## Proof of Statelessness
@@ -222,6 +221,8 @@ await redis.xadd(
 )
 ```
 
+No TTL is set on event streams. When a finished run is archived (after `archive.keep_in_redis_days`: completed 7 days, failed/cancelled 30 by default), the archive worker copies its events into the run's archive manifest and removes the stream from Redis; the events API then serves them from the manifest. See [Archive](../features/archive.md).
+
 ### Sharding Maintains Locality
 
 ```
@@ -243,7 +244,8 @@ There is no replay worker. A replay is a **new run** linked to the original
 (see [Replay, attempts and lineage](../features/replay.md)):
 
 1. **The API plans it** - `POST /workflows/{id}/replay` reads the stored
-   definition and results of the original from Redis, decides which tasks run
+   definition and results of the original (from Redis, or from the archive
+   manifest for an archived run), decides which tasks run
    again and which results are reused (a pure function of definition + results),
    and writes the plan to `workflow:replay:<new run>`.
 2. **The new run is submitted normally** - same path as any other workflow.
@@ -306,12 +308,12 @@ class StatelessWorker:
 
 ### 2. Append-Only Events
 - ✅ Events are immutable and append-only
-- ❌ Never update or delete events
+- ❌ Never update events (they leave Redis only as a whole, when the run is archived or deleted)
 - ❌ Never query events during execution
 
-### 3. Fire-and-Forget Emission
-- ✅ Emit events asynchronously
-- ❌ Don't wait for event confirmation
+### 3. Observational Emission
+- ✅ Emit events as a side record of what happened
+- ❌ Don't make execution depend on an event being stored
 - ❌ Don't depend on event ordering
 
 ### 4. Computation Over Storage
@@ -323,8 +325,8 @@ class StatelessWorker:
 
 | Operation | Without Events | With Events | Impact |
 |-----------|---------------|-------------|---------|
-| Task Start | ~1ms | ~1.5ms | +0.5ms async |
-| Task Complete | ~1ms | ~1.5ms | +0.5ms async |
+| Task Start | ~1ms | ~1.5ms | +0.5ms |
+| Task Complete | ~1ms | ~1.5ms | +0.5ms |
 | Parameter Resolution | ~2ms | ~2ms | No change |
 | Workflow Submit | ~5ms | ~5.5ms | +0.5ms |
 | Scaling to 100 workers | Instant | Instant | No change |
@@ -354,6 +356,6 @@ Gleitzeit's event system maintains complete statelessness by:
 2. **Using Redis as the single source of truth** - All data lives in Redis, none in workers
 3. **Keeping workers independent** - No coordination, communication, or shared state
 4. **Computing over storing** - Parameters resolved on-demand, not cached
-5. **Appending asynchronously** - Events don't block or create dependencies
+5. **Appending only** - Events don't create dependencies
 
 This architecture ensures that adding comprehensive event tracking and replay capabilities doesn't compromise the core benefits of a stateless, scalable workflow system. Workers remain disposable, scalable, and location-independent while providing complete visibility into workflow execution.

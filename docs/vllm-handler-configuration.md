@@ -22,6 +22,11 @@ handlers:
       half_open_max_calls: 3
 ```
 
+(The settings can also be nested under `handlers.vllm.config:`, like the other
+handlers in `gleitzeit.yaml.default`.) The request timeout is the task's
+`timeout` (300 s unless the task sets one). `model` is required on every
+`vllm/completions` and `vllm/chat` task, even with a `default_model`.
+
 ## Starting vLLM Server
 
 ### Basic Usage
@@ -187,7 +192,8 @@ tasks:
 
 ### Streaming Response
 
-When `stream: true`, response includes:
+When `stream: true`, the handler collects the streamed chunks and returns one
+result (there is no live output):
 ```python
 {
     'text': 'Full accumulated text',
@@ -267,8 +273,8 @@ tasks:
 The vLLM handler includes:
 
 - **Circuit Breaker**: Automatically opens after 5 consecutive failures, preventing cascading failures
-- **Timeout Protection**: Configurable timeouts prevent hanging requests
-- **Retry Support**: Works with Gleitzeit's retry mechanism
+- **Timeout Protection**: The task's `timeout` prevents hanging requests
+- **Retry Support**: Transient errors (connection errors, timeouts) are retried according to the task's `retry:`; other errors fail the task
 - **Detailed Errors**: Clear error messages with error codes
 
 ### Common Errors
@@ -277,15 +283,16 @@ The vLLM handler includes:
 |-------|-------|----------|
 | `CONNECTION_REFUSED` | vLLM server not running | Start vLLM with `vllm serve <model>` |
 | `PROVIDER_ERROR` | Invalid model or parameters | Check model name and parameters |
-| `TIMEOUT` | Request took too long | Increase timeout or reduce max_tokens |
-| `CIRCUIT_BREAKER_OPEN` | Too many failures | Wait for circuit breaker to reset |
+| `INVALID_PARAMS` | Missing/invalid parameters (e.g. no `model`) | Check the task's params |
+| `PROVIDER_NOT_AVAILABLE` / "circuit breaker open" | Too many failures | Wait for circuit breaker to reset |
+| "Task timed out after ...s" | Request took too long | Increase the task's `timeout` or reduce max_tokens |
 
 ## Best Practices
 
 1. **Model Selection**: Use smaller models (7B) for faster responses, larger (70B+) for better quality
 2. **Temperature**: Use 0.0-0.3 for factual tasks, 0.7-1.0 for creative tasks
 3. **Max Tokens**: Set reasonable limits to prevent runaway generation
-4. **Streaming**: Enable for long-form content to see progress
+4. **Streaming**: Optional - the result is the same collected text either way
 5. **Circuit Breaker**: Keep default settings unless you have specific needs
 6. **Timeouts**: Set based on your model size and hardware (larger models need more time)
 
@@ -323,6 +330,7 @@ tasks:
     type: vllm
     method: vllm/chat
     params:
+      model: "meta-llama/Llama-2-13b-hf"
       messages:
         - role: "system"
           content: "Classify the sentiment as positive, negative, or neutral"
@@ -336,7 +344,8 @@ tasks:
     type: vllm
     method: vllm/completions
     params:
-      prompt: "Generate a customer service response for positive feedback:"
+      model: "meta-llama/Llama-2-13b-hf"
+      prompt: "Generate a customer service response for ${classify.message.content} feedback:"
       max_tokens: 150
       temperature: 0.7
     depends_on: [classify]
@@ -345,6 +354,6 @@ tasks:
 
 ## Related
 
-- [Ollama Handler](ollama-handler.md) - Similar handler for Ollama
-- [HTTP Handler](http-handler.md) - Generic HTTP client
+- [Ollama Handler](handlers/ollama.md) - Similar handler for Ollama
+- [HTTP Handler](handlers/HTTP_HANDLER.md) - Generic HTTP client
 - [vLLM Documentation](https://docs.vllm.ai/) - Official vLLM docs

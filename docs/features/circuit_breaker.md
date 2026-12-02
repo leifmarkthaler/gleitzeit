@@ -4,6 +4,10 @@
 
 Gleitzeit implements the Circuit Breaker pattern to protect against cascading failures when external services become unavailable. The circuit breaker monitors for failures and automatically "opens" to fail fast when a service is down, preventing unnecessary resource consumption and improving system resilience.
 
+Built-in use: the **Ollama** and **vLLM** handlers each wrap their calls in a
+circuit breaker (`core/circuit_breaker.py`). The breaker lives in memory in each
+TaskExecutionWorker process - every worker process has its own circuit state.
+
 ## Key Concepts
 
 ### Circuit States
@@ -58,20 +62,25 @@ breaker = CircuitBreaker("service_name", config)
 
 ### Handler Configuration
 
-Configure circuit breakers in handler initialization:
+The circuit breakers of the Ollama and vLLM handlers are configured in
+`gleitzeit.yaml` (not per workflow):
 
 ```yaml
-# In workflow YAML
-config:
-  handlers:
-    ollama:
-      base_url: "http://localhost:11434"
+# gleitzeit.yaml
+handlers:
+  ollama:
+    config:
+      base_url: http://localhost:11434
       circuit_breaker:
-        failure_threshold: 5
+        failure_threshold: 3
         success_threshold: 2
         reset_timeout: 60
         half_open_max_calls: 3
 ```
+
+(`vllm` takes the same `circuit_breaker` keys. An `enabled` key appears in the
+default config but is not read - the breaker is always active. The Ollama
+handler counts every exception as a failure.)
 
 Or programmatically:
 
@@ -128,15 +137,16 @@ except Exception as e:
 
 ### Integration with Handlers
 
-The circuit breaker is integrated into handlers that call external services:
+The circuit breaker is integrated into handlers that call external services
+(simplified from `handlers/ollama.py`):
 
 ```python
 class OllamaHandler(BaseHandler):
     def __init__(self, config):
-        # Initialize circuit breaker
+        # Initialize circuit breaker (settings from handlers.ollama.config.circuit_breaker)
         self.circuit_breaker = CircuitBreaker(
             name=f"ollama_{self.base_url}",
-            config=CircuitBreakerConfig.for_external_service()
+            config=CircuitBreakerConfig(failure_threshold=..., reset_timeout=...)
         )
 
     async def execute(self, task):
@@ -224,23 +234,22 @@ elif breaker.is_closed():
 name: llm-workflow-with-circuit-breaker
 tasks:
   - id: generate_summary
+    type: ollama
     method: ollama/generate
     params:
-      model: llama2
-      prompt: "Summarize this text: ${input.text}"
-    # If Ollama is down, this fails fast after threshold
-
-  - id: fallback_summary
-    method: python/exec
-    params:
-      code: |
-        # Simple fallback if LLM is unavailable
-        text = workflow.get_param('input.text')
-        return {"summary": text[:200] + "..."}
-    when: "generate_summary.failed"
+      model: llama3.2
+      prompt: "Summarize: Gleitzeit is a workflow engine on Redis Streams."
+    # If Ollama is down, this fails fast once the circuit is open
 ```
 
-### Example 2: Database Operations
+There is no conditional fallback task (`when:`): under the hard-fail policy a
+task that fails permanently fails the workflow. See
+`examples/circuit_breaker_workflow.yaml` for a runnable example.
+
+### Example 2: Database Operations (custom handler)
+
+Illustrative - Gleitzeit has no database handler; this shows how a custom
+handler could use the breaker:
 
 ```python
 class DatabaseHandler(BaseHandler):
@@ -257,58 +266,25 @@ class DatabaseHandler(BaseHandler):
         )
 ```
 
-### Example 3: Multi-Service Workflow
+### Example 3: Multiple Services
 
-```yaml
-name: multi-service-workflow
-config:
-  handlers:
-    # Each service gets its own circuit breaker
-    openai:
-      circuit_breaker:
-        failure_threshold: 5
-        reset_timeout: 120
-
-    ollama:
-      circuit_breaker:
-        failure_threshold: 3
-        reset_timeout: 60
-
-    database:
-      circuit_breaker:
-        failure_threshold: 2
-        reset_timeout: 30
-
-tasks:
-  # If OpenAI is down, fails fast
-  - id: gpt_analysis
-    method: openai/completion
-    params:
-      prompt: "Analyze: ${data}"
-
-  # If Ollama is down, fails fast independently
-  - id: local_llm_backup
-    method: ollama/generate
-    params:
-      prompt: "Analyze: ${data}"
-    when: "gpt_analysis.failed"
-
-  # Database has its own circuit breaker
-  - id: store_result
-    method: database/insert
-    params:
-      table: results
-      data: "${gpt_analysis.result || local_llm_backup.result}"
-```
+Each handler instance has its own breaker, named after the service URL
+(`ollama_<base_url>`, `vllm_<base_url>`): an outage of the vLLM server opens only
+the vLLM circuit; Ollama tasks keep running.
 
 ## Behavior with Gleitzeit's Hard-Fail Approach
 
 The circuit breaker **maintains Gleitzeit's hard-fail semantics**:
 
 1. **Task still fails** - When circuit is open, task fails immediately
-2. **Workflow still fails** - Failed task causes workflow failure as normal
-3. **Faster failure** - Circuit breaker makes failure faster, not hidden
-4. **No masking** - Failures are not hidden or automatically retried
+2. **Retries still apply** - the handlers report an open circuit as an ordinary
+   (transient) task failure, so the RetryWorker retries it according to the
+   task's `retry:` (default: 2 retries). With the default delays (≤ 30 s) and
+   `reset_timeout` (60 s) these retries usually also fail fast.
+   (`CircuitOpenError` is in the retry service's non-retryable list, but the
+   handlers do not report that error type.)
+3. **Workflow still fails** - A permanently failed task causes workflow failure as normal
+4. **Faster failure** - Circuit breaker makes failure faster, not hidden
 
 The benefit is **faster failure** and **resource protection**, not failure recovery.
 
@@ -362,6 +338,10 @@ config = CircuitBreakerConfig(
 ```
 
 ### Distributed Circuit Breakers (Future)
+
+`RedisBackedCircuitBreaker` exists in `core/circuit_breaker.py`, but its state is
+not loaded from or saved to Redis during calls yet, so it currently behaves like
+the in-memory breaker. No handler uses it.
 
 ```python
 # Share circuit state across workers (planned feature)
@@ -419,16 +399,18 @@ async def test_handler_with_circuit_breaker():
 ```bash
 # Test with service down
 docker stop ollama
-gleitzeit workflow submit examples/circuit_breaker_workflow.yaml
+gleitzeit submit --wait examples/circuit_breaker_workflow.yaml
 # Should fail fast after threshold
 
 # Bring service back up
 docker start ollama
 # Wait for reset_timeout
 sleep 60
-gleitzeit workflow submit examples/circuit_breaker_workflow.yaml
+gleitzeit submit --wait examples/circuit_breaker_workflow.yaml
 # Should work normally
 ```
+
+Unit tests: `pytest tests/test_circuit_breaker.py`.
 
 ## Troubleshooting
 
@@ -440,7 +422,8 @@ gleitzeit workflow submit examples/circuit_breaker_workflow.yaml
 1. Check `reset_timeout` - may need to wait longer
 2. Verify `success_threshold` - may need multiple successes
 3. Check for intermittent failures reopening circuit
-4. Manually reset if needed: `breaker.reset()`
+4. Restart the task execution workers to reset their (in-memory) breakers
+   (`POST /system/workers/{id}/restart` with the API token)
 
 ### Circuit Opens Too Quickly
 
@@ -465,7 +448,7 @@ gleitzeit workflow submit examples/circuit_breaker_workflow.yaml
 
 1. **Set appropriate thresholds** - Balance between tolerance and protection
 2. **Use different configs per service** - Databases vs APIs have different needs
-3. **Monitor circuit states** - Alert when circuits open frequently
+3. **Monitor circuit states** - The workers log every state change (`Circuit breaker '...' is now OPEN`)
 4. **Test failure scenarios** - Ensure graceful degradation
 5. **Document fallback behavior** - Clear expectations when services are down
 6. **Don't hide failures** - Circuit breaker should make failures faster, not hidden

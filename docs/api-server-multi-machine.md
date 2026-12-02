@@ -2,13 +2,19 @@
 
 ## Overview
 
-The Gleitzeit API server (`src/gleitzeit/api/main.py`) has been enhanced with multi-machine deployment support, enabling distributed workflow orchestration across multiple servers. This document describes the API server changes and how they integrate with the broader multi-machine architecture.
+The Gleitzeit API server (`src/gleitzeit/api/main.py`) contains a discovery API (machine/instance identity and service registry in Redis). This document describes it.
+
+> **Status (0.0.8):** For running Gleitzeit on several machines you do not need
+> the discovery API - see [multi-machine-deployment.md](multi-machine-deployment.md)
+> (shared Redis, the API token, a shared S3 archive). Every endpoint below needs
+> the API token (`X-API-Key`, see [api/API_AUTHENTICATION.md](api/API_AUTHENTICATION.md)).
+> `gleitzeit serve --instance-name` is deprecated and has no effect.
 
 ## Key Changes to API Server
 
 ### Instance Initialization
 
-The API server now automatically initializes its instance identity from environment variables set by the CLI:
+The API server initializes its instance identity at startup if `GLEITZEIT_INSTANCE_NAME` is set in its environment:
 
 ```python
 # In lifespan function
@@ -18,30 +24,27 @@ if instance_name:
     initialize_instance(instance_name, instance_role)
 ```
 
-This ensures the API server has proper identity for:
-- Service registration in Redis
-- Machine-aware operations
-- Service discovery functionality
+`gleitzeit serve` does not set `GLEITZEIT_INSTANCE_NAME` (it passes only
+`GLEITZEIT_INSTANCE_ID` to the processes it starts), so without it
+`GET /discovery/instance/current` answers "Instance not initialized".
 
 ### Environment Variables
 
-The API server receives these environment variables from the CLI:
-
-| Variable | Description | Example |
-|----------|-------------|---------|
-| `GLEITZEIT_INSTANCE_ID` | Unique instance identifier | `multi-ma-c4ca6a8f` |
-| `GLEITZEIT_INSTANCE_NAME` | Human-readable instance name | `multi-machine-test` |
-| `GLEITZEIT_INSTANCE_ROLE` | Instance role | `standalone` |
-| `GLEITZEIT_DEPLOYMENT_ID` | Combined machine:instance ID | `server1:multi-ma-c4ca6a8f` |
-| `GLEITZEIT_REDIS_NAMESPACE` | Redis namespace for instance | `gleitzeit:multi-ma-c4ca6a8f` |
+| Variable | Read by | Description |
+|----------|---------|-------------|
+| `GLEITZEIT_INSTANCE_NAME` | API server | Instance name; enables instance initialization |
+| `GLEITZEIT_INSTANCE_ROLE` | API server | Instance role (default `standalone`) |
+| `GLEITZEIT_INSTANCE_ID` | processes started by `serve` | Instance identifier |
+| `GLEITZEIT_DATACENTER`, `GLEITZEIT_RACK`, `GLEITZEIT_NETWORK_ZONE` | machine info | Location metadata (default `default`) |
+| `GLEITZEIT_ENVIRONMENT` | instance metadata | e.g. `development` (default) |
 
 ### Discovery API Integration
 
-The API server now includes the discovery router providing REST endpoints for multi-machine operations:
+The API server includes the discovery router; like all routers except `/health` it requires the API token:
 
 ```python
 from .discovery import router as discovery_router
-app.include_router(discovery_router, tags=["discovery"])
+app.include_router(discovery_router, tags=["discovery"], dependencies=_auth)
 ```
 
 ## Discovery API Endpoints
@@ -192,40 +195,25 @@ Check health of all instances of a service type:
 }
 ```
 
-## CORS Configuration
+## CORS and Security
 
-The API server automatically configures CORS to allow cross-origin requests from UI instances:
+The API server adds no CORS middleware: the browser only talks to the UI server,
+which calls the API with the token server-side. (The `security.cors` section in
+`gleitzeit.yaml` is not read.)
 
-```python
-# CORS origins are computed from serve configuration
-if cors_config.get('use_serve_config', True):
-    # Adds API and UI URLs from configuration
-    allowed_origins.extend([
-        f"http://{api_host}:{api_port}",
-        f"http://{ui_host}:{ui_port}"
-    ])
-```
-
-## Security Middleware
-
-The API server maintains all security features in multi-machine deployments:
-
-- **Rate Limiting**: Per-instance rate limits
-- **Request Tracking**: Tracks requests with instance context
-- **Audit Logging**: Logs include instance and machine information
-- **IP Whitelisting**: Can be configured per deployment
+Access control is the API token alone - there are no users, roles, rate limiting,
+audit or IP-allowlist middleware. Put a TLS-terminating proxy in front before
+exposing the API to other machines. See [api/API_AUTHENTICATION.md](api/API_AUTHENTICATION.md).
 
 ## Lifecycle Management
 
 ### Startup Sequence
 
 1. Load configuration from `gleitzeit.yaml`
-2. Initialize instance from environment variables
+2. Initialize instance from environment variables (if `GLEITZEIT_INSTANCE_NAME` is set)
 3. Connect to Redis
-4. Initialize client connection pool
-5. Register discovery service
-6. Start security middleware
-7. Begin serving requests
+4. Load the API token
+5. Begin serving requests
 
 ### Shutdown Sequence
 
@@ -237,31 +225,8 @@ The API server maintains all security features in multi-machine deployments:
 
 ## Configuration
 
-The API server reads multi-machine configuration from `gleitzeit.yaml`:
-
-```yaml
-# Deployment configuration
-deployment:
-  datacenter: ${GLEITZEIT_DATACENTER:-default}
-  rack: ${GLEITZEIT_RACK:-default}
-  network_zone: ${GLEITZEIT_NETWORK_ZONE:-default}
-
-  # Instance metadata
-  environment: ${GLEITZEIT_ENVIRONMENT:-development}
-  region: ${GLEITZEIT_REGION:-default}
-  zone: ${GLEITZEIT_ZONE:-default}
-  cluster: ${GLEITZEIT_CLUSTER:-default}
-
-  # Network tags for communication control
-  network_tags:
-    - ${GLEITZEIT_ENVIRONMENT:-development}-network
-
-# Service discovery
-discovery:
-  enabled: true
-  cache_ttl: 60  # Cache discovery results
-  prefer_local: true  # Prefer same-machine services
-```
+There is no `deployment:` or `discovery:` section in `gleitzeit.yaml`; location
+metadata comes from the environment variables listed above.
 
 ## Integration with ProcessManager
 
@@ -288,13 +253,10 @@ The API server handles multi-machine specific errors:
 ### Starting API Server with Multi-Machine Support
 
 ```bash
-# Start with specific instance name
-gleitzeit serve --instance-name "api-prod-1"
-
 # With datacenter configuration
 export GLEITZEIT_DATACENTER="us-west-1"
 export GLEITZEIT_RACK="rack-42"
-gleitzeit serve --instance-name "api-west-1"
+gleitzeit serve
 ```
 
 ### Using Discovery API from Client
@@ -302,19 +264,21 @@ gleitzeit serve --instance-name "api-west-1"
 ```python
 import requests
 
-# Get current instance info
-response = requests.get("http://localhost:8000/discovery/instance/current")
+HEADERS = {"X-API-Key": "..."}   # `gleitzeit token` prints it
+
+# Get current instance info (needs GLEITZEIT_INSTANCE_NAME, see above)
+response = requests.get("http://localhost:8000/discovery/instance/current", headers=HEADERS)
 instance = response.json()
 print(f"Running on {instance['machine']['hostname']}")
 
 # Find all API services
-response = requests.get("http://localhost:8000/discovery/services/api")
+response = requests.get("http://localhost:8000/discovery/services/api", headers=HEADERS)
 apis = response.json()
 for api in apis['services']:
     print(f"API at {api['url']} on {api['machine_id']}")
 
 # Get deployment topology
-response = requests.get("http://localhost:8000/discovery/topology")
+response = requests.get("http://localhost:8000/discovery/topology", headers=HEADERS)
 topology = response.json()
 print(f"Total machines: {topology['total_machines']}")
 print(f"Total instances: {topology['total_instances']}")
@@ -322,11 +286,8 @@ print(f"Total instances: {topology['total_instances']}")
 
 ## Best Practices
 
-1. **Always Name Instances**: Use meaningful instance names for easy identification
-2. **Set Location Metadata**: Configure datacenter/rack/zone for optimal service selection
-3. **Use Network Tags**: Control which instances can communicate
-4. **Monitor Discovery**: Check discovery endpoints to verify deployment health
-5. **Cache Discovery Results**: Use appropriate caching for discovery queries
+1. **Set Location Metadata**: Configure datacenter/rack/zone for optimal service selection
+2. **Monitor Discovery**: Check discovery endpoints to verify deployment health
 
 ## Troubleshooting
 
@@ -334,9 +295,8 @@ print(f"Total instances: {topology['total_instances']}")
 
 If discovery endpoints return "Instance not initialized":
 
-1. Check environment variables are set
+1. Check that `GLEITZEIT_INSTANCE_NAME` is set in the API server's environment
 2. Verify instance initialization in startup logs
-3. Ensure started via CLI `serve` command
 
 ### Services Not Discoverable
 
@@ -352,21 +312,20 @@ If services don't appear in discovery:
 If API server fails to start due to port conflicts:
 
 1. Check Redis port allocations
-2. Use `--restart` flag to clean old allocations
+2. Use `gleitzeit serve --restart` to stop running services first
 3. Verify no manual processes on ports
 
 ## Migration Notes
 
 ### From Single-Machine to Multi-Machine
 
-1. No code changes required in API server
-2. Set appropriate environment variables
-3. Configure network topology in `gleitzeit.yaml`
-4. Update client code to use discovery API
+See [multi-machine-deployment.md](multi-machine-deployment.md): all machines
+share one Redis and one archive (S3-compatible), and clients on other machines
+need the API token (`GleitzeitClient(api_url, api_key=...)`).
 
 ### Backward Compatibility
 
 The API server maintains full backward compatibility:
 - Works without instance initialization (single-machine mode)
 - Discovery endpoints gracefully handle missing instance
-- All existing endpoints function unchanged
+- All other endpoints work the same (with the API token)

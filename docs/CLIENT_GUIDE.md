@@ -1,7 +1,6 @@
 # Gleitzeit Python Client Guide
 
-**Version:** 0.0.7
-**Last Updated:** November 2025
+**Version:** 0.0.8
 
 Complete guide for using the Gleitzeit Python Client SDK.
 
@@ -27,8 +26,7 @@ Complete guide for using the Gleitzeit Python Client SDK.
 ## Installation
 
 ```bash
-# Install Gleitzeit with client dependencies
-cd /path/to/gleitzeit-0.0.7
+# Install Gleitzeit with client dependencies (from the repository root)
 pip install -e .
 ```
 
@@ -100,9 +98,12 @@ client = GleitzeitClient(
     api_key='...',                # the API token (`gleitzeit token` prints it)
     timeout=30,                   # Request timeout in seconds
     pool_size=5,                  # Connection pool size
-    retry_config={                # Custom retry configuration
+    retry_config={                # Custom retry configuration (all keys required)
         'max_retries': 3,
-        'backoff_factor': 2.0
+        'initial_delay': 1.0,
+        'max_delay': 30.0,
+        'exponential_base': 2,
+        'jitter': True
     }
 )
 ```
@@ -160,10 +161,10 @@ for response in responses:
 ```python
 status = await client.get_workflow_status(workflow_id)
 
-print(f"Status: {status.status}")
-print(f"Total tasks: {status.total_tasks}")
-print(f"Completed: {status.completed_tasks}")
-print(f"Failed: {status.failed_tasks}")
+print(f"Status: {status.status}")      # pending, running, completed, failed, cancelled
+print(f"Submitted: {status.created_at}")
+print(f"Completed at: {status.completed_at}")
+print(f"Error: {status.error}")
 ```
 
 ### Wait for Completion (Polling)
@@ -192,15 +193,17 @@ print(f"Cancelled: {result}")
 ### List Workflows
 
 ```python
-# List all workflows
-workflows = await client.list_workflows(limit=100)
+# List workflow IDs (one page; offset= for the next one)
+workflow_ids = await client.list_workflows(limit=100)
 
 # Filter by status
 completed = await client.list_workflows(status='completed', limit=50)
 failed = await client.list_workflows(status='failed', limit=50)
 
+# full_data=True returns the workflow data instead of just the IDs
+workflows = await client.list_workflows(limit=20, full_data=True)
 for wf in workflows:
-    print(f"{wf.workflow_id}: {wf.status}")
+    print(wf)
 ```
 
 ---
@@ -209,12 +212,19 @@ for wf in workflows:
 
 ### Get Task Details
 
-```python
-task = await client.get_task(task_id, workflow_id=workflow_id)
+Task endpoints use the task's internal ID (`task_id`). Get it from
+`get_workflow_tasks()`, where `name` is the id you gave the task:
 
-print(f"Task: {task.task_id}")
-print(f"Status: {task.status}")
-print(f"Result: {task.result}")
+```python
+tasks = await client.get_workflow_tasks(workflow_id)
+task_id = next(t['task_id'] for t in tasks if t['name'] == 'process')
+
+task = await client.get_task(task_id)              # raw dict
+status = await client.get_task_status(task_id)     # TaskStatus object
+
+print(f"Task: {status.task_id}")
+print(f"Status: {status.status}")
+print(f"Error: {status.error}")
 ```
 
 ### Get Task Result
@@ -235,25 +245,37 @@ for log in logs:
 ### List Tasks
 
 ```python
-# List all tasks in a workflow
-tasks = await client.list_tasks(workflow_id=workflow_id)
-
-# List all failed tasks
-failed_tasks = await client.get_failed_tasks(workflow_id=workflow_id, limit=100)
-
+# All tasks of a workflow (dicts with task_id, name, status, ...)
+tasks = await client.get_workflow_tasks(workflow_id)
 for task in tasks:
-    print(f"{task.task_id}: {task.status}")
+    print(f"{task['name']} ({task['task_id']}): {task.get('status')}")
+
+# Task IDs across workflows, optionally filtered (full_data=True for the data)
+task_ids = await client.list_tasks(status='failed', limit=100)
+
+# Failed tasks of a workflow (TaskStatus objects)
+failed_tasks = await client.get_failed_tasks(workflow_id)
 ```
 
-### Retry Failed Tasks
+### Attempts, Retry and Replay
 
 ```python
-# Retry a specific task
-await client.retry_task(task_id, workflow_id=workflow_id)
+# Every attempt of a task (worker, times, status, error) and its input
+attempts = await client.get_task_attempts(task_id)
 
-# Retry all failed tasks in a workflow
+# Continue a failed run in place: retry one failed task ...
+await client.retry_task(task_id)
+
+# ... or all failed tasks of the workflow (same as retry_workflow)
 await client.retry_failed_tasks(workflow_id)
+
+# Replay as a new, linked run (the original is not changed)
+new_run = await client.replay_workflow(workflow_id, from_task='process')
+single = await client.replay_task(task_id, params={'code': 'result = 1'})
+lineage = await client.get_lineage(workflow_id)
 ```
+
+See [features/replay.md](features/replay.md).
 
 ---
 
@@ -289,11 +311,11 @@ asyncio.run(main())
 ### Stream Workflow Events
 
 ```python
-async for event in client.stream_workflow_events(workflow_id):
-    print(f"Event: {event.event_type}")
-    print(f"Data: {event.data}")
+async for event in client.stream_workflow_events(workflow_ids=[workflow_id]):
+    print(f"Event: {event.get('event_type')}")
+    print(f"Data: {event.get('data')}")
 
-    if event.event_type in ['workflow:completed', 'workflow:failed']:
+    if event.get('event_type') in ['workflow:completed', 'workflow:failed']:
         break
 ```
 
@@ -302,8 +324,13 @@ async for event in client.stream_workflow_events(workflow_id):
 ```python
 workflow_ids = ['wf1', 'wf2', 'wf3']
 
-async for event in client.watch_multiple_workflows(workflow_ids):
-    print(f"Workflow {event.workflow_id}: {event.event_type}")
+summary = await client.watch_multiple_workflows(
+    workflow_ids,
+    on_workflow_complete=lambda wid, e: print(f"{wid} completed"),
+    on_workflow_failed=lambda wid, e: print(f"{wid} failed"),
+    timeout=600
+)
+print(summary)
 ```
 
 ### Task-Level Monitoring
@@ -311,6 +338,7 @@ async for event in client.watch_multiple_workflows(workflow_ids):
 ```python
 await client.wait_for_task_ws(
     task_id,
+    workflow_id,
     on_complete=lambda e: print(f"Task completed: {e}"),
     on_failure=lambda e: print(f"Task failed: {e}"),
     timeout=60
@@ -325,13 +353,13 @@ await client.wait_for_task_ws(
 
 ```python
 # Basic health check
-health = await client.health_check()
-print(f"Status: {health.status}")
+health = await client.health_check()          # dict
+print(f"Status: {health['status']}")
 
-# Detailed system health
+# Detailed system health (SystemHealth object)
 system_health = await client.get_system_health()
-print(f"Redis: {system_health.redis}")
-print(f"Workers: {system_health.workers}")
+print(f"Redis: {system_health.redis_connected}")
+print(f"Workers: {system_health.worker_count}")
 ```
 
 ### Worker Status
@@ -349,17 +377,12 @@ for worker in workers:
 
 ```python
 # Get system-wide metrics
-metrics = await client.get_system_metrics()
-print(f"Total workflows: {metrics.total_workflows}")
-print(f"Active workflows: {metrics.active_workflows}")
+metrics = await client.get_system_metrics()      # dict
+print(metrics)
 
-# Get workflow metrics
-wf_metrics = await client.get_workflow_metrics(workflow_id)
-print(f"Duration: {wf_metrics.duration}")
-
-# Get task metrics
-task_metrics = await client.get_task_metrics(task_id, workflow_id)
-print(f"Execution time: {task_metrics.execution_time}")
+# Workflow and task metrics for a time range ("1h", "24h", "7d")
+wf_metrics = await client.get_workflow_metrics(time_range='24h')
+task_metrics = await client.get_task_metrics(time_range='1h')
 ```
 
 ### Queue Depths
@@ -377,7 +400,7 @@ for queue_name, depth in queues.items():
 
 ### Task Dependencies
 
-Tasks can depend on the results of other tasks. Dependency results are passed via the `inputs` variable:
+Tasks can depend on the results of other tasks. Dependency results are passed via the `inputs` variable, keyed by the task ids you wrote (`${task_id.field}` references in params work too):
 
 ```python
 workflow = {
@@ -482,27 +505,34 @@ result = {"total": total}  # Should be 60
 
 ### Automatic Retries
 
-The client automatically retries failed requests with exponential backoff:
+The client automatically retries failed *requests* (network errors, timeouts,
+HTTP 5xx) with exponential backoff; 4xx answers are not retried:
 
 ```python
 client = GleitzeitClient(
     retry_config={
         'max_retries': 3,
-        'backoff_factor': 2.0,
-        'max_backoff': 30.0
+        'initial_delay': 1.0,
+        'max_delay': 30.0,
+        'exponential_base': 2,
+        'jitter': True
     }
 )
 ```
 
+This is separate from task retries in a workflow (`retry:` on a task): only
+transient errors (network errors, timeouts, HTTP 5xx, lost task attempts) are
+retried there; an exception in task code fails the task at once.
+
 ### Exception Handling
 
 ```python
-from gleitzeit.client.auth import AuthenticationError, AuthorizationError
+from gleitzeit.client import AuthenticationError, AuthorizationError
 
 try:
     response = await client.submit_workflow(workflow)
 except AuthenticationError:
-    print("Authentication failed - check your credentials")
+    print("API token missing or wrong - see `gleitzeit token`")
 except AuthorizationError:
     print("Not authorized to perform this action")
 except asyncio.TimeoutError:
@@ -524,8 +554,11 @@ if status.status == 'failed':
         print(f"Task {task.task_id} failed: {task.error}")
 
         # Get detailed logs
-        logs = await client.get_task_logs(task.task_id, workflow_id)
+        logs = await client.get_task_logs(task.task_id)
         print(logs)
+
+    # After fixing the cause: continue the run in place
+    await client.retry_workflow(workflow_id)
 ```
 
 ---
@@ -601,6 +634,8 @@ prev_result = dependencies.get("previous_task", {})
 import requests
 
 API_URL = "http://localhost:8000"
+TOKEN = "..."  # `gleitzeit token` prints it
+HEADERS = {"X-API-Key": TOKEN}
 
 # Submit workflow
 workflow = {
@@ -616,14 +651,15 @@ workflow = {
 
 response = requests.post(
     f"{API_URL}/workflows/submit",
-    json={"workflow": workflow}
+    json={"workflow": workflow},
+    headers=HEADERS
 )
 
 workflow_id = response.json()["workflow_id"]
 print(f"Submitted: {workflow_id}")
 
 # Check status
-status_response = requests.get(f"{API_URL}/workflows/{workflow_id}")
+status_response = requests.get(f"{API_URL}/workflows/{workflow_id}", headers=HEADERS)
 status = status_response.json()
 
 print(f"Status: {status['state']['status']}")
@@ -719,11 +755,9 @@ result = {"loaded_count": len(data), "status": "success"}
 
         # Get load task result
         tasks = await client.get_workflow_tasks(response.workflow_id)
-        load_task = next((t for t in tasks if 'load' in str(t)), None)
+        load_task = next((t for t in tasks if t.get('name') == 'load'), None)
         if load_task:
-            # Tasks may be returned as dicts
-            task_id = load_task.get('task_id') if isinstance(load_task, dict) else load_task.task_id
-            result = await client.get_task_result(task_id, response.workflow_id)
+            result = await client.get_task_result(load_task['task_id'])
             print(f"✓ Loaded {result['loaded_count']} records")
 
 asyncio.run(data_pipeline())
@@ -733,6 +767,7 @@ asyncio.run(data_pipeline())
 
 ```python
 import asyncio
+import time
 from gleitzeit.client import GleitzeitClient
 
 async def stress_test(num_workflows=1000):
@@ -777,45 +812,55 @@ asyncio.run(stress_test(1000))
 #### Workflow Operations
 - `submit_workflow(workflow, workflow_id=None, priority=None, metadata=None) -> WorkflowResponse`
 - `submit_workflows_batch(workflows, max_concurrent=5) -> List[WorkflowResponse]`
-- `get_workflow(workflow_id) -> Workflow`
+- `get_workflow(workflow_id) -> dict`
 - `get_workflow_status(workflow_id) -> WorkflowStatus`
-- `get_workflow_tasks(workflow_id) -> List[Task]`
-- `get_workflow_metrics(workflow_id) -> WorkflowMetrics`
-- `cancel_workflow(workflow_id) -> bool`
-- `cancel_workflows_batch(workflow_ids) -> List[bool]`
-- `retry_workflow(workflow_id) -> bool`
-- `list_workflows(status=None, limit=100) -> List[Workflow]`
-- `wait_for_workflow(workflow_id, timeout=300, poll_interval=2) -> WorkflowStatus`
+- `get_workflow_tasks(workflow_id) -> List[dict]`
+- `cancel_workflow(workflow_id) -> dict`
+- `cancel_workflows_batch(workflow_ids, max_concurrent=5) -> List[dict]`
+- `retry_workflow(workflow_id) -> dict` - resume a failed run in place
+- `replay_workflow(workflow_id, from_task=None, workflow=None) -> dict` - new linked run
+- `get_lineage(workflow_id) -> dict`
+- `list_workflows(limit=100, offset=0, status=None, full_data=False) -> List[str] | List[dict]`
+- `wait_for_workflow(workflow_id, timeout=None, poll_interval=2) -> WorkflowStatus`
 
 #### Task Operations
-- `get_task(task_id, workflow_id=None) -> Task`
+- `get_task(task_id, workflow_id=None) -> dict`
 - `get_task_status(task_id, workflow_id=None) -> TaskStatus`
 - `get_task_result(task_id, workflow_id=None) -> Any`
-- `get_task_logs(task_id, workflow_id=None) -> List[str]`
-- `get_task_metrics(task_id, workflow_id=None) -> TaskMetrics`
-- `cancel_task(task_id, workflow_id=None) -> bool`
-- `retry_task(task_id, workflow_id=None) -> bool`
-- `retry_failed_tasks(workflow_id) -> int`
-- `list_tasks(workflow_id=None, status=None) -> List[Task]`
-- `get_failed_tasks(workflow_id=None, limit=100) -> List[Task]`
+- `get_task_logs(task_id, workflow_id=None) -> List`
+- `get_task_events(task_id) -> List[dict]`
+- `get_task_attempts(task_id) -> dict`
+- `get_task_dependencies(task_id, workflow_id) -> List[str]`
+- `get_task_dependents(task_id, workflow_id) -> List[str]`
+- `cancel_task(task_id, workflow_id=None) -> dict`
+- `retry_task(task_id, workflow_id=None) -> dict`
+- `retry_failed_tasks(workflow_id) -> dict`
+- `replay_task(task_id, params=None) -> dict`
+- `list_tasks(limit=100, offset=0, status=None, workflow_id=None, full_data=False) -> List`
+- `get_failed_tasks(workflow_id) -> List[TaskStatus]`
+- `wait_for_task(task_id, workflow_id=None, timeout=None, poll_interval=2) -> TaskStatus`
 
 #### WebSocket Operations
-- `wait_for_workflow_async(workflow_id, on_complete=None, on_failure=None, timeout=300)`
-- `wait_for_task_ws(task_id, on_complete=None, on_failure=None, timeout=300)`
-- `stream_workflow_events(workflow_id) -> AsyncIterator[Event]`
-- `watch_multiple_workflows(workflow_ids) -> AsyncIterator[Event]`
-- `monitor_all_workflows() -> AsyncIterator[Event]`
+- `wait_for_workflow_async(workflow_id, on_event=None, on_complete=None, on_failure=None, on_task_complete=None, timeout=None) -> asyncio.Task`
+- `wait_for_task_ws(task_id, workflow_id, on_complete=None, on_failure=None, timeout=None) -> dict`
+- `stream_workflow_events(workflow_ids=None, task_ids=None) -> AsyncIterator[dict]`
+- `watch_multiple_workflows(workflow_ids, on_workflow_complete=None, on_all_complete=None, on_workflow_failed=None, timeout=None) -> dict`
+- `monitor_all_workflows(on_workflow_start=None, on_workflow_complete=None, on_task_event=None, duration=None)`
+- `get_workflow_events_history(workflow_id, event_types=None, limit=100) -> List[dict]`
+- `get_connection_stats() -> dict`
 
 #### Monitoring Operations
-- `health_check() -> HealthStatus`
+- `health_check() -> dict`
 - `get_system_health() -> SystemHealth`
 - `get_workers_status() -> List[WorkerStatus]`
-- `get_system_metrics() -> SystemMetrics`
+- `get_system_metrics() -> dict`
+- `get_workflow_metrics(time_range="1h") -> dict`
+- `get_task_metrics(time_range="1h") -> dict`
 - `get_queue_depths() -> Dict[str, int]`
-- `get_redis_info() -> Dict`
-- `get_resource_usage() -> ResourceUsage`
+- `get_redis_info() -> dict`
+- `get_resource_usage() -> dict`
+- `get_configuration() -> dict`
 - `check_api_version() -> str`
-
 
 ---
 
@@ -823,8 +868,10 @@ asyncio.run(stress_test(1000))
 
 - **API Documentation:** [docs/api/QUICK_START.md](api/QUICK_START.md)
 - **WebSocket Guide:** [docs/python-client-websocket-examples.md](python-client-websocket-examples.md)
+- **Authentication:** [docs/api/API_AUTHENTICATION.md](api/API_AUTHENTICATION.md)
+- **Replay, attempts, lineage:** [docs/features/replay.md](features/replay.md)
+- **Examples:** [examples/](../examples/)
 - **Test Examples:** [tests/client/](../tests/client/)
-- **Simple REST Examples:** [/tmp/simple_client_test.py](/tmp/simple_client_test.py)
 
 ---
 
@@ -836,5 +883,4 @@ asyncio.run(stress_test(1000))
 
 ---
 
-**Last Updated:** November 4, 2025
-**Version:** 0.0.7
+**Version:** 0.0.8

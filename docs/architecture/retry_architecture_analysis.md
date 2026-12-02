@@ -1,5 +1,17 @@
 # Retry Architecture Analysis - Worker/Handler Alignment
 
+> **Historical design analysis.** Everything under "Current Retry Implementation
+> Location" and "Architectural Misalignment" describes the code *before* the
+> retry refactoring (in-memory `RetryManager`, `RetryMetrics`, `RetryBudget` in
+> the TaskExecutionWorker - all removed). Option 1 + Option 2 were implemented:
+> the TaskExecutionWorker emits failures to `{shard:N}:task:failed`, the
+> **RetryWorker** decides with the Redis-based **StatelessRetryService**
+> (`core/stateless_retry_service.py`) and schedules retry timers in the per-shard
+> due index `{shard:N}:timer:due`; final failures go to `task:permanently_failed`
+> and fail the workflow. Since 0.0.8 only transient errors (network errors,
+> timeouts, HTTP 5xx, lost task attempts) are retried. Current behaviour:
+> [../retry_mechanism.md](../retry_mechanism.md).
+
 ## Current Architecture Overview
 
 ### Gleitzeit's Core Principles
@@ -20,9 +32,9 @@
    - Events: Redis streams
    - Timers: Redis sorted sets
 
-## Current Retry Implementation Location
+## Current Retry Implementation Location (historical)
 
-### Where Retry Logic Lives Now
+### Where Retry Logic Lived (before the refactoring)
 
 ```
 TaskExecutionWorker.handle_task_failure()
@@ -224,6 +236,9 @@ async def handle_task_failure(self, task_id, workflow_id, error):
 - Circuit breaker can stay (it's fail-fast, not retry)
 
 ### 3. With Configuration
+
+(Proposal; not implemented. The RetryWorker reads no retry settings from
+`gleitzeit.yaml` - retries are configured per task with `retry:`.)
 ```yaml
 workers:
   - worker_type: retry
@@ -253,7 +268,9 @@ workers:
 
 ## Conclusion
 
-The current retry implementation violates Gleitzeit's stateless architecture. The recommended approach is:
+*(Written before the refactoring; steps 1 and 2 are done, adaptive configuration was not implemented.)*
+
+The retry implementation at the time violated Gleitzeit's stateless architecture. The recommended approach was:
 
 1. **Immediate**: Refactor to use Redis for all state
 2. **Next**: Create RetryWorker for centralized retry management
