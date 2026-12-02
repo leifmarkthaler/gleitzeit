@@ -207,8 +207,11 @@ gleitzeit/
 # Install with test dependencies
 pip install -e ".[test]"
 
-# Run tests
+# Run tests (unit tests always; tests needing Redis or a running
+# `gleitzeit serve` are skipped with a reason when those aren't available)
 pytest
+pytest -m "not api and not redis"   # unit tests only
+pytest --run-slow                    # also the stress tests
 
 # Development mode with auto-reload
 gleitzeit serve --dev-mode

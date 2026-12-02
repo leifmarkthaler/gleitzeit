@@ -17,17 +17,8 @@ from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.dependency_worker import DependencyWorker
 
 
-def _redis_available() -> bool:
-    try:
-        import redis
-        redis.Redis(socket_connect_timeout=1).ping()
-        return True
-    except Exception:
-        return False
-
-
 pytestmark = [pytest.mark.asyncio,
-              pytest.mark.skipif(not _redis_available(), reason="needs Redis on localhost:6379")]
+              pytest.mark.redis]
 
 
 @pytest.fixture

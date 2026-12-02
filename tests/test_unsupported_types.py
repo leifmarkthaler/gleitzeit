@@ -1,101 +1,38 @@
-#!/usr/bin/env python3
-"""
-Test that unsupported task types are properly rejected.
-"""
+"""Unsupported task types / protocols / methods are rejected when a workflow is submitted."""
 
-import asyncio
-from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
+import pytest
+
+from gleitzeit.core.errors import WorkflowValidationError
 from gleitzeit.workers.base import WorkerConfig
+from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
 
 
-async def test_unsupported_types():
-    """Test that task types without handlers are rejected"""
-    print("\n=== Testing Unsupported Task Types ===")
-    
-    config = WorkerConfig(
-        worker_type="workflow_loader",
-        worker_id="test-loader",
-        consumer_group="test-group"
-    )
-    
-    loader = WorkflowLoaderWorkerV2(config)
-    
-    # Show what IS supported
-    print(f"Supported task types: {list(loader.type_to_protocol.keys())}")
-    print(f"Supported protocols: {list(loader.supported_methods.keys())}")
-    
-    # Try to create a workflow with unsupported task type
-    unsupported_workflow = {
-        'name': 'test-unsupported',
-        'tasks': [
-            {
-                'id': 'shell-task',
-                'type': 'shell',  # Shell has no handler
-                'command': 'echo hello'
-            }
-        ]
-    }
-    
-    # Transform should work but assign unknown protocol
-    transformed = await loader.transform_workflow(unsupported_workflow, 'test-id')
-    shell_task = transformed['tasks'][0]
-    
-    print(f"\nShell task (no handler):")
-    print(f"  Protocol: {shell_task.get('protocol', 'NONE')}")
-    print(f"  Method: {shell_task.get('method', 'NONE')}")
-    
-    # Validation should fail
-    errors = loader.validate_workflow(transformed)
-    
-    if errors:
-        print(f"\n✓ Validation correctly failed:")
-        for error in errors:
-            print(f"  - {error}")
-    else:
-        print(f"\n❌ ERROR: Validation should have failed for unsupported type!")
-        return False
-    
-    # Test with explicit protocol that doesn't exist
-    explicit_unknown = {
-        'name': 'test-unknown-protocol',
-        'tasks': [
-            {
-                'id': 'unknown-task',
-                'protocol': 'unknown/v1',
-                'method': 'unknown/execute',
-                'params': {}
-            }
-        ]
-    }
-    
-    errors = loader.validate_workflow(explicit_unknown)
-    
-    if errors:
-        print(f"\n✓ Unknown protocol correctly rejected:")
-        for error in errors:
-            print(f"  - {error}")
-    else:
-        print(f"\n❌ ERROR: Should have rejected unknown protocol!")
-        return False
-    
-    return True
+@pytest.fixture
+def loader():
+    return WorkflowLoaderWorkerV2(WorkerConfig(worker_type="workflow_loader", worker_id="t", consumer_group="g"))
 
 
-async def main():
-    print("\n" + "="*50)
-    print("   UNSUPPORTED TYPE TEST")
-    print("="*50)
-    
-    success = await test_unsupported_types()
-    
-    if success:
-        print("\n✅ Test passed: Unsupported types are properly rejected")
-        return 0
-    else:
-        print("\n❌ Test failed: Unsupported types not properly handled")
-        return 1
+def workflow(task):
+    return {"name": "w", "tasks": [{"id": "t1", **task}]}
 
 
-if __name__ == "__main__":
-    import sys
-    sys.exit(asyncio.run(main()))
+@pytest.mark.parametrize("task,expected", [
+    ({"type": "shell", "params": {"command": "echo"}}, "unsupported type 'shell'"),
+    ({"type": "workflow", "params": {"workflow_ref": "x.yaml"}}, "unsupported type 'workflow'"),  # not in 0.0.8
+    ({"protocol": "nosuch/v1", "params": {}}, "unsupported protocol 'nosuch/v1'"),
+    ({"type": "python", "method": "ollama/generate", "params": {"code": "x"}}, "is not supported by python/v1"),
+    ({"type": "python", "params": {}}, "missing required parameter 'code'"),
+])
+def test_validation_rejects(loader, task, expected):
+    errors = loader.validate_workflow(workflow(task))
+    assert any(expected in e for e in errors), errors
+
+
+def test_supported_types_include_the_documented_ones(loader):
+    assert {"python", "http", "timer", "signal", "validation", "ollama", "vllm", "file"} <= set(loader.type_to_protocol)
+
+
+@pytest.mark.asyncio
+async def test_transform_raises_for_unknown_type(loader):
+    with pytest.raises(WorkflowValidationError, match="unsupported task type 'shell'"):
+        await loader.transform_workflow(workflow({"type": "shell"}), "wf-1")

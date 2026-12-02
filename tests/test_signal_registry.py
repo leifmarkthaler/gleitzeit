@@ -67,7 +67,7 @@ class TestSignalRegistryTTL:
         """Test that signal emission uses SETEX with TTL instead of SADD"""
 
         # Mock the config loader to return default TTL
-        with patch('gleitzeit.workers.task_execution_worker.get_config') as mock_load_config:
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as mock_load_config:
             mock_load_config.return_value = {
                 'handlers': {
                     'signal': {
@@ -80,6 +80,7 @@ class TestSignalRegistryTTL:
 
             worker = TaskExecutionWorker(worker_config)
             worker.redis = redis_mock
+            worker.event_store = AsyncMock()  # normally created in on_initialize()
 
             # Emit a signal
             await worker._emit_signal(
@@ -106,7 +107,7 @@ class TestSignalRegistryTTL:
         """Test that TTL is loaded from config"""
 
         # Mock the config loader with custom TTL
-        with patch('gleitzeit.workers.task_execution_worker.get_config') as mock_load_config:
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as mock_load_config:
             mock_load_config.return_value = {
                 'handlers': {
                     'signal': {
@@ -119,6 +120,7 @@ class TestSignalRegistryTTL:
 
             worker = TaskExecutionWorker(worker_config)
             worker.redis = redis_mock
+            worker.event_store = AsyncMock()  # normally created in on_initialize()
 
             # Emit a signal
             await worker._emit_signal(
@@ -137,7 +139,7 @@ class TestSignalRegistryTTL:
         """Test that TTL falls back to default (3600) if not configured"""
 
         # Mock the config loader with no TTL configured
-        with patch('gleitzeit.workers.task_execution_worker.get_config') as mock_load_config:
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as mock_load_config:
             mock_load_config.return_value = {
                 'handlers': {
                     'signal': {
@@ -148,6 +150,7 @@ class TestSignalRegistryTTL:
 
             worker = TaskExecutionWorker(worker_config)
             worker.redis = redis_mock
+            worker.event_store = AsyncMock()  # normally created in on_initialize()
 
             # Emit a signal
             await worker._emit_signal(
@@ -165,7 +168,7 @@ class TestSignalRegistryTTL:
     async def test_signal_registry_key_format(self, redis_mock, worker_config):
         """Test that registry keys use correct format"""
 
-        with patch('gleitzeit.workers.task_execution_worker.get_config') as mock_load_config:
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as mock_load_config:
             mock_load_config.return_value = {
                 'handlers': {
                     'signal': {
@@ -178,6 +181,7 @@ class TestSignalRegistryTTL:
 
             worker = TaskExecutionWorker(worker_config)
             worker.redis = redis_mock
+            worker.event_store = AsyncMock()  # normally created in on_initialize()
 
             # Test various signal names and workflow IDs
             test_cases = [
@@ -203,7 +207,7 @@ class TestSignalRegistryTTL:
     async def test_signal_ttl_loaded_once_at_init(self, redis_mock, worker_config):
         """Test that config is loaded once during initialization, not on every signal"""
 
-        with patch('gleitzeit.workers.task_execution_worker.get_config') as mock_load_config:
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as mock_load_config:
             mock_load_config.return_value = {
                 'handlers': {
                     'signal': {
@@ -216,6 +220,7 @@ class TestSignalRegistryTTL:
 
             worker = TaskExecutionWorker(worker_config)
             worker.redis = redis_mock
+            worker.event_store = AsyncMock()  # normally created in on_initialize()
 
             # Config should be loaded once during __init__
             assert mock_load_config.call_count == 1
@@ -428,7 +433,7 @@ class TestSignalRegistryIntegration:
         redis_mock.smembers = mock_smembers
 
         # Create TaskExecutionWorker and emit signal
-        with patch('gleitzeit.workers.task_execution_worker.get_config') as mock_load_config:
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as mock_load_config:
             mock_load_config.return_value = {
                 'handlers': {
                     'signal': {
@@ -453,6 +458,7 @@ class TestSignalRegistryIntegration:
 
             task_worker = TaskExecutionWorker(task_worker_config)
             task_worker.redis = redis_mock
+            task_worker.event_store = AsyncMock()  # normally created in on_initialize()
 
             # Emit signal
             await task_worker._emit_signal(

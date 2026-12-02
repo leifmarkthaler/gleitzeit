@@ -7,6 +7,8 @@ import pytest
 import asyncio
 from gleitzeit.client import GleitzeitClient
 
+pytestmark = pytest.mark.api
+
 
 @pytest.fixture
 def simple_workflow():

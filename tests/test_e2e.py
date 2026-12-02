@@ -1,0 +1,180 @@
+"""
+End-to-end behaviour against a running Gleitzeit (`gleitzeit serve`).
+
+Each test submits a small workflow through the API and checks the outcome:
+data flow between tasks, fan-in, skip propagation, retries (transient vs. code
+errors) and signals between workflows.
+"""
+
+import asyncio
+import json
+import threading
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from gleitzeit.client import GleitzeitClient
+from conftest import API_URL
+
+pytestmark = pytest.mark.api
+
+FINAL = ("completed", "completed_with_skips", "failed", "cancelled")
+
+
+def py(id_, code, deps=(), **extra):
+    return {"id": id_, "type": "python", "depends_on": list(deps), "params": {"code": code}, **extra}
+
+
+def sig(id_, method, deps=(), **params):
+    return {"id": id_, "type": "signal", "method": method, "depends_on": list(deps), "params": params}
+
+
+async def run(tasks, timeout=60):
+    """Submit a workflow and wait for it; returns (status, {task name: task dict with result})."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "e2e", "tasks": tasks})).workflow_id
+        return await finish(c, wf, timeout)
+
+
+async def finish(c, wf, timeout=60):
+    status = None
+    for _ in range(timeout * 4):
+        status = getattr(await c.get_workflow_status(wf), "status", None)
+        if status in FINAL:
+            break
+        await asyncio.sleep(0.25)
+    tasks = {}
+    for t in await c.get_workflow_tasks(wf):
+        t = t if isinstance(t, dict) else t.__dict__
+        if t.get("status") == "completed":
+            t["result"] = await c.get_task_result(t["task_id"], wf)
+        tasks[t["name"]] = t
+    return status, tasks
+
+
+# ---------------------------------------------------------------- data flow
+
+@pytest.mark.asyncio
+async def test_results_flow_by_task_id():
+    status, tasks = await run([
+        py("gen", "result = {'n': 21}"),
+        py("double", "result = inputs['gen']['n'] * 2", deps=["gen"]),
+        {"id": "ref", "type": "python", "depends_on": ["gen"],
+         "params": {"code": "result = inputs['n'] + 1", "inputs": {"n": "${gen.n}"}}},
+        py("falsy", "result = 0"),
+    ])
+    assert status == "completed"
+    assert tasks["double"]["result"] == 42
+    assert tasks["ref"]["result"] == 22
+    assert tasks["falsy"]["result"] == 0
+
+
+@pytest.mark.asyncio
+async def test_fan_in_runs_once():
+    status, tasks = await run([
+        py("a", "result = 1"), py("b", "result = 2"),
+        py("c", "result = inputs['a'] + inputs['b']", deps=["a", "b"]),
+    ])
+    assert status == "completed" and tasks["c"]["result"] == 3
+
+
+@pytest.mark.asyncio
+async def test_skipped_validation_skips_downstream():
+    status, tasks = await run([
+        py("data", "result = {'v': 10}"),
+        {"id": "check", "protocol": "validation/v1", "method": "validation/evaluate", "depends_on": ["data"],
+         "params": {"conditions": [{"expression": "v > 50", "name": "big"}], "mode": "all",
+                    "on_failure": "skip", "context": {"v": "${data.v}"}}},
+        py("s1", "result = 1", deps=["check"]), py("s2", "result = 2", deps=["s1"]),
+        py("other", "result = 3", deps=["data"]),
+    ])
+    assert status == "completed_with_skips"
+    assert (tasks["s1"]["status"], tasks["s2"]["status"], tasks["other"]["status"]) == \
+        ("skipped", "skipped", "completed")
+
+
+# ---------------------------------------------------------------- failures and retries
+
+@pytest.mark.asyncio
+async def test_code_error_fails_fast_and_blocks_downstream():
+    status, tasks = await run([
+        py("boom", "raise ValueError('bad input')", retry={"max_attempts": 4}),
+        py("after", "result = 1", deps=["boom"]),
+    ])
+    assert status == "failed"
+    assert tasks["boom"]["status"] == "failed" and "ValueError: bad input" in tasks["boom"]["error"]
+    assert tasks["after"]["status"] == "blocked"
+
+
+@pytest.fixture
+def flaky_server():
+    """HTTP server answering 503 twice, then 200 - per path."""
+    hits = Counter()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits[self.path] += 1
+            code = 503 if hits[self.path] <= 2 else 200
+            body = json.dumps({"attempt": hits[self.path]}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}", hits
+    server.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_transient_http_errors_are_retried(flaky_server):
+    url, hits = flaky_server
+    status, tasks = await run([
+        py("make", "result = {'n': 1}"),
+        {"id": "fetch", "type": "http", "depends_on": ["make"], "retry": {"max_attempts": 4, "delay": 0.2},
+         "params": {"url": f"{url}/flaky", "method": "GET"}},
+        py("use", "result = inputs['fetch']['attempt']", deps=["fetch"]),
+    ])
+    assert status == "completed"
+    assert hits["/flaky"] == 3
+    assert tasks["use"]["result"] == 3
+
+
+# ---------------------------------------------------------------- signals
+
+@pytest.mark.asyncio
+async def test_signal_waits():
+    status, tasks = await run([
+        sig("any", "signal/wait_any", signal_names=["a", "b"], timeout=20),
+        sig("all", "signal/wait_all", signal_names=["a", "b"], timeout=20),
+        sig("send_b", "signal/send", signal_name="b"),
+        sig("send_a", "signal/send", ["send_b"], signal_name="a"),
+    ])
+    assert status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_signal_timeout_fails_task():
+    status, tasks = await run([sig("w", "signal/wait", signal_name="never", timeout=2)], timeout=30)
+    assert status == "failed" and tasks["w"]["error"] == "Signal wait timed out"
+
+
+@pytest.mark.asyncio
+async def test_broadcast_between_workflows():
+    async with GleitzeitClient(API_URL) as c:
+        consumer = (await c.submit_workflow({"name": "consumer", "tasks": [
+            sig("wait_data", "signal/wait", signal_name="e2e-data", timeout=30),
+            sig("ack", "signal/broadcast", ["wait_data"], signal_name="e2e-ack")]})).workflow_id
+        await asyncio.sleep(2)  # the consumer must be waiting before the broadcast
+        producer = (await c.submit_workflow({"name": "producer", "tasks": [
+            sig("send", "signal/broadcast", signal_name="e2e-data", payload={"n": 7}),
+            sig("wait_ack", "signal/wait", ["send"], signal_name="e2e-ack", timeout=30)]})).workflow_id
+        p_status, _ = await finish(c, producer)
+        c_status, c_tasks = await finish(c, consumer)
+    assert (p_status, c_status) == ("completed", "completed")
+    assert c_tasks["wait_data"]["result"]["payload"] == {"n": 7}

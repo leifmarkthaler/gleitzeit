@@ -14,11 +14,14 @@ Usage:
 
 import asyncio
 import aiohttp
+import pytest
 import time
 import json
 from datetime import datetime
 from typing import Dict, List, Any
 import argparse
+
+pytestmark = [pytest.mark.api, pytest.mark.slow]
 
 
 # Default configuration

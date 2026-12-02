@@ -8,6 +8,8 @@ import pytest
 import asyncio
 from gleitzeit.client import GleitzeitClient
 
+pytestmark = pytest.mark.api
+
 
 @pytest.mark.asyncio
 async def test_validation_can_access_dependency_inputs():

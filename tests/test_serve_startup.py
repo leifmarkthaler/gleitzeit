@@ -228,17 +228,9 @@ def test_log_line_classification(line, expected):
 
 # --------------------------------------------------------------------------- already running
 
-def _redis_available() -> bool:
-    try:
-        import redis
-        redis.Redis(socket_connect_timeout=1).ping()
-        return True
-    except Exception:
-        return False
-
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(not _redis_available(), reason="needs Redis on localhost:6379")
+@pytest.mark.redis
 async def test_find_running_local_workers():
     import redis.asyncio as aioredis
 

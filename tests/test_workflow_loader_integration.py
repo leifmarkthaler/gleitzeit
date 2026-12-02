@@ -130,174 +130,66 @@ async def test_workflow_validation():
     print(f"✓ Unsupported protocol detected: {errors[0]}")
 
 
-async def test_task_transformation():
-    """Test task transformation with handler protocols"""
-    print("\n=== Testing Task Transformation ===")
-    
+def _loader():
     config = WorkerConfig(worker_type="workflow_loader", worker_id="test-loader", consumer_group="test-group")
-    loader = WorkflowLoaderWorkerV2(config)
-    
-    # Test Python task transformation
-    python_task = {
-        'name': 'calculate',
-        'type': 'python',
-        'code': 'result = 2 + 2'
-    }
-    
-    transformed = await loader.transform_task(python_task, 'workflow-1')
-    
-    assert transformed['protocol'] == 'python/v1', f"Expected python/v1, got {transformed['protocol']}"
-    assert transformed['method'] == 'python/execute', f"Expected python/execute, got {transformed['method']}"
-    assert transformed['params']['code'] == 'result = 2 + 2', "Code not preserved"
-    
-    print("✓ Python task correctly transformed")
-    
-    # Test Timer task transformation
-    timer_task = {
-        'name': 'wait',
-        'type': 'timer',
-        'delay': 5
-    }
-    
-    transformed = await loader.transform_task(timer_task, 'workflow-1')
-    
-    assert transformed['protocol'] == 'timer/v1', f"Expected timer/v1, got {transformed['protocol']}"
-    assert transformed['method'] == 'timer/sleep', f"Expected timer/sleep, got {transformed['method']}"
-    assert transformed['params']['duration'] == 5, "Duration not set from delay"
-    
-    print("✓ Timer task correctly transformed")
-    
-    # Test Signal task transformation with wait_any
-    signal_task = {
-        'name': 'wait_signals',
-        'type': 'signal',
-        'signal_action': 'wait_any',
-        'signal_names': ['sig1', 'sig2']
-    }
-    
-    transformed = await loader.transform_task(signal_task, 'workflow-1')
-    
-    assert transformed['protocol'] == 'signal/v1', f"Expected signal/v1, got {transformed['protocol']}"
-    assert transformed['method'] == 'signal/wait_any', f"Expected signal/wait_any, got {transformed['method']}"
-    assert transformed['params']['signal_names'] == ['sig1', 'sig2'], "Signal names not preserved"
-    
-    print("✓ Signal task correctly transformed")
+    return WorkflowLoaderWorkerV2(config)
+
+
+async def test_task_transformation():
+    """Tasks keep their params; type -> protocol + default method; id -> key"""
+    loader = _loader()
+
+    t = await loader.transform_task({'id': 'calc', 'type': 'python', 'params': {'code': 'result = 2 + 2'}}, 'wf-1')
+    assert (t['protocol'], t['method']) == ('python/v1', 'python/execute')
+    assert t['params'] == {'code': 'result = 2 + 2'}
+    assert t['key'] == 'calc' and t['name'] == 'calc'      # user id kept; internal id is a UUID
+    assert t['id'] != 'calc'
+
+    t = await loader.transform_task({'id': 'pause', 'type': 'timer', 'params': {'duration': 5}}, 'wf-1')
+    assert (t['protocol'], t['method']) == ('timer/v1', 'timer/sleep')
+    assert t['params'] == {'duration': 5}
+
+    t = await loader.transform_task({'id': 'sigs', 'type': 'signal', 'method': 'signal/wait_any',
+                                     'params': {'signal_names': ['a', 'b']}}, 'wf-1')
+    assert (t['protocol'], t['method']) == ('signal/v1', 'signal/wait_any')
+    assert t['params']['signal_names'] == ['a', 'b']
 
 
 async def test_method_selection():
-    """Test correct method selection based on task configuration"""
-    print("\n=== Testing Method Selection ===")
-    
-    config = WorkerConfig(worker_type="workflow_loader", worker_id="test-loader", consumer_group="test-group")
-    loader = WorkflowLoaderWorkerV2(config)
-    
-    # Test signal task with different actions
-    signal_wait = {'type': 'signal', 'signal_action': 'wait'}
-    method = loader._get_method_for_task(signal_wait, 'signal')
-    assert method == 'signal/wait', f"Expected signal/wait, got {method}"
-    print("✓ Signal wait method correctly selected")
-    
-    signal_wait_any = {'type': 'signal', 'signal_action': 'wait_any'}
-    method = loader._get_method_for_task(signal_wait_any, 'signal')
-    assert method == 'signal/wait_any', f"Expected signal/wait_any, got {method}"
-    print("✓ Signal wait_any method correctly selected")
-    
-    signal_wait_all = {'type': 'signal', 'signal_action': 'wait_all'}
-    method = loader._get_method_for_task(signal_wait_all, 'signal')
-    assert method == 'signal/wait_all', f"Expected signal/wait_all, got {method}"
-    print("✓ Signal wait_all method correctly selected")
-    
-    # Test explicit method override
-    task_with_method = {'type': 'python', 'method': 'python/eval'}
-    method = loader._get_method_for_task(task_with_method, 'python')
-    assert method == 'python/eval', f"Expected python/eval, got {method}"
-    print("✓ Explicit method override works")
+    """Default method per type; an explicit method wins"""
+    loader = _loader()
+    assert loader._get_method_for_task({'type': 'signal'}, 'signal') == 'signal/wait'
+    assert loader._get_method_for_task({'type': 'timer'}, 'timer') == 'timer/sleep'
+    assert loader._get_method_for_task({'type': 'python'}, 'python') == 'python/execute'
+    assert loader._get_method_for_task({'type': 'signal', 'method': 'signal/wait_all'}, 'signal') == 'signal/wait_all'
+    assert loader._get_method_for_task({'type': 'python', 'method': 'python/eval'}, 'python') == 'python/eval'
 
 
 async def test_complete_workflow_transformation():
-    """Test complete workflow transformation with all handler types"""
-    print("\n=== Testing Complete Workflow Transformation ===")
-    
-    config = WorkerConfig(worker_type="workflow_loader", worker_id="test-loader", consumer_group="test-group")
-    loader = WorkflowLoaderWorkerV2(config)
-    
-    # Create a complex workflow using all handler types
-    raw_workflow = {
+    """A multi-handler workflow: dependencies are mapped from ids to internal ids"""
+    loader = _loader()
+    raw = {
         'name': 'multi-handler-workflow',
-        'description': 'Test workflow using multiple handlers',
         'tasks': [
-            {
-                'name': 'compute',
-                'type': 'python',
-                'code': 'result = sum([1, 2, 3, 4, 5])'
-            },
-            {
-                'name': 'wait_a_bit',
-                'type': 'timer',
-                'delay': 2,
-                'dependencies': ['compute']
-            },
-            {
-                'name': 'wait_signal',
-                'type': 'signal',
-                'signal_action': 'wait',
-                'signal_name': 'proceed',
-                'timeout': 60,
-                'dependencies': ['wait_a_bit']
-            },
-            {
-                'name': 'eval_result',
-                'type': 'python',
-                'method': 'python/eval',  # Explicit method
-                'params': {'expression': '6 * 7'},
-                'dependencies': ['wait_signal']
-            }
+            {'id': 'compute', 'type': 'python', 'params': {'code': 'result = sum([1, 2, 3])'}},
+            {'id': 'wait_a_bit', 'type': 'timer', 'depends_on': ['compute'], 'params': {'duration': 2}},
+            {'id': 'wait_signal', 'type': 'signal', 'depends_on': ['wait_a_bit'],
+             'params': {'signal_name': 'proceed', 'timeout': 60}},
+            {'id': 'eval_result', 'type': 'python', 'method': 'python/eval', 'depends_on': ['wait_signal'],
+             'params': {'expression': '6 * 7'}},
         ]
     }
-    
-    # Transform workflow
-    transformed = await loader.transform_workflow(raw_workflow, 'test-workflow-123')
-    
-    # Verify structure
-    assert transformed['name'] == 'multi-handler-workflow'
-    assert len(transformed['tasks']) == 4
-    
-    # Verify each task
-    tasks_by_name = {t['name']: t for t in transformed['tasks']}
-    
-    # Check Python compute task
-    compute = tasks_by_name['compute']
-    assert compute['protocol'] == 'python/v1'
-    assert compute['method'] == 'python/execute'
-    assert 'result = sum' in compute['params']['code']
-    
-    # Check Timer task
-    timer = tasks_by_name['wait_a_bit']
-    assert timer['protocol'] == 'timer/v1'
-    assert timer['method'] == 'timer/sleep'
-    assert timer['params']['duration'] == 2
-    assert timer['dependencies'] == ['compute']
-    
-    # Check Signal task
-    signal = tasks_by_name['wait_signal']
-    assert signal['protocol'] == 'signal/v1'
-    assert signal['method'] == 'signal/wait'
-    assert signal['params']['signal_name'] == 'proceed'
-    assert signal['params']['timeout'] == 60
-    assert signal['dependencies'] == ['wait_a_bit']
-    
-    # Check Python eval task
-    eval_task = tasks_by_name['eval_result']
-    assert eval_task['protocol'] == 'python/v1'
-    assert eval_task['method'] == 'python/eval'
-    assert eval_task['params']['expression'] == '6 * 7'
-    assert eval_task['dependencies'] == ['wait_signal']
-    
-    print("✓ Complete workflow transformation successful")
-    print(f"  - {len(transformed['tasks'])} tasks transformed")
-    print(f"  - All protocols assigned: {set(t['protocol'] for t in transformed['tasks'])}")
-    print(f"  - All methods assigned: {set(t['method'] for t in transformed['tasks'])}")
+    assert loader.validate_workflow(raw) == []
 
+    wf = await loader.transform_workflow(raw, 'test-workflow-123')
+    assert wf['name'] == 'multi-handler-workflow'
+    by_key = {t['key']: t for t in wf['tasks']}
+    assert set(by_key) == {'compute', 'wait_a_bit', 'wait_signal', 'eval_result'}
+    assert by_key['wait_a_bit']['dependencies'] == [by_key['compute']['id']]
+    assert by_key['wait_signal']['method'] == 'signal/wait'
+    assert by_key['wait_signal']['params'] == {'signal_name': 'proceed', 'timeout': 60}
+    assert by_key['eval_result']['method'] == 'python/eval'
+    assert by_key['eval_result']['dependencies'] == [by_key['wait_signal']['id']]
 
 async def main():
     """Run all integration tests"""

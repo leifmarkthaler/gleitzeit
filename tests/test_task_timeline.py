@@ -12,6 +12,8 @@ from datetime import datetime
 from gleitzeit.core.event_store import EventStore, EventLevel, WorkflowEvent
 from gleitzeit.core.events import EventType
 
+pytestmark = pytest.mark.redis
+
 
 @pytest_asyncio.fixture
 async def redis_client():

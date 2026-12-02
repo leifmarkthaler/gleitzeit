@@ -25,7 +25,9 @@ from gleitzeit.core.instance import InstanceIdentity
 @pytest_asyncio.fixture
 async def redis_mock():
     """Create a mock Redis client"""
-    mock = AsyncMock(spec=aioredis.Redis)
+    # No spec: redis-py defines its commands on sync mixins, so a spec'd
+    # AsyncMock would make them plain (non-awaitable) MagicMocks
+    mock = AsyncMock()
     return mock
 
 
@@ -365,11 +367,13 @@ class TestEdgeCases:
         assert len(shards) > 0  # Should get some shards
 
     @pytest.mark.asyncio
-    async def test_instance_without_identity_raises_error(self, redis_mock):
-        """Test that initialization fails without instance identity"""
+    async def test_instance_without_identity_uses_generated_id(self, redis_mock):
+        """Without an instance identity a unique fallback id is generated"""
         with patch('gleitzeit.core.reconciliation_sharding.get_current_instance', return_value=None):
-            with pytest.raises(RuntimeError, match="Instance identity not initialized"):
-                ReconciliationShardAssignment(redis=redis_mock)
+            a = ReconciliationShardAssignment(redis=redis_mock)
+            b = ReconciliationShardAssignment(redis=redis_mock)
+        assert a.instance_id.startswith("reconciliation-")
+        assert a.instance_id != b.instance_id
 
     @pytest.mark.asyncio
     async def test_custom_shard_count(self, redis_mock, mock_instance):

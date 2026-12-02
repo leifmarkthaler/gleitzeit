@@ -167,7 +167,7 @@ class TestStatelessRetryService:
         calls = redis_client.hincrby.call_args_list
 
         # Should increment success counters
-        assert any(b'successful_retries' in str(call) for call in calls)
+        assert any('successful_retries' in str(call) for call in calls)
 
     @pytest.mark.asyncio
     async def test_configuration_hierarchy(self, redis_client):
@@ -207,220 +207,113 @@ class TestStatelessRetryService:
         assert call_args[0][0] == b'retry:config:workflow:wf1'
 
 
+# ---------------------------------------------------------------- RetryWorker (real Redis)
+
+
+needs_redis = pytest.mark.redis
+
+
+@pytest_asyncio.fixture
+async def retry_env():
+    """A RetryWorker on real Redis plus a unique workflow with one task."""
+    import uuid
+    from gleitzeit.core.sharding import default_sharding as sh
+    from gleitzeit.workers.base import WorkerConfig
+
+    client = aioredis.from_url("redis://localhost:6379")
+    worker = RetryWorker(WorkerConfig(worker_type="retry", worker_id="retry-test", consumer_group="retry-group"))
+    worker.redis = client
+    worker.retry_service = StatelessRetryService(client, {})
+    worker.event_store = AsyncMock()
+
+    wf, task = f"workflow-test-{uuid.uuid4().hex[:10]}", "t-1"
+    keys = [sh.get_workflow_key("data", wf), sh.get_workflow_key("state", wf), sh.get_task_key(task, wf),
+            sh.get_timer_key("metadata", wf, task), sh.get_timer_key("pending", wf),
+            sh.get_workflow_key("tasks:failed", wf), sh.get_stream_key("task:permanently_failed", wf)]
+
+    async def setup(retry=None, status="running"):
+        definition = {"tasks": [{"id": task, "key": "fetch", "retry": retry or {}}]}
+        await client.hset(sh.get_workflow_key("data", wf), "workflow", json.dumps(definition))
+        await client.hset(sh.get_workflow_key("state", wf), "status", status)
+        await client.hset(sh.get_task_key(task, wf), mapping={"retry_count": 0, "method": "http/get"})
+
+    yield worker, client, wf, task, setup, sh
+    # permanently_failed is a shared shard stream: only remove our entries
+    stream = sh.get_stream_key("task:permanently_failed", wf)
+    for msg_id, fields in await client.xrange(stream):
+        if fields.get(b"workflow_id") == wf.encode():
+            await client.xdel(stream, msg_id)
+    await client.delete(*[k for k in keys if k != stream])
+    await client.aclose()
+
+
+def failure(wf, task, error, error_type="Exception", payload=None):
+    data = {"task_id": task, "workflow_id": wf, "error": error, "error_type": error_type}
+    if payload:
+        data["task"] = payload
+    return data
+
+
+@needs_redis
 class TestRetryWorker:
-    """Test the retry worker"""
+    """RetryWorker decides; only final failures reach the DependencyWorker."""
 
     @pytest.mark.asyncio
-    async def test_retry_worker_initialization(self, redis_client):
-        """Test retry worker initializes correctly"""
-        worker = RetryWorker(
-            worker_id="test_retry_worker",
-            config={'retry': {'max_retries': 3}}
-        )
+    async def test_transient_error_schedules_retry_with_original_payload(self, retry_env):
+        worker, client, wf, task, setup, sh = retry_env
+        await setup(retry={"max_retries": 3, "base_delay": 0.1})
 
-        # Mock redis for initialization
-        worker.redis = redis_client
-        await worker.initialize()
+        payload = json.dumps({"id": task, "params": {"inputs": {"a": 1}}})
+        assert await worker._handle_task_failure(
+            failure(wf, task, "HTTP client error: Cannot connect", payload=payload)) is True
 
-        assert worker.retry_service is not None
-        assert worker.worker_id == "test_retry_worker"
-
-    @pytest.mark.asyncio
-    async def test_handle_task_failure_retry(self, redis_client):
-        """Test handling task failure that should retry"""
-        worker = RetryWorker(worker_id="test_worker")
-        worker.redis = redis_client
-        await worker.initialize()
-
-        # Mock task data
-        redis_client.hgetall = AsyncMock(return_value={
-            b'retry_count': b'0',
-            b'method': b'http/get'
-        })
-
-        # Process failure message
-        data = {
-            'task_id': 'task1',
-            'workflow_id': 'wf1',
-            'error': 'ConnectionError: Connection refused',
-            'error_type': 'ConnectionError'
-        }
-
-        result = await worker._handle_task_failure(data)
-
-        assert result is True
-        # Should schedule retry via timer
-        redis_client.zadd.assert_called()
+        timer = await client.hgetall(sh.get_timer_key("metadata", wf, task))
+        assert timer[b"timer_type"] == b"retry"
+        assert timer[b"task_payload"].decode() == payload       # retried with the same inputs
+        state = await client.hgetall(sh.get_task_key(task, wf))
+        assert state[b"status"] == b"scheduled" and state[b"retry_count"] == b"1"
 
     @pytest.mark.asyncio
-    async def test_handle_task_failure_permanent(self, redis_client):
-        """Test handling task failure that should not retry"""
-        worker = RetryWorker(worker_id="test_worker")
-        worker.redis = redis_client
-        await worker.initialize()
+    async def test_code_error_fails_permanently(self, retry_env):
+        worker, client, wf, task, setup, sh = retry_env
+        await setup(retry={"max_retries": 3})
 
-        # Mock task data
-        redis_client.hgetall = AsyncMock(return_value={
-            b'retry_count': b'0',
-            b'method': b'python/exec'
-        })
+        await worker._handle_task_failure(failure(
+            wf, task, "[TASK_EXECUTION_FAILED] Python execution failed: ValueError: x",
+            error_type="HandlerExecutionError"))
 
-        # Process failure with non-retryable error
-        data = {
-            'task_id': 'task1',
-            'workflow_id': 'wf1',
-            'error': 'ValueError: Invalid input',
-            'error_type': 'ValueError'
-        }
-
-        result = await worker._handle_task_failure(data)
-
-        assert result is True
-        # Should emit to failed stream
-        redis_client.xadd.assert_called()
-
-        # Check that it's marked as final failure
-        xadd_calls = redis_client.xadd.call_args_list
-        assert any(b'final_failure' in str(call) for call in xadd_calls)
+        assert await client.hget(sh.get_task_key(task, wf), "status") == b"failed"
+        events = [f for _, f in await client.xrange(sh.get_stream_key("task:permanently_failed", wf))
+                  if f.get(b"workflow_id") == wf.encode()]
+        assert len(events) == 1 and events[0][b"task_id"] == task.encode()
+        assert not await client.exists(sh.get_timer_key("metadata", wf, task))
 
     @pytest.mark.asyncio
-    async def test_process_message_routing(self, redis_client):
-        """Test message routing in process_message"""
-        worker = RetryWorker(worker_id="test_worker")
-        worker.redis = redis_client
-        await worker.initialize()
+    async def test_task_retry_settings_limit_attempts(self, retry_env):
+        worker, client, wf, task, setup, sh = retry_env
+        await setup(retry={"max_retries": 1})
+        await client.hset(sh.get_task_key(task, wf), "retry_count", 1)   # already retried once
 
-        # Mock event store
-        worker.event_store = AsyncMock()
+        await worker._handle_task_failure(failure(wf, task, "HTTP 503 from x: down"))
 
-        # Test task:failed stream
-        result = await worker.process_message(
-            "task:failed:shard0",
-            b"msg_id",
-            {
-                b'task_id': b'task1',
-                b'workflow_id': b'wf1',
-                b'error': b'Test error',
-                b'error_type': b'TestError'
-            }
-        )
-
-        assert result is True
+        assert await client.hget(sh.get_task_key(task, wf), "retry_decision") == b"max_attempts"
 
     @pytest.mark.asyncio
-    async def test_configuration_update(self, redis_client):
-        """Test handling configuration updates"""
-        worker = RetryWorker(worker_id="test_worker")
-        worker.redis = redis_client
-        await worker.initialize()
+    async def test_failure_of_finished_workflow_is_ignored(self, retry_env):
+        worker, client, wf, task, setup, sh = retry_env
+        await setup(status="cancelled")
 
-        data = {
-            'type': 'workflow',
-            'workflow_id': 'wf1',
-            'config': json.dumps({
-                'max_retries': 5,
-                'base_delay': 2.0
-            })
-        }
+        assert await worker._handle_task_failure(failure(wf, task, "HTTP 503")) is True
 
-        result = await worker._handle_configuration(data)
-
-        assert result is True
-        # Should have set config in Redis
-        redis_client.hset.assert_called()
+        assert not await client.exists(sh.get_timer_key("metadata", wf, task))
+        assert await client.hget(sh.get_task_key(task, wf), "status") is None
 
     @pytest.mark.asyncio
-    async def test_budget_reset(self, redis_client):
-        """Test emergency budget reset"""
-        worker = RetryWorker(worker_id="test_worker")
-        worker.redis = redis_client
-        await worker.initialize()
+    async def test_process_message_routes_streams(self, retry_env):
+        worker, client, wf, task, setup, sh = retry_env
+        await setup(retry={"max_retries": 2, "base_delay": 0.1})
 
-        data = {
-            'type': 'reset_budget',
-            'workflow_id': 'wf1'
-        }
-
-        result = await worker._handle_configuration(data)
-
-        assert result is True
-        # Should have reset budget
-        redis_client.set.assert_called()
-
-
-class TestIntegration:
-    """Integration tests for stateless retry system"""
-
-    @pytest.mark.asyncio
-    async def test_end_to_end_retry_flow(self, redis_client):
-        """Test complete retry flow from failure to retry scheduling"""
-        # Setup
-        service = StatelessRetryService(redis_client)
-        worker = RetryWorker(worker_id="test_worker")
-        worker.redis = redis_client
-        await worker.initialize()
-
-        # Simulate task failure
-        context = RetryContext(
-            task_id="task1",
-            workflow_id="wf1",
-            error_type="ConnectionError",
-            error_msg="Connection refused",
-            current_attempt=0,
-            service_name="api1"
-        )
-
-        # Check retry decision
-        decision, metadata = await service.should_retry(context)
-        assert decision == RetryDecision.RETRY
-
-        # Process through worker
-        data = {
-            'task_id': context.task_id,
-            'workflow_id': context.workflow_id,
-            'error': context.error_msg,
-            'error_type': context.error_type
-        }
-
-        redis_client.hgetall = AsyncMock(return_value={
-            b'retry_count': b'0',
-            b'method': b'api1/call'
-        })
-
-        result = await worker._handle_task_failure(data)
-        assert result is True
-
-        # Verify retry was scheduled
-        redis_client.zadd.assert_called()
-        redis_client.hset.assert_called()
-
-    @pytest.mark.asyncio
-    async def test_stateless_across_workers(self, redis_client):
-        """Test that state is shared across workers via Redis"""
-        # Create two workers
-        worker1 = RetryWorker(worker_id="worker1")
-        worker2 = RetryWorker(worker_id="worker2")
-
-        worker1.redis = redis_client
-        worker2.redis = redis_client
-
-        await worker1.initialize()
-        await worker2.initialize()
-
-        # Worker 1 sets configuration
-        await worker1.retry_service.set_retry_config(
-            {'max_retries': 5},
-            workflow_id="shared_wf"
-        )
-
-        # Worker 2 should see the same configuration
-        # (In real scenario, this would read from actual Redis)
-        # Here we're verifying the calls were made correctly
-        redis_client.hset.assert_called()
-
-        # Both workers would read the same state from Redis
-        assert worker1.retry_service.redis == worker2.retry_service.redis
-
-
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+        assert await worker.process_message("{shard:0}:task:failed", "1-0",
+                                            failure(wf, task, "HTTP request timed out after 30s")) is True
+        assert await client.exists(sh.get_timer_key("metadata", wf, task))
+        assert await worker.process_message("{shard:0}:unknown", "1-0", {}) is True

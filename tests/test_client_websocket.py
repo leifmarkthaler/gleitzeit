@@ -14,6 +14,8 @@ import pytest
 import asyncio
 from gleitzeit.client import GleitzeitClient
 
+pytestmark = pytest.mark.api
+
 
 # Test workflow definition
 TEST_WORKFLOW = {
