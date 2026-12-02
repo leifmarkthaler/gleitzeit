@@ -25,7 +25,11 @@ class RedisConfig:
     decode_responses: bool = False
     skip_full_coverage_check: bool = False
     socket_connect_timeout: int = 5
-    socket_timeout: int = 5
+    # Must be well above the longest blocking command: workers XREADGROUP with
+    # block_timeout (5s by default). With socket_timeout == block time the read
+    # races the server's reply and fails with "Timeout reading from ..." on
+    # every idle poll (seen with redis-py 8.x).
+    socket_timeout: int = 30
     retry_on_timeout: bool = True
     health_check_interval: int = 30
 
