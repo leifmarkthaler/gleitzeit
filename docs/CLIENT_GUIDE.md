@@ -4,6 +4,11 @@
 
 Complete guide for using the Gleitzeit Python Client SDK.
 
+> To **write and run workflows** in Python, the simpler way is workflows as
+> functions (`@gleitzeit.task`, `@gleitzeit.workflow`, results by task id):
+> [PYTHON_API.md](PYTHON_API.md). This guide covers the full client underneath -
+> status, events, cancel, resume, replay, lineage, lists, metrics.
+
 ---
 
 ## Table of Contents

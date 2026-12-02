@@ -169,7 +169,8 @@ tasks:
 
 # Configuration options for HTTP handler:
 # - url: Target URL (required)
-# - method: GET, POST, PUT, DELETE, PATCH
+# - the task's method (not a param): http/get (default), http/post, http/put,
+#   http/patch, http/delete
 # - headers: Custom headers dict
 # - params: Query parameters (for GET)
 # - json: JSON payload (for POST/PUT/PATCH)

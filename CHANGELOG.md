@@ -76,6 +76,7 @@ is picked up (indexes are backfilled on first start).
   ([docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md),
   `examples/claude_text_workflow.yaml`, also on the UI Submit page).
 - `gleitzeit submit --show-result` prints the result of the final tasks.
+- References index lists: `${task.0}`, `${task.rows.-1}`.
 - **Workflows as Python functions:** `@gleitzeit.task` (a function that runs
   as a task), `@gleitzeit.workflow`, `shell()`/`http()`/`ollama()`/...;
   passing results makes dependencies; `run()` returns results by task id;
@@ -134,6 +135,10 @@ is picked up (indexes are backfilled on first start).
 - Resuming a failed workflow re-runs a task that a validation (`on_failure:
   fail`) stopped, without evaluating the validation again.
 - Two `workers:` entries with the same `worker_type` get the same worker ids.
+- A reference that cannot be resolved (unknown task or field) stays in the
+  text as `${...}` and the task runs anyway, instead of failing.
+- `method` inside an http task's `params` is ignored silently (the HTTP
+  method is the task's `method`, default `http/get`).
 - The Ollama/vLLM handler `timeout` setting has no effect (tasks use their own
   `timeout`, default 300 s).
 - A signal broadcast scans the waiter keys (once per broadcast); signal

@@ -194,6 +194,9 @@ async def _resolve_reference(redis, reference: str, workflow_id: str) -> Any:
     for field in field_path:
         if isinstance(current, dict) and field in current:
             current = current[field]
+        elif isinstance(current, list) and field.lstrip("-").isdigit() \
+                and -len(current) <= int(field) < len(current):
+            current = current[int(field)]          # ${task.0}, ${task.items.-1}
         else:
             logger.warning(f"Field {field} not found in {ref_task_id} result")
             return None

@@ -104,6 +104,7 @@ errors) and `depends_on=[...]` (order without passing data).
 |---|---|---|
 | `r = total(...)`, then `r` | `${total}` | the whole result |
 | `r.stdout`, `r["rows"]` | `${say.stdout}`, `${load.rows}` | a field |
+| `r[0]`, `r["rows"][-1]` | `${pick.0}`, `${load.rows.-1}` | an element of a list |
 | `f"total: {r}"` | `"total: ${total}"` | inserted into text |
 
 A reference that is a whole argument keeps the value's type (a dict stays a
@@ -134,7 +135,66 @@ run = gleitzeit.run_file("examples/claude_text_workflow.yaml")
 print(run["edit"].stdout)
 ```
 
-## Example
+## Walkthrough: an LLM pipeline
+
+Fetch posts, summarise each one with Claude - all in parallel - and combine
+the summaries. It uses the Claude Code CLI through `shell` (installed and logged
+in); `ollama(...)` works the same way with a local model.
+
+```python
+import gleitzeit
+from gleitzeit import http, shell
+
+
+def claude(prompt, id):
+    """A helper that adds a task: one Claude Code CLI call, text only."""
+    return shell("claude", "-p", prompt, "--model", "haiku", "--tools", "",
+                 id=id, timeout=180, retry=2)
+
+
+@gleitzeit.task
+def pick(posts, count):
+    return [{"title": p["title"], "body": p["body"]} for p in posts[:count]]
+
+
+@gleitzeit.task
+def report(summaries):
+    return "\n".join(f"- {s['stdout']}" for s in summaries)
+
+
+@gleitzeit.workflow
+def digest(count=3):
+    """Fetch posts, summarise each with Claude in parallel, combine."""
+    posts = pick(http("https://jsonplaceholder.typicode.com/posts"), count)
+    summaries = [
+        claude(f"Summarise this post in one sentence:\n\n{posts[i]}", id=f"summary_{i}")
+        for i in range(count)
+    ]
+    report(summaries)
+
+
+run = digest.run(count=3)
+print(run["report"])
+```
+
+What happens:
+
+- **The graph:** `http` → `pick` → `summary_0`, `summary_1`, `summary_2` (in
+  parallel) → `report`. Nobody wrote `depends_on` - it follows from what is
+  passed where.
+- **`claude()` is a plain helper function**, not a task: it only calls
+  `shell(...)`, so it can be used like a task type of its own.
+- **`posts[i]`** is `${pick.0}`, `${pick.1}`, ... - one post each. The loop runs
+  while the graph is built; `count` is an ordinary value.
+- **`report(summaries)`** gets a list of three references and receives three
+  results.
+- **Retries:** `retry=2` repeats a summary that fails transiently (e.g. a
+  timeout); a failing `pick` (an error in the code) fails at once.
+- **Afterwards:** the run is in the UI with each step's input and output. A
+  summary can be replayed alone, or the run re-run from `pick` with a changed
+  prompt - the fetched posts are reused (see [features/replay.md](features/replay.md)).
+
+## More examples
 
 [examples/11_python_workflows.py](../examples/11_python_workflows.py):
 sequential and parallel tasks, dynamic workflows, shell tasks, failures, YAML.

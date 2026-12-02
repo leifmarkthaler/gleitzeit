@@ -308,3 +308,14 @@ async def test_string_results_keep_their_type():
     status, t = await run([py("s", "result = '{\"a\": 1}'"), py("n", "result = '42'"), py("d", "result = {'a': 1}")])
     assert status == "completed"
     assert (t["s"]["result"], t["n"]["result"], t["d"]["result"]) == ('{"a": 1}', "42", {"a": 1})
+
+
+@pytest.mark.asyncio
+async def test_references_index_lists():
+    status, t = await run([
+        py("items", "result = {'rows': [{'name': 'a'}, {'name': 'b'}], 'list': [10, 20, 30]}"),
+        {"id": "pick", "type": "python", "depends_on": ["items"],
+         "params": {"inputs": {"first": "${items.rows.0.name}", "last": "${items.list.-1}"},
+                    "code": "result = [inputs['first'], inputs['last']]"}},
+    ])
+    assert status == "completed" and t["pick"]["result"] == ["a", 30]

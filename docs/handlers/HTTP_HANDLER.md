@@ -26,6 +26,9 @@ pip install aiohttp
 
 ## Basic Usage
 
+The HTTP method is the task's `method` (`http/get` - the default - `http/post`,
+`http/put`, `http/patch`, `http/delete`). A `method` inside `params` is ignored.
+
 ### Simple GET Request
 
 ```yaml

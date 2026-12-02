@@ -47,6 +47,29 @@ curl -H "X-API-Key: $TOKEN" http://localhost:8000/workflows/<workflow_id>
 
 ### Python
 
+Workflows as functions ([PYTHON_API.md](../PYTHON_API.md)):
+
+```python
+import gleitzeit
+
+@gleitzeit.task
+def numbers():
+    return list(range(10))
+
+@gleitzeit.task
+def total(values):
+    return sum(values)
+
+@gleitzeit.workflow
+def pipeline():
+    total(numbers())              # numbers' result goes into total
+
+run = pipeline.run()              # submit, wait
+print(run["total"])               # 45
+```
+
+Or the client with a definition as a dict ([CLIENT_GUIDE.md](../CLIENT_GUIDE.md)):
+
 ```python
 import asyncio
 from gleitzeit.client import GleitzeitClient
@@ -93,9 +116,9 @@ tasks:
 
   # transient failures (network, timeouts, HTTP 5xx) are retried; code errors fail at once
   - id: fetch
-    type: http
+    type: http                 # GET; other methods on the task: method: http/post
     retry: {max_attempts: 4}
-    params: {url: "https://example.com/data.json", method: GET}
+    params: {url: "https://example.com/data.json"}
 ```
 
 ## Monitoring

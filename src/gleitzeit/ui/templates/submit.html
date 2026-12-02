@@ -406,9 +406,9 @@ tasks:
 tasks:
   - id: fetch_data
     type: http
+    method: http/get
     params:
       url: https://api.github.com/repos/python/cpython
-      method: GET
       headers:
         Accept: application/json
 
@@ -624,9 +624,9 @@ tasks:
     {
       "id": "fetch_data",
       "type": "http",
+      "method": "http/get",
       "params": {
         "url": "https://api.github.com/repos/python/cpython",
-        "method": "GET",
         "headers": {
           "Accept": "application/json"
         }
