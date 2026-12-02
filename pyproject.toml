@@ -26,6 +26,7 @@ dependencies = [
     "docker>=6.1.0",
     "rich>=13.0.0",
     "simpleeval>=0.9.13",
+    "jsonpath-ng>=1.6.0",      # http tasks: extract_path
 ]
 
 [project.optional-dependencies]

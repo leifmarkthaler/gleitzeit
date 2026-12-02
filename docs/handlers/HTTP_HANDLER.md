@@ -168,7 +168,7 @@ params:
 params:
   url: https://api.example.com/user
   response_type: json
-  extract_path: "$.data.user.email"  # JSONPath expression (needs: pip install jsonpath-ng)
+  extract_path: "$.data.user.email"  # JSONPath expression
 ```
 
 ### Custom Headers
@@ -247,8 +247,8 @@ tasks:
 The handler uses standard Gleitzeit error codes:
 
 - `PROVIDER_ERROR`: HTTP status code not in `expected_status`
-- `INVALID_CONFIGURATION`: Missing or invalid authentication, unknown `response_type`
-- `VALIDATION_FAILED`: `extract_path` not found
+- `TASK_PARAMETER_ERROR`: Missing or invalid authentication, unknown `response_type`
+- `TASK_RESULT_INVALID`: `extract_path` not found in the response
 - `METHOD_NOT_SUPPORTED`: Unknown HTTP method
 
 Connection errors and timeouts fail the task with an `HTTP client error: ...` /

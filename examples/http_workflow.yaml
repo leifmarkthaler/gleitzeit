@@ -185,4 +185,4 @@ tasks:
 # - expected_status: List of acceptable status codes
 # - rate_limit: Requests per second
 # - response_type: json, text, binary
-# - extract_path: one JSONPath expression (needs `pip install jsonpath-ng`)
+# - extract_path: one JSONPath expression, e.g. $.slideshow.author

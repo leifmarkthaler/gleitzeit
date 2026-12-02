@@ -126,6 +126,10 @@ is picked up (indexes are backfilled on first start).
   The examples had such errors: `${TIMESTAMP}` and other placeholders that
   never existed, an `extract` parameter, Ollama `temperature`/`max_tokens`
   outside `options`.
+- HTTP tasks: `extract_path` works (`jsonpath-ng` is a dependency now - it was
+  missing, so the parameter always failed); its errors and those for missing
+  auth data used error codes that do not exist, so the message was lost
+  ("Unexpected error: VALIDATION_FAILED").
 - `GET /tasks/{id}/result` decoded results twice: a string that looked like
   JSON (`'{"a": 1}'`, `"42"`) came back as a dict or number.
 - Python and shell tasks get `USER` (programs such as the Claude Code CLI
@@ -148,8 +152,6 @@ is picked up (indexes are backfilled on first start).
 - Resuming a failed workflow re-runs a task that a validation (`on_failure:
   fail`) stopped, without evaluating the validation again.
 - Two `workers:` entries with the same `worker_type` get the same worker ids.
-- `extract_path` of http tasks needs `pip install jsonpath-ng` (not a
-  dependency of Gleitzeit).
 - The Ollama/vLLM handler `timeout` setting has no effect (tasks use their own
   `timeout`, default 300 s).
 - A signal broadcast scans the waiter keys (once per broadcast); signal

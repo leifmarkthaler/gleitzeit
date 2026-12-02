@@ -278,7 +278,7 @@ class HttpHandler(BaseHandler):
             if not token:
                 raise GleitzeitError(
                     "Bearer token not provided",
-                    code=ErrorCode.INVALID_CONFIGURATION,
+                    code=ErrorCode.TASK_PARAMETER_ERROR,
                     data={'auth_type': 'bearer'}
                 )
             kwargs['headers']['Authorization'] = f"Bearer {token}"
@@ -289,7 +289,7 @@ class HttpHandler(BaseHandler):
             if not username or not password:
                 raise GleitzeitError(
                     "Username or password not provided",
-                    code=ErrorCode.INVALID_CONFIGURATION,
+                    code=ErrorCode.TASK_PARAMETER_ERROR,
                     data={'auth_type': 'basic'}
                 )
             auth = aiohttp.BasicAuth(username, password)
@@ -301,7 +301,7 @@ class HttpHandler(BaseHandler):
             if not key:
                 raise GleitzeitError(
                     "API key not provided",
-                    code=ErrorCode.INVALID_CONFIGURATION,
+                    code=ErrorCode.TASK_PARAMETER_ERROR,
                     data={'auth_type': 'api_key'}
                 )
             kwargs['headers'][header_name] = key
@@ -309,7 +309,7 @@ class HttpHandler(BaseHandler):
         else:
             raise GleitzeitError(
                 f"Unsupported auth type: {auth_type}",
-                code=ErrorCode.INVALID_CONFIGURATION,
+                code=ErrorCode.TASK_PARAMETER_ERROR,
                 data={'auth_type': auth_type}
             )
 
@@ -385,7 +385,7 @@ class HttpHandler(BaseHandler):
                 else:
                     raise GleitzeitError(
                         f"JSONPath '{params['extract_path']}' not found",
-                        code=ErrorCode.VALIDATION_FAILED,
+                        code=ErrorCode.TASK_RESULT_INVALID,
                         data={'path': params['extract_path'], 'response': data}
                     )
 
@@ -400,7 +400,7 @@ class HttpHandler(BaseHandler):
         else:
             raise GleitzeitError(
                 f"Unknown response type: {response_type}",
-                code=ErrorCode.INVALID_CONFIGURATION,
+                code=ErrorCode.TASK_PARAMETER_ERROR,
                 data={'response_type': response_type}
             )
 

@@ -364,3 +364,32 @@ async def test_invalid_workflow_is_rejected_with_reasons():
     assert not r["valid"]
     assert any("the HTTP method is the task's method" in e for e in r["errors"])
     assert any("does not depend on 'a'" in e for e in r["errors"])
+
+
+@pytest.fixture
+def json_server():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({"show": {"author": "Ada", "slides": [{"title": "One"}, {"title": "Two"}]}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}"
+    server.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_http_extract_path(json_server):
+    status, t = await run([
+        {"id": "title", "type": "http", "params": {"url": json_server, "extract_path": "$.show.slides[1].title"}},
+        {"id": "missing", "type": "http", "params": {"url": json_server, "extract_path": "$.nope"}},
+    ])
+    assert t["title"]["result"] == "Two"
+    assert t["missing"]["status"] == "failed" and "JSONPath '$.nope' not found" in t["missing"]["error"]
