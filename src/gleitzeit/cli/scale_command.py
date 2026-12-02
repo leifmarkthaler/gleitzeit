@@ -76,7 +76,6 @@ def scale_docker_services(service: str, count: int, dry_run: bool):
         'task_execution': ['worker-task-execution-1', 'worker-task-execution-2'],
         'dependency': ['worker-dependency'],
         'workflow_loader': ['worker-workflow-loader-1', 'worker-workflow-loader-2'],
-        'workflow_submission': ['worker-workflow-submission'],
         'timer': ['worker-timer'],
         'retry': ['worker-retry'],
         'all': None  # Special case for all workers

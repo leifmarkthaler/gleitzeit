@@ -78,7 +78,6 @@ def show_docker_logs(service: Optional[str], follow: bool, tail: int,
             'worker_task_execution': 'worker-task-execution',
             'worker_dependency': 'worker-dependency',
             'worker_workflow_loader': 'worker-workflow-loader',
-            'worker_workflow_submission': 'worker-workflow-submission',
         }
 
         docker_service = service_map.get(service, service)

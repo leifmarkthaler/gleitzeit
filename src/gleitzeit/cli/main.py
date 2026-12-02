@@ -52,392 +52,64 @@ def cli(ctx, redis_url):
 # Start command removed in favor of unified 'serve' command
 
 
-@cli.command('status')
-@click.pass_context
-def status(ctx):
-    """Check system status (shortcut for orchestrator status)"""
-    ctx.forward(orchestrator_status)
+def _load_workflow_file(path: str, file_format: Optional[str] = None) -> dict:
+    """Read a workflow definition (YAML or JSON) from a local file."""
+    fmt = file_format or ('json' if path.endswith('.json') else 'yaml')
+    with open(path) as f:
+        return json.load(f) if fmt == 'json' else yaml.safe_load(f)
+
+
+async def _submit_files(api_url: str, files, file_format=None, wait: bool = False, timeout: int = 300):
+    """Submit workflow files through the API (the same way the Python client does)."""
+    from ..client import GleitzeitClient
+    import aiohttp
+
+    try:
+        async with GleitzeitClient(api_url) as client:
+            for path in files:
+                try:
+                    workflow = _load_workflow_file(path, file_format)
+                except (OSError, ValueError, yaml.YAMLError) as e:
+                    click.echo(f"❌ {path}: cannot read workflow: {e}")
+                    continue
+                response = await client.submit_workflow(workflow)
+                click.echo(f"✅ {path} -> {response.workflow_id}")
+                if wait:
+                    try:
+                        status = await client.wait_for_workflow(response.workflow_id, timeout=timeout)
+                        click.echo(f"   status: {getattr(status, 'status', status)}")
+                    except TimeoutError:
+                        click.echo(f"   still running after {timeout}s")
+                    for task in await client.get_workflow_tasks(response.workflow_id):
+                        task = task if isinstance(task, dict) else task.__dict__
+                        error = task.get('error')
+                        click.echo(f"   - {task.get('name')}: {task.get('status')}"
+                                   + (f"  ({str(error)[:120]})" if error else ""))
+    except aiohttp.ClientConnectorError:
+        click.echo(f"❌ Cannot reach the Gleitzeit API at {api_url}")
+        click.echo("   Start it with: gleitzeit serve")
+        sys.exit(1)
 
 
 @cli.command('submit')
-@click.argument('workflow_files', nargs=-1, type=click.Path(exists=True))
-@click.option('--format', 'file_format', type=click.Choice(['yaml', 'json', 'python']), help='Workflow format')
-@click.option('--auto-start/--no-auto-start', default=True, help='Auto-start orchestrator if not running')
-@click.option('--pattern', help='Glob pattern for batch submission (e.g., "*.yaml")')
-@click.pass_context
-def submit(ctx, workflow_files, file_format, auto_start, pattern):
-    """Submit one or more workflows (auto-starts orchestrator if needed)
+@click.argument('workflow_files', nargs=-1, type=click.Path(exists=True, dir_okay=False))
+@click.option('--format', 'file_format', type=click.Choice(['yaml', 'json']), help='Workflow format (default: from the file extension)')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True, help='Gleitzeit API (also via GLEITZEIT_API_URL)')
+@click.option('--wait', is_flag=True, help='Wait for each workflow to finish and show its task statuses')
+@click.option('--timeout', type=int, default=300, show_default=True, help='Seconds to wait with --wait')
+def submit(workflow_files, file_format, api_url, wait, timeout):
+    """Submit workflow files (YAML/JSON) to a running Gleitzeit.
 
+    \b
     Examples:
-        gleitzeit submit workflow.yaml
-        gleitzeit submit workflow1.yaml workflow2.yaml workflow3.yaml
-        gleitzeit submit --pattern "*.yaml"
-        gleitzeit submit workflows/*.yaml
+        gleitzeit submit examples/http_workflow.yaml
+        gleitzeit submit --wait examples/*.yaml
     """
+    if not workflow_files:
+        click.echo("❌ No workflow files given")
+        sys.exit(1)
+    asyncio.run(_submit_files(api_url, workflow_files, file_format, wait, timeout))
 
-    async def check_and_submit():
-        # Check if orchestrator is running
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
-
-        orchestrator_running = False
-        try:
-            # Check for orchestrator PID
-            pid_data = await redis.get(b"orchestrator:pid")
-            if pid_data:
-                pid = int(pid_data)
-                # Check if process is actually running
-                try:
-                    import psutil
-                    if psutil.pid_exists(pid):
-                        orchestrator_running = True
-                        click.echo(f"✅ Orchestrator is running (PID: {pid})")
-                    else:
-                        # Clean up stale PID
-                        await redis.delete(b"orchestrator:pid")
-                except ImportError:
-                    # psutil not installed, try basic OS check
-                    try:
-                        os.kill(pid, 0)  # Signal 0 = check if process exists
-                        orchestrator_running = True
-                        click.echo(f"✅ Orchestrator is running (PID: {pid})")
-                    except (OSError, ProcessLookupError):
-                        # Process doesn't exist, clean up stale PID
-                        await redis.delete(b"orchestrator:pid")
-
-            # Also check for recent worker activity
-            if not orchestrator_running:
-                metrics = await redis.hget(b"orchestrator:metrics", b"latest")
-                if metrics:
-                    import json
-                    from datetime import datetime
-                    data = json.loads(metrics)
-                    # Check if metrics are recent (within last 60 seconds)
-                    if 'timestamp' in data:
-                        last_update = datetime.fromisoformat(data['timestamp'])
-                        age = (datetime.utcnow() - last_update).total_seconds()
-                        if age < 60:
-                            orchestrator_running = True
-                            click.echo("✅ Orchestrator appears to be running (recent activity)")
-
-        except Exception as e:
-            click.echo(f"⚠️  Error checking orchestrator status: {e}")
-
-        await redis.aclose()
-
-        # Start orchestrator if needed and auto-start is enabled
-        if not orchestrator_running:
-            if auto_start:
-                click.echo("🔄 Orchestrator not running, starting it now...")
-
-                # Start orchestrator in background
-                import subprocess
-                import sys
-
-                # Find config file
-                config_paths = [
-                    'gleitzeit.yaml',
-                    'config/gleitzeit.yaml',
-                    '/etc/gleitzeit/gleitzeit.yaml',
-                    os.path.expanduser('~/.gleitzeit/config.yaml')
-                ]
-
-                config_file = None
-                for path in config_paths:
-                    if os.path.exists(path):
-                        config_file = path
-                        break
-
-                # Start orchestrator as subprocess
-                cmd = [sys.executable, "-m", "gleitzeit.cli.main", "orchestrator", "start"]
-                if config_file:
-                    cmd.extend(["--config", config_file])
-                    click.echo(f"   Using config: {config_file}")
-
-                # Get current PYTHONPATH
-                import sys
-                current_pythonpath = os.environ.get('PYTHONPATH', '')
-                gleitzeit_src = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-
-                # Create environment with proper PYTHONPATH
-                env = os.environ.copy()
-                if current_pythonpath:
-                    env['PYTHONPATH'] = f"{gleitzeit_src}:{current_pythonpath}"
-                else:
-                    env['PYTHONPATH'] = gleitzeit_src
-
-                # Create log file for debugging
-                from datetime import datetime
-                log_file = "gleitzeit_orchestrator.log"
-                with open(log_file, 'a') as log:
-                    log.write(f"\n{'='*60}\n")
-                    log.write(f"Starting orchestrator at {datetime.utcnow().isoformat()}\n")
-                    log.write(f"Command: {' '.join(cmd)}\n")
-                    log.write(f"PYTHONPATH: {env.get('PYTHONPATH', 'Not set')}\n")
-                    log.write(f"{'='*60}\n")
-
-                # Start in background (detached)
-                with open(log_file, 'a') as log_out:
-                    if sys.platform == "win32":
-                        # Windows
-                        process = subprocess.Popen(
-                            cmd,
-                            stdout=log_out,
-                            stderr=subprocess.STDOUT,
-                            env=env,
-                            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
-                        )
-                    else:
-                        # Unix/Linux/Mac
-                        process = subprocess.Popen(
-                            cmd,
-                            stdout=log_out,
-                            stderr=subprocess.STDOUT,
-                            env=env,
-                            start_new_session=True
-                        )
-
-                click.echo(f"📦 Started orchestrator in background (PID: {process.pid})")
-                click.echo("⏳ Waiting for orchestrator to initialize...")
-
-                # Wait for orchestrator to be ready
-                redis_check = await aioredis.from_url(ctx.obj['redis_url'])
-                ready = False
-                for i in range(10):  # Wait up to 10 seconds
-                    await asyncio.sleep(1)
-                    # Check if orchestrator has stored its PID
-                    pid_check = await redis_check.get(b"orchestrator:pid")
-                    if pid_check:
-                        ready = True
-                        click.echo("✅ Orchestrator is ready!")
-                        break
-                    if i == 2:
-                        click.echo("   Still initializing...")
-
-                await redis_check.aclose()
-
-                if not ready:
-                    click.echo("⚠️  Orchestrator is taking longer than expected to start")
-                    click.echo("   Check logs for any issues")
-            else:
-                click.echo("❌ Orchestrator is not running. Start it with:")
-                click.echo("   gleitzeit start")
-                click.echo("\nOr use --auto-start flag to start automatically")
-                return
-
-        # Collect files to submit
-        files_to_submit = []
-
-        # If pattern is provided, use glob
-        if pattern:
-            import glob
-            files_to_submit.extend(glob.glob(pattern))
-            if not files_to_submit:
-                click.echo(f"❌ No files found matching pattern: {pattern}")
-                return
-        else:
-            # Use provided files
-            files_to_submit = list(workflow_files)
-
-        if not files_to_submit:
-            click.echo("❌ No workflow files specified")
-            click.echo("   Use: gleitzeit submit <files> or --pattern '<pattern>'")
-            return
-
-        # Now submit the workflows
-        if len(files_to_submit) == 1:
-            click.echo(f"\n📤 Submitting workflow: {files_to_submit[0]}")
-        else:
-            click.echo(f"\n📤 Submitting {len(files_to_submit)} workflows...")
-
-        # Submit workflows inline (to avoid nested asyncio.run)
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
-
-        submitted = []
-        from ..core.sharding import default_sharding
-
-        for workflow_file in files_to_submit:
-            # Detect format
-            fmt = file_format
-            if not fmt:
-                if workflow_file.endswith('.yaml') or workflow_file.endswith('.yml'):
-                    fmt = 'yaml'
-                elif workflow_file.endswith('.json'):
-                    fmt = 'json'
-                elif workflow_file.endswith('.py'):
-                    fmt = 'python'
-                else:
-                    fmt = 'yaml'
-
-            # Generate workflow ID
-            workflow_id = f"workflow_{uuid.uuid4().hex[:12]}"
-
-            # Get shard
-            shard = default_sharding.get_shard(workflow_id)
-
-            # Submit to workflow:load stream
-            await redis.xadd(
-                default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id).encode(),
-                {
-                    b"workflow_id": workflow_id.encode(),
-                    b"path": workflow_file.encode(),
-                    b"format": fmt.encode()
-                }
-            )
-
-            submitted.append((workflow_id, shard, workflow_file))
-
-            if len(files_to_submit) <= 5:
-                # Show details for small batches
-                click.echo(f"  ✅ {workflow_id} -> shard {shard} ({os.path.basename(workflow_file)})")
-
-        # Show summary
-        if len(submitted) > 5:
-            click.echo(f"\n✅ Submitted {len(submitted)} workflows")
-            # Show shard distribution
-            shard_counts = {}
-            for _, shard, _ in submitted:
-                shard_counts[shard] = shard_counts.get(shard, 0) + 1
-            click.echo("   Shard distribution:")
-            for shard in sorted(shard_counts.keys()):
-                click.echo(f"     Shard {shard}: {shard_counts[shard]} workflows")
-        elif len(submitted) == 1:
-            wf_id, shard, _ = submitted[0]
-            click.echo(f"✅ Workflow submitted: {wf_id}")
-            click.echo(f"   Assigned to shard: {shard}")
-
-        await redis.aclose()
-
-    asyncio.run(check_and_submit())
-
-
-@cli.command('stop-legacy')
-@click.option('--graceful/--force', default=True, help='Graceful or forced shutdown')
-@click.pass_context
-def stop_legacy(ctx, graceful):
-    """Stop Gleitzeit"""
-    async def shutdown():
-        import os
-        import signal as sig
-
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
-
-        # Find orchestrator PID from Redis or file
-        pid_data = await redis.get(b"orchestrator:pid")
-        if pid_data:
-            pid = int(pid_data)
-            click.echo(f"🛑 Stopping Gleitzeit orchestrator (PID: {pid})")
-
-            try:
-                if graceful:
-                    os.kill(pid, sig.SIGTERM)
-                    click.echo("Sent graceful shutdown signal")
-                else:
-                    os.kill(pid, sig.SIGKILL)
-                    click.echo("Sent force shutdown signal")
-            except ProcessLookupError:
-                click.echo("Process not found - may already be stopped")
-        else:
-            click.echo("No running orchestrator found")
-
-        await redis.aclose()
-
-    asyncio.run(shutdown())
-
-
-@cli.group()
-@click.pass_context
-def orchestrator(ctx):
-    """Manage the component orchestrator"""
-    pass
-
-
-@orchestrator.command('start')
-@click.option('--config', type=click.Path(exists=True), default='gleitzeit.yaml', help='Configuration file (default: gleitzeit.yaml)')
-@click.option('--workers', default='default', help='Worker configuration preset')
-@click.pass_context
-def orchestrator_start(ctx, config, workers):
-    """Start the component orchestrator"""
-    async def run():
-        from ..orchestrator.component_orchestrator import ComponentOrchestrator
-        import os
-
-        # Load config - try default locations if not specified
-        config_data = {}
-        config_paths = []
-
-        if config and os.path.exists(config):
-            config_paths = [config]
-        else:
-            # Try multiple default locations
-            config_paths = [
-                'gleitzeit.yaml',
-                'config/gleitzeit.yaml',
-                '/etc/gleitzeit/gleitzeit.yaml',
-                os.path.expanduser('~/.gleitzeit/config.yaml')
-            ]
-
-        config_loaded = False
-        for path in config_paths:
-            if os.path.exists(path):
-                click.echo(f"📄 Loading configuration from: {path}")
-                with open(path) as f:
-                    config_data = yaml.safe_load(f)
-                config_loaded = True
-                break
-
-        if not config_loaded:
-            click.echo("⚠️  No configuration file found, using defaults")
-            click.echo("   Create gleitzeit.yaml for custom configuration")
-
-        # Create and start orchestrator
-        orch = ComponentOrchestrator(
-            redis_url=ctx.obj['redis_url'],
-            config=config_data
-        )
-
-        await orch.initialize()
-        click.echo("🚀 Component Orchestrator started")
-        click.echo(f"Managing workers: {', '.join(orch.worker_specs.keys())}")
-
-        await orch.start()
-
-    asyncio.run(run())
-
-
-@orchestrator.command('status')
-@click.pass_context
-def orchestrator_status(ctx):
-    """Check orchestrator and worker status"""
-    async def check_status():
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
-
-        # Get orchestrator metrics
-        metrics = await redis.hget(b"orchestrator:metrics", b"latest")
-        if metrics:
-            data = json.loads(metrics)
-            click.echo("\n📊 Orchestrator Status:")
-            click.echo(f"  System CPU: {data['system']['cpu_percent']}%")
-            click.echo(f"  System Memory: {data['system']['memory_percent']}%")
-            click.echo(f"  Redis: {'✅ Healthy' if data['system']['redis_healthy'] else '❌ Unhealthy'}")
-
-            click.echo("\n👷 Workers:")
-            for worker_id, worker_metrics in data['workers'].items():
-                click.echo(f"  {worker_id}:")
-                click.echo(f"    Processed: {worker_metrics.get('processed', 0)}")
-                click.echo(f"    Failed: {worker_metrics.get('failed', 0)}")
-
-            click.echo("\n📦 Queue Depths:")
-            for worker_type, queue_data in data['queues'].items():
-                click.echo(f"  {worker_type}: {queue_data['total_pending']} pending")
-        else:
-            click.echo("❌ No orchestrator metrics found. Is it running?")
-
-        await redis.aclose()
-
-    asyncio.run(check_status())
-
-
-# ============= Worker Commands =============
 
 @cli.group()
 @click.pass_context
@@ -758,48 +430,13 @@ def workflow(ctx):
 
 
 @workflow.command('submit')
-@click.argument('workflow_file', type=click.Path(exists=True))
-@click.option('--file-format', type=click.Choice(['yaml', 'json', 'python']), help='Workflow format')
-@click.pass_context
-def workflow_submit(ctx, workflow_file, file_format):
-    """Submit a workflow for execution"""
-    async def submit():
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
-
-        # Detect format
-        fmt = file_format
-        if not fmt:
-            if workflow_file.endswith('.yaml') or workflow_file.endswith('.yml'):
-                fmt = 'yaml'
-            elif workflow_file.endswith('.json'):
-                fmt = 'json'
-            elif workflow_file.endswith('.py'):
-                fmt = 'python'
-            else:
-                fmt = 'yaml'
-
-        # Generate workflow ID
-        workflow_id = f"workflow_{uuid.uuid4().hex[:12]}"
-
-        # Submit to workflow:load stream
-        from gleitzeit.core.sharding import default_sharding
-        shard = default_sharding.get_shard(workflow_id)
-
-        await redis.xadd(
-            default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id).encode(),
-            {
-                b"workflow_id": workflow_id.encode(),
-                b"path": workflow_file.encode(),
-                b"format": fmt.encode()
-            }
-        )
-
-        click.echo(f"✅ Workflow submitted: {workflow_id}")
-        click.echo(f"   Assigned to shard: {shard}")
-
-        await redis.aclose()
-
-    asyncio.run(submit())
+@click.argument('workflow_file', type=click.Path(exists=True, dir_okay=False))
+@click.option('--format', 'file_format', type=click.Choice(['yaml', 'json']))
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+@click.option('--wait', is_flag=True, help='Wait for the workflow to finish')
+def workflow_submit(workflow_file, file_format, api_url, wait):
+    """Submit a workflow file (same as `gleitzeit submit`)."""
+    asyncio.run(_submit_files(api_url, [workflow_file], file_format, wait))
 
 
 @workflow.command('status')

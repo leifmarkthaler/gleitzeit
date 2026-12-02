@@ -194,34 +194,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
 
 **Related Docs:** [WORKFLOW_VALIDATION_ARCHITECTURE.md](WORKFLOW_VALIDATION_ARCHITECTURE.md)
 
-#### 4. **Workflow Submission Worker**
-**File:** `workflow_submission_worker.py`
-**Purpose:** Handles workflow submissions from workflow handler
-**Listens to:** `{shard:X}:workflow:submission`
-**Count:** 1
-
-**Responsibilities:**
-- Receive nested workflow submissions
-- Route to workflow loader
-- Track parent-child workflow relationships
-- Manage workflow invocation metadata
-
-**Related Docs:** [WORKFLOW_HANDLER_EXECUTION_FLOW.md](WORKFLOW_HANDLER_EXECUTION_FLOW.md)
-
-#### 5. **Workflow Monitor Worker**
-**File:** `workflow_monitor_worker.py`
-**Purpose:** Detects workflow completion and updates parent tasks
-**Listens to:** `{shard:X}:task:completed`, `{shard:X}:task:failed`
-**Count:** 1
-
-**Responsibilities:**
-- Monitor all tasks in workflows
-- Detect when all tasks complete
-- Mark workflow as completed or failed
-- Wake parent task if workflow was invoked from another workflow
-- Update workflow completion timestamp
-
-**Related Docs:** [WORKFLOW_HANDLER_EXECUTION_FLOW.md](WORKFLOW_HANDLER_EXECUTION_FLOW.md)
+> **Not in 0.0.8:** nested workflows (`type: workflow`) were removed - the feature was never finished (the monitor worker was not even started, so parents waited forever). The 0.0.7 design is kept in `docs/archive/WORKFLOW_HANDLER_EXECUTION_FLOW.md`.
 
 #### 6. **Timer Worker**
 **File:** `timer_worker.py`

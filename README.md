@@ -80,7 +80,6 @@ Gleitzeit can execute:
 - **Signals** (`type: 'signal'`)
 - **Data validation** (`type: 'validation'`)
 - **LLMs** (Ollama, vLLM)
-- **Nested workflows** (`type: 'workflow'`)
 - **File operations** (`type: 'file'`)
 
 ## Example Workflow

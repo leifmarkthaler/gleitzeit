@@ -143,16 +143,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Create task records in Redis
 - Emit workflow:submitted event
 
-#### 2. **Workflow Submission Worker**
-**File:** `workflow_submission_worker.py`
-**Purpose:** Handles workflow submissions from workflow handler
-**Listens to:** `{shard:X}:workflow:submission`
-**Docs:** [WORKFLOW_HANDLER_EXECUTION_FLOW.md](WORKFLOW_HANDLER_EXECUTION_FLOW.md)
-
-**Key Responsibilities:**
-- Receive nested workflow submissions
-- Route to workflow loader
-- Track parent-child relationships
+> **Not in 0.0.8:** nested workflows (`type: workflow`) were removed - the feature was never finished (the monitor worker was not even started, so parents waited forever). The 0.0.7 design is kept in `docs/archive/WORKFLOW_HANDLER_EXECUTION_FLOW.md`.
 
 #### 3. **Task Execution Worker**
 **File:** `task_execution_worker.py`
@@ -214,17 +205,6 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Implement exponential backoff
 - Track retry attempts
 - Move to failed state after max retries
-
-#### 8. **Workflow Monitor Worker**
-**File:** `workflow_monitor_worker.py`
-**Purpose:** Detects workflow completion and updates parent tasks
-**Listens to:** `{shard:X}:task:completed`, `{shard:X}:task:failed`
-**Docs:** [WORKFLOW_HANDLER_EXECUTION_FLOW.md](WORKFLOW_HANDLER_EXECUTION_FLOW.md)
-
-**Key Responsibilities:**
-- Detect when all tasks in workflow complete
-- Mark workflow as completed or failed
-- Wake parent task if workflow was invoked from another workflow
 
 ### Support Workers (Infrastructure)
 
@@ -365,14 +345,6 @@ Implements signal-based communication between tasks.
 **Docs:** [handlers/validation_handler.md](handlers/validation_handler.md)
 
 Validates data and controls workflow flow with conditional logic.
-
-#### **Workflow Handler**
-**File:** `handlers/workflow.py`
-**Protocol:** `workflow/v1`
-**Methods:** `workflow/invoke`
-**Docs:** [WORKFLOW_HANDLER_EXECUTION_FLOW.md](WORKFLOW_HANDLER_EXECUTION_FLOW.md)
-
-Invokes nested workflows as tasks.
 
 ### LLM Handlers
 

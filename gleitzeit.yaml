@@ -168,13 +168,6 @@ workers:
   #       default_timeout: 1800  # 30 minutes for long-running scripts
 
   # Other workers...
-  - worker_type: workflow_submission
-    worker_class: gleitzeit.workers.workflow_submission_worker.WorkflowSubmissionWorker
-    count: 1
-    max_concurrent: 5
-    batch_size: 5
-    block_timeout: 5000
-
   - worker_type: retry
     worker_class: gleitzeit.workers.retry_worker.RetryWorker
     count: 1
