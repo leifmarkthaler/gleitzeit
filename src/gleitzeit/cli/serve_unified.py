@@ -357,43 +357,54 @@ async def serve_native_async(
             # Wait longer for ports to be released
             await asyncio.sleep(5)
 
-    # Setup signal handlers
-    def signal_handler(sig, frame):
-        click.echo("\n🛑 Stopping services...")
-        asyncio.create_task(manager.stop_all())
-        sys.exit(0)
+    from ..core.async_process_manager import ServicesAlreadyRunning
 
-    signal.signal(signal.SIGINT, signal_handler)
-    signal.signal(signal.SIGTERM, signal_handler)
+    # Signal handling: the first Ctrl+C / SIGTERM sets `stop_requested` and we shut
+    # down gracefully below; a second one force-kills every child process group.
+    # (Children run in their own sessions, so they never see the terminal's Ctrl+C -
+    # stopping them is entirely our job.)
+    loop = asyncio.get_running_loop()
+    stop_requested = asyncio.Event()
 
+    def on_signal(signame: str):
+        if stop_requested.is_set():
+            click.echo(f"\n⚠️  {signame} again - killing all services now")
+            manager.kill_all_now()
+            os._exit(130)
+        click.echo(f"\n🛑 {signame} received - stopping services (press Ctrl+C again to force)...")
+        stop_requested.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, on_signal, sig.name)
+
+    click.echo("\n🎯 Starting Gleitzeit in native async mode")
+    if restart:
+        click.echo("   (Restart mode - stopped existing services)")
+    click.echo("=" * 60)
+
+    # Check Redis (the one we were actually told to use)
+    import redis
+    effective_redis_url = redis_url or os.environ.get('REDIS_URL', 'redis://localhost:6379')
     try:
-        click.echo("\n🎯 Starting Gleitzeit in native async mode")
-        if restart:
-            click.echo("   (Restart mode - stopped existing services)")
-        click.echo("=" * 60)
+        redis.Redis.from_url(effective_redis_url, socket_connect_timeout=2).ping()
+        click.echo(f"✅ Redis is running ({effective_redis_url})")
+    except Exception:
+        click.echo(f"❌ Redis is not reachable at {effective_redis_url}")
+        click.echo("Please start Redis first:")
+        click.echo("  brew services start redis  # macOS")
+        click.echo("  sudo systemctl start redis  # Linux")
+        click.echo("  redis-server                # Manual")
+        sys.exit(1)
 
-        # Check Redis
-        import redis
-        try:
-            r = redis.Redis(host='localhost', port=6379)
-            r.ping()
-            click.echo("✅ Redis is running")
-        except:
-            click.echo("❌ Redis is not running!")
-            click.echo("Please start Redis first:")
-            click.echo("  brew services start redis  # macOS")
-            click.echo("  sudo systemctl start redis  # Linux")
-            click.echo("  redis-server                # Manual")
-            sys.exit(1)
+    # Start services based on mode
+    if api_only:
+        click.echo("🎯 Starting API/UI only (no workers)")
+    elif workers_only:
+        click.echo("🎯 Starting workers only (no API/UI)")
 
-        # Start services based on mode
-        if api_only:
-            click.echo("🎯 Starting API/UI only (no workers)")
-        elif workers_only:
-            click.echo("🎯 Starting workers only (no API/UI)")
-
-        # Unified startup - no special cases!
-        status = await manager.start_all(
+    exit_code = 0
+    try:
+        startup = asyncio.ensure_future(manager.start_all(
             api_port=api_port,
             ui_port=ui_port,
             api_host=api_host,
@@ -403,27 +414,58 @@ async def serve_native_async(
             restart=restart,
             api_only=api_only,
             workers_only=workers_only
-        )
+        ))
+        stop_wait = asyncio.ensure_future(stop_requested.wait())
+        await asyncio.wait({startup, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
 
-        click.echo("\n" + "=" * 60)
-        click.echo("✨ Gleitzeit is running!")
-        click.echo(f"   API: http://{api_host}:{api_port}")
-        if not no_ui:
-            click.echo(f"   UI:  http://{ui_host}:{ui_port}")
-        click.echo(f"   Logs: logs/")
-        click.echo("\nPress Ctrl+C to stop all services")
-        click.echo("=" * 60)
+        if not startup.done():
+            # Ctrl+C during startup: stop what has been started so far
+            startup.cancel()
+            await asyncio.gather(startup, return_exceptions=True)
+        else:
+            stop_wait.cancel()
+            result = startup.result()  # re-raises startup errors
+            failed = result.get('failed', [])
 
-        # Monitor services
-        await manager.monitor_loop()
+            click.echo("\n" + "=" * 60)
+            if failed:
+                click.echo(f"⚠️  Gleitzeit is running, but {len(failed)} worker(s) failed to start: {', '.join(failed)}")
+            else:
+                click.echo(f"✨ Gleitzeit is running! ({len(result.get('started', []))} workers)")
+            if not workers_only:
+                click.echo(f"   API: http://{api_host}:{api_port}")
+                if not no_ui:
+                    click.echo(f"   UI:  http://{ui_host}:{ui_port}")
+            click.echo(f"   Logs: logs/")
+            click.echo("\nPress Ctrl+C to stop all services")
+            click.echo("=" * 60)
 
-    except KeyboardInterrupt:
-        click.echo("\n🛑 Stopping services...")
-        await manager.stop_all()
+            # Monitor (and restart crashed workers) until asked to stop
+            monitor = asyncio.ensure_future(manager.monitor_loop())
+            await asyncio.wait({monitor, asyncio.ensure_future(stop_requested.wait())},
+                               return_when=asyncio.FIRST_COMPLETED)
+            monitor.cancel()
+            await asyncio.gather(monitor, return_exceptions=True)
+
+    except ServicesAlreadyRunning as e:
+        click.echo(f"\n❌ Gleitzeit is already running on this machine ({len(e.services)} workers):")
+        for worker_id, info in sorted(e.services.items()):
+            click.echo(f"   - {worker_id} (PID {info.get('pid')})")
+        click.echo("   Stop it first (Ctrl+C in its terminal), or use: gleitzeit serve --restart")
+        exit_code = 1
     except Exception as e:
         click.echo(f"❌ Error: {e}")
-        await manager.stop_all()
-        sys.exit(1)
+        exit_code = 1
+    finally:
+        if manager.process_manager.processes:
+            click.echo("🛑 Stopping services...")
+            await manager.stop_all()
+            click.echo("✅ All services stopped")
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(sig)
+
+    if exit_code:
+        sys.exit(exit_code)
 
 
 # Export for use in main.py

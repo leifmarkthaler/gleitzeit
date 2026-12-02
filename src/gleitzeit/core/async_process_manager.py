@@ -24,6 +24,23 @@ from .sharding import validate_sharding_config, ShardingConfigurationError
 logger = logging.getLogger(__name__)
 
 
+def _classify_log_line(line: str) -> int:
+    """Return the log level a child's output line should be surfaced at (NOTSET = don't surface)."""
+    if ' - CRITICAL - ' in line or ' - ERROR - ' in line or line.startswith('Traceback'):
+        return logging.ERROR
+    if ' - WARNING - ' in line:
+        return logging.WARNING
+    return logging.NOTSET
+
+
+class ServicesAlreadyRunning(RuntimeError):
+    """Raised when serve finds live Gleitzeit services registered in Redis."""
+
+    def __init__(self, services: Dict[str, Dict[str, Any]]):
+        self.services = services
+        super().__init__(f"{len(services)} Gleitzeit service(s) already running")
+
+
 @dataclass
 class ProcessInfo:
     """Information about a running process"""
@@ -77,10 +94,12 @@ class AsyncProcessManager:
                     f.write(log_line)
                     f.flush()
 
-                    # Also log important lines
-                    if any(keyword in decoded_line.lower() for keyword in ['error', 'failed', 'exception']):
+                    # Surface real errors/warnings only. Matching bare words like
+                    # "error" mislabels normal lines (e.g. uvicorn's "uvicorn.error" logger).
+                    level = _classify_log_line(decoded_line)
+                    if level == logging.ERROR:
                         logger.error(f"{name}: {decoded_line.strip()}")
-                    elif 'warning' in decoded_line.lower():
+                    elif level == logging.WARNING:
                         logger.warning(f"{name}: {decoded_line.strip()}")
 
         except Exception as e:
@@ -200,31 +219,55 @@ class AsyncProcessManager:
             logger.error(f"Failed to start {name}: {e}")
             raise
 
-    async def stop_process(self, name: str, timeout: float = 5.0) -> bool:
-        """Stop a process gracefully with timeout"""
+    @staticmethod
+    def _signal_group(info: ProcessInfo, sig: int) -> None:
+        """Send a signal to the child's whole process group.
+
+        Children are started with start_new_session=True, so each one leads its own
+        process group (pgid == pid). Signalling the group also reaches grandchildren
+        such as subprocess-pool executors or uvicorn reloaders, which would otherwise
+        be orphaned.
+        """
+        try:
+            os.killpg(info.pid, sig)
+        except ProcessLookupError:
+            pass  # Group already gone
+        except PermissionError:
+            # Not our group (should not happen) - fall back to the direct child only
+            try:
+                info.process.send_signal(sig)
+            except ProcessLookupError:
+                pass
+
+    async def stop_process(self, name: str, timeout: float = 10.0) -> bool:
+        """Stop a process (and its process group) gracefully, killing it after `timeout`."""
         if name not in self.processes:
             return True
 
         info = self.processes[name]
         if info.process.returncode is not None:
-            # Already dead
+            # Already dead - still clean up anything left in its group
+            self._signal_group(info, signal.SIGKILL)
             del self.processes[name]
             return True
 
         logger.info(f"Stopping {name} (PID: {info.pid})")
 
         try:
-            # Try graceful termination
-            info.process.terminate()
+            # Try graceful termination of the whole group
+            self._signal_group(info, signal.SIGTERM)
 
             # Wait for termination with timeout
             try:
                 await asyncio.wait_for(info.process.wait(), timeout=timeout)
             except asyncio.TimeoutError:
                 # Force kill if needed
-                logger.warning(f"Process {name} didn't terminate, killing...")
-                info.process.kill()
+                logger.warning(f"Process {name} didn't terminate within {timeout}s, killing...")
+                self._signal_group(info, signal.SIGKILL)
                 await info.process.wait()
+
+            # Reap stragglers in the group (e.g. grandchildren that ignored SIGTERM)
+            self._signal_group(info, signal.SIGKILL)
 
             # Cancel output streaming tasks
             if info.stdout_task:
@@ -240,14 +283,18 @@ class AsyncProcessManager:
             logger.error(f"Error stopping {name}: {e}")
             return False
 
-    async def stop_all(self):
-        """Stop all processes"""
-        tasks = []
-        for name in list(self.processes.keys()):
-            tasks.append(self.stop_process(name))
+    async def stop_all(self, timeout: float = 10.0):
+        """Stop all processes in parallel"""
+        tasks = [self.stop_process(name, timeout=timeout) for name in list(self.processes.keys())]
 
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    def kill_all_now(self):
+        """Synchronously SIGKILL every managed process group (used on a second Ctrl+C)."""
+        for info in list(self.processes.values()):
+            if info.process is not None:
+                self._signal_group(info, signal.SIGKILL)
 
     async def monitor_processes(self) -> Dict[str, Any]:
         """Monitor process health"""
@@ -384,10 +431,13 @@ class AsyncServiceManager:
         self.smart_manager = None
         self.existing_services = {}
 
+        # process name -> (effective worker config, instance index), used for restarts
+        self.worker_specs: Dict[str, tuple] = {}
+
     def _init_redis(self):
         """Initialize Redis client for configuration storage"""
         try:
-            self.redis_client = redis.Redis(host='localhost', port=6379, decode_responses=True)
+            self.redis_client = redis.Redis.from_url(self.redis_url, decode_responses=True)
             self.redis_client.ping()
         except Exception as e:
             logger.warning(f"Failed to connect to Redis: {e}")
@@ -450,75 +500,46 @@ class AsyncServiceManager:
             self.smart_manager = SmartProcessManager(config=self.config, redis_url=self.redis_url)
             await self.smart_manager.initialize()
 
-            # Check for existing services in BOTH old and new registries
-            # Old registry: service:registry:*
-            # New registry: {shard:0}:worker:registry:*
-            registered_services = await self.smart_manager.get_registered_services()
-
-            # Also check new worker registry
-            import redis.asyncio as aioredis
-            try:
-                redis_client = await aioredis.from_url(self.redis_url or 'redis://localhost:6379', decode_responses=False)
-                # Scan for worker registry keys
-                worker_services = {}
-                async for key in redis_client.scan_iter(match=b"{shard:0}:worker:registry:*"):
-                    worker_data = await redis_client.hgetall(key)
-                    if worker_data:
-                        # Extract worker type from key (e.g., {shard:0}:worker:registry:api:api-async)
-                        key_str = key.decode()
-                        parts = key_str.split(':')
-                        if len(parts) >= 4:
-                            worker_type = parts[3]  # e.g., 'api', 'ui', 'python'
-                            # Create service name like 'worker_api' to match our naming convention
-                            service_name = f"worker_{worker_type}"
-                            worker_services[service_name] = {
-                                k.decode(): v.decode() for k, v in worker_data.items()
-                            }
-                await redis_client.aclose()
-
-                # Merge both registries
-                if worker_services:
-                    logger.info(f"Found {len(worker_services)} workers in new registry")
-                    registered_services.update(worker_services)
-            except Exception as e:
-                logger.warning(f"Failed to check worker registry: {e}")
-
-            # Validate that registered services are actually still running
-            self.existing_services = {}
-            if registered_services:
-                logger.info(f"Found {len(registered_services)} services in registry, checking health...")
-                import psutil
-
-                for service_name, service_info in registered_services.items():
-                    try:
-                        pid = int(service_info.get('pid', 0))
-                        if pid and psutil.pid_exists(pid):
-                            # Check if process is actually running
-                            proc = psutil.Process(pid)
-                            if proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE:
-                                self.existing_services[service_name] = service_info
-                                logger.info(f"  ✅ {service_name} (PID: {pid}) is healthy")
-                            else:
-                                logger.info(f"  ❌ {service_name} (PID: {pid}) is zombie/dead, removing from registry")
-                                await self.smart_manager.unregister_service(service_name)
-                        else:
-                            logger.info(f"  ❌ {service_name} has invalid/missing PID, removing from registry")
-                            await self.smart_manager.unregister_service(service_name)
-                    except (psutil.NoSuchProcess, ValueError, OverflowError) as e:
-                        logger.info(f"  ❌ {service_name} process not found or invalid PID: {e}")
-                        # Don't try to unregister if we don't have smart_manager yet
-                        if self.smart_manager:
-                            await self.smart_manager.unregister_service(service_name)
-
-                if self.existing_services:
-                    logger.info(f"Found {len(self.existing_services)} healthy existing services")
-                for name, info in self.existing_services.items():
-                    logger.info(f"  - {name}: PID={info.get('pid')}, Port={info.get('port')}")
+            self.existing_services = await self._find_running_local_workers()
+            for name, info in self.existing_services.items():
+                logger.info(f"  - already running: {name} (PID {info.get('pid')})")
         except Exception as e:
             import traceback
             logger.warning(f"Failed to initialize SmartProcessManager: {e}")
             logger.warning(f"Traceback: {traceback.format_exc()}")
             self.smart_manager = None
+
+    async def _find_running_local_workers(self) -> Dict[str, Dict[str, Any]]:
+        """Return workers registered in Redis that are live Gleitzeit processes on this host.
+
+        Workers refresh `{shard:0}:worker:registry:{type}:{id}` every heartbeat (60s TTL)
+        with their hostname and OS pid. Entries from other hosts are ignored (multi-machine
+        setups), and a pid only counts if that process is really a Gleitzeit worker, so a
+        reused pid can't block startup.
+        """
+        import psutil
+        import redis.asyncio as aioredis
+
+        this_host = socket.gethostname()
+        running: Dict[str, Dict[str, Any]] = {}
+        client = aioredis.from_url(self.redis_url, decode_responses=True)
+        try:
+            async for key in client.scan_iter(match="{shard:0}:worker:registry:*"):
+                info = await client.hgetall(key)
+                if not info or info.get('host') != this_host:
+                    continue
+                try:
+                    pid = int(info.get('pid', 0))
+                    proc = psutil.Process(pid)
+                    cmdline = ' '.join(proc.cmdline())
+                except (ValueError, psutil.Error):
+                    continue
+                if proc.status() == psutil.STATUS_ZOMBIE or 'gleitzeit.workers' not in cmdline:
+                    continue
+                running[info.get('worker_id', key)] = info
+        finally:
+            await client.aclose()
+        return running
 
     def _load_handler_configs(self):
         """Load handler configurations from gleitzeit.yaml"""
@@ -556,25 +577,22 @@ class AsyncServiceManager:
             logger.warning(f"Failed to load handler configs from {self.config_file}: {e}")
             self.handler_configs = {}
 
-    async def start_worker(self, worker_config: dict):
-        """Start a worker from configuration"""
+    async def start_worker(self, worker_config: dict, index: int = 0):
+        """Start one instance of a worker from its (already CLI-overridden) configuration.
+
+        `index` distinguishes instances when a worker type has `count > 1`:
+        process name `worker_{type}-{index}`, worker id `{type}-{index}`.
+        """
         worker_type = worker_config.get('worker_type')
         worker_class = worker_config.get('worker_class')
-        worker_id = f"{worker_type}-async"
+        worker_id = f"{worker_type}-{index}"
+        process_name = f"worker_{worker_type}-{index}"
 
-        # Check if already running in registry
-        worker_name = f"worker_{worker_type}"
-        if worker_name in self.existing_services:
-            existing = self.existing_services[worker_name]
-            logger.info(f"Worker {worker_name} already running (PID: {existing.get('pid')})")
-            return ProcessInfo(
-                pid=int(existing.get('pid')),
-                name=worker_name,
-                command=[],
-                process=None,
-                port=None,
-                started_at=datetime.now()
-            )
+        # Remember the effective config so monitor_loop restarts the worker identically
+        # (including CLI overrides such as --api-host / --api-port).
+        self.worker_specs[process_name] = (worker_config, index)
+
+        redis_nodes = self.redis_url.split('://', 1)[-1].split('/', 1)[0]
 
         # Build complete configuration including handler configs
         full_config = {
@@ -585,8 +603,8 @@ class AsyncServiceManager:
             'batch_size': worker_config.get('batch_size', 10),
             'block_timeout': worker_config.get('block_timeout', 5000),
             'shards': list(range(16)),  # All shards
-            'redis_url': 'redis://localhost:6379',
-            'redis_cluster_nodes': ['localhost:6379'],
+            'redis_url': self.redis_url,
+            'redis_cluster_nodes': [redis_nodes],
             'extra': worker_config.get('extra', {})  # Include extra config (e.g., host/port for API worker)
         }
 
@@ -640,17 +658,17 @@ class AsyncServiceManager:
 
         env = {
             'REDIS_URL': self.redis_url,
-            'REDIS_CLUSTER_NODES': self.redis_url.replace('redis://', '').replace('/', ''),
+            'REDIS_CLUSTER_NODES': redis_nodes,
             'LOG_LEVEL': 'INFO'
         }
 
         result = await self.process_manager.start_process(
-            f"worker_{worker_type}", command, env=env
+            process_name, command, env=env
         )
 
         # Register in service registry
         if result and self.smart_manager:
-            await self.smart_manager.register_service(f"worker_{worker_type}", {
+            await self.smart_manager.register_service(process_name, {
                 "pid": str(result.pid),
                 "worker_type": worker_type,
                 "worker_id": worker_id,
@@ -738,34 +756,6 @@ class AsyncServiceManager:
                 "mode": "native"
             })
 
-    async def start_orchestrator(self):
-        """Start the Component Orchestrator as a standalone process"""
-        config_file = str(self.config_file or 'gleitzeit.yaml')
-
-        command = [
-            sys.executable, "-m", "gleitzeit.cli.main",
-            "orchestrator", "start",
-            "--config", config_file
-        ]
-
-        logger.info(f"Starting orchestrator: {' '.join(command)}")
-
-        result = await self.process_manager.start_process(
-            name="orchestrator",
-            command=command,
-            port=None  # Orchestrator doesn't need a port
-        )
-
-        # Register in service registry
-        if result and self.smart_manager:
-            await self.smart_manager.register_service("orchestrator", {
-                "pid": str(result.pid),
-                "worker_type": "orchestrator",
-                "worker_id": "orchestrator",
-                "started_at": datetime.now().isoformat(),
-                "mode": "native"
-            })
-
     def _apply_overrides(self, worker_config: dict, cli_overrides: dict) -> Optional[dict]:
         """
         Apply CLI flags to worker configuration.
@@ -773,6 +763,7 @@ class AsyncServiceManager:
         Returns None if worker should be skipped based on CLI flags.
         """
         config = worker_config.copy()
+        config['extra'] = dict(config.get('extra') or {})  # don't mutate the shared YAML dict
         worker_type = config.get('worker_type')
 
         # Filter workers based on mode flags
@@ -806,6 +797,9 @@ class AsyncServiceManager:
                 config['extra']['host'] = cli_overrides['ui_host']
             if cli_overrides.get('api_port'):
                 config['extra']['api_port'] = cli_overrides['api_port']
+            if cli_overrides.get('api_host'):
+                # The UI proxies to the API; tell it where the API actually listens
+                config['extra']['api_host'] = cli_overrides['api_host']
             if cli_overrides.get('dev_mode'):
                 config['extra']['dev_mode'] = True
 
@@ -841,13 +835,21 @@ class AsyncServiceManager:
                 logger.info(f"Skipping worker {worker_type} due to CLI flags")
                 continue
 
-            try:
-                await self.start_worker(config)
-                started_workers.append(worker_type)
-            except Exception as e:
-                logger.error(f"Failed to start worker {worker_type}: {e}")
-                failed_workers.append(worker_type)
-                # Continue with next worker instead of failing completely
+            count = int(config.get('count', 1) or 1)
+            if worker_type in ('api', 'ui') and count > 1:
+                # Several instances would compete for the same port
+                logger.warning(f"Ignoring count={count} for {worker_type}: it binds a fixed port")
+                count = 1
+
+            for index in range(count):
+                name = f"{worker_type}-{index}"
+                try:
+                    await self.start_worker(config, index)
+                    started_workers.append(name)
+                except Exception as e:
+                    logger.error(f"Failed to start worker {name}: {e}")
+                    failed_workers.append(name)
+                    # Continue with next worker instead of failing completely
 
         # Log summary of startup results
         if started_workers:
@@ -855,6 +857,8 @@ class AsyncServiceManager:
         if failed_workers:
             logger.warning(f"⚠️  Failed to start {len(failed_workers)} worker(s): {', '.join(failed_workers)}")
             logger.warning("   Other workers will continue running")
+
+        return started_workers, failed_workers
 
     async def start_all(self, api_port: int = 8000, ui_port: int = 8004, no_ui: bool = False,
                         dev_mode: bool = False, restart: bool = False, no_workers: bool = False,
@@ -876,23 +880,10 @@ class AsyncServiceManager:
             logger.error(f"❌ {e}")
             raise SystemExit(1)
 
-        # Check for existing services (from service registry)
-        # This makes native mode behave like Docker mode - idempotent!
-        if self.existing_services and not restart:
-            logger.info(f"⚠️  Found {len(self.existing_services)} services already running")
-            logger.info("   Services are already registered in Redis")
-            logger.info("   Use --restart to force restart, or stop services first")
-            logger.info("")
-            logger.info("   To stop: pkill -f 'gleitzeit'")
-            logger.info("   Or use: gleitzeit ps  # to see running services")
-            return await self.process_manager.monitor_processes()
-
-        # If restarting, stop existing services first
-        if restart and self.existing_services:
-            logger.info("Restarting services...")
-            await self.stop_all()
-            await asyncio.sleep(2)
-            self.existing_services = {}
+        # Refuse to start a second set of workers next to a running one on this host.
+        # (--restart has already stopped the old services before we get here.)
+        if self.existing_services:
+            raise ServicesAlreadyRunning(self.existing_services)
 
         # Build CLI overrides dict
         cli_overrides = {
@@ -910,7 +901,7 @@ class AsyncServiceManager:
 
         # Start ALL workers from config (API, UI, and processing workers!)
         # This is the new unified approach - no special cases!
-        await self.start_essential_workers(cli_overrides)
+        started, failed = await self.start_essential_workers(cli_overrides)
 
         # Start Loki exporter if enabled (still separate - not a worker)
         logging_config = self.config_manager.get_value('logging') or {}
@@ -930,75 +921,73 @@ class AsyncServiceManager:
         else:
             logger.info(f"Redis monitor not enabled (config: {monitor_config})")
 
-        # Start Component Orchestrator if enabled (standalone process)
-        serve_config = self.config_manager.get_value('serve') or {}
-        orchestrator_config = serve_config.get('orchestrator', {})
-        if orchestrator_config.get('enabled', False):
-            logger.info("🚀 Starting Component Orchestrator...")
-            await self.start_orchestrator()
-        else:
-            logger.info(f"Component Orchestrator not enabled (config: {orchestrator_config})")
+        # NOTE: serve no longer launches the Component Orchestrator. It started a second,
+        # complete set of workers (bound to 0.0.0.0, using whatever `python` was on PATH)
+        # next to the ones started above.
 
-        return await self.process_manager.monitor_processes()
+        return {'started': started, 'failed': failed}
 
-    async def stop_all(self):
-        """Stop all services"""
-        await self.process_manager.stop_all()
+    async def stop_all(self, timeout: float = 10.0):
+        """Stop all services we started and remove them from the service registry"""
+        # Collect names BEFORE stopping: stop_process removes entries from `processes`.
+        started_services = [
+            name for name, info in self.process_manager.processes.items()
+            if info.process is not None
+        ]
 
-        # Only unregister services if we started them (not if we attached)
-        if self.smart_manager and not getattr(self, 'attached_mode', False):
-            # Track which services we actually started vs attached to
-            started_services = set()
-            for name, info in self.process_manager.processes.items():
-                # Services with actual subprocess objects were started by us
-                if info.process is not None:
-                    started_services.add(name)
+        await self.process_manager.stop_all(timeout=timeout)
 
-            # Only unregister services we started
+        if self.smart_manager:
             for service_name in started_services:
-                await self.smart_manager.unregister_service(service_name)
-                logger.info(f"Unregistered service {service_name} that we started")
+                try:
+                    await self.smart_manager.unregister_service(service_name)
+                except Exception as e:
+                    logger.warning(f"Failed to unregister {service_name}: {e}")
 
-    async def monitor_loop(self, auto_restart=True):
-        """
-        Monitor worker processes and restart if needed.
+    def kill_all_now(self):
+        """Immediately SIGKILL all managed process groups (second Ctrl+C)."""
+        self.process_manager.kill_all_now()
 
-        NOTE: Workers (including API/UI) now self-register with heartbeat,
-        so no centralized heartbeat loop is needed!
+    async def monitor_loop(self, auto_restart=True, max_restarts: int = 3, window_seconds: float = 300):
         """
-        restart_attempts = {}
-        max_restart_attempts = 3
+        Monitor worker processes and restart dead ones.
+
+        A worker is restarted with the exact configuration it was started with
+        (including CLI overrides). At most `max_restarts` restarts per worker within
+        `window_seconds`; after that it is left down and an error is logged.
+        """
+        restart_times: Dict[str, List[float]] = {}
+        loop = asyncio.get_running_loop()
 
         while True:
             status = await self.process_manager.monitor_processes()
 
-            # Check for dead processes and restart if needed
             for name, info in status.items():
-                if info.get('status') == 'dead':
-                    logger.error(f"Worker {name} died with exit code {info.get('exit_code')}")
+                if info.get('status') != 'dead':
+                    continue
 
-                    if auto_restart:
-                        # Track restart attempts
-                        if name not in restart_attempts:
-                            restart_attempts[name] = 0
+                logger.error(f"Worker {name} died with exit code {info.get('exit_code')}")
+                if not auto_restart or name not in self.worker_specs:
+                    continue
 
-                        if restart_attempts[name] < max_restart_attempts:
-                            restart_attempts[name] += 1
-                            logger.info(f"Attempting to restart {name} (attempt {restart_attempts[name]}/{max_restart_attempts})")
+                now = loop.time()
+                recent = [t for t in restart_times.get(name, []) if now - t < window_seconds]
+                if len(recent) >= max_restarts:
+                    logger.error(
+                        f"{name} died {len(recent)} times within {window_seconds:.0f}s - "
+                        f"not restarting it again"
+                    )
+                    restart_times[name] = recent
+                    continue
 
-                            # Find worker config and restart
-                            # Extract worker type from process name (e.g., "worker_api" -> "api")
-                            worker_type = name.replace('worker_', '')
-                            for worker_config in self.config.get('workers', []):
-                                if worker_config.get('worker_type') == worker_type:
-                                    await self.start_worker(worker_config)
-                                    break
-                        else:
-                            logger.error(f"Max restart attempts reached for {name}, giving up")
-                elif info.get('status') == 'running':
-                    # Reset restart counter for running processes
-                    if name in restart_attempts:
-                        restart_attempts[name] = 0
+                recent.append(now)
+                restart_times[name] = recent
+                worker_config, index = self.worker_specs[name]
+                logger.info(f"Restarting {name} (restart {len(recent)}/{max_restarts} in window)")
+                try:
+                    await self.start_worker(worker_config, index)
+                except Exception as e:
+                    logger.error(f"Failed to restart {name}: {e}")
 
             await asyncio.sleep(5)
 

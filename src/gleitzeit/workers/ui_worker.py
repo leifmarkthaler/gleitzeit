@@ -32,6 +32,7 @@ class UIWorker(BaseWorker):
         self.host = config.extra.get("host", "0.0.0.0")
         self.port = config.extra.get("port", 8004)
         self.api_port = config.extra.get("api_port", 8000)
+        self.api_host = config.extra.get("api_host", "127.0.0.1")
         self.dev_mode = config.extra.get("dev_mode", False)
         self.server: Optional[uvicorn.Server] = None
         self.start_time = datetime.utcnow()
@@ -44,6 +45,15 @@ class UIWorker(BaseWorker):
             error_msg += f"Either stop the existing service or use --ui-port to specify a different port."
             self.logger.error(error_msg)
             raise RuntimeError(error_msg)
+
+        # Tell the UI app where the API really is. The app reads GLEITZEIT_API_URL at
+        # import time, so this must happen before the import below. Without it the app
+        # guessed from config (ignoring --api-port/--api-host) and rewrote localhost to
+        # the machine's LAN IP, which can't reach an API bound to 127.0.0.1.
+        if not os.environ.get('GLEITZEIT_API_URL'):
+            connect_host = '127.0.0.1' if self.api_host in ('0.0.0.0', '::', 'localhost', '') else self.api_host
+            os.environ['GLEITZEIT_API_URL'] = f"http://{connect_host}:{self.api_port}"
+        self.logger.info(f"UI will proxy API requests to {os.environ['GLEITZEIT_API_URL']}")
 
         # Import here to avoid circular dependencies
         from ..ui.api.app import app
@@ -127,7 +137,6 @@ class UIWorker(BaseWorker):
         # Set environment variables for UI
         os.environ['REDIS_URL'] = self.config.redis_url or ''
         os.environ['REDIS_CLUSTER_NODES'] = (self.config.redis_url or '').replace('redis://', '').replace('/', '')
-        os.environ['API_URL'] = f'http://localhost:{self.api_port}'
 
         try:
             # Start UI server (this blocks until shutdown)

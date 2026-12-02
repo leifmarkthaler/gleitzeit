@@ -6,7 +6,9 @@ All workers use Redis Cluster with hash-tag based sharding for workflow locality
 
 import asyncio
 import logging
+import os
 import signal
+import socket
 import json
 from abc import ABC, abstractmethod
 from typing import Dict, Any, Optional, List, Set
@@ -470,8 +472,11 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
             "shards": json.dumps(self.assigned_shards),
             "started_at": self.started_at.isoformat(),
             "status": "running",
-            "host": "localhost",  # Could get actual hostname
-            "pid": asyncio.get_event_loop()._thread_id if hasattr(asyncio.get_event_loop(), '_thread_id') else 0
+            # Real hostname + OS pid so `serve` can tell whether a registered worker
+            # is a live process on this machine (previously host was always "localhost"
+            # and pid was the event loop's thread id).
+            "host": socket.gethostname(),
+            "pid": os.getpid()
         }
 
         # Worker registry goes to shard 0 for consistency
