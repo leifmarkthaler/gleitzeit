@@ -47,7 +47,7 @@ class FileOperationConfig:
     CONTEXT_CONFIGS = {
         'handler': {
             'max_size_mb': 50,
-            'allowed_types': ['text', 'image', 'document', 'code'],
+            'allowed_types': ['text', 'image', 'document', 'code', 'yaml', 'json'],
             'security_strict': True
         },
         'workflow': {

@@ -295,7 +295,7 @@ class OllamaHandler(BaseHandler):
                 raise GleitzeitError(
                     f"Failed to connect to Ollama server: {e}",
                     code=ErrorCode.CONNECTION_REFUSED,
-                    data={'task_id': task.id, 'base_url': self.base_url}
+                    data={'base_url': self.base_url}
                 )
 
     async def _chat(self, task: Task) -> Dict[str, Any]:

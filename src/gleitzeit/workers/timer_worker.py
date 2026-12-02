@@ -35,6 +35,8 @@ class TimerWorker(BaseWorker):
     - Handles both regular timers and retry timers
     """
 
+    MAX_FIRE_ATTEMPTS = 5  # a timer whose firing keeps failing is dropped after this
+
     def __init__(self, config: WorkerConfig):
         super().__init__(config)
         self.timers_fired = 0
@@ -200,8 +202,21 @@ class TimerWorker(BaseWorker):
                 v = result[i+1].decode() if isinstance(result[i+1], bytes) else result[i+1]
                 metadata[k] = v
 
-            # Fire the timer
-            await self._fire_timer(metadata)
+            # Fire the timer. The Lua script already deleted the metadata (that is
+            # how only one worker gets to fire it), so on failure put it back -
+            # otherwise the timer, and the sleep/retry task waiting on it, is lost.
+            try:
+                await self._fire_timer(metadata)
+            except Exception as e:
+                attempts = int(metadata.get('fire_attempts', 0)) + 1
+                if attempts < self.MAX_FIRE_ATTEMPTS:
+                    metadata['fire_attempts'] = str(attempts)
+                    await self.redis.hset(key, mapping={k.encode(): str(v).encode() for k, v in metadata.items()})
+                    logger.warning(f"Firing timer {key.decode()} failed (attempt {attempts}), will retry: {e}")
+                else:
+                    logger.error(f"Giving up on timer {key.decode()} after {attempts} attempts: {e}")
+                await self.log_worker_error("fire_timer", e, timer_key=key.decode(), attempt=attempts)
+                return None
 
             return metadata
 

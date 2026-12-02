@@ -5,6 +5,8 @@ Provides file operations as a handler that can be used in workflows.
 Uses unified file operations core for consistency with workflow loader.
 """
 
+from datetime import datetime
+import hashlib
 import asyncio
 import logging
 from typing import Dict, Any
@@ -263,16 +265,14 @@ class FileHandler(BaseHandler):
 
         try:
             # Use unified file operations
-            result = await self.file_ops.list_directory(
+            # list_directory is synchronous and validates the path itself
+            result = self.file_ops.list_directory(
                 directory=directory,
                 pattern=pattern,
                 recursive=recursive,
                 include_hidden=include_hidden,
-                validate=True
             )
-
-            # Add task context to metadata
-            result['metadata']['task_id'] = task.id
+            result['metadata'] = {'task_id': task.id}
 
             return result
 
@@ -296,15 +296,10 @@ class FileHandler(BaseHandler):
 
         try:
             # Use unified file operations
-            result = await self.file_ops.check_file_exists(
-                path=file_path,
-                get_details=True
-            )
-
-            # Add task context to metadata
-            if 'metadata' not in result:
-                result['metadata'] = {}
-            result['metadata']['task_id'] = task.id
+            path = Path(file_path)
+            self.file_ops.validator.validate_path_security(path, self.file_ops.context)
+            result = self.file_ops.file_exists(path)
+            result['metadata'] = {'task_id': task.id}
 
             return result
 
@@ -328,14 +323,27 @@ class FileHandler(BaseHandler):
 
         try:
             # Use unified file operations
-            result = await self.file_ops.get_file_metadata(
-                path=file_path,
-                include_hash=True,
-                validate=True
-            )
-
-            # Add task context to metadata
-            result['metadata']['task_id'] = task.id
+            path = Path(file_path)
+            self.file_ops.validator.validate_path_security(path, self.file_ops.context)
+            self.file_ops.validator.validate_file_access(path, self.file_ops.context)
+            stat = path.stat()
+            digest = hashlib.sha256()
+            if path.is_file():
+                with open(path, 'rb') as f:
+                    for chunk in iter(lambda: f.read(1024 * 1024), b''):
+                        digest.update(chunk)
+            result = {
+                'path': str(path),
+                'name': path.name,
+                'extension': path.suffix.lower() if path.is_file() else None,
+                'size': stat.st_size,
+                'is_file': path.is_file(),
+                'is_dir': path.is_dir(),
+                'modified': datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                'created': datetime.fromtimestamp(stat.st_ctime).isoformat(),
+                'sha256': digest.hexdigest() if path.is_file() else None,
+                'metadata': {'task_id': task.id},
+            }
 
             return result
 
