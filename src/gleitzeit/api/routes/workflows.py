@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Response
 from pydantic import BaseModel, Field
 
 from ...core.sharding import default_sharding
+from ...core.workflow_state import ResumeError, request_resume
 from ..dependencies import get_client_pool
 from ..auth.dependencies import get_current_user_auto
 from ..auth.models import User
@@ -196,6 +197,28 @@ class WorkflowValidateRequest(BaseModel):
     workflow: Dict[str, Any] = Field(..., description="Workflow definition to validate")
 
 
+async def _check_workflow(raw_workflow: Dict[str, Any]):
+    """Run the loader's transform + validation (what the WorkflowLoader will do).
+
+    Returns (transformed workflow or None, list of errors).
+    """
+    import copy
+    from ...workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
+    from ...workers.base import WorkerConfig
+
+    worker = WorkflowLoaderWorkerV2(WorkerConfig(
+        worker_type="workflow_loader", worker_id="validation_worker", consumer_group="validation",
+        redis_url="redis://localhost:6379",  # not used: transform/validate need no Redis
+        batch_size=1,
+    ))
+    try:
+        transformed = await worker.transform_workflow(copy.deepcopy(raw_workflow),
+                                                      f"validation_{uuid.uuid4().hex[:12]}")
+    except Exception as e:
+        return None, [str(e)]
+    return transformed, worker.validate_workflow(transformed)
+
+
 @router.post("/validate")
 async def validate_workflow(
     request: WorkflowValidateRequest,
@@ -205,63 +228,20 @@ async def validate_workflow(
     Validate a workflow definition without submitting it.
     Uses the actual WorkflowLoaderWorkerV2 transform and validation logic.
     """
-    from ...workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
-    from ...workers.base import WorkerConfig
-    import uuid
+    transformed, errors = await _check_workflow(request.workflow)
+    if errors:
+        return {"valid": False, "errors": errors}
 
-    try:
-        # Create minimal worker config for validation
-        # We don't need Redis connection for transform/validate
-        config = WorkerConfig(
-            worker_type="workflow_loader",
-            worker_id="validation_worker",
-            consumer_group="validation",
-            redis_url="redis://localhost:6379",  # Not used for validation
-            batch_size=1
-        )
-
-        # Create worker instance for validation
-        worker = WorkflowLoaderWorkerV2(config)
-
-        # Generate temporary workflow ID for validation
-        workflow_id = f"validation_{uuid.uuid4().hex[:12]}"
-
-        # Transform raw workflow (this is what the actual worker does)
-        transformed_workflow = await worker.transform_workflow(request.workflow, workflow_id)
-
-        # Validate transformed workflow (this is what the actual worker does)
-        validation_errors = worker.validate_workflow(transformed_workflow)
-
-        if validation_errors:
-            return {
-                "valid": False,
-                "errors": validation_errors
-            }
-
-        # Get workflow summary
-        tasks = transformed_workflow.get('tasks', [])
-        has_dependencies = any(
-            task.get('dependencies')
-            for task in tasks
-        )
-
-        summary = {
-            'name': transformed_workflow.get('name', 'Unnamed'),
+    tasks = transformed.get('tasks', [])
+    return {
+        "valid": True,
+        "message": "Workflow validation passed",
+        "summary": {
+            'name': transformed.get('name', 'Unnamed'),
             'task_count': len(tasks),
-            'has_dependencies': has_dependencies
-        }
-
-        return {
-            "valid": True,
-            "message": "Workflow validation passed",
-            "summary": summary
-        }
-
-    except Exception as e:
-        return {
-            "valid": False,
-            "errors": [f"Validation error: {str(e)}"]
-        }
+            'has_dependencies': any(task.get('dependencies') for task in tasks),
+        },
+    }
 
 
 @router.post("/submit", response_model=WorkflowSubmitResponse)
@@ -528,6 +508,29 @@ async def get_task_dependents(
             "workflow_id": workflow_id,
             "dependents": dependents
         }
+
+
+@router.post("/{workflow_id}/retry")
+async def retry_workflow(
+    workflow_id: str,
+    user: User = Depends(get_current_user_auto),
+    client_pool = Depends(get_client_pool)
+):
+    """Resume a failed workflow: run all its failed tasks again, then the tasks
+    that were blocked because of them."""
+    async with client_pool.acquire_connection(user.id) as conn:
+        try:
+            retried = await request_resume(conn.redis, workflow_id)
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ResumeError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "workflow_id": workflow_id,
+        "status": "retrying",
+        "retried_tasks": retried,
+        "message": f"Retrying {len(retried)} failed task(s)",
+    }
 
 
 @router.post("/{workflow_id}/cancel")

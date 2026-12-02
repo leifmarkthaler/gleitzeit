@@ -145,6 +145,78 @@ async def test_transient_http_errors_are_retried(flaky_server):
     assert tasks["use"]["result"] == 3
 
 
+# ---------------------------------------------------------------- manual retry (resume)
+
+def _needs_file(path):
+    return f"import pathlib\nif not pathlib.Path({str(path)!r}).exists(): raise RuntimeError('missing')\nresult = 'ok'"
+
+
+async def _wait_status(c, wf, wanted, timeout=30):
+    for _ in range(timeout * 4):
+        if getattr(await c.get_workflow_status(wf), "status", None) == wanted:
+            return
+        await asyncio.sleep(0.25)
+    raise AssertionError(f"workflow did not become {wanted}")
+
+
+async def _resumed(c, wf, timeout=30):
+    """Wait until the (asynchronous) resume has made the workflow leave "failed"."""
+    for _ in range(timeout * 4):
+        if getattr(await c.get_workflow_status(wf), "status", None) != "failed":
+            return
+        await asyncio.sleep(0.25)
+    raise AssertionError("workflow was not resumed")
+
+
+@pytest.mark.asyncio
+async def test_retry_failed_task_resumes_workflow(tmp_path):
+    marker = tmp_path / "ready"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "resume", "tasks": [
+            py("flaky", _needs_file(marker)),
+            py("after", "result = inputs['flaky'] + '!'", deps=["flaky"]),
+            py("slow_side", "import time; time.sleep(2); result = 1"),
+            py("side_next", "result = 2", deps=["slow_side"]),
+        ]})).workflow_id
+        await _wait_status(c, wf, "failed")
+        _, tasks = await finish(c, wf)
+        assert tasks["after"]["status"] == "blocked"
+
+        with pytest.raises(Exception, match="Only failed tasks"):
+            await c.retry_task(tasks["after"]["task_id"])
+
+        marker.write_text("x")
+        await c.retry_task(tasks["flaky"]["task_id"])
+        await _resumed(c, wf)
+        status, tasks = await finish(c, wf)
+
+        assert status == "completed"
+        assert tasks["after"]["result"] == "ok!"
+        # blocked only because the workflow failed while slow_side was running
+        assert tasks["side_next"]["status"] == "completed"
+
+        with pytest.raises(Exception, match="Only failed workflows"):
+            await c.retry_workflow(wf)
+
+
+@pytest.mark.asyncio
+async def test_retry_workflow_retries_all_failed_tasks(tmp_path):
+    marker = tmp_path / "ready"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "resume-all", "tasks": [
+            py("a", _needs_file(marker)), py("b", _needs_file(marker)),
+            py("c", "result = inputs['a'] + inputs['b']", deps=["a", "b"]),
+        ]})).workflow_id
+        await _wait_status(c, wf, "failed")
+        await asyncio.sleep(1)  # let the second failure be recorded too
+        marker.write_text("x")
+        response = await c.retry_workflow(wf)
+        await _resumed(c, wf)
+        status, tasks = await finish(c, wf)
+    assert status == "completed" and tasks["c"]["result"] == "okok"
+    assert len(response["retried_tasks"]) >= 1
+
+
 # ---------------------------------------------------------------- signals
 
 @pytest.mark.asyncio

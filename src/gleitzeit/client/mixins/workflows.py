@@ -331,31 +331,18 @@ class WorkflowMixin:
 
             await asyncio.sleep(poll_interval)
 
-    async def retry_workflow(self, workflow_id: str) -> WorkflowResponse:
+    async def retry_workflow(self, workflow_id: str) -> Dict[str, Any]:
         """
-        Retry a failed workflow.
+        Resume a failed workflow: run its failed tasks again, then the tasks
+        that were blocked because of them. Completed tasks are not run again.
 
         Args:
             workflow_id: Workflow ID
 
         Returns:
-            New workflow response
+            {"workflow_id", "status": "retrying", "retried_tasks": [...]}
         """
-        # Get original workflow
-        workflow = await self.get_workflow(workflow_id)
-        workflow_definition = workflow.get('data', {}).get('workflow')
-
-        if not workflow_definition:
-            raise ValueError(
-                f"Workflow {workflow_id} does not include a persisted definition to retry"
-            )
-
-        new_workflow_id = f"{workflow_id}-retry-{uuid.uuid4().hex[:8]}"
-        return await self.submit_workflow(
-            workflow_definition,
-            workflow_id=new_workflow_id,
-            metadata={"original_workflow_id": workflow_id, "is_retry": True}
-        )
+        return await self._request("POST", f"/workflows/{workflow_id}/retry")
 
     async def list_workflows(
         self,

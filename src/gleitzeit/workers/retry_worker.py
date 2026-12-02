@@ -160,9 +160,14 @@ class RetryWorker(BaseWorker):
             return True  # ACK invalid message
 
         try:
-            # Nothing to retry for a workflow that has already finished (e.g. cancelled)
+            # No retries for a workflow that has already finished (e.g. another task
+            # failed meanwhile) - but the failure is still recorded: otherwise the
+            # task stays "running" forever and a resume of the workflow misses it.
             if await is_workflow_finished(self.redis, workflow_id):
-                logger.info(f"Ignoring failure of {task_id}: workflow {workflow_id} already finished")
+                logger.info(f"Not retrying {task_id}: workflow {workflow_id} already finished")
+                await self._mark_permanently_failed(
+                    task_id, workflow_id, error_msg, RetryDecision.SKIP,
+                    {"reason": "workflow already finished"})
                 return True
 
             # Get task data from Redis

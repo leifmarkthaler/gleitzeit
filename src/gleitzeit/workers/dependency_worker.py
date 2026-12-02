@@ -13,7 +13,8 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
-from ..core.workflow_state import TERMINAL_WORKFLOW_STATUSES, get_workflow_definition, is_workflow_finished
+from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_definition,
+                                   get_workflow_status, is_workflow_finished)
 from ..core.cache import LRUCache
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -55,7 +56,7 @@ class DependencyWorker(BaseWorker):
         # Task failures go to the RetryWorker first; only failures it gives up on
         # (task:permanently_failed) fail the workflow here.
         return ["task:completed", "task:permanently_failed", "workflow:submitted",
-                "task:cancelled", "workflow:cancelled"]
+                "task:cancelled", "workflow:cancelled", "workflow:resume"]
 
     async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
         """Process dependency-related events
@@ -81,6 +82,8 @@ class DependencyWorker(BaseWorker):
                 await self.handle_task_cancellation(workflow_id, data)
             elif "workflow:cancelled" in stream:
                 await self.handle_workflow_cancellation(workflow_id, data)
+            elif "workflow:resume" in stream:
+                await self.handle_workflow_resume(workflow_id, data)
 
             return True  # Successfully processed
 
@@ -170,6 +173,13 @@ class DependencyWorker(BaseWorker):
         shard = default_sharding.get_shard(workflow_id)
 
         for task_data in initial_tasks:
+            # Record it as dispatched, like tasks dispatched later on (a failure
+            # elsewhere must not mark an executing initial task as blocked)
+            await self.redis.sadd(
+                default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
+                task_data['id'].encode()
+            )
+
             # Emit task ready event
             await self.event_store.store_event(
                 event_type=EventType.TASK_READY,
@@ -523,6 +533,113 @@ class DependencyWorker(BaseWorker):
             await self.redis.sadd(members("tasks:blocked"), tid.encode())
             blocked.append(tid)
         return blocked
+
+    async def handle_workflow_resume(self, workflow_id: str, data: Dict):
+        """Resume a failed workflow: run its failed tasks again (all, or the given ones).
+
+        Undoes what the failure did - tasks blocked because of the retried tasks
+        are unblocked, the workflow is "running" again - and dispatches every task
+        that can run now. Blocks by a validation (on_failure: block) stay, as do
+        tasks downstream of failed tasks that are not retried.
+        """
+        if await get_workflow_status(self.redis, workflow_id) != "failed":
+            logger.info(f"Not resuming {workflow_id}: it is not failed")
+            return
+
+        def key(name):
+            return default_sharding.get_workflow_key(name, workflow_id).encode()
+
+        def members(raw):
+            return {m.decode() for m in raw}
+
+        failed = members(await self.redis.smembers(key("tasks:failed")))
+        requested = set(json.loads(data.get("task_ids") or "[]"))
+        retry = (failed & requested) if requested else failed
+        if not retry:
+            logger.info(f"Not resuming {workflow_id}: none of {sorted(requested)} failed")
+            return
+
+        graph = {k.decode(): json.loads(v) for k, v in
+                 (await self.redis.hgetall(key("dependency:graph"))).items()}
+        completed = members(await self.redis.smembers(key("tasks:completed")))
+        blocked = members(await self.redis.smembers(key("tasks:blocked")))
+
+        # Everything downstream of a task that stays failed can still never run
+        doomed = failed - retry
+        changed = True
+        while changed:
+            changed = False
+            for tid, deps in graph.items():
+                if tid not in doomed and doomed.intersection(deps):
+                    doomed.add(tid)
+                    changed = True
+
+        unblock = set()
+        for tid in blocked - doomed:
+            blocked_by = await self.redis.hget(default_sharding.get_task_key(tid, workflow_id).encode(),
+                                               b"blocked_by")
+            causes = set((blocked_by or b"").decode().split(",")) - {""}
+            if causes and causes <= failed:      # blocked by a failure (not by a validation)
+                unblock.add(tid)
+
+        # Reset the tasks that will run again
+        for tid in retry | unblock:
+            task_key = default_sharding.get_task_key(tid, workflow_id).encode()
+            await self.redis.hdel(task_key, b"error", b"last_error", b"failed_at", b"completed_at",
+                                  b"blocked_by", b"blocked_reason")
+            await self.redis.hset(task_key, mapping={b"status": b"pending", b"retry_count": b"0",
+                                                     b"workflow_id": workflow_id.encode()})
+        if retry:
+            await self.redis.srem(key("tasks:failed"), *retry)
+        if unblock:
+            await self.redis.srem(key("tasks:blocked"), *unblock)
+        await self.redis.srem(key("tasks:running"), *(retry | unblock))  # so they can be claimed again
+
+        state_key = key("state")
+        await self.redis.hdel(state_key, b"completed_at")
+        await self.redis.hset(state_key, mapping={
+            b"status": b"running",
+            b"failed_tasks": str(len(failed - retry)).encode(),
+            b"blocked_tasks": str(len(blocked - unblock)).encode(),
+        })
+        shard = default_sharding.get_shard(workflow_id)
+        await self.redis.zrem(f"{{shard:{shard}}}:workflows:by_status:failed".encode(), workflow_id.encode())
+        await self.redis.zadd(f"{{shard:{shard}}}:workflows:by_status:running".encode(),
+                              {workflow_id.encode(): datetime.utcnow().timestamp()})
+
+        # Dispatch what can run now; the rest follows when its dependencies complete
+        workflow = await get_workflow_definition(self.redis, workflow_id) or {}
+        dispatched = []
+        for tid in sorted(retry | unblock):
+            if not all(dep in completed for dep in graph.get(tid, [])):
+                continue
+            if not await self.redis.sadd(key("tasks:running"), tid.encode()):
+                continue
+            task_def = self.find_task_by_id(workflow, tid)
+            if not task_def:
+                continue
+            resolved = await self.resolve_task_parameters(task_def.copy(), workflow_id)
+            await self.redis.xadd(
+                default_sharding.get_stream_key("task:ready", workflow_id).encode(),
+                {
+                    b"workflow_id": workflow_id.encode(),
+                    b"task_id": tid.encode(),
+                    b"task": json.dumps(resolved).encode(),
+                    b"timestamp": datetime.utcnow().isoformat().encode(),
+                },
+            )
+            await self.redis.hincrby(state_key, b"running_tasks", 1)
+            dispatched.append(tid)
+
+        await self.event_store.store_event(
+            event_type=EventType.WORKFLOW_RESUMED,
+            workflow_id=workflow_id,
+            level=EventLevel.IMPORTANT,
+            data={"retried_tasks": sorted(retry), "unblocked_tasks": sorted(unblock),
+                  "dispatched_tasks": dispatched},
+        )
+        logger.info(f"Resumed workflow {workflow_id}: retrying {sorted(retry)}, "
+                    f"unblocked {len(unblock)}, dispatched {len(dispatched)}")
 
     async def find_ready_tasks(
         self,

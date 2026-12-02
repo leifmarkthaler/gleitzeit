@@ -299,14 +299,15 @@ class TestRetryWorker:
         assert await client.hget(sh.get_task_key(task, wf), "retry_decision") == b"max_attempts"
 
     @pytest.mark.asyncio
-    async def test_failure_of_finished_workflow_is_ignored(self, retry_env):
+    async def test_failure_of_finished_workflow_is_recorded_not_retried(self, retry_env):
         worker, client, wf, task, setup, sh = retry_env
-        await setup(status="cancelled")
+        await setup(status="failed")   # e.g. a parallel task failed first
 
         assert await worker._handle_task_failure(failure(wf, task, "HTTP 503")) is True
 
         assert not await client.exists(sh.get_timer_key("metadata", wf, task))
-        assert await client.hget(sh.get_task_key(task, wf), "status") is None
+        assert await client.hget(sh.get_task_key(task, wf), "status") == b"failed"
+        assert await client.sismember(sh.get_workflow_key("tasks:failed", wf), task)
 
     @pytest.mark.asyncio
     async def test_process_message_routes_streams(self, retry_env):

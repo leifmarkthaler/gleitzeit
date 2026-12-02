@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
+from ...core.workflow_state import ResumeError, request_resume
 from ..dependencies import get_redis, get_client_pool
 from ..auth.dependencies import get_current_user_auto
 from ..auth.models import User
@@ -483,72 +484,34 @@ async def retry_task(
     user: User = Depends(get_current_user_auto),
     client_pool = Depends(get_client_pool)
 ):
-    """Submit task for retry"""
+    """Run a failed task again: resumes its (failed) workflow.
 
+    Tasks that were blocked because of it run as well once it succeeds.
+    """
     async with client_pool.acquire_connection(user.id) as conn:
         task_state_key, state = await _find_task_state(conn.redis, task_id)
-
         if not task_state_key or not state:
             raise HTTPException(status_code=404, detail="Task not found")
-
-        # Check if task is in retryable state
-        status = state.get("status", "")
-        # Don't allow retry of cancelled or blocked tasks (same behavior)
-        if status not in ["failed", "error", "timeout"]:
-            if status in ["cancelled", "blocked"]:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Task cannot be retried - it was {status}"
-                )
-            raise HTTPException(
-                status_code=400,
-                detail=f"Task cannot be retried in status: {status}"
-            )
-
         workflow_id = state.get("workflow_id")
         if not workflow_id:
             raise HTTPException(status_code=400, detail="Workflow ID missing for task")
-
-        workflow_data = await conn.redis.hget(
-            default_sharding.get_workflow_key("data", workflow_id).encode(),
-            b"workflow"
-        )
-
-        if not workflow_data:
-            raise HTTPException(status_code=404, detail="Workflow definition not found")
-
-        workflow = json.loads(workflow_data)
-        task_definition = _find_task_definition(workflow, task_id)
-
-        if not task_definition:
-            raise HTTPException(status_code=404, detail="Task definition not found in workflow")
-
-        # Submit to retry stream
-        stream_key = default_sharding.get_stream_key("task:retry", workflow_id)
-        await conn.redis.xadd(
-            stream_key.encode(),
-            {
-                b"task_id": task_id.encode(),
-                b"workflow_id": workflow_id.encode(),
-                b"task": json.dumps(task_definition).encode(),
-                b"retry_reason": b"manual_retry",
-                b"previous_status": status.encode()
-            }
-        )
-
-        # Update task state
-        await conn.redis.hset(
-            task_state_key.encode(),
-            mapping={
-                b"status": b"retrying",
-                b"retry_requested": b"true"
-            }
-        )
+        status = state.get("status") or "not started"
+        if status != "failed":
+            raise HTTPException(status_code=400,
+                                detail=f"Only failed tasks can be retried (this one is {status})")
+        try:
+            retried = await request_resume(conn.redis, workflow_id, [task_id])
+        except LookupError as e:
+            raise HTTPException(status_code=404, detail=str(e))
+        except ResumeError as e:
+            raise HTTPException(status_code=400, detail=str(e))
 
         return {
             "task_id": task_id,
+            "workflow_id": workflow_id,
             "status": "retrying",
-            "message": "Task submitted for retry"
+            "retried_tasks": retried,
+            "message": "Task submitted for retry; the workflow is resumed",
         }
 
 

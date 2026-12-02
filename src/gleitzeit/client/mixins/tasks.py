@@ -279,25 +279,14 @@ class TaskMixin:
 
         return failed_tasks
 
-    async def retry_failed_tasks(self, workflow_id: str) -> List[Dict[str, Any]]:
+    async def retry_failed_tasks(self, workflow_id: str) -> Dict[str, Any]:
         """
-        Retry all failed tasks in a workflow.
+        Retry all failed tasks of a (failed) workflow - see retry_workflow.
 
         Args:
             workflow_id: Workflow ID
 
         Returns:
-            List of retry results
+            {"workflow_id", "status": "retrying", "retried_tasks": [...]}
         """
-        failed_tasks = await self.get_failed_tasks(workflow_id)
-        results = []
-
-        for task in failed_tasks:
-            try:
-                result = await self.retry_task(task.task_id, workflow_id)
-                results.append(result)
-            except Exception as e:
-                logger.error(f"Failed to retry task {task.task_id}: {e}")
-                results.append({"task_id": task.task_id, "error": str(e)})
-
-        return results
+        return await self._request("POST", f"/workflows/{workflow_id}/retry")
