@@ -50,7 +50,9 @@ class BaseClient:
         # Connection management
         self._session: Optional[aiohttp.ClientSession] = None
         self._connector: Optional[aiohttp.TCPConnector] = None
-        self._cookie_jar = aiohttp.CookieJar()
+        # created in connect(): aiohttp needs a running event loop for it, so
+        # creating it here made GleitzeitClient() fail outside one
+        self._cookie_jar: Optional[aiohttp.CookieJar] = None
 
         # The API token (set by AuthMixin)
         if not hasattr(self, 'api_key'):
@@ -75,7 +77,7 @@ class BaseClient:
             )
             self._session = aiohttp.ClientSession(
                 connector=self._connector,
-                cookie_jar=self._cookie_jar,
+                cookie_jar=self._cookie_jar or aiohttp.CookieJar(),
                 timeout=aiohttp.ClientTimeout(total=self.timeout)
             )
             logger.info(f"Connected to {self.api_url}")

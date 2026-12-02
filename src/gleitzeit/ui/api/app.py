@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from ...core.api_token import ensure_token
+from ...core.local_services import classify
 from ...core.worker_commands import NOT_STOPPABLE
 
 logger = logging.getLogger(__name__)
@@ -261,8 +262,10 @@ async def handlers_list(request: Request):
 
             cmdline_str = ' '.join(cmdline)
 
-            # Check if this is a Gleitzeit process
-            if 'gleitzeit' in cmdline_str.lower():
+            # Only Gleitzeit's own processes - the same exact check `gleitzeit stop`
+            # uses (any command line containing "gleitzeit" used to count: editors,
+            # test runs, anything started from a folder named gleitzeit...)
+            if classify(cmdline):
                 process_type = "unknown"
                 process_name = "Gleitzeit Process"
                 port = None

@@ -104,6 +104,11 @@ class TaskMixin:
         return await self._request("POST", f"/tasks/{task_id}/replay",
                                    json_data={"params": params} if params else {})
 
+    async def get_task_events(self, task_id: str) -> List[Dict[str, Any]]:
+        """The task's events (ready, started, completed/failed, retries, ...)."""
+        response = await self._request("GET", f"/tasks/{task_id}/events")
+        return response.get("events", [])
+
     async def get_task_attempts(self, task_id: str) -> Dict[str, Any]:
         """Every attempt of a task (start/end, worker, status, error) and its input
         (reconstructed; `input_missing` lists upstream results that are gone)."""

@@ -197,25 +197,22 @@ async def get_task_logs(
     task_id: str,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """Get task execution logs"""
+    """The log entries of a task: its workflow's logs (all levels) that name it.
 
-    # Logs are optional; they may be stored under {shard}:task:logs:{task_id}
-    pattern = f"*task:logs:{task_id}"
-    logs = []
-
-    # Use scan_iter instead of manual scan loop
-    async for key in redis.scan_iter(match=pattern, count=100):
-        logs = await redis.lrange(key, 0, -1)
-        break  # Only need first match
-
-    if not logs:
+    (This used to SCAN the whole keyspace for a `task:logs:<id>` key that nothing
+    writes - on every task page view - and always returned nothing.)"""
+    from ...core.stateless_log_service import StatelessLogService
+    _, state = await _find_task_state(redis, task_id)
+    workflow_id = (state or {}).get("workflow_id")
+    if not workflow_id:
         return {"task_id": task_id, "logs": []}
-
-    return {
-        "task_id": task_id,
-        "log_count": len(logs),
-        "logs": _decode_logs(logs)
-    }
+    logs = []
+    for level in ("DEBUG", "INFO", "WARNING", "ERROR"):
+        entries = await StatelessLogService.query_logs(redis=redis, level=level,
+                                                       workflow_id=workflow_id, limit=1000)
+        logs += [e for e in entries if e.get("task_id") == task_id]
+    logs.sort(key=lambda e: e.get("timestamp", ""))
+    return {"task_id": task_id, "log_count": len(logs), "logs": logs}
 
 
 @router.get("/{task_id}/events")
@@ -272,41 +269,24 @@ async def get_task_events(
     # Look for events in the event stream
     events = []
 
-    # Try to construct event stream key directly using sharding
-    from ...core.sharding import default_sharding
-    try:
-        # Try the sharded key first (EventStore pattern)
-        shard_id = default_sharding.get_shard_id(workflow_id)
-        direct_stream_key = f"{shard_id}:events:{workflow_id}"
+    # The run's event stream (it called a get_shard_id() that does not exist, so
+    # this always fell back to SCANning the keyspace)
+    stream_key = f"{{shard:{default_sharding.get_shard(workflow_id)}}}:events:{workflow_id}".encode()
+    event_stream_key = stream_key if await redis.exists(stream_key) else None
 
-        # Check if this key exists
-        exists = await redis.exists(direct_stream_key.encode())
-        if exists:
-            event_stream_key = direct_stream_key.encode()
-        else:
-            event_stream_key = None
-    except Exception as e:
-        logger.warning(f"Direct key lookup failed: {e}")
-        event_stream_key = None
-
-    # If direct lookup failed, fall back to scanning with timeout
     if not event_stream_key:
-        stream_key_pattern = f"*:events:{workflow_id}".encode()
-        try:
-            # Use asyncio.wait_for to add timeout
-            import asyncio
-            async def scan_for_stream():
-                async for key in redis.scan_iter(match=stream_key_pattern, count=50):
-                    return key
-                return None
-
-            event_stream_key = await asyncio.wait_for(scan_for_stream(), timeout=2.0)
-        except asyncio.TimeoutError:
-            logger.warning(f"Timeout scanning for event stream for workflow {workflow_id}")
-            event_stream_key = None
-        except Exception as e:
-            logger.error(f"Error scanning for event stream: {e}")
-            event_stream_key = None
+        manifest = await archived_run(workflow_id)       # archived: events from the manifest
+        if manifest:
+            for entry in manifest.get("events", []):
+                if entry.get("task_id") != task_id:
+                    continue
+                try:
+                    data = json.loads(entry.get("data") or "{}")
+                except ValueError:
+                    data = {}
+                events.append({**entry, "data": data, "event_id": entry.get("id")})
+            return {"task_id": task_id, "workflow_id": workflow_id, "archived": True,
+                    "event_count": len(events), "events": events}
 
     if event_stream_key:
         try:

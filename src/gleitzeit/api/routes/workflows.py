@@ -642,9 +642,21 @@ async def delete_workflow(
 @router.get("/{workflow_id}/events")
 async def get_workflow_events(
     workflow_id: str,
+    limit: int = 100,
+    event_types: Optional[str] = None,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """Get workflow and task execution events for timeline view (no cache)"""
+    """Workflow and task events for the timeline (no cache), newest first.
+
+    event_types: comma-separated filter (e.g. "task:completed,task:failed");
+    limit: at most this many (both were accepted by the client but ignored).
+    """
+    wanted = {t.strip() for t in event_types.split(",") if t.strip()} if event_types else None
+
+    def select(items):
+        if wanted:
+            items = [e for e in items if e.get("type") in wanted]
+        return items[:max(1, limit)]
 
     # Look for events in the event stream
     events = []
@@ -676,6 +688,7 @@ async def get_workflow_events(
                     data = {}
                 events.append({"type": entry.get("event_type", "unknown"), "timestamp": entry.get("timestamp", ""),
                                "data": data, "message_id": entry.get("id"), "source": "workflow"})
+            events = select(events)
             return {"workflow_id": workflow_id, "archived": True, "events": events, "count": len(events)}
 
     # Read events from the stream if found
@@ -999,6 +1012,7 @@ async def get_workflow_events(
         return (-ts.timestamp(), source_priority, type_priority)
 
     events.sort(key=sort_key)
+    events = select(events)
 
     # Return with no-cache headers to ensure fresh data
     from fastapi.responses import JSONResponse

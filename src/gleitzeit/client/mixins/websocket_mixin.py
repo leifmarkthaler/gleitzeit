@@ -735,14 +735,11 @@ class WebSocketMixin:
         """
         # Use the REST API to get workflow events from event store
         try:
-            response = await self._request(
-                "GET",
-                f"/workflows/{workflow_id}/events",
-                params={
-                    "limit": limit,
-                    "event_types": ",".join(event_types) if event_types else None
-                }
-            )
+            # (a None value made aiohttp refuse the request - this always returned [])
+            params = {"limit": limit}
+            if event_types:
+                params["event_types"] = ",".join(event_types)
+            response = await self._request("GET", f"/workflows/{workflow_id}/events", params=params)
             return response.get("events", [])
         except Exception as e:
             logger.warning(f"Failed to get event history: {e}")

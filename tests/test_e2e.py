@@ -256,3 +256,26 @@ async def test_broadcast_between_workflows():
         c_status, c_tasks = await finish(c, consumer)
     assert (p_status, c_status) == ("completed", "completed")
     assert c_tasks["wait_data"]["result"]["payload"] == {"n": 7}
+
+
+# ---------------------------------------------------------------- logs, events, client
+
+@pytest.mark.asyncio
+async def test_task_logs_and_events():
+    async with GleitzeitClient(API_URL) as c:
+        status, tasks = await run([py("a", "result = 1"), py("b", "result = 2", deps=["a"])])
+        task_id = tasks["a"]["task_id"]
+        logs = await c._request("GET", f"/tasks/{task_id}/logs")     # always [] before
+        events = [e.get("event_type") for e in await c.get_task_events(task_id)]
+        wf = tasks["a"]["workflow_id"]
+        everything = await c.get_workflow_events_history(wf)          # always [] before
+        completed = await c.get_workflow_events_history(wf, event_types=["task:completed"], limit=1)
+    assert status == "completed"
+    assert logs["log_count"] > 0 and all(entry["task_id"] == task_id for entry in logs["logs"])
+    assert {"task:started", "task:completed"} <= set(events)
+    assert len(everything) > 2 and [e["type"] for e in completed] == ["task:completed"]
+
+
+def test_client_can_be_created_outside_an_event_loop():
+    client = GleitzeitClient(API_URL)          # raised "no running event loop" before
+    assert client.api_url == API_URL

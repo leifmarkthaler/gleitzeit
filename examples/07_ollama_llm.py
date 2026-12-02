@@ -2,68 +2,81 @@
 """
 Ollama LLM Example
 ==================
-This example demonstrates using Gleitzeit with Ollama for LLM tasks.
+Generates a haiku with a local Ollama model.
 
 Prerequisites:
-- Ollama installed and running (https://ollama.ai)
-- llama3.2:latest model pulled: ollama pull llama3.2:latest
-- Gleitzeit server running: gleitzeit serve --dev-mode
+- Ollama running (https://ollama.com), with at least one model pulled,
+  e.g. `ollama pull llama3.2`
+- Gleitzeit running: `gleitzeit serve`
+
+The model: $OLLAMA_MODEL, else llama3.2 if it is installed, else the first
+installed model. Reasoning models (qwen3, deepseek-r1, ...) answer much faster
+with `think: false`, which this example sets.
 """
 
 import asyncio
+import json
+import os
+import sys
+import urllib.request
+
 from gleitzeit.client import GleitzeitClient
+
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
+
+
+def pick_model() -> str:
+    try:
+        with urllib.request.urlopen(f"{OLLAMA_URL}/api/tags", timeout=5) as resp:
+            installed = [m["name"] for m in json.load(resp).get("models", [])]
+    except Exception as e:
+        sys.exit(f"✗ Ollama is not reachable at {OLLAMA_URL} ({e}) - start it, or set OLLAMA_URL")
+    if not installed:
+        sys.exit("✗ No Ollama model installed - e.g. `ollama pull llama3.2`")
+    wanted = os.environ.get("OLLAMA_MODEL")
+    if wanted:
+        if wanted not in installed and f"{wanted}:latest" not in installed:
+            sys.exit(f"✗ OLLAMA_MODEL={wanted} is not installed. Installed: {', '.join(installed)}")
+        return wanted
+    return next((m for m in installed if m.startswith("llama3.2")), installed[0])
 
 
 async def main():
-    """Run Ollama LLM example"""
+    model = pick_model()
+    print(f"✓ Using model {model}")
 
     async with GleitzeitClient('http://localhost:8000') as client:
-        print("✓ Connected to Gleitzeit API")
-
-        # Simple Ollama workflow
         workflow = {
             'name': 'ollama-haiku',
-            'tasks': [
-                {
-                    'id': 'generate-haiku',
-                    'type': 'ollama',
-                    'params': {
-                        'model': 'llama3.2:latest',
-                        'prompt': 'Write a haiku about distributed systems',
-                        'options': {
-                            'temperature': 0.7,
-                            'max_tokens': 100
-                        }
-                    }
-                }
-            ]
+            'tasks': [{
+                'id': 'haiku',
+                'type': 'ollama',
+                'timeout': 120,
+                'params': {
+                    'model': model,
+                    'prompt': 'Write a haiku about distributed systems. Answer with the haiku only.',
+                    'think': False,
+                    'options': {'temperature': 0.7},
+                },
+            }],
         }
 
-        # Submit workflow
         response = await client.submit_workflow(workflow)
-        print(f"✓ Submitted Ollama workflow: {response.workflow_id}")
+        print(f"✓ Submitted: {response.workflow_id}")
+        print("⏳ Generating...")
+        status = await client.wait_for_workflow(response.workflow_id, timeout=150)
+        print(f"✓ Ollama workflow completed: {status.status}")
 
-        # Wait for completion
-        print("\n⏳ Generating haiku with Ollama...")
-        status = await client.wait_for_workflow(response.workflow_id, timeout=60)
-
-        print(f"\n✓ Ollama workflow completed: {status.status}")
-
-        # Get the generated haiku
-        tasks = await client.get_workflow_tasks(response.workflow_id)
-        if tasks:
-            task = tasks[0]
-            result = task.get('result', {})
-            haiku = result.get('response', 'No response')
-
-            print(f"\n📝 Generated Haiku:")
-            print(f"\n{haiku}\n")
+        task = (await client.get_workflow_tasks(response.workflow_id))[0]
+        if status.status != "completed":
+            print(f"✗ {task.get('error')}")
+            return
+        result = await client.get_task_result(task["task_id"], response.workflow_id)
+        print(f"\n📝 Haiku:\n\n{result.get('response', '').strip()}\n")
 
 
 if __name__ == "__main__":
     print("=" * 60)
     print("Ollama LLM Example")
     print("=" * 60)
-    print()
-
     asyncio.run(main())

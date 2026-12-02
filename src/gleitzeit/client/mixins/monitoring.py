@@ -250,12 +250,3 @@ class MonitoringMixin:
         response = await self._request("POST", "/system/workers/health-check")
         return response.get("results", {})
 
-    async def get_active_sessions(self) -> List[Dict[str, Any]]:
-        """
-        Get list of active user sessions.
-
-        Returns:
-            List of active sessions
-        """
-        response = await self._request("GET", "/system/sessions")
-        return response.get("sessions", [])

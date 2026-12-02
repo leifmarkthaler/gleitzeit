@@ -563,35 +563,6 @@ async def trigger_health_check_all_workers(
     }
 
 
-@router.get("/sessions")
-async def get_active_sessions(
-    redis: aioredis.Redis = Depends(get_redis)
-):
-    """Get active user sessions"""
-
-    # Find session keys using scan_iter
-    pattern = "session:*"
-    sessions = []
-    session_count = 0
-
-    async for key in redis.scan_iter(match=pattern, count=100):
-        session_count += 1
-        if len(sessions) < 100:  # Limit details to first 100
-            session_data = await redis.hgetall(key)
-            if session_data:
-                sessions.append({
-                    "session_id": key.decode().split(':')[-1],
-                    "user": session_data.get(b"username", b"unknown").decode(),
-                    "created_at": session_data.get(b"created_at", b"").decode()
-                })
-
-    return {
-        "sessions": sessions,
-        "total": session_count,
-        "active": len(sessions)
-    }
-
-
 async def _worker_command(redis, worker_id: str, command: str, reason: Optional[str]):
     try:
         return await send_worker_command(redis, worker_id, command, reason)
