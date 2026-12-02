@@ -127,7 +127,7 @@ Stateless validation and transformation:
 
 ## Workers
 
-Gleitzeit 0.0.8 has **11 worker types**: 6 core workers that execute workflows (1-6) and 5 infrastructure workers (7-11: API, UI, reconciliation, and the optional Loki exporter and Redis monitor).
+Gleitzeit 0.0.8 has **12 worker types**: 6 core workers that execute workflows (1-6) and 6 infrastructure workers (7-12: API, UI, reconciliation, archive, and the optional Loki exporter and Redis monitor).
 
 ### Core Workers (Workflow Execution)
 
@@ -235,15 +235,26 @@ Gleitzeit 0.0.8 has **11 worker types**: 6 core workers that execute workflows (
 
 #### 9. **Reconciliation Worker**
 **File:** `reconciliation_worker.py`
-**Purpose:** Cleanup and garbage collection
+**Purpose:** Keeps workflow status consistent and finds stuck workflows
 
 **Key Responsibilities:**
-- Clean up orphaned tasks
-- Remove expired workflows
-- Prune old events from streams
-- Maintain Redis memory usage
+- Re-checks workflows by status index and corrects their status
+- Detects zombie workflows (no progress) and handles them
+- One instance per shard set, coordinated with locks
 
-#### 10. **Loki Exporter Worker**
+#### 10. **Archive Worker**
+**File:** `archive_worker.py`
+**Purpose:** Moves finished runs from Redis into the archive
+
+**Docs:** [features/archive.md](features/archive.md)
+
+**Key Responsibilities:**
+- Archives runs finished longer ago than `archive.keep_in_redis_days`
+  (immutable manifest + content-addressed blobs), then removes them from Redis
+- Trims fully processed work-stream entries
+- Removes runs and unreferenced blobs past `archive.keep_in_archive_days`
+
+#### 11. **Loki Exporter Worker**
 **File:** `loki_exporter_worker.py`
 **Purpose:** Exports logs to Grafana Loki
 
@@ -253,7 +264,7 @@ Gleitzeit 0.0.8 has **11 worker types**: 6 core workers that execute workflows (
 - Batch and push to Loki endpoint
 - Add workflow/task metadata labels
 
-#### 11. **Redis Monitor Worker**
+#### 12. **Redis Monitor Worker**
 **File:** `redis_monitor_worker.py`
 **Purpose:** Monitors Redis metrics
 

@@ -1,0 +1,131 @@
+"""
+ArchiveWorker: moves finished runs from Redis into the archive (core/archive.py)
+and keeps the work streams from growing forever.
+
+Every `archive.interval_seconds`:
+- runs finished longer ago than `archive.keep_in_redis_days` (completed / failed)
+  are written to the archive and removed from Redis (found via the finished
+  index - no SCAN);
+- stream entries older than `archive.keep_stream_entries_days` are trimmed -
+  only up to the oldest entry any consumer group still needs (pending or not
+  yet delivered), so no message is lost;
+- once a day, archived runs older than `archive.keep_in_archive_days` are
+  dropped (0 = keep forever) and unreferenced blobs swept.
+"""
+
+import asyncio
+import logging
+import time
+from typing import Dict, List
+
+from .base import BaseWorker, WorkerConfig
+from ..core.archive import (archive_run, archive_settings, collect_garbage, get_archive,
+                            index_finished_runs, runs_due)
+from ..core.sharding import default_sharding
+
+logger = logging.getLogger(__name__)
+
+# Work streams (per shard) whose old, fully processed entries are trimmed
+TRIMMED_STREAMS = ("workflow:load", "workflow:submitted", "workflow:completed", "workflow:failed",
+                   "workflow:cancelled", "workflow:resume", "task:ready", "task:retry", "task:completed",
+                   "task:failed", "task:permanently_failed", "task:cancelled", "task:blocked",
+                   "signal:waiting")
+
+
+def _id_tuple(entry_id: bytes) -> tuple:
+    ms, _, seq = entry_id.decode().partition("-")
+    return int(ms), int(seq or 0)
+
+
+async def trim_stream(redis, key: bytes, cutoff_ms: int) -> int:
+    """Remove entries older than cutoff_ms that every consumer group is done with."""
+    min_id = (cutoff_ms, 0)
+    try:
+        groups = await redis.xinfo_groups(key)
+    except Exception:
+        return 0  # stream does not exist
+    for group in groups:
+        name = group["name"]
+        # not yet delivered to this group: everything after last-delivered-id
+        last = group.get("last-delivered-id") or b"0-0"
+        last = last if isinstance(last, bytes) else str(last).encode()
+        ms, seq = _id_tuple(last)
+        min_id = min(min_id, (ms, seq + 1))
+        # delivered but not acknowledged
+        pending = await redis.xpending(key, name)
+        if pending and pending.get("pending"):
+            oldest = pending["min"]
+            oldest = oldest if isinstance(oldest, bytes) else str(oldest).encode()
+            min_id = min(min_id, _id_tuple(oldest))
+    return await redis.xtrim(key, minid=f"{min_id[0]}-{min_id[1]}", approximate=False)
+
+
+class ArchiveWorker(BaseWorker):
+    def __init__(self, config: WorkerConfig):
+        super().__init__(config)
+        self.settings = archive_settings()
+        self.interval = self.settings["interval_seconds"]
+        self.stream_days = float(self.settings.get("keep_stream_entries_days", 1))
+        self._last_gc = 0.0
+
+    async def on_initialize(self):
+        pass   # nothing to set up: the archive is opened lazily (core/archive.get_archive)
+
+    def get_base_streams(self) -> List[str]:
+        return []   # periodic work, no stream input
+
+    async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
+        return True
+
+    async def run(self):
+        self._running = True
+        heartbeat = asyncio.create_task(self._heartbeat_loop())
+        archive = get_archive()
+        if archive is None:
+            logger.info("Archive disabled (archive.enabled: false) - only trimming streams")
+        try:
+            indexed = await index_finished_runs(self.redis)
+            if indexed:
+                logger.info(f"Indexed {indexed} finished run(s) from before the finished index")
+            while self._running:
+                try:
+                    await self.run_once(archive)
+                except Exception as e:
+                    logger.error(f"Archive round failed: {e}", exc_info=True)
+                    await self.log_worker_error("archive_round", e)
+                await self.sleep_unless_stopped(self.interval)
+        finally:
+            self._running = False
+            heartbeat.cancel()
+            await self._cleanup()
+
+    async def run_once(self, archive=None, now=None) -> Dict[str, int]:
+        now = now or time.time()
+        archived = 0
+        if archive is not None:
+            for workflow_id in await runs_due(self.redis, self.settings, now):
+                lock = f"{{shard:{default_sharding.get_shard(workflow_id)}}}:archive:lock:{workflow_id}".encode()
+                if not await self.redis.set(lock, self.config.worker_id.encode(), nx=True, ex=300):
+                    continue
+                try:
+                    await archive_run(self.redis, archive, workflow_id)
+                    archived += 1
+                except Exception as e:
+                    logger.error(f"Archiving {workflow_id} failed (it stays in Redis): {e}", exc_info=True)
+                finally:
+                    await self.redis.delete(lock)
+
+        trimmed = 0
+        cutoff_ms = int((now - self.stream_days * 86400) * 1000)
+        for shard in range(default_sharding.num_shards):
+            for stream in TRIMMED_STREAMS:
+                trimmed += await trim_stream(self.redis, f"{{shard:{shard}}}:{stream}".encode(), cutoff_ms)
+
+        if archive is not None and now - self._last_gc > 86400:
+            self._last_gc = now
+            gc = await collect_garbage(archive, now)
+            if gc["runs"] or gc["blobs"]:
+                logger.info(f"Archive clean-up: {gc['runs']} run(s), {gc['blobs']} blob(s) removed")
+        if archived or trimmed:
+            logger.info(f"Archived {archived} run(s), trimmed {trimmed} stream entries")
+        return {"archived": archived, "trimmed": trimmed}

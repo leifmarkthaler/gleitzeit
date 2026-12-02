@@ -1,8 +1,570 @@
 """
-The archive (object store) for finished runs - filled in by the next step.
+The archive: finished runs move from Redis into an object store, immutably.
+
+Redis holds what is running and what finished recently. After
+`archive.keep_in_redis_days` (separately for completed and failed runs) the
+ArchiveWorker writes a run to the archive and then removes it from Redis:
+
+    runs/<workflow id>.json          the run manifest (immutable): state,
+                                     definition, every task (status, result or
+                                     blob reference, attempts, reused_from),
+                                     events, lineage (replay_of, plan, replays)
+    blobs/sha256/<ab>/<rest>         large values, content-addressed - stored once
+                                     across all runs (like git objects)
+    lineage/<workflow id>/<replay>   replays started after the original was archived
+    tasks/<task id>                  the run a task belongs to (lookups by task id)
+
+Nothing in Redis points into the archive by key - readers fall back to it when a
+run or blob is not in Redis (API, blob loading, replay). Archived runs are kept
+for `archive.keep_in_archive_days` (0 = forever); blobs no manifest references
+any more are then removed (mark and sweep, like git gc).
+
+Backends: a directory (default, no setup) or any S3-compatible store (RustFS,
+MinIO, AWS S3, Garage, ...).
 """
 
+import asyncio
+import json
+import logging
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
-def get_archive():
-    """The configured archive, or None."""
-    return None
+from .sharding import default_sharding
+
+logger = logging.getLogger(__name__)
+
+FORMAT = 1
+TERMINAL = ("completed", "completed_with_skips", "failed", "cancelled")
+ALL_STATUSES = ("pending", "submitted", "loaded", "running", "waiting", "scheduled", "paused") + TERMINAL
+
+
+# --------------------------------------------------------------------------- object stores
+
+class ObjectStore:
+    """Minimal object store: bytes by key ("runs/x.json", "blobs/sha256/ab/...")."""
+
+    async def put(self, key: str, data: bytes) -> None: ...
+    async def get(self, key: str) -> Optional[bytes]: ...
+    async def exists(self, key: str) -> bool: ...
+    async def delete(self, key: str) -> None: ...
+    async def list(self, prefix: str) -> List[str]: ...
+
+
+class FileSystemStore(ObjectStore):
+    def __init__(self, root: str):
+        self.root = Path(os.path.expanduser(root))
+
+    def _path(self, key: str) -> Path:
+        path = (self.root / key).resolve()
+        if self.root.resolve() not in path.parents:
+            raise ValueError(f"invalid object key {key!r}")
+        return path
+
+    async def put(self, key: str, data: bytes) -> None:
+        def write():
+            path = self._path(key)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+            tmp.write_bytes(data)
+            os.replace(tmp, path)            # atomic: readers never see half a file
+        await asyncio.to_thread(write)
+
+    async def get(self, key: str) -> Optional[bytes]:
+        def read():
+            try:
+                return self._path(key).read_bytes()
+            except FileNotFoundError:
+                return None
+        return await asyncio.to_thread(read)
+
+    async def exists(self, key: str) -> bool:
+        return await asyncio.to_thread(self._path(key).exists)
+
+    async def delete(self, key: str) -> None:
+        await asyncio.to_thread(lambda: self._path(key).unlink(missing_ok=True))
+
+    async def list(self, prefix: str) -> List[str]:
+        def walk():
+            base = self._path(prefix) if prefix else self.root
+            if not base.exists():
+                return []
+            return sorted(str(p.relative_to(self.root)) for p in base.rglob("*")
+                          if p.is_file() and ".tmp" not in p.name)
+        return await asyncio.to_thread(walk)
+
+
+class S3Store(ObjectStore):
+    """Any S3-compatible store (RustFS, MinIO, AWS S3, Garage). Needs boto3."""
+
+    def __init__(self, endpoint: Optional[str], bucket: str, region: str = "us-east-1",
+                 access_key: Optional[str] = None, secret_key: Optional[str] = None):
+        try:
+            import boto3
+            from botocore.config import Config
+        except ImportError as e:
+            raise RuntimeError("archive.backend s3 needs boto3: pip install 'gleitzeit[s3]'") from e
+        self.bucket = bucket
+        self.client = boto3.client(
+            "s3", endpoint_url=endpoint or None, region_name=region,
+            aws_access_key_id=access_key, aws_secret_access_key=secret_key,
+            config=Config(signature_version="s3v4", retries={"max_attempts": 5, "mode": "standard"},
+                          s3={"addressing_style": "path"}))
+        self._bucket_checked = False
+
+    async def _ensure_bucket(self):
+        if self._bucket_checked:
+            return
+        def ensure():
+            try:
+                self.client.head_bucket(Bucket=self.bucket)
+            except Exception:
+                self.client.create_bucket(Bucket=self.bucket)
+        await asyncio.to_thread(ensure)
+        self._bucket_checked = True
+
+    async def put(self, key: str, data: bytes) -> None:
+        await self._ensure_bucket()
+        await asyncio.to_thread(self.client.put_object, Bucket=self.bucket, Key=key, Body=data)
+
+    async def get(self, key: str) -> Optional[bytes]:
+        await self._ensure_bucket()
+        def read():
+            try:
+                return self.client.get_object(Bucket=self.bucket, Key=key)["Body"].read()
+            except self.client.exceptions.NoSuchKey:
+                return None
+        return await asyncio.to_thread(read)
+
+    async def exists(self, key: str) -> bool:
+        await self._ensure_bucket()
+        def head():
+            try:
+                self.client.head_object(Bucket=self.bucket, Key=key)
+                return True
+            except Exception:
+                return False
+        return await asyncio.to_thread(head)
+
+    async def delete(self, key: str) -> None:
+        await self._ensure_bucket()
+        await asyncio.to_thread(self.client.delete_object, Bucket=self.bucket, Key=key)
+
+    async def list(self, prefix: str) -> List[str]:
+        await self._ensure_bucket()
+        def page():
+            keys, token = [], None
+            while True:
+                kwargs = {"Bucket": self.bucket, "Prefix": prefix}
+                if token:
+                    kwargs["ContinuationToken"] = token
+                resp = self.client.list_objects_v2(**kwargs)
+                keys += [o["Key"] for o in resp.get("Contents", [])]
+                if not resp.get("IsTruncated"):
+                    return sorted(keys)
+                token = resp["NextContinuationToken"]
+        return await asyncio.to_thread(page)
+
+
+# --------------------------------------------------------------------------- archive
+
+def run_object(workflow_id: str) -> str:
+    return f"runs/{workflow_id}.json"
+
+
+def blob_object(digest: str) -> str:
+    algo, hexdigest = digest.split(":", 1)
+    return f"blobs/{algo}/{hexdigest[:2]}/{hexdigest[2:]}"
+
+
+class Archive:
+    def __init__(self, store: ObjectStore, settings: Optional[Dict[str, Any]] = None):
+        self.store = store
+        self.settings = settings or {}
+
+    async def get_run(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+        data = await self.store.get(run_object(workflow_id))
+        return json.loads(data) if data else None
+
+    async def get_blob(self, digest: str) -> Optional[bytes]:
+        return await self.store.get(blob_object(digest))
+
+    async def put_blob(self, digest: str, data: bytes) -> None:
+        key = blob_object(digest)
+        if not await self.store.exists(key):        # content-addressed: write once
+            await self.store.put(key, data)
+
+    async def put_run(self, manifest: Dict[str, Any]) -> None:
+        await self.store.put(run_object(manifest["workflow_id"]),
+                             json.dumps(manifest, default=str).encode())
+
+    async def put_task_index(self, task_id: str, workflow_id: str) -> None:
+        await self.store.put(f"tasks/{task_id}", workflow_id.encode())
+
+    async def workflow_of_task(self, task_id: str) -> Optional[str]:
+        data = await self.store.get(f"tasks/{task_id}")
+        return data.decode() if data else None
+
+    async def add_replay(self, original: str, replay: str) -> None:
+        await self.store.put(f"lineage/{original}/{replay}", b"")
+
+    async def replays_of(self, workflow_id: str) -> List[str]:
+        return [k.rsplit("/", 1)[-1] for k in await self.store.list(f"lineage/{workflow_id}/")]
+
+
+_archive: Optional[Archive] = None
+_archive_config: Optional[Dict[str, Any]] = None
+
+
+def archive_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    if config is None:
+        try:
+            from .config_manager import load_config
+            config = load_config() or {}
+        except Exception:
+            config = {}
+    settings = dict(config.get("archive") or {})
+    settings.setdefault("enabled", True)
+    settings.setdefault("backend", "filesystem")
+    settings.setdefault("path", os.environ.get("GLEITZEIT_ARCHIVE_PATH", "~/.gleitzeit/archive"))
+    keep = settings.get("keep_in_redis_days") or {}
+    settings["keep_in_redis_days"] = {"completed": float(keep.get("completed", 7)),
+                                      "failed": float(keep.get("failed", 30))}
+    settings["keep_in_archive_days"] = float(settings.get("keep_in_archive_days", 0) or 0)
+    settings["interval_seconds"] = float(settings.get("interval_seconds", 60))
+    return settings
+
+
+def get_archive(config: Optional[Dict[str, Any]] = None) -> Optional[Archive]:
+    """The configured archive (cached), or None if disabled."""
+    global _archive, _archive_config
+    if _archive is not None and config is None:
+        return _archive
+    settings = archive_settings(config)
+    if not settings.get("enabled"):
+        return None
+    if settings["backend"] == "s3":
+        s3 = settings.get("s3") or {}
+        store = S3Store(
+            endpoint=os.environ.get("GLEITZEIT_S3_ENDPOINT", s3.get("endpoint")),
+            bucket=os.environ.get("GLEITZEIT_S3_BUCKET", s3.get("bucket", "gleitzeit")),
+            region=s3.get("region", "us-east-1"),
+            access_key=os.environ.get("GLEITZEIT_S3_ACCESS_KEY", s3.get("access_key")),
+            secret_key=os.environ.get("GLEITZEIT_S3_SECRET_KEY", s3.get("secret_key")))
+    else:
+        store = FileSystemStore(settings["path"])
+    archive = Archive(store, settings)
+    if config is None:
+        _archive, _archive_config = archive, settings
+    return archive
+
+
+# --------------------------------------------------------------------------- finished index
+
+def finished_index_key(shard: int) -> bytes:
+    return f"{{shard:{shard}}}:workflows:finished".encode()
+
+
+async def mark_finished(redis, workflow_id: str, when: Optional[float] = None) -> None:
+    """Record that a run reached a final status (for the archiver)."""
+    shard = default_sharding.get_shard(workflow_id)
+    await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when or time.time()})
+
+
+async def unmark_finished(redis, workflow_id: str) -> None:
+    """A finished run became active again (resume)."""
+    shard = default_sharding.get_shard(workflow_id)
+    await redis.zrem(finished_index_key(shard), workflow_id.encode())
+
+
+async def index_finished_runs(redis) -> int:
+    """Add finished runs that are missing from the index (runs from before it
+    existed). One SCAN, at archiver start."""
+    added = 0
+    async for key in redis.scan_iter(match=b"{shard:*}:workflow:state:*", count=1000):
+        status, completed_at, submitted = await redis.hmget(key, [b"status", b"completed_at", b"submitted_at"])
+        if status is None or status.decode() not in TERMINAL:
+            continue
+        workflow_id = key.decode().split(":workflow:state:", 1)[1]
+        when = _timestamp(completed_at) or _timestamp(submitted) or time.time()
+        shard = default_sharding.get_shard(workflow_id)
+        added += await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when}, nx=True)
+    return added
+
+
+def _timestamp(raw) -> Optional[float]:
+    if not raw:
+        return None
+    try:
+        text = raw.decode() if isinstance(raw, bytes) else raw
+        return datetime.fromisoformat(text).timestamp() if "T" in text else float(text)
+    except ValueError:
+        return None
+
+
+# --------------------------------------------------------------------------- a run's keys
+
+def _text(v) -> str:
+    return v.decode() if isinstance(v, bytes) else ("" if v is None else str(v))
+
+
+async def _definition(redis, workflow_id: str) -> Dict[str, Any]:
+    raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+
+
+WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "signals", "replay", "replays",
+                      "blobs", "tasks:completed", "tasks:failed", "tasks:running", "tasks:blocked",
+                      "tasks:skipped", "tasks:cancelled", "tasks:pending", "tasks:waiting")
+
+
+async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]] = None) -> List[str]:
+    """Every per-run key in Redis (no SCAN): derived from the definition and the
+    run's own sets. Global indexes are handled in delete_run."""
+    from .task_record import attempts_key
+    shard = default_sharding.get_shard(workflow_id)
+    definition = definition if definition is not None else await _definition(redis, workflow_id)
+    task_ids = {t["id"] for t in definition.get("tasks", []) if t.get("id")}
+    task_ids |= {_text(t) for t in await redis.smembers(default_sharding.get_workflow_key("tasks", workflow_id).encode())}
+
+    keys = [default_sharding.get_workflow_key(kind, workflow_id) for kind in WORKFLOW_KEY_KINDS]
+    keys += [f"{{shard:{shard}}}:events:{workflow_id}"]
+    keys += [f"{{shard:{shard}}}:log:workflow:{workflow_id}:{lvl}" for lvl in ("errors", "info", "debug", "warning")]
+    for tid in task_ids:
+        keys += [default_sharding.get_task_key(tid, workflow_id), attempts_key(tid, workflow_id),
+                 default_sharding.get_signal_key("metadata", workflow_id, tid),
+                 default_sharding.get_timer_key("metadata", workflow_id, tid)]
+    # signal waiter sets are per signal name
+    for t in definition.get("tasks", []):
+        params = t.get("params") or {}
+        names = list(params.get("signal_names") or []) + ([params["signal_name"]] if params.get("signal_name") else [])
+        keys += [default_sharding.get_signal_key("waiters", workflow_id, n) for n in names]
+    keys.append(default_sharding.get_timer_key("pending", workflow_id))
+    # blobs of this run
+    from .blobs import blob_key
+    for digest in await redis.smembers(default_sharding.get_workflow_key("blobs", workflow_id).encode()):
+        keys.append(blob_key(workflow_id, _text(digest)).decode())
+    return sorted(set(keys))
+
+
+async def delete_run(redis, workflow_id: str) -> int:
+    """Remove a run from Redis completely - its keys and its entries in global
+    indexes. Returns the number of keys deleted."""
+    from .timers import due_index_key
+    from ..workers.signal_worker import SIGNALS_ANNOUNCED
+    shard = default_sharding.get_shard(workflow_id)
+    definition = await _definition(redis, workflow_id)
+    keys = await run_keys(redis, workflow_id, definition)
+    task_ids = [t["id"] for t in definition.get("tasks", []) if t.get("id")]
+
+    deleted = 0
+    for i in range(0, len(keys), 200):
+        deleted += await redis.delete(*[k.encode() for k in keys[i:i + 200]])
+    # entries in shared indexes
+    wf = workflow_id.encode()
+    for status in ALL_STATUSES:
+        await redis.zrem(f"{{shard:{shard}}}:workflows:by_status:{status}".encode(), wf)
+    await redis.zrem(finished_index_key(shard), wf)
+    await redis.srem(f"{{shard:{shard}}}:index:workflows".encode(), wf)
+    await redis.hdel(b"{shard:0}:index:workflow_shards", wf)
+    if task_ids:
+        await redis.hdel(b"{shard:0}:index:task_workflow", *[t.encode() for t in task_ids])
+        await redis.zrem(due_index_key(shard).encode(),
+                         *[default_sharding.get_timer_key("metadata", workflow_id, t).encode() for t in task_ids])
+    # announced signals and retry bookkeeping (no hash tag: deleted one by one)
+    for t in definition.get("tasks", []):
+        params = t.get("params") or {}
+        for name in list(params.get("signal_names") or []) + ([params["signal_name"]] if params.get("signal_name") else []):
+            registry = f"signal:registry:{workflow_id}:{name}"
+            deleted += await redis.delete(registry.encode())
+            await redis.srem(SIGNALS_ANNOUNCED, registry.encode())
+    retry_keys = [f"retry:config:workflow:{workflow_id}", f"retry:budget:workflow:{workflow_id}",
+                  f"retry:metrics:{workflow_id}", f"retry:metrics:window:{workflow_id}"]
+    retry_keys += [f"retry:{kind}:task:{workflow_id}:{t}" for t in task_ids for kind in ("config", "metrics")]
+    for k in retry_keys:
+        deleted += await redis.delete(k.encode())
+    return deleted
+
+
+# --------------------------------------------------------------------------- manifest
+
+def _decode_hash(h: Dict) -> Dict[str, Any]:
+    out = {}
+    for k, v in h.items():
+        key, text = _text(k), _text(v)
+        if key in ("result",):
+            try:
+                out[key] = json.loads(text)
+                continue
+            except ValueError:
+                pass
+        out[key] = text
+    return out
+
+
+async def build_manifest(redis, workflow_id: str) -> Dict[str, Any]:
+    """Everything about a run, for the archive."""
+    from .task_record import get_attempts
+    shard = default_sharding.get_shard(workflow_id)
+    state = _decode_hash(await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode()))
+    definition = await _definition(redis, workflow_id)
+    tasks = []
+    for t in definition.get("tasks", []):
+        h = _decode_hash(await redis.hgetall(default_sharding.get_task_key(t["id"], workflow_id).encode()))
+        tasks.append({"task_id": t["id"], "key": t.get("key", t["id"]), "state": h,
+                      "attempts": await get_attempts(redis, workflow_id, t["id"])})
+    events = []
+    for msg_id, fields in await redis.xrange(f"{{shard:{shard}}}:events:{workflow_id}".encode()):
+        events.append({"id": _text(msg_id), **{_text(k): _text(v) for k, v in fields.items()}})
+    plan = {_text(k): _text(v) for k, v in
+            (await redis.hgetall(default_sharding.get_workflow_key("replay", workflow_id).encode())).items()}
+    replays = [_text(m) for m in await redis.zrange(default_sharding.get_workflow_key("replays", workflow_id).encode(), 0, -1)]
+    digests = sorted(_text(d) for d in await redis.smembers(default_sharding.get_workflow_key("blobs", workflow_id).encode()))
+    return {
+        "format": FORMAT,
+        "workflow_id": workflow_id,
+        "name": state.get("name"),
+        "status": state.get("status"),
+        "submitted_at": state.get("submitted_at"),
+        "completed_at": state.get("completed_at") or state.get("failed_at") or state.get("cancelled_at"),
+        "archived_at": datetime.utcnow().isoformat(),
+        "state": state,
+        "definition": definition,
+        "tasks": tasks,
+        "events": events,
+        "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays},
+        "blobs": digests,
+    }
+
+
+async def archive_run(redis, archive: Archive, workflow_id: str) -> Dict[str, Any]:
+    """Write a run (blobs, then manifest) to the archive, verify, remove it from
+    Redis. Safe to repeat: if it fails halfway, the run is still in Redis."""
+    from .blobs import blob_key
+    manifest = await build_manifest(redis, workflow_id)
+    for digest in manifest["blobs"]:
+        data = await redis.get(blob_key(workflow_id, digest))
+        if data is not None:
+            await archive.put_blob(digest, data)
+    for task in manifest["tasks"]:
+        await archive.put_task_index(task["task_id"], workflow_id)
+    await archive.put_run(manifest)
+    if (await archive.get_run(workflow_id) or {}).get("workflow_id") != workflow_id:
+        raise RuntimeError(f"archived manifest of {workflow_id} could not be read back")
+    deleted = await delete_run(redis, workflow_id)
+    logger.info(f"Archived {workflow_id} ({len(manifest['tasks'])} tasks, {len(manifest['blobs'])} blobs, "
+                f"{deleted} keys removed from Redis)")
+    return manifest
+
+
+async def runs_due(redis, settings: Dict[str, Any], now: Optional[float] = None, limit: int = 100) -> List[str]:
+    """Finished runs whose time in Redis is over (oldest first)."""
+    now = now or time.time()
+    keep = settings["keep_in_redis_days"]
+    oldest_kept = now - min(keep["completed"], keep["failed"]) * 86400
+    due = []
+    for shard in range(default_sharding.num_shards):
+        for raw, score in await redis.zrangebyscore(finished_index_key(shard), "-inf", oldest_kept,
+                                                    start=0, num=limit, withscores=True):
+            wf = _text(raw)
+            status = _text(await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"status"))
+            days = keep["failed"] if status in ("failed", "cancelled") else keep["completed"]
+            if score <= now - days * 86400:
+                due.append(wf)
+    return due[:limit]
+
+
+async def collect_garbage(archive: Archive, now: Optional[float] = None) -> Dict[str, int]:
+    """Drop manifests older than keep_in_archive_days, then blobs and lineage
+    markers no remaining manifest refers to (mark and sweep)."""
+    days = archive.settings.get("keep_in_archive_days", 0)
+    if not days:
+        return {"runs": 0, "blobs": 0}
+    cutoff = (now or time.time()) - days * 86400
+    removed_runs, referenced = 0, set()
+    for key in await archive.store.list("runs/"):
+        manifest = json.loads(await archive.store.get(key) or b"{}")
+        archived = _timestamp(manifest.get("archived_at")) or 0
+        if archived and archived < cutoff:
+            for task in manifest.get("tasks", []):
+                await archive.store.delete(f"tasks/{task['task_id']}")
+            for marker in await archive.store.list(f"lineage/{manifest.get('workflow_id')}/"):
+                await archive.store.delete(marker)
+            await archive.store.delete(key)
+            removed_runs += 1
+            continue
+        referenced.update(manifest.get("blobs", []))
+    removed_blobs = 0
+    for key in await archive.store.list("blobs/"):
+        _, algo, ab, rest = key.split("/", 3)
+        if f"{algo}:{ab}{rest}" not in referenced:
+            await archive.store.delete(key)
+            removed_blobs += 1
+    return {"runs": removed_runs, "blobs": removed_blobs}
+
+
+# --------------------------------------------------------------------------- reading archived runs
+
+async def archived_run(workflow_id: str) -> Optional[Dict[str, Any]]:
+    archive = get_archive()
+    return await archive.get_run(workflow_id) if archive else None
+
+
+async def archived_task(task_id: str):
+    """(manifest, task entry) of an archived task, or (None, None)."""
+    archive = get_archive()
+    workflow_id = await archive.workflow_of_task(task_id) if archive else None
+    manifest = await archive.get_run(workflow_id) if workflow_id else None
+    for task in (manifest or {}).get("tasks", []):
+        if task["task_id"] == task_id:
+            return manifest, task
+    return None, None
+
+
+class ManifestRedis:
+    """Read-only view of an archived run with the Redis calls that parameter
+    resolution, input reconstruction and blob loading use - so archived runs go
+    through exactly the same code as live ones. Writes are ignored; blob reads
+    miss here and fall back to the archive."""
+
+    def __init__(self, manifest: Dict[str, Any]):
+        wf = manifest["workflow_id"]
+        self._hashes: Dict[bytes, Dict[bytes, bytes]] = {
+            default_sharding.get_workflow_key("data", wf).encode():
+                {b"workflow": json.dumps(manifest.get("definition") or {}).encode()},
+            default_sharding.get_workflow_key("state", wf).encode():
+                {k.encode(): str(v).encode() for k, v in (manifest.get("state") or {}).items()},
+        }
+        for task in manifest.get("tasks", []):
+            state = {}
+            for k, v in (task.get("state") or {}).items():
+                state[k.encode()] = (json.dumps(v) if k == "result" else str(v)).encode()
+            self._hashes[default_sharding.get_task_key(task["task_id"], wf).encode()] = state
+
+    @staticmethod
+    def _b(key) -> bytes:
+        return key if isinstance(key, bytes) else str(key).encode()
+
+    async def hgetall(self, key):
+        return dict(self._hashes.get(self._b(key), {}))
+
+    async def hget(self, key, field):
+        return self._hashes.get(self._b(key), {}).get(self._b(field))
+
+    async def hmget(self, key, fields):
+        h = self._hashes.get(self._b(key), {})
+        return [h.get(self._b(f)) for f in fields]
+
+    async def get(self, key):
+        return None
+
+    async def set(self, *args, **kwargs):
+        return None
+
+    async def sadd(self, *args, **kwargs):
+        return 0

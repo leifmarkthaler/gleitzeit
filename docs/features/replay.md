@@ -114,3 +114,8 @@ after changing code, to debug, or to reproduce.
 Plans and links live in Redis next to the run: `workflow:replay:<new run>`
 (what was reused, what changed) and `workflow:replays:<original>` (its replays).
 Attempts: `{shard:N}:task:attempts:<task id>`.
+
+## Archived runs
+
+Runs that moved to the archive (see [archive.md](archive.md)) can be read,
+replayed and traced exactly like runs in Redis.

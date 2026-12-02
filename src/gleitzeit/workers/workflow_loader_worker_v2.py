@@ -20,6 +20,7 @@ from ..core.sharding import default_sharding
 from ..core.errors import WorkflowValidationError, ConfigurationError, GleitzeitError, ResourceLimitError
 from ..core.cache import get_workflow_cache
 from ..core.file_operations import get_workflow_file_operations
+from ..core.archive import mark_finished
 from ..handlers import handler_loader
 
 logger = logging.getLogger(__name__)
@@ -316,6 +317,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 workflow_description = str(raw_workflow.get('description', ''))[:1000]  # Limit length
 
             # Save to consolidated state for failed validation
+            await mark_finished(self.redis, workflow_id)
             await self.redis.hset(
                 default_sharding.get_workflow_key("state", workflow_id).encode(),
                 mapping={

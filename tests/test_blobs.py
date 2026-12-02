@@ -32,7 +32,8 @@ async def test_large_value_becomes_one_blob(r):
     again = await blobs.store_value(r, "wf-1", BIG)
     assert blobs.is_ref(ref) and ref == again and ref["run"] == "wf-1"
     assert ref["size"] == len(json.dumps(BIG).encode())
-    assert await r.dbsize() == 1                                  # stored once
+    assert await r.keys(b"*:blob:wf-1:*") == [blobs.blob_key("wf-1", ref["$blob"])]   # stored once
+    assert await r.smembers(blobs.run_blobs_key("wf-1")) == {ref["$blob"].encode()}  # known to the run
     assert await blobs.load(r, ref) == BIG
     assert await blobs.store_value(r, "wf-1", ref) == ref         # a reference stays one
 

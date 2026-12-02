@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from ...core.sharding import default_sharding
 from ...core import replay
+from ...core.archive import archived_run, delete_run, get_archive, mark_finished
 from ...core.event_store import EventLevel, EventStore
 from ...core.events import EventType
 from ...core.workflow_state import (ResumeError, get_workflow_definition, get_workflow_status,
@@ -313,9 +314,12 @@ async def replay_workflow(
     changed). Tasks that need not run again reuse the original's results - see
     core/replay.py for the rules."""
     original = await get_workflow_definition(redis, workflow_id)
+    manifest = None if original else await archived_run(workflow_id)
+    if manifest:
+        original = manifest["definition"]
     if not original:
         raise HTTPException(status_code=404, detail=f"Workflow {workflow_id} not found")
-    status = await get_workflow_status(redis, workflow_id)
+    status = manifest["status"] if manifest else await get_workflow_status(redis, workflow_id)
     if status not in replay.FINISHED:
         raise HTTPException(status_code=400, detail=f"Only finished workflows can be replayed (this one is {status})")
 
@@ -324,10 +328,16 @@ async def replay_workflow(
     if errors:
         raise HTTPException(status_code=400, detail={"message": "Invalid workflow", "errors": errors})
 
-    completed = set()
-    for t in original.get("tasks", []):
-        if await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status") == b"completed":
-            completed.add(t.get("key", t["id"]))
+    completed, archived_results = set(), {}
+    if manifest:
+        for t in manifest["tasks"]:
+            if t["state"].get("status") == "completed":
+                completed.add(t["key"])
+                archived_results[t["key"]] = t["state"].get("result")
+    else:
+        for t in original.get("tasks", []):
+            if await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status") == b"completed":
+                completed.add(t.get("key", t["id"]))
     try:
         p = replay.plan(original, loaded, completed, request.from_task)
     except ValueError as e:
@@ -341,12 +351,17 @@ async def replay_workflow(
         b"definition_changed": b"1" if changed else b"0",
         b"changes": json.dumps({k: p[k] for k in ("changed", "added", "removed")}).encode(),
         b"reuse": json.dumps(p["reuse"]).encode(),
+        # an archived original: the reused results travel with the plan
+        b"reuse_results": json.dumps({k: archived_results[k] for k in p["reuse"] if k in archived_results}).encode(),
     })
-    await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
-    await EventStore(redis).store_event(
-        event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
-        data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,
-              "rerun": p["rerun"], "reused": sorted(p["reuse"])})
+    if manifest:   # the archived manifest is immutable: lineage marker in the archive
+        await get_archive().add_replay(workflow_id, new_id)
+    else:
+        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
+        await EventStore(redis).store_event(
+            event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
+            data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,
+                  "rerun": p["rerun"], "reused": sorted(p["reuse"])})
     await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id})
     return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
             "rerun": p["rerun"], "reused": sorted(p["reuse"]), "definition_changed": changed,
@@ -357,12 +372,16 @@ async def replay_workflow(
 async def workflow_lineage(workflow_id: str, redis: aioredis.Redis = Depends(get_redis)):
     """Where a run comes from (replay_of chain, oldest first) and its replays."""
     state_key = lambda wf: default_sharding.get_workflow_key("state", wf).encode()
-    if not await redis.exists(state_key(workflow_id)):
+    if not await redis.exists(state_key(workflow_id)) and not await archived_run(workflow_id):
         raise HTTPException(status_code=404, detail=f"Workflow {workflow_id} not found")
 
     async def describe(wf):
         st = {k.decode(): v.decode() for k, v in (await redis.hgetall(state_key(wf))).items()}
-        return {k: st.get(k) for k in ("workflow_id", "name", "status", "submitted_at", "replay_of",
+        if not st:
+            manifest = await archived_run(wf)
+            if manifest:
+                st = {k: str(v) for k, v in manifest["state"].items()} | {"archived": "1"}
+        return {k: st.get(k) for k in ("workflow_id", "name", "status", "submitted_at", "replay_of", "archived",
                                        "replay_from_task", "replay_of_task", "replay_definition_changed",
                                        "reused_tasks")
                 if st.get(k)} | {"workflow_id": wf}
@@ -373,8 +392,17 @@ async def workflow_lineage(workflow_id: str, redis: aioredis.Redis = Depends(get
         seen.add(current["replay_of"])
         current = await describe(current["replay_of"])
         ancestors.insert(0, current)
-    replays = [await describe(m.decode()) for m in await redis.zrange(replay.replays_key(workflow_id), 0, -1)]
+    replay_ids = [m.decode() for m in await redis.zrange(replay.replays_key(workflow_id), 0, -1)]
+    archive = get_archive()
+    archived_self = await archived_run(workflow_id)
+    if archived_self:
+        replay_ids += archived_self["lineage"].get("replays") or []
+    if archive:
+        replay_ids += await archive.replays_of(workflow_id)
+    replays = [await describe(m) for m in dict.fromkeys(replay_ids)]
     plan_raw = await redis.hgetall(replay.plan_key(workflow_id))
+    if not plan_raw and archived_self and archived_self["lineage"].get("plan"):
+        plan_raw = {k.encode(): v.encode() for k, v in archived_self["lineage"]["plan"].items()}
     return {"workflow": await describe(workflow_id), "ancestors": ancestors, "replays": replays,
             "changes": json.loads(plan_raw[b"changes"]) if plan_raw.get(b"changes") else None}
 
@@ -391,7 +419,12 @@ async def get_workflow(
     state_data = await redis.hgetall(state_key.encode())
 
     if not state_data:
-        raise HTTPException(status_code=404, detail="Workflow not found")
+        manifest = await archived_run(workflow_id)
+        if not manifest:
+            raise HTTPException(status_code=404, detail="Workflow not found")
+        return {"workflow_id": workflow_id, "archived": True,
+                "state": {k: str(v) for k, v in manifest["state"].items()},
+                "data": {"workflow": manifest["definition"]}}
 
     # Get workflow data
     data_key = default_sharding.get_workflow_key("data", workflow_id)
@@ -437,19 +470,11 @@ async def get_workflow_tasks(
             task_list_key = default_sharding.get_workflow_key("tasks", workflow_id)
             task_ids = await redis.smembers(task_list_key.encode())
     else:
-        # Fallback to scanning if index doesn't exist
-        graph_key_pattern = f"*:workflow:dependency:graph:{workflow_id}".encode()
-        graph_found = False
-        async for key in redis.scan_iter(match=graph_key_pattern, count=10):
-            graph_data = await redis.hgetall(key)
-            for task_id_bytes in graph_data.keys():
-                task_ids.add(task_id_bytes)
-            graph_found = True
-            break
-
-        if not graph_found:
-            task_list_key = default_sharding.get_workflow_key("tasks", workflow_id)
-            task_ids = await redis.smembers(task_list_key.encode())
+        # Not in Redis (any more): the archive (it used to SCAN the keyspace here)
+        manifest = await archived_run(workflow_id)
+        if manifest:
+            tasks = [{"task_id": t["task_id"], **t["state"], "name": t["key"]} for t in manifest["tasks"]]
+            return {"workflow_id": workflow_id, "archived": True, "task_count": len(tasks), "tasks": tasks}
 
     if not task_ids:
         return {"workflow_id": workflow_id, "tasks": []}
@@ -601,6 +626,7 @@ async def cancel_workflow(
         raise HTTPException(status_code=404, detail="Workflow not found")
 
     # Set workflow cancellation status
+    await mark_finished(redis, workflow_id)
     await redis.hset(
         state_key.encode(),
         mapping={
@@ -678,102 +704,22 @@ async def delete_workflow(
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """
-    Delete a workflow and all its associated data from Redis.
-
-    This permanently removes:
-    - Workflow state
-    - Workflow data
-    - All task data
-    - Workflow from status indices
-
-    Use with caution - this operation cannot be undone.
+    Delete a workflow and all its data from Redis (every key of the run and its
+    entries in shared indexes - core/archive.delete_run). An archived copy, if
+    any, is not touched. This cannot be undone.
     """
-
-    # Get workflow state to check if it exists
     state_key = default_sharding.get_workflow_key("state", workflow_id)
-    workflow_state = await redis.hgetall(state_key.encode())
-
-    if not workflow_state:
+    if not await redis.exists(state_key.encode()):
         raise HTTPException(status_code=404, detail="Workflow not found")
-
-    # Get shard for cleanup operations
-    shard = default_sharding.get_shard(workflow_id)
-
-    # Get workflow status for index cleanup
-    status_bytes = workflow_state.get(b'status', b'unknown')
-    workflow_status = status_bytes.decode() if isinstance(status_bytes, bytes) else str(status_bytes)
-
-    deleted_keys = []
-
-    # 1. Delete workflow state
-    await redis.delete(state_key.encode())
-    deleted_keys.append(state_key)
-
-    # 2. Delete workflow data
-    data_key = default_sharding.get_workflow_key("data", workflow_id)
-    await redis.delete(data_key.encode())
-    deleted_keys.append(data_key)
-
-    # 3. Get and delete all tasks
-    tasks_key = default_sharding.get_workflow_key("tasks", workflow_id)
-    task_ids = await redis.smembers(tasks_key.encode())
-
-    deleted_tasks = 0
-    for task_id_bytes in task_ids:
-        task_id = task_id_bytes.decode()
-        task_state_key = default_sharding.get_task_key(task_id, workflow_id)
-        await redis.delete(task_state_key.encode())
-        deleted_tasks += 1
-
-    # Delete tasks set
-    await redis.delete(tasks_key.encode())
-
-    # 4. Remove from status indices (all possible statuses)
-    status_indices = ['running', 'waiting', 'completed', 'failed', 'scheduled', 'cancelled']
-    for status in status_indices:
-        index_key = f"{{shard:{shard}}}:workflows:by_status:{status}"
-        await redis.zrem(index_key.encode(), workflow_id.encode())
-
-    # 5. Remove from shard indices
-    # Remove from per-shard workflow index (used by list endpoint)
-    shard_index_key = f"{{shard:{shard}}}:index:workflows"
-    await redis.srem(shard_index_key.encode(), workflow_id.encode())
-
-    # Remove from workflow shard mapping (used by get_workflow_tasks)
-    await redis.hdel(b"{shard:0}:index:workflow_shards", workflow_id.encode())
-
-    # 5. Delete task status sets (running, completed, pending, etc.)
-    task_status_sets = [
-        f"{{shard:{shard}}}:workflow:tasks:running:{workflow_id}",
-        f"{{shard:{shard}}}:workflow:tasks:completed:{workflow_id}",
-        f"{{shard:{shard}}}:workflow:tasks:pending:{workflow_id}",
-        f"{{shard:{shard}}}:workflow:tasks:failed:{workflow_id}",
-        f"{{shard:{shard}}}:workflow:tasks:waiting:{workflow_id}",
-        f"{{shard:{shard}}}:workflow:tasks:blocked:{workflow_id}",
-        f"{{shard:{shard}}}:workflow:tasks:skipped:{workflow_id}"
-    ]
-
-    for set_key in task_status_sets:
-        await redis.delete(set_key.encode())
-
-    # 6. Delete any streams related to this workflow
-    stream_keys = [
-        default_sharding.get_stream_key("workflow:completed", workflow_id),
-        default_sharding.get_stream_key("workflow:failed", workflow_id),
-        default_sharding.get_stream_key("workflow:cancelled", workflow_id),
-    ]
-
-    for stream_key in stream_keys:
-        await redis.delete(stream_key.encode())
-
+    definition = await get_workflow_definition(redis, workflow_id) or {}
+    deleted = await delete_run(redis, workflow_id)
     return {
         "workflow_id": workflow_id,
         "status": "deleted",
-        "deleted_tasks": deleted_tasks,
-        "deleted_keys": len(deleted_keys) + deleted_tasks + len(task_status_sets) + len(stream_keys),
-        "message": f"Workflow and all associated data deleted successfully"
+        "deleted_tasks": len(definition.get("tasks", [])),
+        "deleted_keys": deleted,
+        "message": "Workflow and all associated data deleted successfully"
     }
-
 
 @router.get("/{workflow_id}/events")
 async def get_workflow_events(
@@ -801,24 +747,18 @@ async def get_workflow_events(
         logger.warning(f"Direct key lookup failed: {e}")
         event_stream_key = None
 
-    # If direct lookup failed, fall back to scanning with timeout
+    # Not in Redis: the archived run's events (newest first, like XREVRANGE)
     if not event_stream_key:
-        stream_key_pattern = f"*:events:{workflow_id}".encode()
-        try:
-            # Use asyncio.wait_for to add timeout
-            import asyncio
-            async def scan_for_stream():
-                async for key in redis.scan_iter(match=stream_key_pattern, count=50):
-                    return key
-                return None
-
-            event_stream_key = await asyncio.wait_for(scan_for_stream(), timeout=2.0)
-        except asyncio.TimeoutError:
-            logger.warning(f"Timeout while scanning for event stream for workflow {workflow_id}")
-            event_stream_key = None
-        except Exception as e:
-            logger.warning(f"Error scanning for event stream: {e}")
-            event_stream_key = None
+        manifest = await archived_run(workflow_id)
+        if manifest:
+            for entry in reversed(manifest.get("events", [])[-100:]):
+                try:
+                    data = json.loads(entry.get("data") or "{}")
+                except ValueError:
+                    data = {}
+                events.append({"type": entry.get("event_type", "unknown"), "timestamp": entry.get("timestamp", ""),
+                               "data": data, "message_id": entry.get("id"), "source": "workflow"})
+            return {"workflow_id": workflow_id, "archived": True, "events": events, "count": len(events)}
 
     # Read events from the stream if found
     if event_stream_key:

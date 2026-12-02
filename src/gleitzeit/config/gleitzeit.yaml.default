@@ -203,6 +203,11 @@ workers:
       zombie_threshold: 600    # Seconds of inactivity before marking as zombie
       max_concurrent: 5        # Max workflows to reconcile concurrently
 
+  # Moves finished runs into the archive and trims the work streams
+  - worker_type: archive
+    worker_class: gleitzeit.workers.archive_worker.ArchiveWorker
+    count: 1
+
   # NOTE: Loki exporter is NOT configured here
   # It runs as a standalone process (like API/UI) and is controlled by:
   #   logging.loki.enabled: true/false
@@ -328,6 +333,24 @@ auth:
 storage:
   blob_threshold_kb: 64
   max_value_mb: 50
+
+# Archive: finished runs move from Redis into an object store (immutable run
+# manifests + content-addressed blobs) and stay readable there - API, UI,
+# lineage and replay fall back to it. See docs/features/archive.md.
+archive:
+  enabled: true
+  backend: filesystem              # filesystem | s3 (RustFS, MinIO, AWS S3, ...)
+  path: ~/.gleitzeit/archive       # filesystem backend (GLEITZEIT_ARCHIVE_PATH)
+  s3:                              # s3 backend; credentials: GLEITZEIT_S3_ACCESS_KEY /
+    endpoint: http://localhost:9000   #   GLEITZEIT_S3_SECRET_KEY (also GLEITZEIT_S3_ENDPOINT,
+    bucket: gleitzeit                 #   GLEITZEIT_S3_BUCKET)
+    region: us-east-1
+  keep_in_redis_days:              # finished runs stay in Redis this long, then archived
+    completed: 7
+    failed: 30                     # failed and cancelled runs
+  keep_in_archive_days: 0          # 0 = keep forever
+  keep_stream_entries_days: 1      # fully processed work-stream entries
+  interval_seconds: 60
 
 # Security
 security:

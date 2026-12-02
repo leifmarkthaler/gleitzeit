@@ -1,0 +1,97 @@
+# Archive
+
+Redis holds what is running and what finished recently. Finished runs then move
+into an **archive** - an object store - and stay readable, auditable and
+replayable there. Redis stays small and its cost bounded; the history is kept.
+
+## What happens
+
+The `ArchiveWorker` (one per installation) runs every `archive.interval_seconds`:
+
+1. **Archive runs** that finished longer ago than `keep_in_redis_days`
+   (`completed`, or `failed` - also used for cancelled runs). For each run it
+   writes the large values (blobs) and an immutable **run manifest**, reads the
+   manifest back, and only then removes every key of the run from Redis
+   (`core/archive.delete_run` - also used by `DELETE /workflows/{id}`). If
+   anything fails, the run simply stays in Redis and is tried again.
+2. **Trim the work streams** (`task:ready`, `task:completed`, ...): entries older
+   than `keep_stream_entries_days`, but only up to the oldest entry any consumer
+   group still needs (pending or not yet delivered) - no message is lost.
+3. **Clean up the archive** once a day: manifests older than
+   `keep_in_archive_days` are removed (0 = keep forever), then blobs no remaining
+   manifest refers to (mark and sweep).
+
+Finished runs are found through the index `{shard:N}:workflows:finished`
+(sorted by finish time) - no keyspace scan. Runs from before the index existed
+are added once when the worker starts.
+
+## Layout (like git objects)
+
+```
+runs/<workflow id>.json          run manifest: state, definition, every task
+                                 (status, result or blob reference, attempts,
+                                 reused_from), events, lineage (replay_of, plan,
+                                 replays at archive time)
+blobs/sha256/<ab>/<rest>         large values, content-addressed: stored once
+                                 across all runs
+tasks/<task id>                  which run a task belongs to
+lineage/<workflow id>/<replay>   replays started after the run was archived
+```
+
+Manifests are never changed after they are written.
+
+## Reading archived runs
+
+Everything falls back to the archive when a run is no longer in Redis:
+`GET /workflows/{id}`, `/workflows/{id}/tasks`, `/workflows/{id}/events`,
+`/workflows/{id}/lineage`, `GET /tasks/{id}`, `/tasks/{id}/result`,
+`/tasks/{id}/attempts` (with the input reconstructed from the manifest), and the
+web UI pages built on them. Responses carry `"archived": true`.
+
+Blob references (`{"$blob": ..., "run": ...}`) are read from Redis first, then
+from the archive - so a replay that reuses a result of an archived run works.
+
+Replays of archived runs work like replays of live ones
+(`POST /workflows/{id}/replay`, `POST /tasks/{id}/replay`); reused results are
+taken from the manifest. The archived original is not changed - the new replay
+is recorded as a `lineage/` marker instead.
+
+Not yet: the workflow and task *lists* (`/workflows/list`, `/tasks/list`) only
+show runs in Redis.
+
+## Backends
+
+| `archive.backend` | Where | Setup |
+|---|---|---|
+| `filesystem` (default) | `archive.path` (default `~/.gleitzeit/archive`) | none |
+| `s3` | any S3-compatible store: RustFS, MinIO, AWS S3, Garage | `pip install 'gleitzeit[s3]'`, endpoint + bucket + credentials |
+
+S3 credentials come from `GLEITZEIT_S3_ACCESS_KEY` / `GLEITZEIT_S3_SECRET_KEY`
+(endpoint and bucket can also be set with `GLEITZEIT_S3_ENDPOINT` /
+`GLEITZEIT_S3_BUCKET`). The bucket is created if it does not exist. With
+several machines, every machine running Gleitzeit must reach the same archive -
+use S3 (or a shared directory).
+
+The Docker setup runs RustFS as the archive (see `docker/README.md`).
+
+## Configuration
+
+```yaml
+archive:
+  enabled: true
+  backend: filesystem              # filesystem | s3
+  path: ~/.gleitzeit/archive
+  s3:
+    endpoint: http://localhost:9000
+    bucket: gleitzeit
+    region: us-east-1
+  keep_in_redis_days:
+    completed: 7
+    failed: 30                     # failed and cancelled runs
+  keep_in_archive_days: 0          # 0 = keep forever
+  keep_stream_entries_days: 1
+  interval_seconds: 60
+```
+
+With `enabled: false` finished runs stay in Redis forever (the streams are still
+trimmed).

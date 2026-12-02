@@ -13,6 +13,7 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs
 from ..core.replay import plan_key
 from ..core.resolution import resolve_task_parameters, task_keys
@@ -326,6 +327,8 @@ class DependencyWorker(BaseWorker):
             return set(), {}
         original = replay_plan[b"replay_of"].decode()
         reuse = json.loads(replay_plan.get(b"reuse", b"{}"))      # key -> original task id
+        # results carried by the plan (the original run is in the archive)
+        carried = json.loads(replay_plan.get(b"reuse_results", b"{}"))
         by_key = {t.get('key', t['id']): t['id'] for t in workflow_data.get('tasks', [])}
         reused = set()
         now = datetime.utcnow().isoformat().encode()
@@ -335,6 +338,8 @@ class DependencyWorker(BaseWorker):
                 continue
             result = await self.redis.hget(
                 default_sharding.get_task_key(source_task_id, original).encode(), b"result")
+            if result is None and key in carried:
+                result = json.dumps(carried[key]).encode()
             if result is None:
                 continue   # original result gone: run it instead
             # large results: copy the blobs into this run (it must not depend on
@@ -532,6 +537,7 @@ class DependencyWorker(BaseWorker):
             blocked_count = len(blocked)
 
             # Update workflow status to failed immediately
+            await mark_finished(self.redis, workflow_id)
             await self.redis.hset(
                 default_sharding.get_workflow_key("state", workflow_id).encode(),
                 mapping={
@@ -664,6 +670,7 @@ class DependencyWorker(BaseWorker):
         await self.redis.srem(key("tasks:running"), *(retry | unblock))  # so they can be claimed again
 
         state_key = key("state")
+        await unmark_finished(self.redis, workflow_id)
         await self.redis.hdel(state_key, b"completed_at")
         await self.redis.hset(state_key, mapping={
             b"status": b"running",
@@ -1045,6 +1052,7 @@ class DependencyWorker(BaseWorker):
                 )
 
                 # Update workflow status in consolidated state
+                await mark_finished(self.redis, workflow_id)
                 await self.redis.hset(
                     default_sharding.get_workflow_key("state", workflow_id).encode(),
                     mapping={

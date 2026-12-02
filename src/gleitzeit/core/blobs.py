@@ -56,6 +56,10 @@ def blob_key(workflow_id: str, digest: str) -> bytes:
     return f"{{shard:{shard}}}:blob:{workflow_id}:{digest}".encode()
 
 
+def run_blobs_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key("blobs", workflow_id).encode()
+
+
 def is_ref(value: Any) -> bool:
     return isinstance(value, dict) and isinstance(value.get("$blob"), str) and "run" in value
 
@@ -76,6 +80,7 @@ async def store_value(redis, workflow_id: str, value: Any) -> Any:
                             f"{MAX_VALUE / 1048576:.0f} MB (storage.max_value_mb)")
     digest = digest_of(data)
     await redis.set(blob_key(workflow_id, digest), data, nx=True)
+    await redis.sadd(run_blobs_key(workflow_id), digest)      # the run's blobs (archive, delete)
     return {"$blob": digest, "size": len(data), "run": workflow_id}
 
 
@@ -122,6 +127,7 @@ async def copy_blobs(redis, obj: Any, to_workflow: str) -> Any:
         if data is None:
             return obj          # only in the archive: keep pointing there
         await redis.set(blob_key(to_workflow, obj["$blob"]), data, nx=True)
+        await redis.sadd(run_blobs_key(to_workflow), obj["$blob"])
         return {**obj, "run": to_workflow}
     if isinstance(obj, dict):
         return {k: await copy_blobs(redis, v, to_workflow) for k, v in obj.items()}

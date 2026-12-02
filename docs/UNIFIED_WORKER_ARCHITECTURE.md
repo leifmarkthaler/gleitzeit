@@ -145,7 +145,7 @@ gleitzeit serve --no-ui
 
 ## Worker Types
 
-Gleitzeit 0.0.8 has **11 worker types** organized into core execution workers (1-6), infrastructure workers (7-8), and support workers (9-11). The replay, file loader, health monitor, time advance and workflow submission/monitor workers were removed in 0.0.8. All workers follow the same self-registration pattern.
+Gleitzeit 0.0.8 has **12 worker types (the archive worker: see features/archive.md)** organized into core execution workers (1-6), infrastructure workers (7-8), and support workers (9-11). The replay, file loader, health monitor, time advance and workflow submission/monitor workers were removed in 0.0.8. All workers follow the same self-registration pattern.
 
 ### Core Execution Workers
 

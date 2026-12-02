@@ -11,6 +11,7 @@ import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
 from ...core import replay
+from ...core.archive import ManifestRedis, archived_run, archived_task, get_archive
 from ...core.blobs import BlobMissing, materialize
 from ...core.task_record import get_attempts, get_input
 from ...core.workflow_state import ResumeError, get_workflow_definition, request_resume
@@ -50,27 +51,22 @@ async def _find_task_state(redis: aioredis.Redis, task_id: str) -> Tuple[Optiona
 
                 return key, decoded
 
-    # Fallback to scanning if indexes don't exist (for backward compatibility)
-    pattern = f"*task:status:{task_id}"
-
-    async for key in redis.scan_iter(match=pattern, count=100):
-        state_data = await redis.hgetall(key)
-        if not state_data:
-            continue
-
-        decoded = {k.decode(): v.decode() for k, v in state_data.items()}
-
-        # Parse JSON encoded fields when possible
-        for field in ("result", "error"):
-            if field in decoded:
-                try:
-                    decoded[field] = json.loads(decoded[field])
-                except json.JSONDecodeError:
-                    pass
-
-        return key.decode(), decoded
-
+    # Not in Redis (any more): the archive. (This used to SCAN the whole
+    # keyspace - on every request for an unknown task id.)
+    manifest, task = await archived_task(task_id)
+    if task:
+        return f"archive:{manifest['workflow_id']}", {
+            **task["state"], "workflow_id": manifest["workflow_id"], "archived": True}
     return None, None
+
+
+async def _reader(redis, workflow_id: str):
+    """(reader, manifest): Redis for a live run; for an archived run a read-only
+    view of its manifest with the same interface (core/archive.ManifestRedis)."""
+    if await get_workflow_definition(redis, workflow_id):
+        return redis, None
+    manifest = await archived_run(workflow_id)
+    return (ManifestRedis(manifest), manifest) if manifest else (redis, None)
 
 
 def _decode_logs(entries):
@@ -544,10 +540,11 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
     if not task_state_key or not state:
         raise HTTPException(status_code=404, detail="Task not found")
     workflow_id = state.get("workflow_id")
-    definition = _find_task_definition(await get_workflow_definition(redis, workflow_id) or {}, task_id)
+    reader, manifest = await _reader(redis, workflow_id)
+    definition = _find_task_definition(await get_workflow_definition(reader, workflow_id) or {}, task_id)
     if not definition:
         raise HTTPException(status_code=404, detail="Task definition not found")
-    recorded, missing = await get_input(redis, workflow_id, task_id)
+    recorded, missing = await get_input(reader, workflow_id, task_id)
     if recorded is None:
         raise HTTPException(status_code=404, detail="Task definition not found")
     if missing:
@@ -567,7 +564,10 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
     await redis.hset(replay.plan_key(new_id), mapping={
         b"replay_of": workflow_id.encode(), b"replay_of_task": task_id.encode(),
         b"definition_changed": b"1" if request.params else b"0", b"reuse": b"{}"})
-    await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
+    if manifest:
+        await get_archive().add_replay(workflow_id, new_id)
+    else:
+        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
     await _enqueue(redis, workflow, new_id, {"replay_of": workflow_id, "replay_of_task": task_id})
     return {"workflow_id": new_id, "replay_of": workflow_id, "replay_of_task": task_id, "status": "submitted"}
 
@@ -580,12 +580,18 @@ async def task_attempts(task_id: str, redis: aioredis.Redis = Depends(get_redis)
     if not task_state_key or not state:
         raise HTTPException(status_code=404, detail="Task not found")
     workflow_id = state.get("workflow_id")
-    recorded, missing = await get_input(redis, workflow_id, task_id)
-    definition = _find_task_definition(await get_workflow_definition(redis, workflow_id) or {}, task_id) or {}
-    workflow_status = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
+    reader, manifest = await _reader(redis, workflow_id)
+    recorded, missing = await get_input(reader, workflow_id, task_id)
+    definition = _find_task_definition(await get_workflow_definition(reader, workflow_id) or {}, task_id) or {}
+    workflow_status = await reader.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
+    if manifest:
+        attempts = next((t["attempts"] for t in manifest["tasks"] if t["task_id"] == task_id), [])
+    else:
+        attempts = await get_attempts(redis, workflow_id, task_id)
     return {"task_id": task_id, "workflow_id": workflow_id, "key": definition.get("key", task_id),
             "workflow_status": workflow_status.decode() if workflow_status else None,
-            "attempts": await get_attempts(redis, workflow_id, task_id),
+            "archived": bool(manifest),
+            "attempts": attempts,
             "input": recorded, "input_missing": missing,
             "reused_from": state.get("reused_from")}
 

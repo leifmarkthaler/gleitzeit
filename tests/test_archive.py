@@ -1,0 +1,131 @@
+"""The archive (core/archive.py, workers/archive_worker.py) against Redis
+database 15 and a temporary directory as object store."""
+
+import json
+import time
+
+import pytest
+import redis.asyncio as aioredis
+
+from conftest import REDIS_URL
+from gleitzeit.core import archive as A
+from gleitzeit.core import blobs
+from gleitzeit.core.sharding import default_sharding as sh
+from gleitzeit.core.task_record import finish_attempt, start_attempt
+from gleitzeit.core.timers import due_index_key, schedule_timer
+
+pytestmark = pytest.mark.redis
+
+
+@pytest.fixture
+async def r():
+    client = aioredis.from_url(REDIS_URL, db=15)   # a running `serve` uses database 0
+    await client.flushdb()
+    yield client
+    await client.flushdb()
+    await client.aclose()
+
+
+@pytest.fixture
+def archive(tmp_path):
+    return A.Archive(A.FileSystemStore(str(tmp_path / "archive")),
+                     A.archive_settings({"archive": {"path": str(tmp_path / "archive")}}))
+
+
+async def make_run(r, wf="workflow-arch-1", status="completed", finished_at=None):
+    """A finished run with every kind of per-run data."""
+    big = {"text": "x" * (blobs.THRESHOLD + 1)}
+    tasks = [{"id": f"{wf}-t1", "key": "load", "protocol": "python/v1", "dependencies": [], "params": {}},
+             {"id": f"{wf}-t2", "key": "wait", "protocol": "signal/v1", "dependencies": [f"{wf}-t1"],
+              "params": {"signal_name": "go"}}]
+    await r.hset(sh.get_workflow_key("data", wf), "workflow", json.dumps({"id": wf, "name": "n", "tasks": tasks}))
+    await r.hset(sh.get_workflow_key("state", wf), mapping={"status": status, "name": "n",
+                                                           "completed_at": "2026-01-01T00:00:00"})
+    ref = await blobs.store_value(r, wf, big)
+    await r.hset(sh.get_task_key(f"{wf}-t1", wf), mapping={"status": "completed", "result": json.dumps(ref)})
+    await r.hset(sh.get_task_key(f"{wf}-t2", wf), mapping={"status": "completed", "result": "1"})
+    await start_attempt(r, wf, f"{wf}-t1", "w", "e1")
+    await finish_attempt(r, wf, f"{wf}-t1", "completed")
+    await r.sadd(sh.get_workflow_key("tasks:completed", wf), f"{wf}-t1", f"{wf}-t2")
+    await r.hset(sh.get_workflow_key("dependency:graph", wf), mapping={f"{wf}-t1": "[]"})
+    await r.xadd(f"{{shard:{sh.get_shard(wf)}}}:events:{wf}", {"event_type": "workflow:completed"})
+    await r.sadd(sh.get_signal_key("waiters", wf, "go"), f"{wf}-t2")
+    await schedule_timer(r, wf, f"{wf}-t1", time.time() + 999, {b"wake_time": str(time.time() + 999).encode()})
+    await r.hset(b"{shard:0}:index:task_workflow", mapping={f"{wf}-t1": wf, f"{wf}-t2": wf})
+    await r.hset(b"{shard:0}:index:workflow_shards", wf, str(sh.get_shard(wf)))
+    await r.zadd(f"{{shard:{sh.get_shard(wf)}}}:workflows:by_status:{status}", {wf: 1})
+    await A.mark_finished(r, wf, finished_at or time.time())
+    return wf, ref, big
+
+
+async def test_archive_run_writes_manifest_and_blobs_then_clears_redis(r, archive):
+    await r.set("unrelated", "stays")
+    wf, ref, big = await make_run(r)
+
+    manifest = await A.archive_run(r, archive, wf)
+
+    stored = await archive.get_run(wf)
+    assert stored["workflow_id"] == wf and stored["status"] == "completed"
+    assert [t["key"] for t in stored["tasks"]] == ["load", "wait"]
+    assert stored["tasks"][0]["state"]["result"] == ref                     # reference kept
+    assert stored["tasks"][0]["attempts"][0]["status"] == "completed"
+    assert stored["events"][0]["event_type"] == "workflow:completed"
+    assert stored["blobs"] == [ref["$blob"]] == manifest["blobs"]
+    assert json.loads(await archive.get_blob(ref["$blob"])) == big          # content-addressed copy
+    assert archive.store.root.joinpath(A.blob_object(ref["$blob"])).exists()
+
+    # nothing of the run is left in Redis - only the unrelated key
+    assert await r.keys("*") == [b"unrelated"]
+
+
+async def test_blob_falls_back_to_the_archive(r, archive, monkeypatch):
+    wf, ref, big = await make_run(r)
+    await A.archive_run(r, archive, wf)
+    monkeypatch.setattr(A, "_archive", archive)
+    assert await blobs.load(r, ref) == big
+
+
+async def test_runs_due_respects_both_periods(r):
+    day = 86400
+    now = time.time()
+    await make_run(r, "workflow-ok-old", "completed", now - 8 * day)
+    await make_run(r, "workflow-ok-new", "completed", now - 1 * day)
+    await make_run(r, "workflow-bad-mid", "failed", now - 8 * day)       # failed: kept 30 days
+    await make_run(r, "workflow-bad-old", "failed", now - 31 * day)
+    settings = A.archive_settings({"archive": {}})
+    assert sorted(await A.runs_due(r, settings, now)) == ["workflow-bad-old", "workflow-ok-old"]
+
+
+async def test_index_finished_runs_backfills(r):
+    await r.hset(sh.get_workflow_key("state", "workflow-legacy"), mapping={
+        "status": "completed", "completed_at": "2026-01-01T10:00:00"})
+    await r.hset(sh.get_workflow_key("state", "workflow-busy"), mapping={"status": "running"})
+    assert await A.index_finished_runs(r) == 1
+    scores = await r.zrange(A.finished_index_key(sh.get_shard("workflow-legacy")), 0, -1, withscores=True)
+    assert scores[0][0] == b"workflow-legacy"
+
+
+async def test_trim_keeps_what_a_group_still_needs(r):
+    from gleitzeit.workers.archive_worker import trim_stream
+    key = b"{shard:3}:task:ready"
+    ids = [await r.xadd(key, {"n": str(i)}) for i in range(6)]
+    await r.xgroup_create(key, "g1", id="0")
+    await r.xgroup_create(key, "g2", id="0")
+    await r.xreadgroup("g1", "c", {key: ">"}, count=6)
+    await r.xack(key, "g1", *ids[:4])               # g1: 4 done, 2 pending
+    await r.xreadgroup("g2", "c", {key: ">"}, count=3)
+    await r.xack(key, "g2", *ids[:3])               # g2: 3 done, 3 not yet delivered
+
+    removed = await trim_stream(r, key, cutoff_ms=int(time.time() * 1000) + 60_000)
+
+    assert removed == 3                              # only what both groups are done with
+    assert [e[0] for e in await r.xrange(key)] == ids[3:]
+
+
+async def test_garbage_collection(r, archive):
+    wf, ref, _ = await make_run(r)
+    await A.archive_run(r, archive, wf)
+    archive.settings["keep_in_archive_days"] = 1
+    assert await A.collect_garbage(archive, time.time()) == {"runs": 0, "blobs": 0}
+    assert await A.collect_garbage(archive, time.time() + 2 * 86400) == {"runs": 1, "blobs": 1}
+    assert await archive.get_run(wf) is None and await archive.get_blob(ref["$blob"]) is None
