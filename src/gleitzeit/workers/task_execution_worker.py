@@ -16,7 +16,7 @@ from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.cache import get_workflow_cache
-from ..core.config_loader import get_config
+from ..core.config_manager import load_config
 # Retry is now handled by RetryWorker - no local retry imports needed
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -44,7 +44,7 @@ class TaskExecutionWorker(BaseWorker):
         self.enabled_types = config.enabled_task_types if hasattr(config, 'enabled_task_types') else ['all']
 
         # Load signal registry TTL from global config once (not on every signal emission)
-        global_config = get_config()
+        global_config = load_config()
         self.signal_registry_ttl = global_config.get('handlers', {}).get('signal', {}).get('config', {}).get('signal_registry_ttl', 3600)
 
         # Initialize handlers

@@ -661,6 +661,9 @@ class AsyncServiceManager:
             'REDIS_CLUSTER_NODES': redis_nodes,
             'LOG_LEVEL': 'INFO'
         }
+        # Every worker reads the same config file serve loaded (e.g. `serve -c x.yaml`)
+        if self.config_file and os.path.isfile(str(self.config_file)):
+            env['GLEITZEIT_CONFIG'] = os.path.abspath(str(self.config_file))
 
         result = await self.process_manager.start_process(
             process_name, command, env=env

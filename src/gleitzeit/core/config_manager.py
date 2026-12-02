@@ -442,3 +442,21 @@ class ConfigurationManager:
                 logger.info(f"{service}: {settings}")
 
         logger.info("=" * 60)
+
+CONFIG_ENV_VAR = "GLEITZEIT_CONFIG"
+DEFAULT_CONFIG_FILE = "gleitzeit.yaml"
+
+
+def config_file_path() -> str:
+    """Config file this process should use.
+
+    `gleitzeit serve` exports GLEITZEIT_CONFIG (absolute path of the file it loaded)
+    to every worker, so `serve -c other.yaml` reaches all of them. Without it,
+    ./gleitzeit.yaml is used, falling back to the packaged default.
+    """
+    return os.environ.get(CONFIG_ENV_VAR, DEFAULT_CONFIG_FILE)
+
+
+def load_config() -> Dict[str, Any]:
+    """The full YAML configuration as a dict (see config_file_path())."""
+    return ConfigurationManager(config_file_path(), {}).yaml_config

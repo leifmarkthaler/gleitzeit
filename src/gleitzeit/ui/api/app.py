@@ -51,10 +51,10 @@ class ConnectionManager:
 manager = ConnectionManager()
 
 # Load configuration from gleitzeit.yaml
-from gleitzeit.core.config_loader import get_config
+from gleitzeit.core.config_manager import load_config
 import socket
 
-config = get_config()
+config = load_config()
 api_host_config = config.get('serve', {}).get('api', {}).get('host', '0.0.0.0')
 api_port = config.get('serve', {}).get('api', {}).get('port', 8000)
 
