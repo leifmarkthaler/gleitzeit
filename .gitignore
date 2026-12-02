@@ -65,3 +65,9 @@ htmlcov/
 *.temp
 *.bak
 old_needs_check/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Generated load-test fixtures (100k workflow YAMLs)
+test_100k/
