@@ -13,6 +13,7 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core.workflow_state import TERMINAL_WORKFLOW_STATUSES, is_workflow_finished
 from ..core.cache import LRUCache
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -51,7 +52,10 @@ class DependencyWorker(BaseWorker):
 
     def get_base_streams(self) -> List[str]:
         """Return streams this worker consumes from"""
-        return ["task:completed", "task:failed", "workflow:submitted", "task:cancelled", "workflow:cancelled"]
+        # Task failures go to the RetryWorker first; only failures it gives up on
+        # (task:permanently_failed) fail the workflow here.
+        return ["task:completed", "task:permanently_failed", "workflow:submitted",
+                "task:cancelled", "workflow:cancelled"]
 
     async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
         """Process dependency-related events
@@ -69,7 +73,7 @@ class DependencyWorker(BaseWorker):
         try:
             if "task:completed" in stream:
                 await self.handle_task_completion(workflow_id, data)
-            elif "task:failed" in stream:
+            elif "task:permanently_failed" in stream:
                 await self.handle_task_failure(workflow_id, data)
             elif "workflow:submitted" in stream:
                 await self.handle_workflow_submission(workflow_id, data)
@@ -312,6 +316,12 @@ class DependencyWorker(BaseWorker):
             -1
         )
 
+        # A finished workflow (e.g. failed because another branch failed for good)
+        # must not start new tasks or have its final status recomputed.
+        if await is_workflow_finished(self.redis, workflow_id):
+            logger.info(f"Task {task_id} completed after workflow {workflow_id} finished - not dispatching dependents")
+            return
+
         # Get dependency graph (all on same shard!)
         graph_key = default_sharding.get_workflow_key("dependency:graph", workflow_id)
         raw_graph = await self.redis.hgetall(graph_key.encode())
@@ -396,7 +406,10 @@ class DependencyWorker(BaseWorker):
         await self.check_workflow_status_transition(workflow_id)
 
     async def handle_task_failure(self, workflow_id: str, data: Dict):
-        """Handle task failure and update consolidated state"""
+        """Handle a task that failed for good (retries exhausted or not retryable).
+
+        Called for task:permanently_failed, emitted by the RetryWorker.
+        """
         task_id = data.get('task_id')
         logger.info(f"Processing task failure: {task_id} from workflow {workflow_id}")
 
@@ -790,6 +803,10 @@ class DependencyWorker(BaseWorker):
         """Check if workflow is complete, including skipped and blocked tasks"""
         # Read from consolidated state
         status = await self.redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode())
+
+        # Already finished: keep the final status (don't re-emit completion events)
+        if status and status.get(b"status", b"").decode() in TERMINAL_WORKFLOW_STATUSES:
+            return
 
         if status:
             total = int(status.get(b"total_tasks", b"0").decode())
@@ -1198,6 +1215,7 @@ class DependencyWorker(BaseWorker):
                                     b"workflow_id": workflow_id.encode(),
                                     b"task_id": task_id.encode(),
                                     b"error": f"Validation dependency {dep_id} failed".encode(),
+                                    b"error_type": b"ValidationError",  # not retried
                                     b"timestamp": datetime.utcnow().isoformat().encode()
                                 }
                             )

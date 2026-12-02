@@ -152,11 +152,16 @@ t('task4').depends_on('task3')
 ```
 
 #### Error Handling
+
+Retries are for **transient** failures: connection errors, timeouts and HTTP 5xx
+responses. An exception raised by Python code is treated as a bug and fails the
+task immediately - `.retry()` does not apply to it.
+
 ```python
-# Retry configuration
-t('unreliable_api')
-    .with_code('result = call_flaky_api()')
-    .retry(5)  # Retry up to 5 times
+# Retry configuration (transient errors only)
+t('unreliable_api', 'http/v1:get')
+    .with_(url='https://api.example.com/data')
+    .retry(5)  # Retry up to 5 times on connection errors / timeouts / 5xx
 
 # Timeout protection
 t('slow_operation')
@@ -365,18 +370,19 @@ else:
 
 ### 5. Retry with Backoff Pattern
 
+Retry an unreliable service call. Use an HTTP task for the call itself - Python
+exceptions are not retried (they fail fast), but connection errors, timeouts and
+HTTP 5xx responses of an HTTP task are, with exponential backoff:
+
 ```python
 workflow = w(
-    t('unreliable_service')
-        .with_code('''
-import random
-if random.random() > 0.7:  # 30% success rate
-    result = {"success": True, "data": "payload"}
-else:
-    raise Exception("Service temporarily unavailable")
-''')
+    t('unreliable_service', 'http/v1:get')
+        .with_(url='https://flaky.example.com/api')
         .retry(5)
-        .timeout(10)
+        .timeout(10),
+    t('use_result')
+        .needs('unreliable_service')
+        .with_code('result = inputs["unreliable_service"]')
 )
 ```
 

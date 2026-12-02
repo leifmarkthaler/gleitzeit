@@ -709,43 +709,6 @@ def error_to_jsonrpc(error: Union[Exception, GleitzeitError]) -> Dict[str, Any]:
     }
 
 
-def is_retryable_error(error: Union[Exception, GleitzeitError]) -> bool:
-    """
-    Determine if an error is retryable
-    
-    Args:
-        error: The error to check
-        
-    Returns:
-        True if the error is retryable
-    """
-    if isinstance(error, GleitzeitError):
-        # Retryable error codes
-        retryable_codes = {
-            ErrorCode.PROVIDER_TIMEOUT,
-            ErrorCode.PROVIDER_OVERLOADED,
-            ErrorCode.TASK_TIMEOUT,
-            ErrorCode.CONNECTION_TIMEOUT,
-            ErrorCode.CONNECTION_LOST,
-            ErrorCode.NETWORK_UNREACHABLE,
-            ErrorCode.RESOURCE_EXHAUSTED,
-            ErrorCode.RATE_LIMIT_EXCEEDED,
-            ErrorCode.PERSISTENCE_CONNECTION_FAILED,
-            ErrorCode.TASK_EXECUTION_FAILED,  # Python script failures, etc. can be transient
-        }
-        return error.code in retryable_codes
-    
-    # Check standard exceptions
-    retryable_exceptions = (
-        TimeoutError,
-        ConnectionError,
-        ConnectionResetError,
-        ConnectionAbortedError,
-        BrokenPipeError,
-    )
-    return isinstance(error, retryable_exceptions)
-
-
 def get_error_severity(error: Union[Exception, GleitzeitError]) -> str:
     """
     Get the severity level of an error

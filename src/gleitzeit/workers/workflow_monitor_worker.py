@@ -234,6 +234,7 @@ class WorkflowMonitorWorker(BaseWorker):
                 mapping={
                     b'status': TaskStatus.FAILED.value.encode(),
                     b'error': (error or 'Child workflow failed').encode(),
+                    b'error_type': b'ChildWorkflowFailed',  # the child already failed - not retried
                     b'child_workflow_id': child_workflow_id.encode(),
                     b'failed_at': datetime.utcnow().isoformat().encode()
                 }
@@ -246,6 +247,7 @@ class WorkflowMonitorWorker(BaseWorker):
                     b'workflow_id': parent_workflow_id.encode(),
                     b'task_id': parent_task_id.encode(),
                     b'error': (error or 'Child workflow failed').encode(),
+                    b'error_type': b'ChildWorkflowFailed',  # the child already failed - not retried
                     b'child_workflow_id': child_workflow_id.encode(),
                     b'timestamp': datetime.utcnow().isoformat().encode()
                 }

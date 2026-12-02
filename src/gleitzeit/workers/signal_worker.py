@@ -380,6 +380,7 @@ class SignalWorker(BaseWorker):
                             b"workflow_id": workflow_id.encode(),
                             b"task_id": task_id.encode(),
                             b"error": b"Signal wait timed out",
+                            b"error_type": b"SignalTimeoutError",  # final outcome, not retried
                             b"timestamp": datetime.utcnow().isoformat().encode()
                         }
                     )

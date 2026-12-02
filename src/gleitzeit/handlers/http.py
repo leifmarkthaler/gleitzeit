@@ -133,6 +133,20 @@ class HttpHandler(BaseHandler):
                 # Validate response if configured
                 await self._validate_response(response, task)
 
+                # A server error is a (retryable) failure, not a result - unless the
+                # task explicitly accepts it via expected_status.
+                if response.status >= 500 and 'expected_status' not in task.params:
+                    body = (await response.text())[:500]
+                    if self.metrics:
+                        await self.metrics.record_task_end(metric_start, success=False)
+                    return self.create_result(
+                        task=task,
+                        status=TaskStatus.FAILED,
+                        error=f"HTTP {response.status} from {response.url}: {body}",
+                        metadata={'status_code': response.status, 'url': str(response.url)},
+                        duration_seconds=asyncio.get_event_loop().time() - start_time
+                    )
+
                 # Parse response
                 result = await self._parse_response(response, task)
 

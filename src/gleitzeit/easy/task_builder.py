@@ -254,7 +254,10 @@ class TaskBuilder:
 
     def retry(self, count: int) -> 'TaskBuilder':
         """
-        Set retry count for the task.
+        Set how often the task is retried after a transient failure.
+
+        Retries apply to transient errors (connection errors, timeouts, HTTP 5xx).
+        Errors raised by Python code are never retried - they fail the task at once.
 
         Args:
             count: Number of retries (0 to disable)
@@ -356,12 +359,16 @@ class TaskBuilder:
         if self.dependencies:
             task["dependencies"] = self.dependencies.copy()
 
-        # Add retry/timeout to params for 0.0.7
+        # retry/timeout belong on the task itself - that is where the workflow
+        # loader reads them (they were silently ignored inside params before).
+        # Note: Python task errors are never retried (fail fast); retries apply to
+        # transient errors such as HTTP connection errors, timeouts and 5xx.
         if self._retry_count is not None:
-            task["params"]["retry_count"] = self._retry_count
+            task["retry"] = {"max_retries": self._retry_count}
 
         if self._timeout is not None:
-            task["params"]["timeout"] = self._timeout
+            task["timeout"] = self._timeout
+            task["params"]["timeout"] = self._timeout  # handlers that read it from params
 
         # Add any additional config to params
         for key, value in self.config.items():

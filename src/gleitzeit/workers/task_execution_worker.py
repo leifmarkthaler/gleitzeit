@@ -17,6 +17,7 @@ from ..core.sharding import default_sharding
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.cache import get_workflow_cache
 from ..core.config_manager import load_config
+from ..core.workflow_state import is_workflow_finished
 # Retry is now handled by RetryWorker - no local retry imports needed
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -211,6 +212,11 @@ class TaskExecutionWorker(BaseWorker):
         )
 
         try:
+            # Nothing may run for a finished workflow (failed, cancelled, completed)
+            if await is_workflow_finished(self.redis, workflow_id):
+                logger.info(f"Skipping task {task_id}: workflow {workflow_id} already finished")
+                return True
+
             # Check if task has been cancelled before starting execution
             state_key = default_sharding.get_task_key(task_id, workflow_id)
             task_state = await self.redis.hgetall(state_key.encode())
@@ -285,6 +291,8 @@ class TaskExecutionWorker(BaseWorker):
                             b"workflow_id": workflow_id.encode(),
                             b"task_id": task_id.encode(),
                             b"error": f"No handler for protocol {task.protocol}".encode(),
+                            # configuration problem - the RetryWorker must not retry it
+                            b"error_type": b"ConfigurationError",
                             b"worker_id": self.config.worker_id.encode(),
                             b"timestamp": datetime.utcnow().isoformat().encode()
                         }
@@ -361,14 +369,15 @@ class TaskExecutionWorker(BaseWorker):
 
             # Handle result based on status
             success = await self.handle_execution_result(
-                task_id, workflow_id, task.protocol, result
+                task_id, workflow_id, task.protocol, result, task_payload=data.get('task')
             )
 
             return success
 
         except Exception as e:
             logger.error(f"Task execution failed for {task_id}: {e}", exc_info=True)
-            await self.handle_task_failure(task_id, workflow_id, str(e))
+            await self.handle_task_failure(task_id, workflow_id, str(e),
+                                           task_payload=data.get('task'))
             # The failure is recorded and sent to the RetryWorker, which owns task
             # retries. ACK the message - redelivering it as well would run (and
             # retry) the task twice.
@@ -379,7 +388,8 @@ class TaskExecutionWorker(BaseWorker):
         task_id: str,
         workflow_id: str,
         protocol: str,
-        result: TaskResult
+        result: TaskResult,
+        task_payload: Optional[str] = None
     ) -> bool:
         """Handle different result statuses from handlers
 
@@ -410,7 +420,8 @@ class TaskExecutionWorker(BaseWorker):
             await self.handle_task_failure(
                 task_id, workflow_id,
                 result.error or "Task execution failed",
-                error_type=error_type
+                error_type=error_type,
+                task_payload=task_payload
             )
             return True  # We handled the failure, don't retry the message
 
@@ -746,7 +757,8 @@ class TaskExecutionWorker(BaseWorker):
         task_id: str,
         workflow_id: str,
         error: str,
-        error_type: str = None
+        error_type: str = None,
+        task_payload: Optional[str] = None
     ):
         """Handle task execution failure - emit to retry worker for centralized handling"""
         logger.error(f"Task {task_id} failed: {error}")
@@ -802,7 +814,10 @@ class TaskExecutionWorker(BaseWorker):
                 b"error": error.encode(),
                 b"error_type": error_type.encode(),
                 b"worker_id": self.config.worker_id.encode(),
-                b"timestamp": datetime.utcnow().isoformat().encode()
+                b"timestamp": datetime.utcnow().isoformat().encode(),
+                # The exact task message, so a retry runs with the same inputs
+                **({b"task": task_payload.encode() if isinstance(task_payload, str) else task_payload}
+                   if task_payload else {})
             }
         )
 

@@ -15,6 +15,7 @@ import time
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core.workflow_state import is_workflow_finished
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
 
@@ -317,32 +318,34 @@ class TimerWorker(BaseWorker):
         """
         logger.info(f"Retry timer expired for task {task_id} in workflow {workflow_id}")
 
-        # Get workflow data to extract task definition
-        workflow_data = await self.redis.hget(
-            default_sharding.get_workflow_key("data", workflow_id).encode(),
-            b"workflow"
-        )
-
-        if not workflow_data:
-            logger.error(f"Workflow data not found for retry: {workflow_id}")
+        if await is_workflow_finished(self.redis, workflow_id):
+            logger.info(f"Dropping retry of {task_id}: workflow {workflow_id} already finished")
             return
 
-        try:
-            workflow = json.loads(workflow_data)
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse workflow data: {e}")
-            return
-
-        # Find the task in the workflow
-        task_data = None
-        for task in workflow.get('tasks', []):
-            if task['id'] == task_id:
-                task_data = task
-                break
-
-        if not task_data:
-            logger.error(f"Task {task_id} not found in workflow {workflow_id}")
-            return
+        # Re-run exactly the task message that failed (parameters resolved, inputs
+        # included). Fall back to the raw definition for timers scheduled before
+        # task_payload was stored.
+        payload = metadata.get('task_payload')
+        if payload:
+            task_json = payload
+        else:
+            workflow_data = await self.redis.hget(
+                default_sharding.get_workflow_key("data", workflow_id).encode(),
+                b"workflow"
+            )
+            if not workflow_data:
+                logger.error(f"Workflow data not found for retry: {workflow_id}")
+                return
+            try:
+                workflow = json.loads(workflow_data)
+            except json.JSONDecodeError as e:
+                logger.error(f"Failed to parse workflow data: {e}")
+                return
+            task_data = next((t for t in workflow.get('tasks', []) if t['id'] == task_id), None)
+            if not task_data:
+                logger.error(f"Task {task_id} not found in workflow {workflow_id}")
+                return
+            task_json = json.dumps(task_data)
 
         # Update task status back to pending
         task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
@@ -358,7 +361,7 @@ class TimerWorker(BaseWorker):
             {
                 b"workflow_id": workflow_id.encode(),
                 b"task_id": task_id.encode(),
-                b"task": json.dumps(task_data).encode(),
+                b"task": task_json.encode(),
                 b"timestamp": datetime.utcnow().isoformat().encode()
             }
         )

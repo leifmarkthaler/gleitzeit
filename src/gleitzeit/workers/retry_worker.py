@@ -21,6 +21,7 @@ from ..core.stateless_retry_service import (
     RetryDecision
 )
 from ..core.sharding import default_sharding
+from ..core.workflow_state import get_task_definition, is_workflow_finished
 
 logger = logging.getLogger(__name__)
 
@@ -159,9 +160,18 @@ class RetryWorker(BaseWorker):
             return True  # ACK invalid message
 
         try:
+            # Nothing to retry for a workflow that has already finished (e.g. cancelled)
+            if await is_workflow_finished(self.redis, workflow_id):
+                logger.info(f"Ignoring failure of {task_id}: workflow {workflow_id} already finished")
+                return True
+
             # Get task data from Redis
             task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
             task_data = await self.redis.hgetall(task_key)
+
+            # The task's own `retry:` settings from the workflow definition
+            task_def = await get_task_definition(self.redis, workflow_id, task_id)
+            task_retry = (task_def or {}).get('retry') or None
 
             # Get current retry count
             current_attempt = int(task_data.get(b"retry_count", b"0"))
@@ -182,7 +192,7 @@ class RetryWorker(BaseWorker):
             )
 
             # Make retry decision
-            decision, metadata = await self.retry_service.should_retry(context)
+            decision, metadata = await self.retry_service.should_retry(context, task_retry)
 
             logger.info(
                 f"Retry decision for {task_id}: {decision.value} "
@@ -196,7 +206,8 @@ class RetryWorker(BaseWorker):
                     workflow_id,
                     metadata['delay'],
                     current_attempt + 1,
-                    error_msg
+                    error_msg,
+                    task_payload=data.get('task')
                 )
 
             else:
@@ -229,9 +240,14 @@ class RetryWorker(BaseWorker):
         workflow_id: str,
         delay: float,
         next_attempt: int,
-        error_msg: str
+        error_msg: str,
+        task_payload: Optional[str] = None
     ) -> None:
-        """Schedule a task retry - simple metadata only, no buckets/registry."""
+        """Schedule a task retry via a retry timer.
+
+        `task_payload` is the exact task message that failed (parameters already
+        resolved, inputs included); the timer re-queues it unchanged.
+        """
         wake_time = time.time() + delay
         shard = default_sharding.get_shard(workflow_id)
 
@@ -262,7 +278,8 @@ class RetryWorker(BaseWorker):
                 b"timer_type": b"retry",
                 b"created_at": datetime.utcnow().isoformat().encode(),
                 b"retry_attempt": str(next_attempt).encode(),
-                b"last_error": error_msg.encode()
+                b"last_error": error_msg.encode(),
+                **({b"task_payload": task_payload.encode()} if task_payload else {})
             }
         )
 
@@ -319,11 +336,11 @@ class RetryWorker(BaseWorker):
             task_id.encode()
         )
 
-        # Emit to task:completed stream with failed status for DependencyWorker
-        # This triggers dependency resolution to block dependent tasks
-        completed_stream = default_sharding.get_stream_key("task:completed", workflow_id).encode()
+        # Tell the DependencyWorker the failure is final (it fails the workflow and
+        # blocks the remaining tasks). Retryable failures never reach it.
+        final_stream = default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode()
         await self.redis.xadd(
-            completed_stream,
+            final_stream,
             {
                 b"workflow_id": workflow_id.encode(),
                 b"task_id": task_id.encode(),

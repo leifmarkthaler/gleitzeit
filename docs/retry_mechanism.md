@@ -48,7 +48,7 @@ graph TD
     J -->|Success| K[Task Completed]
     J -->|Failure| A
     F --> L[Add to tasks:failed set]
-    F --> M[Emit to task:completed<br/>with failed status]
+    F --> M[Emit to task:permanently_failed]
     M --> N[DependencyWorker blocks<br/>dependent tasks]
 ```
 
@@ -103,13 +103,32 @@ retry:events:{workflow_id}               # Event stream for audit
 
 ### Configuration Hierarchy
 
-Configuration follows a hierarchical structure with inheritance:
+The usual way to configure retries is on the task itself:
 
-1. **Global Defaults** - Apply to all retries
-2. **Workflow Configuration** - Override for specific workflow
-3. **Task Configuration** - Override for specific task
+```yaml
+tasks:
+  - id: fetch
+    type: http
+    retry:
+      max_attempts: 4      # 1 run + up to 3 retries (or: max_retries: 3)
+      delay: 1.0           # base delay in seconds
+      backoff: exponential # exponential (with jitter) | linear | fixed
+      max_delay: 30
+    params:
+      url: https://api.example.com/data
+```
 
-The most specific configuration wins.
+Tasks without `retry:` get 2 retries. Remember that only transient errors are
+retried (see [Retry Decision Logic](#retry-decision-logic)) - an exception in a
+Python task fails it immediately regardless of `retry:`.
+
+Resolution order (most specific wins):
+
+1. **Runtime task override** - `retry:config:task:{workflow_id}:{task_id}` (via `retry:configure`)
+2. **The task's `retry:`** from the workflow definition
+3. **Runtime workflow override** - `retry:config:workflow:{workflow_id}`
+4. **Global runtime config** - `retry:config:global`
+5. **Defaults** - 2 retries, 1s base delay, exponential backoff with jitter, 30s max
 
 ### Configuration Options
 
@@ -486,10 +505,16 @@ When a task permanently fails after exhausting its retries, the system automatic
 
 1. **Task Failure**: When a task exhausts its retry attempts, RetryWorker marks it as permanently failed
 2. **Failed Set Update**: The task is added to the `tasks:failed` set for the workflow
-3. **Completion Event**: A `task:completed` event is emitted with `status: failed`
-4. **Dependency Check**: DependencyWorker receives the event and checks for dependent tasks
-5. **Task Blocking**: Any tasks depending on the failed task are marked as `blocked`
-6. **Workflow Completion**: The workflow completes with appropriate failed/blocked counts
+3. **Final Failure Event**: RetryWorker emits `task:permanently_failed`. The first,
+   retryable failure (`task:failed`) is only seen by the RetryWorker - the workflow
+   keeps running while a retry is pending.
+4. **Workflow Fails**: DependencyWorker receives the event, marks the workflow
+   `failed` and the tasks that have not run yet as blocked
+5. **Nothing New Starts**: tasks of other branches that are already running may
+   finish, but no further tasks are dispatched, and pending retries/timers of the
+   workflow are dropped
+6. **Retries keep their inputs**: a retry re-runs exactly the task message that
+   failed (resolved parameters and `inputs` included)
 
 ### Task States
 

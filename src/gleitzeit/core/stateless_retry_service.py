@@ -135,7 +135,9 @@ class StatelessRetryService:
             'AuthenticationError',    # Auth failures (wrong credentials)
             'AuthorizationError',     # Permission denied
             'NotFoundError',         # Resource not found
-            'ConfigurationError'     # Misconfiguration
+            'ConfigurationError',    # Misconfiguration (e.g. no handler for the task type)
+            'SignalTimeoutError',    # Waited for a signal that never came
+            'ChildWorkflowFailed',   # A child workflow failed (it had its own retries)
         }
 
         # Non-retryable error patterns in error messages
@@ -153,14 +155,18 @@ class StatelessRetryService:
             'forbidden'
         ]
 
-    async def should_retry(self, context: RetryContext) -> Tuple[RetryDecision, Dict[str, Any]]:
+    async def should_retry(
+        self,
+        context: RetryContext,
+        task_retry: Optional[Dict[str, Any]] = None
+    ) -> Tuple[RetryDecision, Dict[str, Any]]:
         """
         Determine if retry should be attempted.
 
-        All decisions based on Redis state.
-
         Args:
             context: Retry context with task/error information
+            task_retry: The task's own `retry` settings from the workflow definition
+                (as stored by the workflow loader), if any
 
         Returns:
             Tuple of (decision, metadata)
@@ -169,8 +175,7 @@ class StatelessRetryService:
         if not self._is_retryable_error(context):
             return RetryDecision.SKIP, {'reason': 'non_retryable_error'}
 
-        # Get retry configuration from Redis
-        config = await self._get_retry_config(context.workflow_id, context.task_id)
+        config = await self._get_retry_config(context.workflow_id, context.task_id, task_retry)
 
         # Check max attempts
         if context.current_attempt >= config['max_retries']:
@@ -211,21 +216,36 @@ class StatelessRetryService:
     async def _get_retry_config(
         self,
         workflow_id: str,
-        task_id: str
+        task_id: str,
+        task_retry: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
-        Get retry configuration from Redis.
+        Get the retry configuration for a task.
 
-        Hierarchy:
-        1. Task-specific config
-        2. Workflow-specific config
-        3. Global defaults
+        Hierarchy (most specific wins):
+        1. Runtime override for the task (retry:config:task:*, set via retry:configure)
+        2. The task's `retry:` from the workflow definition
+        3. Runtime override for the workflow (retry:config:workflow:*)
+        4. Global runtime config (retry:config:global)
+        5. Defaults
         """
         # Try task-specific config
         task_config_key = f"retry:config:task:{workflow_id}:{task_id}"
         task_config = await self.redis.hgetall(task_config_key.encode())
         if task_config:
             return self._decode_config(task_config)
+
+        # The task's own retry settings from the workflow definition
+        if task_retry:
+            config = {
+                'max_retries': self.default_max_retries,
+                'base_delay': self.default_base_delay,
+                'max_delay': self.default_max_delay,
+                'multiplier': self.default_multiplier,
+                'strategy': 'exponential_jitter',
+            }
+            config.update({k: v for k, v in task_retry.items() if v is not None})
+            return config
 
         # Try workflow-specific config
         wf_config_key = f"retry:config:workflow:{workflow_id}"

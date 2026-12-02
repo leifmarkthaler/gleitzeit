@@ -15,7 +15,7 @@ Gleitzeit orchestrates multi-step workflows by breaking them into tasks and exec
 **Key capabilities:**
 - Execute tasks in parallel when dependencies allow
 - Coordinate task execution across dependencies
-- Retry failed tasks automatically with exponential backoff
+- Retry transient failures (connection errors, timeouts, HTTP 5xx) with exponential backoff - errors in task code (e.g. a Python exception) fail the task immediately
 - Scale horizontally by adding more workers
 - Monitor execution in real-time via API or web UI
 
@@ -224,7 +224,7 @@ gleitzeit serve --dev-mode
 5. Results stored in Redis
 6. Client retrieves results
 
-All communication happens through Redis Streams. Workers self-register with heartbeats. Failed tasks retry with exponential backoff.
+All communication happens through Redis Streams. Workers self-register with heartbeats. Transient failures are retried with exponential backoff (per-task `retry:`); code errors fail fast.
 
 ## Deployment
 
