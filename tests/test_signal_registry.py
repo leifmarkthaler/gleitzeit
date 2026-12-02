@@ -336,19 +336,17 @@ class TestSignalWorkerScan:
         # Create mock with stream data
         mock = AsyncMock()
 
-        # Mock SCAN
-        async def mock_scan(cursor, match=None, count=100):
-            if cursor == 0:
-                return (0, [b"signal:registry:workflow_1:signal_a"])
-            return (0, [])
+        # Registry entry for signal_a in workflow_1
+        async def mock_scan_iter(match=None, count=None):
+            yield b"signal:registry:workflow_1:signal_a"
 
-        mock.scan = mock_scan
+        mock.scan_iter = mock_scan_iter
 
-        # Mock smembers - RETURN WAITERS (this is the key difference)
-        async def mock_smembers(key):
-            return [b"task_123"]  # There IS a waiter
+        # There IS a waiter for the signal (this is the key difference)
+        async def mock_scard(key):
+            return 1
 
-        mock.smembers = mock_smembers
+        mock.scard = mock_scard
 
         # Track delete calls
         delete_calls = []
@@ -359,17 +357,11 @@ class TestSignalWorkerScan:
 
         mock.delete = track_delete
 
-        # Mock xreadgroup (no messages in stream despite having waiters)
-        async def mock_xreadgroup(*args, **kwargs):
+        # ...but the workflow's signal mailbox has no such message
+        async def mock_xrange(*args, **kwargs):
             return []
 
-        mock.xreadgroup = mock_xreadgroup
-
-        # Mock xgroup_create
-        async def mock_xgroup_create(*args, **kwargs):
-            pass
-
-        mock.xgroup_create = mock_xgroup_create
+        mock.xrange = mock_xrange
 
         config = WorkerConfig(
             worker_id="signal-worker-1",

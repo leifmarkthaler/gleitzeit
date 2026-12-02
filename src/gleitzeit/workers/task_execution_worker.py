@@ -474,13 +474,6 @@ class TaskExecutionWorker(BaseWorker):
             }
         )
 
-        # Check for workflow submission (for async workflows that complete immediately)
-        if result.metadata and result.metadata.get('submit_workflow'):
-            await self._submit_child_workflow(
-                task_id=task_id,
-                workflow_id=workflow_id,
-                metadata=result.metadata
-            )
 
         # Check if this is a signal send/broadcast task
         if result.metadata and result.metadata.get('emit_signal'):
@@ -496,13 +489,18 @@ class TaskExecutionWorker(BaseWorker):
                         target_workflow=target_wf
                     )
             elif signal_action == 'broadcast':
-                # Broadcast system-wide (no specific workflow)
-                await self._emit_signal(
-                    sender_workflow_id=workflow_id,
-                    signal_name=result.metadata.get('signal_name'),
-                    payload=result.metadata.get('payload', {}),
-                    target_workflow=None  # None means broadcast
-                )
+                # Deliver to every workflow that is waiting for this signal now
+                # (it used to be delivered only to the sending workflow itself)
+                name = result.metadata.get('signal_name')
+                targets = await self._workflows_waiting_for(name)
+                for target_wf in targets:
+                    await self._emit_signal(
+                        sender_workflow_id=workflow_id,
+                        signal_name=name,
+                        payload=result.metadata.get('payload', {}),
+                        target_workflow=target_wf
+                    )
+                logger.info(f"Broadcast '{name}' from {workflow_id} reached {len(targets)} waiting workflow(s)")
 
         # Update task status in Redis
         await self.redis.hset(
@@ -624,17 +622,12 @@ class TaskExecutionWorker(BaseWorker):
         workflow_id: str,
         result: TaskResult
     ):
-        """Emit task waiting event for SignalWorker or WorkflowMonitor"""
-        # Check for workflow submission (for sync workflows that wait)
-        if result.metadata and result.metadata.get('submit_workflow'):
-            await self._submit_child_workflow(
-                task_id=task_id,
-                workflow_id=workflow_id,
-                metadata=result.metadata
-            )
+        """Emit task waiting event for the SignalWorker"""
 
         shard = default_sharding.get_shard(workflow_id)
-        signal_name = result.metadata.get('signal_name', '')
+        # wait: one name; wait_any / wait_all: a list of names
+        signal_names = result.metadata.get('signal_names') or [result.metadata.get('signal_name', '')]
+        signal_name = ','.join(signal_names)
 
         # Update task status
         await self.redis.hset(
@@ -647,10 +640,10 @@ class TaskExecutionWorker(BaseWorker):
             }
         )
 
-        # Register task in waiters SET for SignalWorker to find
-        # This is the key data structure SignalWorker uses to match signals to waiting tasks
-        waiting_key = default_sharding.get_signal_key("waiters", workflow_id, signal_name)
-        await self.redis.sadd(waiting_key, task_id)
+        # Register the task in the waiters set of every name it waits for; the
+        # SignalWorker matches incoming signals against these sets
+        for name in signal_names:
+            await self.redis.sadd(default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
 
         # Store metadata for SignalWorker (includes shard info)
         metadata_key = default_sharding.get_signal_key("metadata", workflow_id, task_id)
@@ -659,9 +652,10 @@ class TaskExecutionWorker(BaseWorker):
             mapping={
                 b"shard": str(shard).encode(),
                 b"signal_name": signal_name.encode(),
+                b"signal_names": json.dumps(signal_names).encode(),
                 b"signal_type": result.metadata.get('signal_type', 'wait').encode(),
                 b"waiting_since": datetime.utcnow().isoformat().encode(),
-                b"timeout": str(result.metadata.get('timeout', 0)).encode()
+                b"timeout": str(result.metadata.get('timeout') or 0).encode()
             }
         )
 
@@ -701,6 +695,17 @@ class TaskExecutionWorker(BaseWorker):
         )
 
         logger.info(f"Task {task_id} waiting for signal '{signal_name}' in workflow {workflow_id}")
+
+    async def _workflows_waiting_for(self, signal_name: str) -> List[str]:
+        """Workflows with a task currently waiting for `signal_name`."""
+        marker = ":signal:waiters:"
+        suffix = f":{signal_name}"
+        found = set()
+        async for key in self.redis.scan_iter(match=f"{{shard:*}}{marker}*{suffix}".encode()):
+            key = key.decode() if isinstance(key, bytes) else key
+            if key.endswith(suffix) and marker in key and await self.redis.scard(key.encode()):
+                found.add(key.split(marker, 1)[1][:-len(suffix)])
+        return sorted(found)
 
     async def _emit_signal(
         self,
@@ -854,47 +859,6 @@ class TaskExecutionWorker(BaseWorker):
             return workflow
 
         return None
-
-    async def _submit_child_workflow(
-        self,
-        task_id: str,
-        workflow_id: str,
-        metadata: Dict[str, Any]
-    ):
-        """Submit child workflow based on handler metadata."""
-        # Get submission details from metadata
-        child_workflow_id = metadata.get('child_workflow_id')
-        child_shard = metadata.get('child_shard', 0)
-        workflow_ref = metadata.get('workflow_ref')
-        workflow_inputs = metadata.get('workflow_inputs', {})
-
-        logger.info(
-            f"Submitting child workflow {child_workflow_id} to shard {child_shard}"
-        )
-
-        # Submit to workflow submission stream
-        submission_stream = default_sharding.get_stream_key(
-            "workflow:submit",
-            workflow_id=workflow_id
-        )
-
-        # Build submission data
-        submission_data = {
-            b'child_workflow_id': child_workflow_id.encode(),
-            b'parent_workflow_id': workflow_id.encode(),
-            b'parent_task_id': task_id.encode(),
-            b'target_shard': str(child_shard).encode(),
-            b'workflow_ref': workflow_ref.encode(),  # Always required now
-            b'inputs': json.dumps(workflow_inputs).encode(),
-            b'timestamp': datetime.utcnow().isoformat().encode()
-        }
-
-        # Submit to stream
-        await self.redis.xadd(submission_stream, submission_data)
-
-        logger.info(
-            f"Submitted child workflow {child_workflow_id} for parent task {task_id}"
-        )
 
     async def cleanup(self):
         """Cleanup handler resources"""
