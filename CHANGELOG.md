@@ -113,6 +113,19 @@ is picked up (indexes are backfilled on first start).
 - Cancelling: each cancelled task cancelled the workflow again (~n² messages);
   the workflow status went to an unused key.
 - The API health endpoint and the client reported version 0.0.7.
+- **Validation** (one place: the loader, also `POST /workflows/validate`):
+  unknown parameters are rejected with a hint (`method` in an http task's
+  params was ignored silently - a POST became a GET); references to tasks the
+  task does not depend on (it could run first) and circular dependencies are
+  rejected; `/workflows/validate` returns warnings for `${name}` that names no
+  task. Handlers declare every parameter they read.
+- **References:** one that cannot be resolved (missing field or result) fails
+  the task with `[TASK_PARAMETER_ERROR]` - it used to be passed on as the text
+  `${...}`. `${name}` of no task is plain text (Python f-strings, shell
+  variables); `$${...}` is a literal `${...}`; a result of `None` resolves.
+  The examples had such errors: `${TIMESTAMP}` and other placeholders that
+  never existed, an `extract` parameter, Ollama `temperature`/`max_tokens`
+  outside `options`.
 - `GET /tasks/{id}/result` decoded results twice: a string that looked like
   JSON (`'{"a": 1}'`, `"42"`) came back as a dict or number.
 - Python and shell tasks get `USER` (programs such as the Claude Code CLI
@@ -135,10 +148,8 @@ is picked up (indexes are backfilled on first start).
 - Resuming a failed workflow re-runs a task that a validation (`on_failure:
   fail`) stopped, without evaluating the validation again.
 - Two `workers:` entries with the same `worker_type` get the same worker ids.
-- A reference that cannot be resolved (unknown task or field) stays in the
-  text as `${...}` and the task runs anyway, instead of failing.
-- `method` inside an http task's `params` is ignored silently (the HTTP
-  method is the task's `method`, default `http/get`).
+- `extract_path` of http tasks needs `pip install jsonpath-ng` (not a
+  dependency of Gleitzeit).
 - The Ollama/vLLM handler `timeout` setting has no effect (tasks use their own
   `timeout`, default 300 s).
 - A signal broadcast scans the waiter keys (once per broadcast); signal

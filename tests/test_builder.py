@@ -141,9 +141,20 @@ def test_duplicate_and_unknown_ids():
 
     @gleitzeit.workflow
     def unknown():
-        shell("echo", "${ghost.stdout}")
+        shell("echo", id="a", depends_on=["ghost"])
     with pytest.raises(DefinitionError, match="unknown task"):
         unknown.to_dict()
+
+
+def test_dollar_braces_of_no_task_are_text():
+    @gleitzeit.workflow
+    def wf():
+        a = shell("date")
+        python('print(f"${amount}")', id="price")             # an f-string, not a reference
+        shell("sh", "-c", "echo ${HOME} $${a}", f"{a}", id="mixed")
+    tasks = {t["id"]: t for t in wf.to_dict()["tasks"]}
+    assert "depends_on" not in tasks["price"]
+    assert tasks["mixed"]["depends_on"] == ["date"]           # only the real reference
 
 
 def test_values_must_be_json():

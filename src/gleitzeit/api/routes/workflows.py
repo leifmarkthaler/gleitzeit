@@ -117,7 +117,7 @@ class WorkflowValidateRequest(BaseModel):
 async def _check_workflow(raw_workflow: Dict[str, Any]):
     """Run the loader's transform + validation (what the WorkflowLoader will do).
 
-    Returns (transformed workflow or None, list of errors).
+    Returns (transformed workflow or None, list of errors, list of warnings).
     """
     import copy
     from ...workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
@@ -132,8 +132,9 @@ async def _check_workflow(raw_workflow: Dict[str, Any]):
         transformed = await worker.transform_workflow(copy.deepcopy(raw_workflow),
                                                       f"validation_{uuid.uuid4().hex[:12]}")
     except Exception as e:
-        return None, [str(e)]
-    return transformed, worker.validate_workflow(transformed)
+        return None, [str(e)], []
+    errors = worker.validate_workflow(transformed)
+    return transformed, errors, worker.last_warnings
 
 
 @router.post("/validate")
@@ -144,14 +145,15 @@ async def validate_workflow(
     Validate a workflow definition without submitting it.
     Uses the actual WorkflowLoaderWorkerV2 transform and validation logic.
     """
-    transformed, errors = await _check_workflow(request.workflow)
+    transformed, errors, warnings = await _check_workflow(request.workflow)
     if errors:
-        return {"valid": False, "errors": errors}
+        return {"valid": False, "errors": errors, "warnings": warnings}
 
     tasks = transformed.get('tasks', [])
     return {
         "valid": True,
         "message": "Workflow validation passed",
+        "warnings": warnings,
         "summary": {
             'name': transformed.get('name', 'Unnamed'),
             'task_count': len(tasks),
@@ -257,7 +259,7 @@ async def replay_workflow(
         raise HTTPException(status_code=400, detail=f"Only finished workflows can be replayed (this one is {status})")
 
     new_raw = request.workflow or replay.submittable(original)
-    loaded, errors = await _check_workflow(new_raw)
+    loaded, errors, _ = await _check_workflow(new_raw)
     if errors:
         raise HTTPException(status_code=400, detail={"message": "Invalid workflow", "errors": errors})
 

@@ -137,7 +137,7 @@ async def test_transient_http_errors_are_retried(flaky_server):
     status, tasks = await run([
         py("make", "result = {'n': 1}"),
         {"id": "fetch", "type": "http", "depends_on": ["make"], "retry": {"max_attempts": 4, "delay": 0.2},
-         "params": {"url": f"{url}/flaky", "method": "GET"}},
+         "params": {"url": f"{url}/flaky"}},
         py("use", "result = inputs['fetch']['attempt']", deps=["fetch"]),
     ])
     assert status == "completed"
@@ -319,3 +319,48 @@ async def test_references_index_lists():
                     "code": "result = [inputs['first'], inputs['last']]"}},
     ])
     assert status == "completed" and t["pick"]["result"] == ["a", 30]
+
+
+@pytest.mark.asyncio
+async def test_unresolvable_reference_fails_the_task():
+    status, t = await run([
+        py("a", "result = {'x': 1}"),
+        {"id": "b", "type": "shell", "depends_on": ["a"],
+         "params": {"command": "echo", "args": ["${a.y}"]}},
+    ])
+    assert status == "failed" and t["b"]["status"] == "failed"
+    assert t["b"]["error"].startswith("[TASK_PARAMETER_ERROR] Cannot resolve ${a.y}: 'y' is not a field of a (fields: x)")
+
+
+@pytest.mark.asyncio
+async def test_none_result_resolves_and_literal_dollar_braces():
+    status, t = await run([
+        py("a", "result = None"),
+        {"id": "b", "type": "python", "depends_on": ["a"],
+         "params": {"inputs": {"v": "${a}"}, "code": "result = inputs['v'] is None"}},
+        {"id": "c", "type": "shell", "params": {"command": "echo", "args": ["$${HOME} stays"]}},
+    ])
+    assert status == "completed", t
+    assert t["b"]["result"] is True and t["c"]["result"]["stdout"] == "${HOME} stays"
+
+
+@pytest.mark.asyncio
+async def test_dollar_braces_of_no_task_are_text():
+    # ${amount} in an f-string is Python, not a reference (amount is no task)
+    status, t = await run([py("price", "amount = 5\nresult = f'${amount}'")])
+    assert status == "completed" and t["price"]["result"] == "$5"
+    async with GleitzeitClient(API_URL) as c:
+        r = await c._request("POST", "/workflows/validate", json_data={"workflow": {"name": "x", "tasks": [
+            {"id": "a", "type": "shell", "params": {"command": "echo", "args": ["${ghost.stdout}"]}}]}})
+    assert r["valid"] and "'ghost' is no task" in r["warnings"][0]
+
+
+@pytest.mark.asyncio
+async def test_invalid_workflow_is_rejected_with_reasons():
+    async with GleitzeitClient(API_URL) as c:
+        r = await c._request("POST", "/workflows/validate", json_data={"workflow": {"name": "x", "tasks": [
+            {"id": "a", "type": "http", "params": {"url": "http://x", "method": "POST"}},
+            {"id": "b", "type": "shell", "params": {"command": "echo", "args": ["${a.status}"]}}]}})
+    assert not r["valid"]
+    assert any("the HTTP method is the task's method" in e for e in r["errors"])
+    assert any("does not depend on 'a'" in e for e in r["errors"])

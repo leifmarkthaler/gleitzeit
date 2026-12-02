@@ -70,9 +70,16 @@ Set `on_failure` in the validation task:
 
 ```yaml
 tasks:
+  - name: user
+    protocol: python/v1
+    method: python/execute
+    params:
+      code: result = {"subscription": "basic"}
+
   - name: check_premium_features
     protocol: validation/v1
     method: validation/evaluate
+    dependencies: [user]     # it uses ${user.subscription}
     params:
       conditions:
         - expression: "subscription == 'premium'"
@@ -106,6 +113,8 @@ tasks:
     # FAILED if security check fails - workflow stops
     protocol: http/v1
     method: http/post
+    params:
+      url: https://api.example.com/access
 ```
 
 ### Example 3: Block Without Approval

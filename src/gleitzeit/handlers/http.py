@@ -31,6 +31,11 @@ class HttpMethod(str, Enum):
     HEAD = "HEAD"
 
 
+# Every method takes the same parameters (the handler reads them for all)
+_HTTP_OPTIONAL = ['headers', 'params', 'json', 'data', 'timeout', 'auth', 'expected_status',
+                  'extract_path', 'response_type', 'verify_ssl', 'rate_limit', 'rate_limit_key']
+
+
 @HandlerRegistry.register
 class HttpHandler(BaseHandler):
     """
@@ -59,27 +64,27 @@ class HttpHandler(BaseHandler):
                 'http/get': {
                     'description': 'HTTP GET request',
                     'required': ['url'],
-                    'optional': ['headers', 'params', 'timeout', 'auth']
+                    'optional': _HTTP_OPTIONAL
                 },
                 'http/post': {
                     'description': 'HTTP POST request',
                     'required': ['url'],
-                    'optional': ['headers', 'json', 'data', 'timeout', 'auth']
+                    'optional': _HTTP_OPTIONAL
                 },
                 'http/put': {
                     'description': 'HTTP PUT request',
                     'required': ['url'],
-                    'optional': ['headers', 'json', 'data', 'timeout', 'auth']
+                    'optional': _HTTP_OPTIONAL
                 },
                 'http/delete': {
                     'description': 'HTTP DELETE request',
                     'required': ['url'],
-                    'optional': ['headers', 'params', 'timeout', 'auth']
+                    'optional': _HTTP_OPTIONAL
                 },
                 'http/patch': {
                     'description': 'HTTP PATCH request',
                     'required': ['url'],
-                    'optional': ['headers', 'json', 'data', 'timeout', 'auth']
+                    'optional': _HTTP_OPTIONAL
                 }
             }
         }

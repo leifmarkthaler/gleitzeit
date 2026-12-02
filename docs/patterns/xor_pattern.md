@@ -80,7 +80,7 @@ workflow:
       params:
         code: |
           amount = ${get_payment_info.amount}
-          print(f"Charging ${amount} to credit card")
+          print(f"Charging {amount} to credit card")
           result = {'method': 'credit_card', 'charged': amount}
 
     - name: process_paypal
@@ -90,7 +90,7 @@ workflow:
       params:
         code: |
           amount = ${get_payment_info.amount}
-          print(f"Processing ${amount} via PayPal")
+          print(f"Processing {amount} via PayPal")
           result = {'method': 'paypal', 'charged': amount}
 
     - name: process_crypto
@@ -100,7 +100,7 @@ workflow:
       params:
         code: |
           amount = ${get_payment_info.amount}
-          print(f"Processing ${amount} in cryptocurrency")
+          print(f"Processing {amount} in cryptocurrency")
           result = {'method': 'crypto', 'charged': amount}
 
 ```

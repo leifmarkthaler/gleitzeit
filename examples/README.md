@@ -60,8 +60,16 @@ tasks:
 ```
 
 - Results of dependencies arrive in `inputs`, keyed by task `id`.
-- In `params` (not inside code), `${fetch.field}` inserts a value from another
-  task's result.
+- Anywhere in `params` (also inside code and arguments), `${fetch.field}`
+  inserts a value from another task's result: `${fetch}` is the whole result,
+  `${fetch.rows.0}` an element of a list. The task must depend on `fetch`
+  (directly or through others) - validation rejects it otherwise. If the field
+  does not exist, the task fails with `[TASK_PARAMETER_ERROR]`.
+- `${name}` where `name` is no task of the workflow is plain text (a Python
+  f-string, a shell variable); validation warns, in case it is a typo.
+  `$${...}` is always the literal text `${...}`.
+- Unknown parameters are rejected (with a "did you mean"), e.g. `method` in the
+  `params` of an http task: the HTTP method is the task's `method: http/post`.
 - Python tasks: see [docs/handlers/PYTHON_HANDLER.md](../docs/handlers/PYTHON_HANDLER.md);
   command-line programs: [docs/handlers/SHELL_HANDLER.md](../docs/handlers/SHELL_HANDLER.md).
 - Nested workflows (`type: workflow`) are not supported in 0.0.8.

@@ -46,7 +46,7 @@ __all__ = ["task", "workflow", "shell", "http", "ollama", "python", "custom",
            "run_file", "run_file_async", "Ref", "Run", "Workflow", "DefinitionError", "TaskFailed"]
 
 _ARGS = "__args__"                     # key of a task function's arguments in `inputs`
-_REF = re.compile(r"\$\{([^}.\[\]]+)")
+_REF = re.compile(r"(?<!\$)\$\{([^}.\[\]]+)")
 
 
 class DefinitionError(Exception):
@@ -163,12 +163,14 @@ def _add_task(graph: _Graph, task_id: str, task_type: str, params: Dict[str, Any
               method: Optional[str] = None, depends_on=None, timeout=None, retry=None,
               name: Optional[str] = None) -> Ref:
     params = _plain(params, f"task '{task_id}'")
+    explicit = [d._task if isinstance(d, Ref) else str(d) for d in (depends_on or [])]
     deps = []
-    for dep in list(depends_on or []) + _references(params):
-        dep = dep._task if isinstance(dep, Ref) else str(dep)
+    for dep in explicit + _references(params):
         if dep != task_id and dep not in deps:
             deps.append(dep)
     task: Dict[str, Any] = {"id": task_id, "type": task_type}
+    if explicit:
+        task["_explicit"] = explicit
     if name:
         task["name"] = name
     if method:
@@ -462,9 +464,15 @@ class Workflow:
         if not graph.tasks:
             raise DefinitionError(f"Workflow '{self.name}' has no tasks")
         for t in graph.tasks:
-            unknown = [d for d in t.get("depends_on", []) if d not in graph.ids]
+            # ${name} of no task is plain text (f-strings, shell variables), not a dependency
+            t_deps = [d for d in t.get("depends_on", []) if d in graph.ids or d in t.get("_explicit", ())]
+            unknown = [d for d in t.pop("_explicit", ()) if d not in graph.ids]
             if unknown:
-                raise DefinitionError(f"Task '{t['id']}' refers to unknown task(s): {', '.join(unknown)}")
+                raise DefinitionError(f"Task '{t['id']}' depends on unknown task(s): {', '.join(unknown)}")
+            if t_deps:
+                t["depends_on"] = t_deps
+            else:
+                t.pop("depends_on", None)
         definition: Dict[str, Any] = {"name": self.name}
         if self.description:
             definition["description"] = self.description

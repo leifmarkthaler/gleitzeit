@@ -450,8 +450,9 @@ tasks:
     params:
       model: llama3.2:latest
       prompt: "Write a short story about a robot learning to paint in exactly 3 sentences."
-      temperature: 0.7
-      max_tokens: 150
+      options:
+        temperature: 0.7
+        num_predict: 150
 
   - id: analyze_story
     type: python
@@ -681,8 +682,10 @@ tasks:
       "params": {
         "model": "llama3.2:latest",
         "prompt": "Write a short story about a robot learning to paint in exactly 3 sentences.",
-        "temperature": 0.7,
-        "max_tokens": 150
+        "options": {
+          "temperature": 0.7,
+          "num_predict": 150
+        }
       }
     },
     {

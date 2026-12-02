@@ -261,9 +261,16 @@ tasks:
 
 ```yaml
 tasks:
+  - name: load_config
+    protocol: python/v1
+    method: python/execute
+    params:
+      code: result = {"api_key": "0123456789abcdef0123456789abcdef"}
+
   - name: assert_prerequisites
     protocol: validation/v1
     method: validation/assert
+    dependencies: [load_config]     # it uses ${load_config.api_key}
     params:
       assertions:
         - expression: "api_key is not None"
@@ -275,6 +282,9 @@ tasks:
 
   - name: call_external_api
     protocol: http/v1
+    method: http/post
+    params:
+      url: https://api.example.com/jobs
     dependencies: [assert_prerequisites]
     # Task only runs if ALL assertions pass
     # A failed assertion fails the assert task (not retried) - and with it the workflow

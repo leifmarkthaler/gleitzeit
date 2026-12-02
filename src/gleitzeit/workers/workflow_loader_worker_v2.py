@@ -91,6 +91,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         self.type_to_protocol = {}
         self.supported_methods = {}
         self.method_requirements = {}
+        self.last_warnings: List[str] = []
 
         for protocol, caps in capabilities.items():
             # Map task types to protocols
@@ -106,7 +107,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 if isinstance(method_info, dict):
                     self.method_requirements[method_name] = {
                         'required': method_info.get('required', []),
-                        'optional': method_info.get('optional', [])
+                        # 'params': {name: description} is the older way to list them
+                        'optional': list(method_info.get('optional', []))
+                                    + list((method_info.get('params') or {}).keys()),
                     }
 
     async def on_initialize(self):
@@ -190,6 +193,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
             # Validate workflow
             validation_errors = self.validate_workflow(workflow)
+            for warning in self.last_warnings:
+                logger.warning(f"Workflow {workflow_id}: {warning}")
             if validation_errors:
                 raise WorkflowValidationError(
                     workflow_id=workflow_id,
@@ -676,6 +681,17 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     if param not in params:
                         errors.append(f"Task {names.get(task_id, task_id)}: missing required parameter '{param}' for method '{method}'")
 
+                # Unknown parameters: a handler ignores them, so a typo or a
+                # misplaced setting would silently do nothing
+                known = set(required_params) | set(self.method_requirements[method].get('optional', [])) \
+                    | self.COMMON_PARAMS
+                for param in sorted(set(params) - known):
+                    errors.append(f"Task {names.get(task_id, task_id)}: "
+                                  + self._unknown_param_hint(param, method, known))
+
+        graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
+        errors += graph_errors
+
         # Validate dependencies reference existing tasks
         for task in tasks:
             task_id = task.get('id')
@@ -688,6 +704,80 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     errors.append(f"Task {names.get(task_id, task_id)} has unknown dependency: {names.get(dep, dep)}")
 
         return errors
+
+    # Parameters every task may have (`timeout` is read by several handlers)
+    COMMON_PARAMS = frozenset({'timeout'})
+
+    @staticmethod
+    def _unknown_param_hint(param: str, method: str, known: set) -> str:
+        import difflib
+        if param == 'method' and method.startswith('http/'):
+            return ("'method' is not a parameter - the HTTP method is the task's method: "
+                    "`method: http/post` next to `type: http` (default http/get)")
+        close = difflib.get_close_matches(param, sorted(known), n=1)
+        return (f"unknown parameter '{param}' for {method}"
+                + (f" - did you mean '{close[0]}'?" if close else "")
+                + f" (parameters: {', '.join(sorted(known))})")
+
+    @staticmethod
+    def _check_graph(tasks: List[Dict], names: Dict[str, str], task_ids: set):
+        """(errors, warnings): cycles, and references (`${task.field}`) to tasks the
+        referencing task does not depend on (it could run before them). A `${name}`
+        whose name is no task is plain text - a warning, as it may be a typo."""
+        from ..core.resolution import references
+        errors, warnings = [], []
+        deps = {t['id']: [d for d in t.get('depends_on', t.get('dependencies', [])) if d in task_ids]
+                for t in tasks if t.get('id')}
+
+        # cycles (depth-first search; each cycle reported once)
+        state, reported = {}, set()
+
+        def visit(node, path):
+            state[node] = 'active'
+            for dep in deps.get(node, []):
+                if state.get(dep) == 'active':
+                    cycle = path[path.index(dep):] + [dep]
+                    if frozenset(cycle) not in reported:
+                        reported.add(frozenset(cycle))
+                        errors.append("Circular dependency: " + " -> ".join(names.get(c, c) for c in cycle))
+                elif dep not in state:
+                    visit(dep, path + [dep])
+            state[node] = 'done'
+        for node in deps:
+            if node not in state:
+                visit(node, [node])
+
+        def ancestors(node):
+            seen, stack = set(), list(deps.get(node, []))
+            while stack:
+                n = stack.pop()
+                if n not in seen:
+                    seen.add(n)
+                    stack.extend(deps.get(n, []))
+            return seen
+
+        by_key = {names.get(i, i): i for i in deps}
+        for task in tasks:
+            tid = task.get('id')
+            if not tid:
+                continue
+            upstream = None
+            for ref in references(task.get('params') or {}):
+                head = ref.split('.')[0]
+                target = by_key.get(head) or (head if head in deps else None)
+                me = names.get(tid, tid)
+                if target is None:
+                    warnings.append(f"Task {me}: ${{{ref}}} is not a reference ('{head}' is no task "
+                                    f"of this workflow) - it stays as text. A typo? (write $${{...}} "
+                                    f"to mark literal text)")
+                    continue
+                upstream = ancestors(tid) if upstream is None else upstream
+                if target == tid:
+                    errors.append(f"Task {me}: ${{{ref}}} refers to the task itself")
+                elif target not in upstream:
+                    errors.append(f"Task {me}: uses ${{{ref}}} but does not depend on '{head}' - "
+                                  f"add depends_on: [{head}] (otherwise it may run first)")
+        return errors, warnings
 
     def generate_workflow_id(self) -> str:
         """Generate unique workflow ID"""

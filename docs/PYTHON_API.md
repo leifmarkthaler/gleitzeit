@@ -108,7 +108,15 @@ errors) and `depends_on=[...]` (order without passing data).
 | `f"total: {r}"` | `"total: ${total}"` | inserted into text |
 
 A reference that is a whole argument keeps the value's type (a dict stays a
-dict); inside text it is inserted as text (JSON for non-strings).
+dict); inside text it is inserted as text (JSON for non-strings). If the field
+does not exist when the task runs (`${load.rowz}`), that task fails with
+`[TASK_PARAMETER_ERROR]` naming the fields there are - it does not run with
+the `${...}` text.
+
+`${...}` you write yourself in a string is a reference only if it names a task
+of the workflow; otherwise it stays text - an f-string like `f"${price}"` in
+Python code stays Python, `${HOME}` in a shell script stays a shell variable.
+`$${...}` is always the literal text `${...}`.
 
 ## Running
 

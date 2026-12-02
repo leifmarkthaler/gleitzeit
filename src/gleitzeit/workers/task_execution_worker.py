@@ -366,7 +366,15 @@ class TaskExecutionWorker(BaseWorker):
             )
 
             start_time = datetime.utcnow()
-            result = await handler.execute(task)
+            unresolved = task_data.get('unresolved')
+            if unresolved:
+                # A reference could not be resolved (core/resolution.py): fail the
+                # task instead of running it with "${...}" text as its input
+                result = handler.create_result(
+                    task=task, status=TaskStatus.FAILED,
+                    error="[TASK_PARAMETER_ERROR] Cannot resolve " + "; ".join(unresolved))
+            else:
+                result = await handler.execute(task)
             duration = (datetime.utcnow() - start_time).total_seconds()
 
             # WARNING: Slow execution

@@ -184,7 +184,9 @@ class DependencyWorker(BaseWorker):
                 if t['id'] not in reused and all(d in reused for d in dependency_graph.get(t['id'], []))
             ]
         else:
-            initial_tasks = self.find_initial_tasks(dependency_graph, workflow_data)
+            # resolved as well: no references (validation), but `$${...}` escapes
+            initial_tasks = [await self.resolve_task_parameters(dict(t), workflow_id)
+                             for t in self.find_initial_tasks(dependency_graph, workflow_data)]
         shard = default_sharding.get_shard(workflow_id)
 
         for task_data in initial_tasks:

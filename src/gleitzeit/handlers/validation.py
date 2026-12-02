@@ -56,7 +56,8 @@ class ValidationHandler(BaseHandler):
                         'conditions': 'List of conditions to evaluate',
                         'mode': 'How to combine conditions (all/any/custom)',
                         'context': 'Additional context for evaluation',
-                        'on_failure': 'What to do when validation fails (skip/fail/continue)'
+                        'on_failure': 'What to do when validation fails (skip/fail/continue)',
+                        'custom_logic': 'Expression combining the conditions (mode: custom)'
                     }
                 },
                 'validation/assert': {

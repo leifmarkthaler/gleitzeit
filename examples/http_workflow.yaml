@@ -43,11 +43,10 @@ tasks:
       json:
         name: Test Resource
         created_by: Gleitzeit
-        timestamp: "${TIMESTAMP}"
-        workflow_id: "${WORKFLOW_ID}"
+        repository: "${process_github_data.repo_name}"   # a value from an upstream result
+        stars: "${process_github_data.stars}"
       headers:
         Content-Type: application/json
-        X-Request-ID: "${REQUEST_ID}"
     depends_on: [process_github_data]
 
   # Step 3: Authenticated request
@@ -59,7 +58,7 @@ tasks:
       url: https://httpbin.org/bearer
       auth:
         type: bearer
-        token: "${API_TOKEN:test-token-12345}"  # Use env var or default
+        token: test-token-12345   # a plain value (workflows have no environment variables)
       expected_status: [200, 401]  # Accept both success and unauthorized
     depends_on: [create_resource]
 
@@ -73,7 +72,6 @@ tasks:
       json:
         id: 123
         status: updated
-        modified_at: "${TIMESTAMP}"
     depends_on: [auth_request]
 
   - id: patch_resource
@@ -120,18 +118,23 @@ tasks:
       rate_limit_key: httpbin-delay
     depends_on: [handle_404]
 
-  # Step 8: Response extraction with JSONPath
-  - id: extract_data
+  # Step 8: Take parts of a response - with a python task
+  - id: fetch_slides
     type: http
-    name: Extract Specific Data
+    name: Fetch JSON
     method: http/get
     params:
       url: https://httpbin.org/json
-      response_type: json
-      extract:
-        slide_title: $.slideshow.slides[0].title
-        author: $.slideshow.author
     depends_on: [rate_limited_call]
+
+  - id: extract_data
+    type: python
+    name: Extract Specific Data
+    depends_on: [fetch_slides]
+    params:
+      code: |
+        show = inputs["fetch_slides"]["slideshow"]
+        result = {"slide_title": show["slides"][0]["title"], "author": show["author"]}
 
   # Step 9: Form data POST
   - id: submit_form
@@ -182,4 +185,4 @@ tasks:
 # - expected_status: List of acceptable status codes
 # - rate_limit: Requests per second
 # - response_type: json, text, binary
-# - extract: JSONPath expressions to extract data
+# - extract_path: one JSONPath expression (needs `pip install jsonpath-ng`)

@@ -31,34 +31,65 @@ async def task_keys(redis, workflow_id: str) -> Dict[str, str]:
     workflow = await get_workflow_definition(redis, workflow_id)
     return {t['key']: t['id'] for t in (workflow or {}).get('tasks', []) if t.get('key')}
 
+# `${task}` / `${task.field.0}` - a reference when `task` is a task of the
+# workflow; any other `${...}` is plain text (Python f-strings, shell variables).
+# `$${...}` is always a literal `${...}`.
+REFERENCE = re.compile(r'(?<!\$)\$\{([^}]+)\}')
+_ESCAPED = '$${'
+
+
+_NOT_A_REFERENCE = object()
+
+
+class _Missing:
+    """A reference that cannot be resolved (distinct from a result that is None)."""
+
+    def __init__(self, reason: str):
+        self.reason = reason
+
+
+def references(value: Any) -> list:
+    """The references (`task.field`) in a value - for validation."""
+    if isinstance(value, str):
+        return REFERENCE.findall(value)
+    if isinstance(value, dict):
+        return [r for v in value.values() for r in references(v)]
+    if isinstance(value, list):
+        return [r for v in value for r in references(v)]
+    return []
+
+
 async def resolve_task_parameters(redis, task: Dict, workflow_id: str) -> Dict:
     """
     Resolve parameter references in task parameters.
 
-    Supports ${task_id.field} syntax to reference results from other tasks.
-    Also automatically injects dependency results as 'inputs' for convenience.
+    `${task_id.field}` is replaced with a value from another task's result; the
+    results of the task's dependencies are injected as `params.inputs`.
 
-    Args:
-        task: Task dictionary with params to resolve
-        workflow_id: ID of the workflow
-
-    Returns:
-        Task with resolved parameters
+    A reference that cannot be resolved (no such task or field, no result) is
+    listed in `task["unresolved"]` - the TaskExecutionWorker fails the task with
+    it instead of running it with the `${...}` text (as it used to).
     """
+    unresolved: list = []
     params = task.get('params', {})
-    resolved_params = await _substitute_parameters(redis, params, workflow_id)
+    resolved_params = await _substitute_parameters(redis, params, workflow_id, unresolved)
     task['params'] = resolved_params
 
     # Also resolve in args if present
     if 'args' in params:
         resolved_args = []
         for arg in params.get('args', []):
-            resolved_arg = await _substitute_parameters(redis, arg, workflow_id)
+            resolved_arg = await _substitute_parameters(redis, arg, workflow_id, [])
             # If the resolved arg is a dict/list, JSON encode it for command line
             if isinstance(resolved_arg, (dict, list)):
                 resolved_arg = json.dumps(resolved_arg)
             resolved_args.append(resolved_arg)
         task['params']['args'] = resolved_args
+
+    if unresolved:
+        task['unresolved'] = unresolved
+    else:
+        task.pop('unresolved', None)
 
     # Automatically inject dependency results as inputs, keyed by the id the
     # user gave each dependency (inputs["fetch"]), not the internal UUID
@@ -90,92 +121,66 @@ async def resolve_task_parameters(redis, task: Dict, workflow_id: str) -> Dict:
 
     return task
 
-async def _substitute_parameters(redis, obj: Any, workflow_id: str) -> Any:
-    """
-    Recursively substitute parameter references in an object.
 
-    Args:
-        obj: Object to process (str, dict, list, or other)
-        workflow_id: ID of the workflow
-
-    Returns:
-        Object with all parameter references resolved
-    """
+async def _substitute_parameters(redis, obj: Any, workflow_id: str, unresolved: list) -> Any:
+    """Recursively substitute references in an object (str, dict, list)."""
     if isinstance(obj, str):
-        return await _substitute_string_parameters(redis, obj, workflow_id)
-    elif isinstance(obj, dict):
-        result = {}
-        for k, v in obj.items():
-            result[k] = await _substitute_parameters(redis, v, workflow_id)
-        return result
-    elif isinstance(obj, list):
-        result = []
-        for item in obj:
-            result.append(await _substitute_parameters(redis, item, workflow_id))
-        return result
-    else:
-        return obj
+        return await _substitute_string_parameters(redis, obj, workflow_id, unresolved)
+    if isinstance(obj, dict):
+        return {k: await _substitute_parameters(redis, v, workflow_id, unresolved) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [await _substitute_parameters(redis, item, workflow_id, unresolved) for item in obj]
+    return obj
 
-async def _substitute_string_parameters(redis, text: str, workflow_id: str) -> Any:
+
+async def _substitute_string_parameters(redis, text: str, workflow_id: str, unresolved: list) -> Any:
+    """Substitute references in a string.
+
+    A string that is exactly one reference becomes the referenced value (any
+    type); references inside text become text (JSON for non-strings).
     """
-    Substitute parameter references in a string.
-
-    Args:
-        text: String that may contain ${...} references
-        workflow_id: ID of the workflow
-
-    Returns:
-        Resolved value (may be string or actual referenced object)
-    """
-    # Pattern for ${task-id.field} references
-    pattern = r'\$\{([^}]+)\}'
-    matches = re.findall(pattern, text)
-
+    matches = REFERENCE.findall(text)
     if not matches:
-        return text
+        return text.replace(_ESCAPED, '${') if _ESCAPED in text else text
 
     for match in matches:
         ref_value = await _resolve_reference(redis, match, workflow_id)
+        if ref_value is _NOT_A_REFERENCE:
+            continue            # ${name} where name is no task: plain text (f-strings, shells)
+        if isinstance(ref_value, _Missing):
+            unresolved.append(f"${{{match}}}: {ref_value.reason}")
+            continue
+        # If entire string is just the reference, return actual value
+        if text == f"${{{match}}}":
+            logger.debug(f"Parameter substitution: ${{{match}}} -> {_short(ref_value)}")
+            return ref_value
+        # Otherwise, do string replacement (needs the text of a large value)
+        if is_ref(ref_value):
+            ref_value = await load(redis, ref_value)
+        replacement = ref_value if isinstance(ref_value, str) else json.dumps(ref_value)
+        logger.debug(f"Parameter substitution in string: ${{{match}}} -> {_short(replacement)}")
+        text = re.sub(r'(?<!\$)' + re.escape(f"${{{match}}}"), lambda _: replacement, text)
 
-        if ref_value is not None:
-            # If entire string is just the reference, return actual value
-            if text == f"${{{match}}}":
-                logger.debug(f"Parameter substitution: ${{{match}}} -> {_short(ref_value)}")
-                return ref_value
-            # Otherwise, do string replacement (needs the text of a large value)
-            else:
-                if is_ref(ref_value):
-                    ref_value = await load(redis, ref_value)
-                replacement = json.dumps(ref_value) if not isinstance(ref_value, str) else ref_value
-                logger.debug(f"Parameter substitution in string: ${{{match}}} -> {_short(replacement)}")
-                text = text.replace(f"${{{match}}}", replacement)
+    return text.replace(_ESCAPED, '${') if _ESCAPED in text else text
 
-    return text
 
 async def _resolve_reference(redis, reference: str, workflow_id: str) -> Any:
-    """
-    Resolve a single parameter reference.
-
-    Args:
-        reference: Reference string (e.g., "task1.result")
-        workflow_id: ID of the workflow
-
-    Returns:
-        Resolved value or None if not found
-    """
+    """The value a reference ("task", "task.field.0") points to, or _Missing."""
     parts = reference.split('.')
     # References use the user's task id (${fetch.status}); a raw UUID also works
-    ref_task_id = (await task_keys(redis, workflow_id)).get(parts[0], parts[0])
+    keys = await task_keys(redis, workflow_id)
+    ref_task_id = keys.get(parts[0], parts[0])
     field_path = parts[1:]
 
-    # Get task result from Redis
+    if parts[0] not in keys and parts[0] not in keys.values():
+        return _NOT_A_REFERENCE    # not a task of this workflow: the text stays as it is
     task_status = await redis.hgetall(default_sharding.get_task_key(ref_task_id, workflow_id).encode())
+    if not task_status:
+        return _Missing(f"task '{parts[0]}' has not run")
+    if b'result' not in task_status:
+        status = task_status.get(b'status', b'').decode() or 'not finished'
+        return _Missing(f"task '{parts[0]}' has no result (status: {status})")
 
-    if not task_status or b'result' not in task_status:
-        logger.warning(f"Referenced task {ref_task_id} not found or has no result")
-        return None
-
-    # Parse the result
     result_data = json.loads(task_status[b'result'].decode())
 
     # A large result is a blob reference: ${task} passes the reference on (the
@@ -189,17 +194,23 @@ async def _resolve_reference(redis, reference: str, workflow_id: str) -> Any:
             isinstance(result_data, dict) and 'result' in result_data):
         field_path = field_path[1:]
 
-    # Navigate through field path
     current = result_data
-    for field in field_path:
+    for depth, field in enumerate(field_path):
         if isinstance(current, dict) and field in current:
             current = current[field]
         elif isinstance(current, list) and field.lstrip("-").isdigit() \
                 and -len(current) <= int(field) < len(current):
             current = current[int(field)]          # ${task.0}, ${task.items.-1}
         else:
-            logger.warning(f"Field {field} not found in {ref_task_id} result")
-            return None
+            where = ".".join([parts[0]] + field_path[:depth]) or parts[0]
+            if isinstance(current, dict):
+                known = ", ".join(sorted(map(str, current))[:20]) or "none"
+                reason = f"'{field}' is not a field of {where} (fields: {known})"
+            elif isinstance(current, list):
+                reason = f"{where} is a list of {len(current)} - '{field}' is not an index of it"
+            else:
+                reason = f"{where} is {type(current).__name__}, it has no field '{field}'"
+            return _Missing(reason)
 
     # a large field of a large result: stored once as well
     return await store_value(redis, workflow_id, current) if field_path else current
