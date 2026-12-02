@@ -1,231 +1,165 @@
 """
-Tests for pending message recovery - ensuring workers process their pending messages
+Pending message recovery against a real Redis (see workers/pending_recovery.py).
+
+Each test uses its own uniquely named stream, so it can run next to a live
+Gleitzeit instance on the same Redis without touching its data.
 """
 
 import asyncio
-import json
+import uuid
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
-from datetime import datetime
+import redis.asyncio as aioredis
 
 from gleitzeit.workers.base import BaseWorker, WorkerConfig
 
-
-class TestPendingMessageRecovery:
-    """Test that workers recover pending messages on restart"""
-
-    @pytest.mark.asyncio
-    async def test_reads_pending_messages_with_0_cursor(self):
-        """Test that workers use '0' cursor to read pending messages first"""
-
-        # Create a test worker
-        class TestWorker(BaseWorker):
-            async def on_initialize(self):
-                pass
-
-            def get_base_streams(self):
-                return ["test:stream"]
-
-            async def process_message(self, stream, message_id, data):
-                return True
-
-        config = WorkerConfig(
-            worker_type="test",
-            worker_id="test-1",
-            consumer_group="test-group",
-            assigned_shards=[0, 1]  # Test with multiple shards
-        )
-
-        worker = TestWorker(config)
-
-        # Check the stream patterns
-        patterns = worker.get_stream_patterns()
-
-        # Should have patterns for both shards with "0" cursor
-        assert patterns[b"{shard:0}:test:stream"] == b"0"
-        assert patterns[b"{shard:1}:test:stream"] == b"0"
-
-        # Should NOT use ">" cursor
-        for stream, cursor in patterns.items():
-            assert cursor == b"0", f"Stream {stream} should use '0' cursor, not '{cursor.decode()}'"
-
-    @pytest.mark.asyncio
-    async def test_pending_messages_processed_before_new(self):
-        """Test that pending messages are processed before new messages"""
-
-        class TestWorker(BaseWorker):
-            async def on_initialize(self):
-                pass
-
-            def get_base_streams(self):
-                return ["task:ready"]
-
-            async def process_message(self, stream, message_id, data):
-                # Track which messages were processed
-                if not hasattr(self, 'processed_messages'):
-                    self.processed_messages = []
-                self.processed_messages.append(message_id)
-                return True
-
-        config = WorkerConfig(
-            worker_type="test",
-            worker_id="test-1",
-            consumer_group="test-group",
-            assigned_shards=[0]
-        )
-
-        worker = TestWorker(config)
-        worker.redis = AsyncMock()
-        worker._running = True
-
-        # Simulate Redis returning a pending message first (from previous failure)
-        # In Redis Streams with "0" cursor, pending messages come before new ones
-        pending_msg = (b"{shard:0}:task:ready", [(b"100-0", {b"data": b"pending"})])
-        new_msg = (b"{shard:0}:task:ready", [(b"200-0", {b"data": b"new"})])
-
-        # First call returns pending, second call returns new
-        worker.redis.xreadgroup = AsyncMock()
-        worker.redis.xreadgroup.side_effect = [
-            [pending_msg],  # First batch: pending message
-            [new_msg],       # Second batch: new message
-            [],              # Then nothing
-            asyncio.CancelledError()  # Stop the loop
-        ]
-
-        # Mock other Redis operations
-        worker.redis.xgroup_create = AsyncMock()
-        worker.redis.xack = AsyncMock()
-        worker.redis.xadd = AsyncMock()
-        worker.redis.hset = AsyncMock()
-        worker.redis.expire = AsyncMock()
-        worker.redis.delete = AsyncMock()
-
-        # Process messages
-        try:
-            await worker.run()
-        except asyncio.CancelledError:
-            pass
-
-        # Verify xreadgroup was called with "0" cursor
-        calls = worker.redis.xreadgroup.call_args_list
-        for call in calls[:-1]:  # Exclude the cancelled call
-            streams_arg = call[0][2]  # Third argument is streams dict
-            for stream, cursor in streams_arg.items():
-                assert cursor == b"0", f"Should use '0' cursor, not '{cursor.decode()}'"
-
-        # Verify messages were processed in order (pending first)
-        assert hasattr(worker, 'processed_messages')
-        assert worker.processed_messages[0] == "100-0"  # Pending processed first
-        assert worker.processed_messages[1] == "200-0"  # New processed second
-
-    @pytest.mark.asyncio
-    async def test_failed_message_retried_on_restart(self):
-        """Test that a message that failed (no ACK) is retried when worker restarts"""
-
-        # Track processing attempts
-        process_attempts = []
-
-        class RetryWorker(BaseWorker):
-            async def on_initialize(self):
-                pass
-
-            def get_base_streams(self):
-                return ["task:ready"]
-
-            async def process_message(self, stream, message_id, data):
-                process_attempts.append(message_id)
-
-                # First attempt fails, second succeeds
-                if len(process_attempts) == 1:
-                    return False  # Don't ACK - simulates failure
-                else:
-                    return True   # ACK - simulates success on retry
-
-        config = WorkerConfig(
-            worker_type="test",
-            worker_id="worker-1",
-            consumer_group="test-group",
-            assigned_shards=[0]
-        )
-
-        # First run - message fails
-        worker1 = RetryWorker(config)
-        worker1.redis = AsyncMock()
-        worker1.redis.xack = AsyncMock()
-        worker1.redis.xadd = AsyncMock()  # For DLQ
-
-        await worker1._process_with_semaphore(
-            "{shard:0}:task:ready",
-            "123-0",
-            {b"task_id": b"task-1"}
-        )
-
-        # Should NOT have ACK'd
-        worker1.redis.xack.assert_not_called()
-        assert process_attempts == ["123-0"]
-
-        # Simulate worker restart - same worker_id reads again
-        # With "0" cursor, it will get the pending message
-        worker2 = RetryWorker(config)
-        worker2.redis = AsyncMock()
-        worker2.redis.xack = AsyncMock()
-        worker2.redis.xadd = AsyncMock()
-
-        # Process same message again (simulating it being pending)
-        await worker2._process_with_semaphore(
-            "{shard:0}:task:ready",
-            "123-0",
-            {b"task_id": b"task-1"}
-        )
-
-        # Should have ACK'd this time
-        worker2.redis.xack.assert_called_once()
-        assert process_attempts == ["123-0", "123-0"]  # Processed twice
-
-    @pytest.mark.asyncio
-    async def test_multiple_workers_dont_get_same_pending(self):
-        """Test that different workers don't get each other's pending messages"""
-
-        class TestWorker(BaseWorker):
-            async def on_initialize(self):
-                pass
-
-            def get_base_streams(self):
-                return ["task:ready"]
-
-            async def process_message(self, stream, message_id, data):
-                return True
-
-        # Create two different workers in same consumer group
-        config1 = WorkerConfig(
-            worker_type="test",
-            worker_id="worker-1",  # Different ID
-            consumer_group="test-group",  # Same group
-            assigned_shards=[0]
-        )
-
-        config2 = WorkerConfig(
-            worker_type="test",
-            worker_id="worker-2",  # Different ID
-            consumer_group="test-group",  # Same group
-            assigned_shards=[0]
-        )
-
-        worker1 = TestWorker(config1)
-        worker2 = TestWorker(config2)
-
-        # Both should read with "0" cursor
-        patterns1 = worker1.get_stream_patterns()
-        patterns2 = worker2.get_stream_patterns()
-
-        assert patterns1[b"{shard:0}:task:ready"] == b"0"
-        assert patterns2[b"{shard:0}:task:ready"] == b"0"
-
-        # When they call xreadgroup with their worker_id:
-        # - worker-1 with "0" gets worker-1's pending messages
-        # - worker-2 with "0" gets worker-2's pending messages
-        # This is handled by Redis, not our code
+REDIS_URL = "redis://localhost:6379"
+GROUP = b"zz-recovery-test-group"
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+def _redis_available() -> bool:
+    try:
+        import redis
+        redis.Redis.from_url(REDIS_URL, socket_connect_timeout=1).ping()
+        return True
+    except Exception:
+        return False
+
+
+pytestmark = [
+    pytest.mark.asyncio,
+    pytest.mark.skipif(not _redis_available(), reason="needs Redis on localhost:6379"),
+]
+
+
+class RecordingWorker(BaseWorker):
+    """Worker on a private test stream that records what it processes."""
+
+    def __init__(self, config, stream_base, result=True):
+        super().__init__(config)
+        self.stream_base = stream_base
+        self.result = result
+        self.processed = []
+        # fast timings for tests
+        self.OWN_PENDING_INTERVAL = 0.2
+        self.RECOVERY_INTERVAL = 0.2
+        self.CLAIM_MIN_IDLE_MS = 100
+        self.MAX_DELIVERIES = 3
+
+    async def on_initialize(self):
+        pass
+
+    def get_base_streams(self):
+        return [self.stream_base]
+
+    async def process_message(self, stream, message_id, data):
+        self.processed.append((message_id, data.get("n")))
+        return self.result
+
+
+@pytest.fixture
+async def env():
+    """A unique stream (on shard 0) with its consumer group, cleaned up afterwards."""
+    base = f"zz_recovery_test:{uuid.uuid4().hex[:8]}"
+    stream = f"{{shard:0}}:{base}".encode()
+    client = aioredis.from_url(REDIS_URL)
+    await client.xgroup_create(stream, GROUP, id="0", mkstream=True)
+    extra_keys = []
+    yield base, stream, client, extra_keys
+    await client.delete(stream, *extra_keys)
+    await client.aclose()
+
+
+def _worker(base, worker_id, result=True):
+    cfg = WorkerConfig(worker_type="zz_test", worker_id=worker_id, consumer_group=GROUP.decode(),
+                       redis_url=REDIS_URL, assigned_shards=[0], block_timeout=100)
+    return RecordingWorker(cfg, base, result=result)
+
+
+async def _run_for(worker, seconds):
+    await worker.initialize()
+    task = asyncio.create_task(worker.run())
+    await asyncio.sleep(seconds)
+    worker._running = False
+    await asyncio.wait_for(task, timeout=5)
+
+
+async def _pending(client, stream):
+    rows = await client.xpending_range(stream, GROUP, min="-", max="+", count=100)
+    return {(r["message_id"], r["consumer"]) for r in rows}
+
+
+async def test_restarted_worker_reprocesses_message_it_was_holding(env):
+    base, stream, client, _ = env
+    msg_id = await client.xadd(stream, {"n": "1"})
+    # The previous run of worker "w-0" received the message and was killed before ACKing
+    await client.xreadgroup(GROUP, b"w-0", {stream: b">"}, count=10)
+    assert await _pending(client, stream) == {(msg_id, b"w-0")}
+
+    worker = _worker(base, "w-0")          # same worker_id, i.e. the restarted worker
+    await _run_for(worker, 0.5)
+
+    assert worker.processed == [(msg_id.decode(), "1")]
+    assert await _pending(client, stream) == set()
+
+
+async def test_dead_consumers_messages_are_claimed_and_processed(env):
+    base, stream, client, _ = env
+    msg_id = await client.xadd(stream, {"n": "2"})
+    await client.xreadgroup(GROUP, b"gone-0", {stream: b">"}, count=10)  # no registry entry -> dead
+    await asyncio.sleep(0.15)                                           # older than CLAIM_MIN_IDLE_MS
+
+    worker = _worker(base, "w-1")
+    await _run_for(worker, 1.0)
+
+    assert worker.processed == [(msg_id.decode(), "2")]
+    assert await _pending(client, stream) == set()
+
+
+async def test_live_consumers_messages_are_not_claimed(env):
+    base, stream, client, extra = env
+    msg_id = await client.xadd(stream, {"n": "3"})
+    await client.xreadgroup(GROUP, b"busy-0", {stream: b">"}, count=10)
+    registry = b"{shard:0}:worker:registry:zz_test:busy-0"   # heartbeat of a live worker
+    await client.hset(registry, mapping={"worker_id": "busy-0"})
+    await client.expire(registry, 30)
+    extra.append(registry)
+    await asyncio.sleep(0.15)
+
+    worker = _worker(base, "w-2")
+    await _run_for(worker, 1.0)
+
+    assert worker.processed == []
+    assert await _pending(client, stream) == {(msg_id, b"busy-0")}
+
+
+async def test_failing_message_is_retried_then_dead_lettered(env):
+    base, stream, client, _ = env
+    msg_id = await client.xadd(stream, {"n": "4"})
+
+    worker = _worker(base, "w-3", result=False)   # processing always fails
+    await _run_for(worker, 2.0)
+
+    # delivered MAX_DELIVERIES times, then moved to the dead letter queue and ACKed
+    assert [m for m, _ in worker.processed] == [msg_id.decode()] * worker.MAX_DELIVERIES
+    assert await _pending(client, stream) == set()
+    dlq = await client.xrevrange(b"dead_letter:tasks", count=50)
+    ours = [(i, f) for i, f in dlq if f.get(b"message_id") == msg_id and f.get(b"original_stream") == stream]
+    assert len(ours) == 1
+    assert b"Gave up after 3 deliveries" in ours[0][1][b"error"]
+    await client.xdel(b"dead_letter:tasks", ours[0][0])
+
+
+async def test_new_messages_are_still_read_after_draining(env):
+    base, stream, client, _ = env
+    worker = _worker(base, "w-4")
+    await worker.initialize()
+    task = asyncio.create_task(worker.run())
+    await asyncio.sleep(0.3)                      # startup drain done, now reading ">"
+    ids = [await client.xadd(stream, {"n": str(i)}) for i in range(3)]
+    await asyncio.sleep(0.5)
+    worker._running = False
+    await asyncio.wait_for(task, timeout=5)
+
+    assert [m for m, _ in worker.processed] == [i.decode() for i in ids]
+    assert await _pending(client, stream) == set()

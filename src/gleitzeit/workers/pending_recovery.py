@@ -1,269 +1,225 @@
 """
-Pending Message Recovery for Gleitzeit 0.0.7
+Pending message recovery for Gleitzeit workers.
 
-Handles recovery of stuck pending messages from dead workers using XCLAIM.
-This runs as part of the BaseWorker or as a separate recovery process.
+Delivery model (Redis Streams consumer groups, at-least-once):
+
+- A worker reads new messages with XREADGROUP ">" and ACKs a message only after
+  process_message() returned True. Until then the message stays in the worker's
+  pending entries list (PEL) under its consumer name (= worker_id, which is stable
+  across restarts, e.g. "task_execution-0").
+
+- Own pending messages are re-read with XREADGROUP "0" (which returns only this
+  consumer's PEL, never new messages):
+    * at startup - this picks up whatever the previous run of the same worker was
+      holding when it stopped or was killed (e.g. a task interrupted at shutdown);
+    * every OWN_PENDING_INTERVAL seconds - retries messages whose processing
+      returned False or raised.
+  This happens in the main loop *between* batches, so nothing is in flight and a
+  message is never processed twice concurrently.
+
+- Messages held by a dead consumer (no worker registry entry, i.e. no heartbeat
+  for 60s, and idle for at least CLAIM_MIN_IDLE_MS) are XCLAIMed by a live worker
+  of the same group and then processed through the same own-pending path. Live
+  consumers' messages are never claimed - they may still be working on them.
+
+- A message delivered more than MAX_DELIVERIES times is a poison message: it is
+  copied to the dead letter stream and ACKed so it stops blocking.
 """
 
 import asyncio
 import logging
-from typing import Dict, List, Set, Optional, Tuple
-from datetime import datetime, timedelta
-from dataclasses import dataclass
+from typing import Dict, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass
-class PendingMessage:
-    """Represents a pending message from XPENDING"""
-    message_id: bytes
-    consumer: bytes
-    idle_time: int  # milliseconds since last delivery
-    delivery_count: int
-
-
 class PendingRecoveryMixin:
-    """
-    Mixin for BaseWorker to add pending message recovery via XCLAIM.
+    """Mixin for BaseWorker: re-process own pending messages and adopt dead workers' ones."""
 
-    This allows workers to claim messages that have been stuck
-    with dead workers for too long.
-    """
+    OWN_PENDING_INTERVAL = 30.0   # seconds between re-reads of the own PEL
+    RECOVERY_INTERVAL = 30.0      # seconds between dead-consumer scans
+    CLAIM_MIN_IDLE_MS = 60_000    # only claim messages idle at least this long
+    MAX_DELIVERIES = 5            # after this many deliveries -> dead letter queue
+    PENDING_BATCH = 100
 
-    # Configuration
-    CLAIM_IDLE_TIME = 300000  # 5 minutes in milliseconds
-    RECOVERY_INTERVAL = 60    # Check every 60 seconds
-    MAX_CLAIM_BATCH = 100      # Max messages to claim at once
+    # ------------------------------------------------------------------ lifecycle
 
     async def start_recovery_task(self):
-        """Start the background recovery task"""
+        """Start the background task that adopts messages of dead consumers."""
+        # Drain our own PEL before reading anything new
+        self._own_pending_due = True
         if not hasattr(self, '_recovery_task'):
             self._recovery_task = asyncio.create_task(self._recovery_loop())
-            logger.info(f"Started pending recovery task for {self.config.worker_id}")
+            logger.info(f"Started pending recovery for {self.config.worker_id}")
 
     async def stop_recovery_task(self):
-        """Stop the recovery task"""
         if hasattr(self, '_recovery_task'):
             self._recovery_task.cancel()
             try:
                 await self._recovery_task
             except asyncio.CancelledError:
                 pass
+            del self._recovery_task
 
     async def _recovery_loop(self):
-        """Main recovery loop - runs periodically to claim stuck messages"""
         while self._running:
             try:
                 await asyncio.sleep(self.RECOVERY_INTERVAL)
                 await self.recover_pending_messages()
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
-                logger.error(f"Error in recovery loop: {e}", exc_info=True)
-                await asyncio.sleep(5)  # Brief pause on error
+                logger.error(f"Error in pending recovery loop: {e}", exc_info=True)
+
+    def own_pending_due(self, now: float) -> bool:
+        """Whether the main loop should drain the own PEL before the next read."""
+        last = getattr(self, '_own_pending_checked_at', None)
+        return getattr(self, '_own_pending_due', True) or last is None or now - last >= self.OWN_PENDING_INTERVAL
+
+    # ------------------------------------------------------------------ own PEL
+
+    async def drain_own_pending(self, now: float) -> int:
+        """Re-process this consumer's pending messages. Call only between batches.
+
+        Returns the number of messages handed to processing.
+        """
+        self._own_pending_due = False
+        self._own_pending_checked_at = now
+        group = self.config.consumer_group.encode()
+        consumer = self.config.worker_id.encode()
+        handled = 0
+
+        for stream_key in self.get_stream_patterns().keys():
+            # 1. Poison messages: delivered too often -> dead letter queue + ACK
+            await self._dead_letter_exhausted(stream_key, group, consumer)
+
+            # 2. Re-read everything still pending for us, page by page
+            last_id = b"0"
+            while self._running:
+                try:
+                    result = await self.redis.xreadgroup(
+                        group, consumer, {stream_key: last_id}, count=self.PENDING_BATCH
+                    )
+                except Exception as e:
+                    if "NOGROUP" in str(e):
+                        break  # group not created yet - nothing pending
+                    raise
+                entries = result[0][1] if result else []
+                if not entries:
+                    break
+                tasks = []
+                for msg_id, data in entries:
+                    last_id = msg_id
+                    if not data:
+                        # Entry was deleted from the stream (XDEL/trim) - just ACK it
+                        await self.redis.xack(stream_key, group, msg_id)
+                        continue
+                    tasks.append(self._process_with_semaphore(
+                        stream_key.decode(), msg_id.decode(), data))
+                if tasks:
+                    handled += len(tasks)
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                if len(entries) < self.PENDING_BATCH:
+                    break
+
+        if handled:
+            logger.info(f"{self.config.worker_id}: re-processed {handled} pending message(s)")
+        return handled
+
+    async def _dead_letter_exhausted(self, stream_key: bytes, group: bytes, consumer: bytes):
+        pending = await self._xpending_range(stream_key, group, consumer=consumer)
+        for msg_id, _consumer, _idle, deliveries in pending:
+            if deliveries < self.MAX_DELIVERIES:
+                continue
+            data = await self._read_entry(stream_key, msg_id)
+            await self._emit_to_dead_letter_queue(
+                stream_key.decode(), msg_id.decode(), data or {},
+                f"Gave up after {deliveries} deliveries")
+            await self.redis.xack(stream_key, group, msg_id)
+            logger.warning(
+                f"{self.config.worker_id}: message {msg_id.decode()} on {stream_key.decode()} "
+                f"moved to dead letter queue after {deliveries} deliveries")
+
+    # ------------------------------------------------------------------ dead consumers
 
     async def recover_pending_messages(self) -> int:
+        """Claim pending messages of dead consumers in our groups.
+
+        Claimed messages land in our PEL; the main loop processes them on its next
+        own-pending drain. Returns the number of messages claimed.
         """
-        Recover stuck pending messages from all streams this worker consumes.
+        live = await self._live_consumers()
+        group = self.config.consumer_group.encode()
+        me = self.config.worker_id.encode()
+        total = 0
 
-        Returns:
-            Number of messages successfully claimed
-        """
-        total_claimed = 0
-
-        # Get all streams this worker consumes from
-        streams = self.get_stream_patterns()
-
-        for stream_key in streams.keys():
+        for stream_key in self.get_stream_patterns().keys():
             try:
-                claimed = await self._recover_stream_pending(stream_key)
-                total_claimed += claimed
+                pending = await self._xpending_range(
+                    stream_key, group, min_idle_ms=self.CLAIM_MIN_IDLE_MS)
             except Exception as e:
-                logger.error(f"Error recovering pending from {stream_key}: {e}")
+                if "NOGROUP" not in str(e):
+                    logger.error(f"XPENDING failed on {stream_key.decode()}: {e}")
+                continue
 
-        if total_claimed > 0:
-            logger.info(f"Claimed {total_claimed} stuck pending messages")
+            ids = [msg_id for msg_id, consumer, _idle, _n in pending
+                   if consumer != me and consumer.decode() not in live]
+            if not ids:
+                continue
 
-        return total_claimed
-
-    async def _recover_stream_pending(self, stream_key: bytes) -> int:
-        """
-        Recover pending messages from a specific stream.
-
-        Args:
-            stream_key: The stream to check for stuck messages
-
-        Returns:
-            Number of messages claimed from this stream
-        """
-        claimed_count = 0
-
-        try:
-            # Get detailed pending list
-            # XPENDING stream group [idle] start end count [consumer]
-            # Using the detailed form to get messages with idle time
-            pending_messages = await self.redis.execute_command(
-                b"XPENDING",
-                stream_key,
-                self.config.consumer_group.encode(),
-                b"IDLE",
-                str(self.CLAIM_IDLE_TIME).encode(),  # Only messages idle > 5 minutes
-                b"-",
-                b"+",
-                str(self.MAX_CLAIM_BATCH).encode()
-            )
-
-            if not pending_messages:
-                return 0
-
-            # Group messages by consumer for logging
-            by_consumer: Dict[bytes, List[bytes]] = {}
-            message_ids = []
-
-            for msg_info in pending_messages:
-                # msg_info format: (message_id, consumer, idle_time, delivery_count)
-                msg_id = msg_info[0]
-                consumer = msg_info[1]
-                idle_time = msg_info[2]
-
-                if idle_time >= self.CLAIM_IDLE_TIME:
-                    message_ids.append(msg_id)
-                    if consumer not in by_consumer:
-                        by_consumer[consumer] = []
-                    by_consumer[consumer].append(msg_id)
-
-            if not message_ids:
-                return 0
-
-            # Log what we're claiming
-            for consumer, msgs in by_consumer.items():
-                if consumer != self.config.worker_id.encode():
-                    logger.info(
-                        f"Claiming {len(msgs)} stuck messages from "
-                        f"{consumer.decode()} on {stream_key.decode()}"
-                    )
-
-            # XCLAIM the messages - take ownership
-            # XCLAIM key group consumer min-idle-time id [id ...] [IDLE ms] [TIME unix-time-ms] [RETRYCOUNT count] [FORCE] [JUSTID]
             claimed = await self.redis.execute_command(
-                b"XCLAIM",
-                stream_key,
-                self.config.consumer_group.encode(),
-                self.config.worker_id.encode(),
-                str(self.CLAIM_IDLE_TIME).encode(),
-                *message_ids,
-                b"JUSTID"  # Just claim ownership, don't return full messages
-            )
+                b"XCLAIM", stream_key, group, me, str(self.CLAIM_MIN_IDLE_MS).encode(),
+                *ids, b"JUSTID")
+            n = len(claimed or [])
+            if n:
+                total += n
+                logger.info(f"{self.config.worker_id}: claimed {n} message(s) of dead "
+                            f"consumers on {stream_key.decode()}")
 
-            claimed_count = len(claimed) if claimed else 0
+        if total:
+            self._own_pending_due = True  # process them on the next loop iteration
+        return total
 
-            if claimed_count > 0:
-                logger.info(
-                    f"Successfully claimed {claimed_count} messages from "
-                    f"{stream_key.decode()}"
-                )
+    async def _live_consumers(self) -> Set[str]:
+        """worker_ids with a current registry entry (heartbeat within the last 60s)."""
+        live: Set[str] = set()
+        async for key in self.redis.scan_iter(match=b"{shard:0}:worker:registry:*"):
+            key_str = key.decode() if isinstance(key, bytes) else key
+            live.add(key_str.rsplit(":", 1)[-1])
+        return live
 
-                # Emit metrics event
-                await self._emit_recovery_metrics(stream_key, claimed_count, by_consumer)
+    # ------------------------------------------------------------------ helpers
 
-        except Exception as e:
-            logger.error(f"Failed to recover pending from {stream_key.decode()}: {e}")
-
-        return claimed_count
-
-    async def _emit_recovery_metrics(
-        self,
-        stream_key: bytes,
-        claimed_count: int,
-        by_consumer: Dict[bytes, List[bytes]]
-    ):
-        """Emit metrics about recovered messages for monitoring"""
+    async def _xpending_range(self, stream_key: bytes, group: bytes,
+                              consumer: Optional[bytes] = None,
+                              min_idle_ms: int = 0) -> List[tuple]:
+        """[(msg_id, consumer, idle_ms, deliveries)] from XPENDING's extended form."""
+        args = [b"XPENDING", stream_key, group]
+        if min_idle_ms:
+            args += [b"IDLE", str(min_idle_ms).encode()]
+        args += [b"-", b"+", str(self.PENDING_BATCH).encode()]
+        if consumer is not None:
+            args.append(consumer)
         try:
-            metrics = {
-                b"event": b"pending_recovery",
-                b"stream": stream_key,
-                b"claimed_count": str(claimed_count).encode(),
-                b"claimer": self.config.worker_id.encode(),
-                b"timestamp": datetime.utcnow().isoformat().encode(),
-                b"from_consumers": ",".join(
-                    c.decode() for c in by_consumer.keys()
-                ).encode()
-            }
-
-            # Emit to metrics stream for monitoring
-            await self.redis.xadd(
-                b"metrics:recovery",
-                metrics
-            )
-
+            rows = await self.redis.execute_command(*args)
         except Exception as e:
-            logger.debug(f"Failed to emit recovery metrics: {e}")
+            if "NOGROUP" in str(e):
+                return []
+            raise
+        out = []
+        for row in rows or []:
+            if isinstance(row, dict):  # some redis-py versions parse into dicts
+                out.append((row['message_id'], row['consumer'],
+                            int(row['time_since_delivered']), int(row['times_delivered'])))
+            else:
+                out.append((row[0], row[1], int(row[2]), int(row[3])))
+        return out
 
-
-class StandalonePendingRecovery:
-    """
-    Standalone pending recovery that can run as a separate process.
-
-    This is useful for systems that want a dedicated recovery worker
-    rather than having each worker do its own recovery.
-    """
-
-    def __init__(self, redis, consumer_groups: List[Tuple[str, str]]):
-        """
-        Initialize standalone recovery.
-
-        Args:
-            redis: Redis connection
-            consumer_groups: List of (stream_pattern, consumer_group) tuples
-        """
-        self.redis = redis
-        self.consumer_groups = consumer_groups
-        self.recovery_worker_id = f"recovery-{datetime.utcnow().timestamp()}"
-        self._running = False
-
-    async def run(self):
-        """Run continuous recovery"""
-        self._running = True
-        logger.info("Starting standalone pending recovery worker")
-
-        while self._running:
-            try:
-                total_claimed = 0
-
-                for stream_pattern, consumer_group in self.consumer_groups:
-                    # Find all streams matching pattern
-                    cursor = b"0"
-                    while cursor:
-                        cursor, streams = await self.redis.scan(
-                            cursor,
-                            match=stream_pattern.encode(),
-                            type="stream"
-                        )
-
-                        for stream_key in streams:
-                            claimed = await self._recover_stream(
-                                stream_key,
-                                consumer_group
-                            )
-                            total_claimed += claimed
-
-                        if cursor == b"0":
-                            break
-
-                if total_claimed > 0:
-                    logger.info(f"Recovery cycle claimed {total_claimed} messages")
-
-                await asyncio.sleep(60)  # Check every minute
-
-            except Exception as e:
-                logger.error(f"Error in standalone recovery: {e}", exc_info=True)
-                await asyncio.sleep(5)
-
-    async def _recover_stream(self, stream_key: bytes, consumer_group: str) -> int:
-        """Recover pending messages from a stream"""
-        # Similar implementation to PendingRecoveryMixin._recover_stream_pending
-        # but assigns to a pool of healthy workers instead of self
-        pass  # Implementation details omitted for brevity
-
-    def stop(self):
-        """Stop recovery"""
-        self._running = False
+    async def _read_entry(self, stream_key: bytes, msg_id: bytes) -> Optional[Dict]:
+        rows = await self.redis.xrange(stream_key, min=msg_id, max=msg_id, count=1)
+        if not rows:
+            return None
+        return {
+            (k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
+            for k, v in rows[0][1].items()
+        }

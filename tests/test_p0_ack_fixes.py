@@ -93,10 +93,9 @@ class TestACKPatternFixes:
         assert worker.messages_processed == 0
         assert worker.messages_failed == 1
 
-        # Should emit to DLQ
-        worker.redis.xadd.assert_called_once()
-        dlq_call = worker.redis.xadd.call_args
-        assert b"dead_letter:tasks" == dlq_call[0][0]
+        # Not dead-lettered yet: the message stays pending and is retried;
+        # it only goes to the DLQ after MAX_DELIVERIES (see test_pending_recovery.py)
+        worker.redis.xadd.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_exception_in_processing_not_acked(self):
@@ -137,8 +136,8 @@ class TestACKPatternFixes:
         assert worker.messages_processed == 0
         assert worker.messages_failed == 1
 
-        # Should emit to DLQ
-        worker.redis.xadd.assert_called_once()
+        # Not dead-lettered yet - retried via the pending entries list first
+        worker.redis.xadd.assert_not_called()
 
 
 class TestTaskExecutionWorkerACK:
@@ -202,8 +201,11 @@ class TestTaskExecutionWorkerACK:
         assert status_set, "Task should be marked as failed"
 
     @pytest.mark.asyncio
-    async def test_handler_exception_returns_false(self):
-        """Test that handler exceptions cause retry (return False)"""
+    async def test_handler_exception_is_recorded_and_acked(self):
+        """A handler exception is recorded as a task failure (-> RetryWorker) and ACKed.
+
+        Not ACKing as well would redeliver the message and run/retry the task twice.
+        """
 
         config = WorkerConfig(
             worker_type="task_execution",
@@ -240,7 +242,6 @@ class TestTaskExecutionWorkerACK:
             "config": {}
         }
 
-        # Process should return False (don't ACK, retry)
         result = await worker.process_message(
             "{shard:0}:task:ready",
             "123-0",
@@ -251,7 +252,10 @@ class TestTaskExecutionWorkerACK:
             }
         )
 
-        assert result is False  # Should NOT ACK, leave for retry
+        assert result is True
+        failed_streams = [c[0][0] for c in worker.redis.xadd.call_args_list]
+        assert b"{shard:" in failed_streams[-1] and b":task:failed" in failed_streams[-1], \
+            "failure must be emitted to task:failed for the RetryWorker"
 
 
 class TestDependencyWorkerACK:
@@ -287,14 +291,11 @@ class TestDependencyWorkerACK:
 
 
 class TestDeadLetterQueue:
-    """Test DLQ emission for failed messages"""
+    """Format of dead letter records (written after MAX_DELIVERIES, see test_pending_recovery.py)"""
 
     @pytest.mark.asyncio
-    async def test_dlq_emission_on_failure(self):
-        """Test that failed messages are sent to DLQ"""
-
-        # Create a failing worker
-        class FailWorker(BaseWorker):
+    async def test_dlq_record_format(self):
+        class W(BaseWorker):
             async def on_initialize(self):
                 pass
 
@@ -302,88 +303,25 @@ class TestDeadLetterQueue:
                 return ["test:stream"]
 
             async def process_message(self, stream, message_id, data):
-                return False  # Fail
+                return True
 
-        config = WorkerConfig(
-            worker_type="test",
-            worker_id="test-1",
-            consumer_group="test-group"
-        )
-
-        worker = FailWorker(config)
+        worker = W(WorkerConfig(worker_type="test", worker_id="test-1", consumer_group="test-group"))
         worker.redis = AsyncMock()
-        worker.redis.xadd = AsyncMock()
 
-        # Process a message with workflow/task IDs
-        await worker._process_with_semaphore(
-            "{shard:0}:task:ready",
-            "123-0",
-            {
-                b"workflow_id": b"wf-1",
-                b"task_id": b"task-1",
-                b"data": b"test"
-            }
-        )
+        await worker._emit_to_dead_letter_queue(
+            "{shard:0}:task:ready", "123-0",
+            {"workflow_id": "wf-1", "task_id": "task-1", "data": "test"},
+            "Gave up after 5 deliveries")
 
-        # Should emit to DLQ
-        worker.redis.xadd.assert_called_once()
-        dlq_call = worker.redis.xadd.call_args
-
-        # Verify DLQ stream
-        assert dlq_call[0][0] == b"dead_letter:tasks"
-
-        # Verify DLQ data
-        dlq_data = dlq_call[0][1]
+        stream, dlq_data = worker.redis.xadd.call_args[0]
+        assert stream == b"dead_letter:tasks"
         assert dlq_data[b"workflow_id"] == b"wf-1"
         assert dlq_data[b"task_id"] == b"task-1"
         assert dlq_data[b"original_stream"] == b"{shard:0}:task:ready"
         assert dlq_data[b"message_id"] == b"123-0"
-        assert b"error" in dlq_data
+        assert dlq_data[b"error"] == b"Gave up after 5 deliveries"
         assert b"failed_at" in dlq_data
         assert dlq_data[b"worker_id"] == b"test-1"
-
-    @pytest.mark.asyncio
-    async def test_dlq_emission_on_exception(self):
-        """Test that exceptions also emit to DLQ"""
-
-        # Create an exception-throwing worker
-        class ExceptionWorker(BaseWorker):
-            async def on_initialize(self):
-                pass
-
-            def get_base_streams(self):
-                return ["test:stream"]
-
-            async def process_message(self, stream, message_id, data):
-                raise RuntimeError("Boom!")
-
-        config = WorkerConfig(
-            worker_type="test",
-            worker_id="test-1",
-            consumer_group="test-group"
-        )
-
-        worker = ExceptionWorker(config)
-        worker.redis = AsyncMock()
-        worker.redis.xadd = AsyncMock()
-
-        # Process a message
-        await worker._process_with_semaphore(
-            "test:stream",
-            "123-0",
-            {b"data": b"test"}
-        )
-
-        # Should emit to DLQ
-        worker.redis.xadd.assert_called_once()
-        dlq_call = worker.redis.xadd.call_args
-
-        # Verify DLQ stream
-        assert dlq_call[0][0] == b"dead_letter:tasks"
-
-        # Verify error is captured
-        dlq_data = dlq_call[0][1]
-        assert b"Boom!" in dlq_data[b"error"]
 
 
 class TestStatelessDesign:
@@ -425,8 +363,10 @@ class TestStatelessDesign:
         # Each failure should be independent - no state tracking
         assert worker.messages_failed == 3  # Simple counter, not state
 
-        # Each should emit to DLQ independently
-        assert worker.redis.xadd.call_count == 3
+        # Nothing is ACKed or dead-lettered per failure; Redis' delivery counter
+        # (not worker state) decides when a message goes to the DLQ
+        worker.redis.xack.assert_not_called()
+        worker.redis.xadd.assert_not_called()
 
         # No persistent state tracking (no failure counts, etc)
         assert not hasattr(worker, '_failure_counts')

@@ -350,7 +350,8 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         # Start heartbeat task
         heartbeat_task = asyncio.create_task(self._heartbeat_loop())
 
-        # Start pending recovery task (claims stuck messages)
+        # Start pending recovery (adopts messages of dead consumers) and schedule
+        # a drain of our own pending messages before reading anything new
         await self.start_recovery_task()
 
         try:
@@ -362,7 +363,14 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                     # Ensure consumer groups exist
                     await self._ensure_consumer_groups(streams)
 
-                    # Blocking read from streams
+                    # Between batches nothing is in flight: safe to re-process our
+                    # own pending messages (startup, failed messages, claimed ones)
+                    now = loop.time()
+                    if self.own_pending_due(now):
+                        await self.drain_own_pending(now)
+                        continue
+
+                    # Blocking read of new messages
                     messages = await self.redis.xreadgroup(
                         self.config.consumer_group.encode(),
                         self.config.worker_id.encode(),
@@ -440,29 +448,15 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                     self.messages_processed += 1
                     self.logger.debug(f"Successfully processed and ACK'd message {msg_id}")
                 else:
-                    # Don't ACK - leave message in pending state for retry
+                    # Don't ACK - the message stays pending and is re-processed by
+                    # drain_own_pending(); after MAX_DELIVERIES it goes to the DLQ.
                     self.messages_failed += 1
                     self.logger.warning(f"Message {msg_id} processing failed, not ACK'd (will retry)")
 
-                    # Emit to dead letter queue immediately (stateless)
-                    # Let Redis Streams handle retry via pending entries
-                    await self._emit_to_dead_letter_queue(stream, msg_id, data, "Processing returned False")
-
             except Exception as e:
+                # Don't ACK on exception either - same retry path as above
                 self.logger.error(f"Exception processing message {msg_id}: {e}", exc_info=True)
                 self.messages_failed += 1
-
-                # Don't ACK on exception - leave for retry
-                # Emit to DLQ for tracking
-                try:
-                    decoded_data = {}
-                    for k, v in raw_data.items():
-                        key = k.decode() if isinstance(k, bytes) else k
-                        value = v.decode() if isinstance(v, bytes) else v
-                        decoded_data[key] = value
-                    await self._emit_to_dead_letter_queue(stream, msg_id, decoded_data, str(e))
-                except:
-                    pass  # Don't fail if DLQ emission fails
 
     async def _register_worker(self):
         """Register worker in Redis Cluster for service discovery"""
@@ -720,38 +714,11 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         for task in self._tasks.values():
             task.cancel()
 
-        # Remove this consumer from all consumer groups it joined
-        # This prevents messages from getting stuck in PENDING state when worker dies
-        if self.redis and self._consumer_groups_created:
-            for stream_key in self._consumer_groups_created:
-                try:
-                    # Get consumer group name (derived from stream name)
-                    stream_str = stream_key.decode() if isinstance(stream_key, bytes) else stream_key
-                    # Extract stream type from key (e.g., "{shard:0}:task:ready" -> "task")
-                    parts = stream_str.split(':')
-                    if len(parts) >= 3:
-                        stream_type = parts[1]  # e.g., "task", "workflow", "signal"
-                        consumer_group = f"{stream_type}-group"
-
-                        # Delete this consumer from the group
-                        # XGROUP DELCONSUMER returns number of pending messages that were reassigned
-                        pending_count = await self.redis.xgroup_delconsumer(
-                            stream_key,
-                            consumer_group.encode(),
-                            self.config.consumer_name.encode()
-                        )
-                        if pending_count > 0:
-                            self.logger.warning(
-                                f"Removed consumer {self.config.consumer_name} from {stream_str} "
-                                f"with {pending_count} pending messages"
-                            )
-                        else:
-                            self.logger.info(
-                                f"Removed consumer {self.config.consumer_name} from {stream_str}"
-                            )
-                except Exception as e:
-                    # Don't fail cleanup if consumer deletion fails
-                    self.logger.warning(f"Failed to remove consumer from {stream_key}: {e}")
+        # NOTE: the consumer is deliberately NOT removed from its groups here.
+        # XGROUP DELCONSUMER would discard its pending messages - i.e. exactly the
+        # messages that were in flight when we were stopped. They stay pending and
+        # are re-processed when this worker (same worker_id) starts again, or
+        # claimed by another worker once this one's registry entry has expired.
 
         # Unregister worker from cluster
         key = f"{{shard:0}}:worker:registry:{self.config.worker_type}:{self.config.worker_id}"

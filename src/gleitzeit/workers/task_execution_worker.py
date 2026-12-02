@@ -217,6 +217,12 @@ class TaskExecutionWorker(BaseWorker):
 
             if task_state:
                 current_status = task_state.get(b"status", b"").decode()
+                if current_status == "completed":
+                    # Redelivered after the result was already stored (e.g. the
+                    # worker died between storing the result and ACKing): don't
+                    # run it again.
+                    logger.info(f"Task {task_id} already completed, skipping redelivered message")
+                    return True
                 if current_status == "cancelled":
                     logger.info(f"Task {task_id} was cancelled, skipping execution")
                     # Emit cancellation confirmation event
@@ -360,14 +366,13 @@ class TaskExecutionWorker(BaseWorker):
 
             return success
 
-            # All paths should have returned by now
-            return True
-
         except Exception as e:
             logger.error(f"Task execution failed for {task_id}: {e}", exc_info=True)
             await self.handle_task_failure(task_id, workflow_id, str(e))
-            # Let the base worker handle retry logic
-            return False  # Don't ACK, allow retry
+            # The failure is recorded and sent to the RetryWorker, which owns task
+            # retries. ACK the message - redelivering it as well would run (and
+            # retry) the task twice.
+            return True
 
     async def handle_execution_result(
         self,

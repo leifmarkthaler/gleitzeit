@@ -281,14 +281,13 @@ class RetryWorker(BaseWorker):
                     'attempt': next_attempt,
                     'delay': delay,
                     'wake_time': wake_time,
-                    'bucket': bucket,
                     'error': error_msg
                 }
             )
 
         logger.info(
             f"Scheduled retry for {task_id} in {delay:.2f}s "
-            f"(attempt {next_attempt}, bucket={bucket})"
+            f"(attempt {next_attempt})"
         )
 
     async def _mark_permanently_failed(
