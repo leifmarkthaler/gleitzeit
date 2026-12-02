@@ -144,6 +144,7 @@ class StatelessRetryService:
         self.non_retryable_patterns = [
             '[TASK_EXECUTION_FAILED]',
             '[INVALID_PARAMS]',
+            '[TASK_PARAMETER_ERROR]',
             '[VALIDATION_FAILED]',
             'HandlerExecutionError',
             'Missing required parameter',

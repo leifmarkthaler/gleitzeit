@@ -562,7 +562,9 @@ async def get_resource_usage():
 async def get_configuration():
     """Get system configuration (sanitized)"""
 
-    from ..main import CONFIG
+    from ...core.config_manager import load_config
+    CONFIG = load_config()
+    serve_api = CONFIG.get("serve", {}).get("api", {})
 
     # Return sanitized config (remove sensitive data)
     safe_config = {
@@ -570,8 +572,8 @@ async def get_configuration():
             "mode": CONFIG.get("redis", {}).get("mode", "single")
         },
         "api": {
-            "host": CONFIG.get("api", {}).get("host", "0.0.0.0"),
-            "port": CONFIG.get("api", {}).get("port", 8000)
+            "host": serve_api.get("host", "0.0.0.0"),
+            "port": serve_api.get("port", 8000)
         },
         "auth": {
             "enabled": CONFIG.get("auth", {}).get("enabled", False),

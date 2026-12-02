@@ -166,8 +166,8 @@ async def get_rate_limit_status(
     ttl = await redis.ttl(rate_key)
 
     # Get limits from config
-    from ..main import CONFIG
-    rate_config = CONFIG.get('security', {}).get('rate_limiting', {})
+    from ...core.config_manager import load_config
+    rate_config = load_config().get('security', {}).get('rate_limiting', {})
     limit = rate_config.get('requests_per_minute', 60)
 
     current_count = int(count) if count else 0

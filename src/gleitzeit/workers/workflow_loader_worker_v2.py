@@ -654,9 +654,15 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                         f"Available protocols: {', '.join(sorted(self.supported_methods.keys()))}"
                     )
 
-            # Validate method and required parameters
-            method = task.get('method')
-            if method and method in self.method_requirements:
+            # Validate method and required parameters (the type's default method
+            # if none is given - so a python task without `code` is caught here)
+            method = task.get('method') or (self._get_method_for_task(task, task_type) if task_type and protocol else None)
+            if method and protocol in self.supported_methods and method not in self.supported_methods[protocol]:
+                errors.append(
+                    f"Task {task_id}: method '{method}' is not supported by {protocol}. "
+                    f"Available: {', '.join(sorted(self.supported_methods[protocol]))}"
+                )
+            elif method and method in self.method_requirements:
                 params = task.get('params', {})
                 required_params = self.method_requirements[method].get('required', [])
 
@@ -670,7 +676,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             if not task_id:
                 continue  # Already reported as error in first loop
 
-            dependencies = task.get('dependencies', [])
+            dependencies = task.get('depends_on', task.get('dependencies', []))
             for dep in dependencies:
                 if dep not in task_ids:
                     errors.append(f"Task {task_id} has unknown dependency: {dep}")

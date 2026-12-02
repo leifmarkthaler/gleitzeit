@@ -64,8 +64,12 @@ class ReconciliationShardAssignment:
         # Step 1: Register this instance
         await self._register_instance()
 
-        # Step 2: Get all active instances
+        # Step 2: Get all active instances (always including ourselves - our own
+        # registration may not be visible yet, which used to divide by zero)
         active_instances = await self._get_active_instances()
+        if self.instance_id not in active_instances:
+            active_instances.append(self.instance_id)
+        self._last_known_instances = set(active_instances)
 
         # Step 3: Calculate shard distribution
         num_instances = len(active_instances)
