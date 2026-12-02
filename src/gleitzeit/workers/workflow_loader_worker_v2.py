@@ -182,9 +182,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 )
 
             # Transform to protocol-based workflow
-            logger.info(f"Raw workflow before transform: {json.dumps(raw_workflow, indent=2)}")
             workflow = await self.transform_workflow(raw_workflow, workflow_id)
-            logger.info(f"Workflow after transform: {json.dumps(workflow, indent=2)}")
+            logger.debug(f"Transformed workflow {workflow_id}: "
+                         f"{json.dumps(workflow, default=str)[:2000]}")
 
             # Validate workflow
             validation_errors = self.validate_workflow(workflow)

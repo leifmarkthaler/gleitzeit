@@ -79,33 +79,59 @@ class AsyncProcessManager:
 
         self._running = True
 
+    MAX_LOG_LINE = 16 * 1024  # longer lines are cut (with a note) in the log file
+
     async def _stream_output(self, stream, name: str, log_file: Path, prefix: str = ""):
-        """Stream output from a process to a log file"""
+        """Copy a worker's output to its log file until the process closes it.
+
+        Reads in chunks, not readline(): a line longer than the stream limit (64 KB)
+        made readline() raise and ended this task - nobody drained the pipe any
+        more, so the worker blocked on its next write and stood still.
+        """
         try:
             with open(log_file, 'a') as f:
+                pending = b""
                 while True:
-                    line = await stream.readline()
-                    if not line:
+                    chunk = await stream.read(64 * 1024)
+                    if not chunk:
+                        if pending:
+                            self._write_log_line(f, name, prefix, pending)
                         break
-
-                    decoded_line = line.decode('utf-8', errors='replace')
-                    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    log_line = f"[{timestamp}] {prefix}{decoded_line}"
-
-                    # Write to file
-                    f.write(log_line)
-                    f.flush()
-
-                    # Surface real errors/warnings only. Matching bare words like
-                    # "error" mislabels normal lines (e.g. uvicorn's "uvicorn.error" logger).
-                    level = _classify_log_line(decoded_line)
-                    if level == logging.ERROR:
-                        logger.error(f"{name}: {decoded_line.strip()}")
-                    elif level == logging.WARNING:
-                        logger.warning(f"{name}: {decoded_line.strip()}")
-
+                    pending += chunk
+                    *lines, pending = pending.split(b"\n")
+                    for line in lines:
+                        self._write_log_line(f, name, prefix, line + b"\n")
+                    if len(pending) > self.MAX_LOG_LINE:
+                        # an endless line: write what we have, drop the rest of it
+                        self._write_log_line(f, name, prefix, pending + b"\n")
+                        pending = b""
         except Exception as e:
             logger.error(f"Error streaming output for {name}: {e}")
+            # keep draining, or the worker blocks once the pipe buffer is full
+            try:
+                while await stream.read(64 * 1024):
+                    pass
+            except Exception:
+                pass
+
+    def _write_log_line(self, f, name: str, prefix: str, line: bytes):
+        try:
+            if len(line) > self.MAX_LOG_LINE:
+                line = line[:self.MAX_LOG_LINE] + f" ... [{len(line) - self.MAX_LOG_LINE} more bytes cut]\n".encode()
+            decoded_line = line.decode('utf-8', errors='replace')
+            timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            f.write(f"[{timestamp}] {prefix}{decoded_line}")
+            f.flush()
+
+            # Surface real errors/warnings only. Matching bare words like
+            # "error" mislabels normal lines (e.g. uvicorn's "uvicorn.error" logger).
+            level = _classify_log_line(decoded_line)
+            if level == logging.ERROR:
+                logger.error(f"{name}: {decoded_line.strip()}")
+            elif level == logging.WARNING:
+                logger.warning(f"{name}: {decoded_line.strip()}")
+        except Exception as e:
+            logger.error(f"Could not write a log line of {name}: {e}")
 
     async def start_process(
         self,

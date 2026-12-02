@@ -262,3 +262,22 @@ async def test_find_running_local_workers():
         await client.aclose()
         fake_worker.kill()
         await fake_worker.wait()
+
+
+# --------------------------------------------------------------------------- worker output
+
+@pytest.mark.asyncio
+async def test_long_output_lines_do_not_block_the_worker(tmp_path):
+    """A line longer than the stream limit (64 KB) ended the log reader; the pipe
+    filled up and the worker blocked on its next write (the API froze)."""
+    pm = AsyncProcessManager(log_dir=tmp_path, file_logging_enabled=True)
+    script = ("import sys, time\ntime.sleep(1.5)\n"
+              "print('x' * 300000, flush=True)\n"
+              "for i in range(2000): print('after', i, 'y' * 100, flush=True)\n"
+              "print('done', flush=True)\n")
+    info = await pm.start_process("chatty", [sys.executable, "-c", script])
+    await asyncio.wait_for(info.process.wait(), timeout=20)   # used to hang here
+    await asyncio.sleep(0.3)
+    log = "".join(p.read_text() for p in tmp_path.glob("chatty_*.log"))
+    assert "more bytes cut" in log and "after 1999" in log and "done" in log
+    assert max(len(line) for line in log.splitlines()) < 20_000
