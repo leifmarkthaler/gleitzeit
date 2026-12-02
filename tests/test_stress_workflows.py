@@ -142,10 +142,12 @@ class WorkflowStressTest:
         connector = aiohttp.TCPConnector(limit=self.concurrent_requests)
         cookie_jar = aiohttp.DummyCookieJar()
 
+        from gleitzeit.core.api_token import load_token
         async with aiohttp.ClientSession(
             timeout=timeout,
             connector=connector,
-            cookie_jar=cookie_jar
+            cookie_jar=cookie_jar,
+            headers={"X-API-Key": load_token() or ""}
         ) as session:
             # Submit in batches
             for batch_start in range(0, self.total_workflows, self.concurrent_requests):

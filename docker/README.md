@@ -11,8 +11,13 @@ docker compose -f docker/docker-compose.yml down            # or: make down
 ```
 
 - API: http://127.0.0.1:8000, UI: http://127.0.0.1:8004
-- Ports are published on **127.0.0.1 only**. The API has no real authentication
-  yet, so don't publish it on other interfaces.
+- Both need the **API token** (the UI asks for it once). On first start `serve`
+  generates one and keeps it in the `gleitzeit_token` volume:
+  `docker compose -f docker/docker-compose.yml exec gleitzeit gleitzeit token`
+  prints it. To use your own, set `GLEITZEIT_API_TOKEN` when running compose.
+- Ports are published on **127.0.0.1 only**. Traffic is plain HTTP: before
+  making the ports reachable from other machines, put a TLS proxy in front
+  (otherwise the token travels unencrypted).
 - Redis is internal to the compose network (it does not clash with a Redis on
   your host) and keeps its data in the `gleitzeit_redis-data` volume.
   `make clean` (`down -v`) deletes it.

@@ -548,8 +548,8 @@ async def test_signal_events_websocket():
 @pytest.mark.asyncio
 async def test_error_handling():
     """Test WebSocket error handling."""
-    # Test with invalid URL (no auto_login since server doesn't exist)
-    async with GleitzeitClient(api_url="http://localhost:9999", auto_login=False) as client:
+    # Test with an unreachable URL
+    async with GleitzeitClient(api_url="http://localhost:9999") as client:
         stats = await client.get_connection_stats()
         assert stats["status"] in ["error", "timeout"]
         assert stats["connected"] is False

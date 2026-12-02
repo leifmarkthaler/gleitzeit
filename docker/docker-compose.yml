@@ -5,8 +5,10 @@
 #   docker compose -f docker/docker-compose.yml down            # stop (data kept)
 #
 # API: http://127.0.0.1:8000   UI: http://127.0.0.1:8004
-# Ports are published on 127.0.0.1 only. Gleitzeit's API has no real
-# authentication yet - do not publish it on other interfaces.
+# Both need the API token. Print it with:
+#   docker compose -f docker/docker-compose.yml exec gleitzeit gleitzeit token
+# or set your own: GLEITZEIT_API_TOKEN=... docker compose ... up -d
+# Ports are published on 127.0.0.1 only; put TLS in front before exposing them.
 
 name: gleitzeit
 
@@ -31,9 +33,13 @@ services:
     image: gleitzeit:0.0.8
     environment:
       REDIS_URL: redis://redis:6379
+      # Optional: your own token; empty = the generated one in the token volume
+      GLEITZEIT_API_TOKEN: ${GLEITZEIT_API_TOKEN:-}
     volumes:
       # Your configuration (worker counts, handler settings, ...)
       - ../gleitzeit.yaml:/app/gleitzeit.yaml:ro
+      # The generated API token (kept across rebuilds)
+      - token:/home/gleitzeit/.gleitzeit
     ports:
       - "127.0.0.1:8000:8000"   # API
       - "127.0.0.1:8004:8004"   # UI
@@ -52,3 +58,4 @@ services:
 
 volumes:
   redis-data:
+  token:

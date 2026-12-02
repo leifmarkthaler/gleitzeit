@@ -76,7 +76,7 @@ class WebSocketMixin:
         async def event_listener():
             """Background task that listens to WebSocket events."""
             try:
-                async with websockets.connect(ws_url) as websocket:
+                async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
                     # Wait for connection confirmation
                     conn_msg = await websocket.recv()
                     logger.info(f"WebSocket connected: {conn_msg}")
@@ -230,7 +230,7 @@ class WebSocketMixin:
         ws_scheme = "wss" if parsed.scheme == "https" else "ws"
         ws_url = f"{ws_scheme}://{parsed.netloc}/ws/events"
 
-        async with websockets.connect(ws_url) as websocket:
+        async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
             # Wait for connection
             await websocket.recv()
 
@@ -305,7 +305,7 @@ class WebSocketMixin:
         failed = {}
         remaining = set(workflow_ids)
 
-        async with websockets.connect(ws_url) as websocket:
+        async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
             # Connect and subscribe
             await websocket.recv()  # connection message
             await websocket.send(json.dumps({
@@ -415,7 +415,7 @@ class WebSocketMixin:
 
         final_event = None
 
-        async with websockets.connect(ws_url) as websocket:
+        async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
             # Connect and subscribe FIRST (so we don't miss any events)
             await websocket.recv()
             await websocket.send(json.dumps({
@@ -542,7 +542,7 @@ class WebSocketMixin:
         try:
             start = asyncio.get_event_loop().time()
 
-            async with websockets.connect(ws_url) as websocket:
+            async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
                 # Measure connection time
                 await websocket.recv()  # connection message
                 connect_time = (asyncio.get_event_loop().time() - start) * 1000
@@ -646,7 +646,7 @@ class WebSocketMixin:
             "total_events": 0
         }
 
-        async with websockets.connect(ws_url) as websocket:
+        async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
             # Connect with no filters (receive all events)
             await websocket.recv()
             await websocket.send(json.dumps({"action": "subscribe"}))

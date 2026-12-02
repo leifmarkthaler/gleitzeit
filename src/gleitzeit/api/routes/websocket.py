@@ -5,6 +5,7 @@ WebSocket Routes for Real-Time Updates
 import logging
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from ..services.event_broadcaster import get_broadcaster
+from ..token_auth import websocket_authorized
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,10 @@ async def websocket_events(websocket: WebSocket):
         "data": {...}
     }
     """
+    if not websocket_authorized(websocket):
+        await websocket.close(code=1008, reason="Missing or wrong API token")
+        return
+
     broadcaster = get_broadcaster()
 
     try:

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends
 import redis.asyncio as aioredis
 
 from ..dependencies import get_redis
+from ..token_auth import require_token
 
 router = APIRouter()
 
@@ -51,7 +52,7 @@ async def liveness_check():
     return {"alive": True}
 
 
-@router.get("/detailed")
+@router.get("/detailed", dependencies=[Depends(require_token)])
 async def detailed_health_check(
     redis: aioredis.Redis = Depends(get_redis)
 ):
@@ -97,7 +98,7 @@ async def detailed_health_check(
     }
 
 
-@router.get("/cluster")
+@router.get("/cluster", dependencies=[Depends(require_token)])
 async def cluster_health_check(
     redis: aioredis.Redis = Depends(get_redis)
 ):
@@ -220,7 +221,7 @@ async def cluster_health_check(
     }
 
 
-@router.get("/coordination")
+@router.get("/coordination", dependencies=[Depends(require_token)])
 async def coordination_health_check(
     redis: aioredis.Redis = Depends(get_redis)
 ):

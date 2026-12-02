@@ -1,8 +1,8 @@
 """
-Gleitzeit 0.0.7 API Server
+Gleitzeit API server
 
-FastAPI-based REST API that submits work to Redis streams for worker processing.
-Based on 0.0.6 architecture but adapted for worker-based execution model.
+FastAPI REST API that submits work to Redis streams for worker processing.
+Every endpoint except /health requires the API token (see core/api_token.py).
 """
 
 import logging
@@ -13,19 +13,12 @@ from contextlib import asynccontextmanager
 from typing import Optional, Dict, Any
 
 from fastapi import FastAPI, Depends
-from fastapi.middleware.cors import CORSMiddleware
 import redis.asyncio as aioredis
 
 from ..core.sharding import default_sharding
 from ..core.instance import initialize_instance
-from .pools.client_pool import ClientPool
-from .middleware.security import (
-    RateLimitMiddleware,
-    RequestTrackingMiddleware,
-    SecurityHeadersMiddleware,
-    AuditLoggingMiddleware,
-    IPWhitelistMiddleware
-)
+from ..core.api_token import ensure_token
+from .token_auth import require_token, set_api_token
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +53,12 @@ async def lifespan(app: FastAPI):
         logger.error(error_msg)
         raise RuntimeError(error_msg)
 
+    # The token every request must carry (env, gleitzeit.yaml or the token file).
+    # Note: with a lifespan, FastAPI never runs @app.on_event("startup") handlers.
+    token, source = ensure_token(_worker_config)
+    set_api_token(token)
+    logger.info(f"API token from {source}")
+
     # Use the injected Redis connection
     app.state.redis = _worker_redis
     logger.info(f"Using Redis connection from worker: {type(app.state.redis)}")
@@ -70,13 +69,6 @@ async def lifespan(app: FastAPI):
     if instance_name:
         initialize_instance(instance_name, instance_role)
         logger.info(f"Initialized instance: {instance_name} with role {instance_role}")
-
-    # Initialize client connection pool with redis_url from worker
-    app.state.client_pool = ClientPool(
-        redis_url=_redis_url,
-        max_clients_per_user=10  # Can be configured
-    )
-    await app.state.client_pool.initialize()
 
     # Store sharding config
     app.state.sharding = default_sharding
@@ -128,110 +120,37 @@ async def lifespan(app: FastAPI):
         await app.state.broadcaster.stop()
         logger.info("Event broadcaster stopped")
 
-    await app.state.client_pool.shutdown()
     await app.state.redis.close()
 
 
 # Create FastAPI application
 app = FastAPI(
     title="Gleitzeit API",
-    version="0.0.7-secure",
-    description="Secure workflow orchestration API with authentication and rate limiting",
+    version="0.0.8",
+    description="Workflow orchestration API. Every endpoint except /health needs the API "
+                "token: `X-API-Key: <token>` (print it with `gleitzeit token`).",
     lifespan=lifespan
 )
 
-# CORS and security middleware will be configured in startup_event
-# after worker injects config from gleitzeit.yaml
-# Do NOT add any middleware here - all middleware uses worker config
-
-
-# Dependency injection helpers are now in dependencies.py
-
-
 # Import and include routers
-from .routes import workflows, tasks, system, health, auth, websocket, metrics, workers
-from .auth.dependencies import init_auth
+from .routes import workflows, tasks, system, health, websocket, metrics, workers
 from .discovery import router as discovery_router
 
-# Initialize authentication and rate limiting
-@app.on_event("startup")
-async def startup_event():
-    """Initialize authentication and middleware on startup"""
-    # Get config from worker injection
-    global _worker_config
-    if _worker_config is None:
-        logger.warning("Worker config not available in startup event")
-        return
-
-    # Initialize auth with config
-    auth_config = _worker_config.get('auth', {})
-
-    # Set GLEITZEIT_AUTO_LOGIN from config
-    if 'auto_login' in auth_config:
-        os.environ['GLEITZEIT_AUTO_LOGIN'] = str(auth_config['auto_login']).lower()
-
-    # Set JWT config from YAML
-    jwt_config = auth_config.get('jwt', {})
-    if 'secret' in jwt_config:
-        os.environ['JWT_SECRET'] = str(jwt_config['secret'])
-
-    init_auth(app.state.redis)
-
-    # Add rate limiting middleware from config
-    rate_limit_config = _worker_config.get('security', {}).get('rate_limiting', {})
-    if rate_limit_config.get('enabled', True):
-        app.add_middleware(
-            RateLimitMiddleware,
-            redis=app.state.redis,
-            default_limit=rate_limit_config.get('default_limit', 100),
-            window=rate_limit_config.get('window', 60)
-        )
-
-    # Add audit logging middleware from config
-    audit_config = _worker_config.get('security', {}).get('audit', {})
-    if audit_config.get('enabled', True):
-        app.add_middleware(
-            AuditLoggingMiddleware,
-            redis=app.state.redis
-        )
-
-    # Add IP whitelist from config
-    ip_whitelist_config = _worker_config.get('security', {}).get('ip_whitelist', {})
-    if ip_whitelist_config.get('enabled', False):
-        whitelist_str = ip_whitelist_config.get('whitelist', '')
-        if whitelist_str:
-            admin_whitelist = whitelist_str.split(',') if isinstance(whitelist_str, str) else whitelist_str
-            app.add_middleware(
-                IPWhitelistMiddleware,
-                whitelist=admin_whitelist
-            )
-
-    logger.info("Security middleware initialized with config from gleitzeit.yaml")
-
-app.include_router(auth.router, prefix="/auth", tags=["authentication"])
-app.include_router(workflows.router, prefix="/workflows", tags=["workflows"])
-app.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
-app.include_router(system.router, prefix="/system", tags=["system"])
+# Everything needs the token, except the health probes (/health, /health/ready,
+# /health/live - the detailed ones check it themselves) and the WebSocket, which
+# checks it before accepting the connection
+_auth = [Depends(require_token)]
+app.include_router(workflows.router, prefix="/workflows", tags=["workflows"], dependencies=_auth)
+app.include_router(tasks.router, prefix="/tasks", tags=["tasks"], dependencies=_auth)
+app.include_router(system.router, prefix="/system", tags=["system"], dependencies=_auth)
 app.include_router(health.router, prefix="/health", tags=["health"])
 app.include_router(websocket.router, tags=["websocket"])
-app.include_router(discovery_router, tags=["discovery"])
-app.include_router(metrics.router, tags=["metrics"])
-app.include_router(workers.router, prefix="/workers", tags=["workers"])
+app.include_router(discovery_router, tags=["discovery"], dependencies=_auth)
+app.include_router(metrics.router, tags=["metrics"], dependencies=_auth)
+app.include_router(workers.router, prefix="/workers", tags=["workers"], dependencies=_auth)
 
 
 @app.get("/")
 async def root():
     """Root endpoint"""
-    return {
-        "name": "Gleitzeit API",
-        "version": "0.0.7-secure",
-        "status": "operational",
-        "description": "Secure workflow orchestration API",
-        "features": [
-            "authentication",
-            "rate_limiting",
-            "request_tracking",
-            "ownership_management",
-            "audit_logging"
-        ]
-    }
+    return {"name": "Gleitzeit API", "version": "0.0.8", "status": "operational", "docs": "/docs"}

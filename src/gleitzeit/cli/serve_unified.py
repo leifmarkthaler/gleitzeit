@@ -222,6 +222,12 @@ async def serve_native_async(
         click.echo("  redis-server                # Manual")
         sys.exit(1)
 
+    # The API token (created on first start); API, UI, client and CLI find it the same way
+    if not workers_only:
+        from ..core.api_token import ensure_token
+        _, token_source = ensure_token(config)
+        click.echo(f"🔑 API token: {token_source}  (print it with: gleitzeit token)")
+
     # Start services based on mode
     if api_only:
         click.echo("🎯 Starting API/UI only (no workers)")

@@ -576,13 +576,7 @@ async def get_configuration():
             "host": serve_api.get("host", "0.0.0.0"),
             "port": serve_api.get("port", 8000)
         },
-        "auth": {
-            "enabled": CONFIG.get("auth", {}).get("enabled", False),
-            "auto_login": CONFIG.get("auth", {}).get("auto_login", False)
-        },
-        "security": {
-            "rate_limiting": CONFIG.get("security", {}).get("rate_limiting", {}).get("enabled", False)
-        }
+        "auth": {"token_required": True}
     }
 
     return safe_config

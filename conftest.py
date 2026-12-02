@@ -8,6 +8,7 @@ and without a running Gleitzeit:
     @pytest.mark.redis   needs Redis       (REDIS_URL, default redis://localhost:6379)
     @pytest.mark.api     needs the API     (GLEITZEIT_API_URL, default http://localhost:8000)
                          -> start it with `gleitzeit serve`
+    @pytest.mark.ui      needs the web UI  (GLEITZEIT_UI_URL, default http://localhost:8004)
     @pytest.mark.slow    long-running (stress) tests, only with --run-slow
 
     pytest -m "not api and not redis"   # pure unit tests only
@@ -26,6 +27,7 @@ if str(src_path) not in sys.path:
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 API_URL = os.environ.get("GLEITZEIT_API_URL", "http://localhost:8000")
+UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")
 
 
 def pytest_addoption(parser):
@@ -35,6 +37,7 @@ def pytest_addoption(parser):
 def pytest_configure(config):
     config.addinivalue_line("markers", "redis: needs a Redis server (REDIS_URL)")
     config.addinivalue_line("markers", "api: needs a running Gleitzeit API (gleitzeit serve)")
+    config.addinivalue_line("markers", "ui: needs the Gleitzeit web UI (gleitzeit serve)")
     config.addinivalue_line("markers", "slow: long-running test, run with --run-slow")
 
 
@@ -48,21 +51,32 @@ def _redis_available() -> bool:
         return False
 
 
-@lru_cache(maxsize=None)
-def _api_available() -> bool:
+def _answers(url: str) -> bool:
     import urllib.request
     try:
-        urllib.request.urlopen(f"{API_URL}/health", timeout=2)
+        urllib.request.urlopen(url, timeout=2)
         return True
-    except Exception as e:  # an HTTP error status still means the API answers
+    except Exception as e:  # an HTTP error status still means it answers
         return hasattr(e, "code")
+
+
+@lru_cache(maxsize=None)
+def _api_available() -> bool:
+    return _answers(f"{API_URL}/health")
+
+
+@lru_cache(maxsize=None)
+def _ui_available() -> bool:
+    return _answers(f"{UI_URL}/login")
 
 
 def pytest_collection_modifyitems(config, items):
     for item in items:
         if "slow" in item.keywords and not config.getoption("--run-slow"):
             item.add_marker(pytest.mark.skip(reason="slow test: use --run-slow"))
+        if "ui" in item.keywords and not _ui_available():
+            item.add_marker(pytest.mark.skip(reason=f"needs the Gleitzeit UI at {UI_URL} (gleitzeit serve)"))
         if "api" in item.keywords and not _api_available():
             item.add_marker(pytest.mark.skip(reason=f"needs the Gleitzeit API at {API_URL} (gleitzeit serve)"))
-        if ("redis" in item.keywords or "api" in item.keywords) and not _redis_available():
+        if ({"redis", "api", "ui"} & set(item.keywords)) and not _redis_available():
             item.add_marker(pytest.mark.skip(reason=f"needs Redis at {REDIS_URL}"))

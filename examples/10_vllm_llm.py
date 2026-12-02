@@ -51,7 +51,7 @@ async def example_vllm_completion():
         ]
     }
 
-    async with GleitzeitClient(auto_login=True) as client:
+    async with GleitzeitClient() as client:
         # Submit workflow
         workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
@@ -106,7 +106,7 @@ async def example_vllm_chat():
         ]
     }
 
-    async with GleitzeitClient(auto_login=True) as client:
+    async with GleitzeitClient() as client:
         # Submit workflow
         workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
@@ -152,7 +152,7 @@ async def example_vllm_streaming():
         ]
     }
 
-    async with GleitzeitClient(auto_login=True) as client:
+    async with GleitzeitClient() as client:
         # Submit workflow
         workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
@@ -190,7 +190,7 @@ async def example_list_models():
         ]
     }
 
-    async with GleitzeitClient(auto_login=True) as client:
+    async with GleitzeitClient() as client:
         # Submit workflow
         workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")
@@ -253,7 +253,7 @@ async def example_multi_step_conversation():
         ]
     }
 
-    async with GleitzeitClient(auto_login=True) as client:
+    async with GleitzeitClient() as client:
         # Submit workflow
         workflow_id = (await client.submit_workflow(workflow)).workflow_id
         print(f"✓ Submitted workflow: {workflow_id}")

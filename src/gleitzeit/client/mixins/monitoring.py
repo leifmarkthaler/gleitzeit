@@ -259,18 +259,3 @@ class MonitoringMixin:
         """
         response = await self._request("GET", "/system/sessions")
         return response.get("sessions", [])
-
-    async def get_rate_limit_status(self) -> Dict[str, Any]:
-        """
-        Get current rate limit status for authenticated user.
-
-        Returns:
-            Rate limit information
-        """
-        response = await self._request("GET", "/auth/rate-limit")
-        return {
-            "limit": response.get("limit", 0),
-            "remaining": response.get("remaining", 0),
-            "reset_in_seconds": response.get("reset_in_seconds", 0),
-            "current": response.get("current", 0)
-        }

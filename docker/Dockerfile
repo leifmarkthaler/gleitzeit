@@ -23,9 +23,11 @@ ENV PATH="/opt/gleitzeit/.venv/bin:${PATH}"
 # Run as an unprivileged user. /app is the working directory: serve reads
 # ./gleitzeit.yaml (mounted by compose; falls back to the packaged default)
 # and writes worker logs to ./logs.
+# ~/.gleitzeit holds the API token file (a volume in compose, so it survives rebuilds)
 RUN useradd --create-home --uid 1000 gleitzeit \
-    && mkdir -p /app/logs \
-    && chown -R gleitzeit:gleitzeit /app
+    && mkdir -p /app/logs /home/gleitzeit/.gleitzeit \
+    && chown -R gleitzeit:gleitzeit /app /home/gleitzeit/.gleitzeit \
+    && chmod 700 /home/gleitzeit/.gleitzeit
 USER gleitzeit
 WORKDIR /app
 

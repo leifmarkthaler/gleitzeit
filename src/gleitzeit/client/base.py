@@ -52,16 +52,9 @@ class BaseClient:
         self._connector: Optional[aiohttp.TCPConnector] = None
         self._cookie_jar = aiohttp.CookieJar()
 
-        # Authentication state (set by AuthMixin)
-        # Only set if not already set by a mixin to avoid overwriting
-        if not hasattr(self, 'session_id'):
-            self.session_id: Optional[str] = None
-        if not hasattr(self, 'jwt_token'):
-            self.jwt_token: Optional[str] = None
+        # The API token (set by AuthMixin)
         if not hasattr(self, 'api_key'):
             self.api_key: Optional[str] = None
-        if not hasattr(self, 'username'):
-            self.username: Optional[str] = None
 
     async def __aenter__(self):
         """Async context manager entry."""
@@ -99,12 +92,8 @@ class BaseClient:
         """Get request headers with authentication."""
         headers = {"Content-Type": "application/json"}
 
-        if self.session_id:
-            headers["X-Session-ID"] = self.session_id
-        elif self.api_key:
+        if self.api_key:
             headers["X-API-Key"] = self.api_key
-        elif self.jwt_token:
-            headers["Authorization"] = f"Bearer {self.jwt_token}"
 
         return headers
 

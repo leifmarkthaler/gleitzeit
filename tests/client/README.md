@@ -5,12 +5,12 @@ Comprehensive tests for the Gleitzeit Python Client SDK.
 ## Test Files
 
 ### `test_client_authentication.py`
-Tests authentication functionality:
-- Session creation and management
-- Session validation and destruction
-- Auto-login functionality
-- Manual authentication
-- User information retrieval
+Tests authentication:
+- API: every endpoint except the health probes needs the API token
+  (`X-API-Key` or `Authorization: Bearer`), also the WebSocket
+- The client finds the token itself; a wrong token fails with a clear error
+- UI: login with the token, HttpOnly/SameSite cookie, cross-site changes refused,
+  the event stream relayed through the UI
 
 ### `test_client_workflows.py`
 Tests workflow operations:
@@ -126,13 +126,13 @@ python testclient/test_client_monitoring.py
 
 ## Test Coverage
 
-### Authentication Tests (6 tests)
-- ✓ Session creation
-- ✓ Session validation
-- ✓ Session destruction
-- ✓ Auto-login
-- ✓ Get current user
-- ✓ Manual authentication
+### Authentication Tests
+- ✓ Missing or wrong token is rejected (401), header and Bearer accepted
+- ✓ Every API area protected; health probes public
+- ✓ WebSocket needs the token
+- ✓ Client finds the token itself; wrong token gives a clear error
+- ✓ UI: login redirect, wrong token, cookie flags, CSRF (Origin), local redirects only
+- ✓ UI relays the API event stream
 
 ### Workflow Tests (9 tests)
 - ✓ Submit simple workflow
@@ -268,7 +268,7 @@ export PYTHONPATH="/home/user/github/gleitzeit 0.0.7/src:$PYTHONPATH"
 
 ## Notes
 
-- Tests use `auto_login=True` by default for convenience
+- Tests use the API token from `~/.gleitzeit/api_token` (created by `gleitzeit serve`)
 - Some tests submit actual workflows to the server
 - Tests are safe to run repeatedly (use unique workflow IDs)
 - Monitoring tests are read-only and don't modify system state

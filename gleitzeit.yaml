@@ -314,12 +314,12 @@ monitoring:
     scale_down_threshold: 10        # Avg queue depth to scale down
 
 # Authentication
+# Authentication: every API request needs the API token (X-API-Key header); the
+# UI asks for it once. Taken from $GLEITZEIT_API_TOKEN, else `token` below, else the
+# token file ~/.gleitzeit/api_token that `gleitzeit serve` creates on first start.
+# Print it with `gleitzeit token`.
 auth:
-  auto_login: true
-  jwt:
-    secret: ${JWT_SECRET:-development-secret-change-in-production}
-    algorithm: HS256
-    expiration: 3600
+  # token: "a-long-random-secret"
 
 # Security
 security:

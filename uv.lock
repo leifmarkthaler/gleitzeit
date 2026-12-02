@@ -530,7 +530,7 @@ requires-dist = [
     { name = "rich", specifier = ">=13.0.0" },
     { name = "simpleeval", specifier = ">=0.9.13" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.23.0" },
-    { name = "websockets", specifier = ">=11.0" },
+    { name = "websockets", specifier = ">=14.0" },
 ]
 provides-extras = ["test"]
 

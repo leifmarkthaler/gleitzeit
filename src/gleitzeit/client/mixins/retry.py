@@ -65,13 +65,10 @@ class RetryMixin:
                 ) as resp:
                     # Handle authentication errors
                     if resp.status == 401:
-                        # Try to re-authenticate once if we have AuthMixin
-                        if hasattr(self, 'handle_auth_error') and attempt == 0:
-                            if await self.handle_auth_error(401):
-                                continue  # Retry with new credentials
-
                         from .auth import AuthenticationError
-                        raise AuthenticationError("Authentication failed")
+                        raise AuthenticationError(
+                            "API token missing or wrong - `gleitzeit token` prints it; pass it as "
+                            "GleitzeitClient(api_key=...) or set GLEITZEIT_API_TOKEN")
 
                     elif resp.status == 403:
                         from .auth import AuthorizationError

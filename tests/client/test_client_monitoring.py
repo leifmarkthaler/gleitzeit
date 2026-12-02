@@ -138,19 +138,6 @@ async def test_get_configuration():
 
 
 @pytest.mark.asyncio
-async def test_get_rate_limit_status():
-    """Test getting rate limit status."""
-    async with GleitzeitClient() as client:
-        rate_limit = await client.get_rate_limit_status()
-
-        print(f"✓ Got rate limit status")
-        print(f"  Limit: {rate_limit['limit']}")
-        print(f"  Remaining: {rate_limit['remaining']}")
-        print(f"  Reset in: {rate_limit['reset_in_seconds']}s")
-        print(f"  Current: {rate_limit['current']}")
-
-
-@pytest.mark.asyncio
 async def test_get_audit_logs():
     """Test getting audit logs."""
     async with GleitzeitClient() as client:
@@ -207,7 +194,6 @@ if __name__ == "__main__":
         asyncio.run(test_get_resource_usage())
         asyncio.run(test_check_api_version())
         asyncio.run(test_get_configuration())
-        asyncio.run(test_get_rate_limit_status())
         asyncio.run(test_get_audit_logs())
         asyncio.run(test_get_error_logs())
         asyncio.run(test_trigger_health_check_all_workers())

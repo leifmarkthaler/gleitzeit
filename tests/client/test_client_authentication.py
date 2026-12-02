@@ -1,92 +1,154 @@
 """
-Tests for GleitzeitClient authentication functionality.
-
-Tests session management, JWT tokens, and API key authentication.
+Authentication against a running Gleitzeit: the API token (API) and the login
+cookie (UI). Regression: the API accepted any X-API-Key (and logged everyone else
+in automatically); the UI had no login and no CSRF protection.
 """
+
+import aiohttp
 import pytest
-import asyncio
-from gleitzeit.client import GleitzeitClient
+import websockets
+
+from conftest import API_URL, UI_URL
+from gleitzeit.client import AuthenticationError, GleitzeitClient
+from gleitzeit.core.api_token import load_token
 
 pytestmark = pytest.mark.api
 
-
-@pytest.mark.asyncio
-async def test_session_creation():
-    """Test creating a new session."""
-    async with GleitzeitClient(auto_login=False) as client:
-        session_id = await client.create_session("test_user")
-        assert session_id is not None
-        assert client.session_id == session_id
-        print(f"✓ Created session: {session_id}")
+PROTECTED = "/workflows/list?limit=1"
 
 
-@pytest.mark.asyncio
-async def test_session_validation():
-    """Test validating an active session."""
-    async with GleitzeitClient(auto_login=False) as client:
-        # Create session first
-        await client.create_session("test_user")
-
-        # Validate it
-        is_valid = await client.validate_session()
-        assert is_valid is True
-        print(f"✓ Session is valid")
+@pytest.fixture(scope="module")
+def token():
+    value = load_token()
+    if not value:
+        pytest.skip("no API token on this machine (gleitzeit serve creates it)")
+    return value
 
 
-@pytest.mark.asyncio
-async def test_session_destruction():
-    """Test destroying a session."""
-    async with GleitzeitClient(auto_login=False) as client:
-        # Create session
-        session_id = await client.create_session("test_user")
-
-        # Destroy it
-        result = await client.destroy_session()
-        assert client.session_id is None
-        print(f"✓ Destroyed session: {session_id}")
+async def _status(path, headers=None, base=API_URL, method="GET"):
+    async with aiohttp.ClientSession() as s:
+        async with s.request(method, f"{base}{path}", headers=headers or {}, allow_redirects=False) as r:
+            return r.status
 
 
-@pytest.mark.asyncio
-async def test_auto_login():
-    """Test automatic login on connection."""
-    async with GleitzeitClient(
-        auto_login=True,
-        username="test_user"
-    ) as client:
-        # Session should be automatically created
-        assert client.session_id is not None
-        print(f"✓ Auto-login created session: {client.session_id}")
+# ---------------------------------------------------------------- API
+
+@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong"}, {"Authorization": "Bearer wrong"},
+                                     {"X-API-Key": ""}])
+async def test_api_rejects_missing_or_wrong_token(headers):
+    assert await _status(PROTECTED, headers) == 401
 
 
-@pytest.mark.asyncio
-async def test_get_current_user():
-    """Test getting current user information."""
-    async with GleitzeitClient() as client:
-        user_info = await client.get_current_user()
-        assert "username" in user_info or "user_id" in user_info
-        print(f"✓ Got user info: {user_info}")
+async def test_api_accepts_the_token_as_header_or_bearer(token):
+    assert await _status(PROTECTED, {"X-API-Key": token}) == 200
+    assert await _status(PROTECTED, {"Authorization": f"Bearer {token}"}) == 200
 
 
-@pytest.mark.asyncio
-async def test_manual_authentication():
-    """Test manual authentication without auto-login."""
-    client = GleitzeitClient(auto_login=False)
-
-    try:
-        await client.connect()
-        session_id = await client.create_session("manual_user")
-        assert session_id is not None
-        print(f"✓ Manual authentication successful: {session_id}")
-    finally:
-        await client.close()
+@pytest.mark.parametrize("path", ["/workers/", "/system/config", "/tasks/x", "/health/detailed",
+                                  "/discovery/topology", "/metrics"])
+async def test_every_area_is_protected(path):
+    assert await _status(path) == 401
 
 
-if __name__ == "__main__":
-    print("Running authentication tests...\n")
-    asyncio.run(test_session_creation())
-    asyncio.run(test_session_validation())
-    asyncio.run(test_session_destruction())
-    asyncio.run(test_auto_login())
-    asyncio.run(test_get_current_user())
-    asyncio.run(test_manual_authentication())
-    print("\n✓ All authentication tests passed!")
+@pytest.mark.parametrize("path", ["/health/", "/health/ready", "/health/live"])
+async def test_health_probes_are_public(path):
+    assert await _status(path) == 200
+
+
+async def test_websocket_needs_the_token(token):
+    ws_url = API_URL.replace("http", "ws", 1) + "/ws/events"
+    with pytest.raises(Exception):
+        async with websockets.connect(ws_url) as ws:
+            await ws.recv()
+    async with websockets.connect(ws_url, additional_headers={"X-API-Key": token}) as ws:
+        assert '"connected"' in await ws.recv()
+
+
+async def test_client_finds_the_token_itself():
+    async with GleitzeitClient(API_URL) as client:
+        assert client.api_key
+        await client.list_workflows(limit=1)
+
+
+async def test_client_with_wrong_token_fails_clearly():
+    async with GleitzeitClient(API_URL, api_key="wrong") as client:
+        with pytest.raises(AuthenticationError, match="gleitzeit token"):
+            await client.list_workflows(limit=1)
+
+
+# ---------------------------------------------------------------- UI
+
+@pytest.fixture
+async def ui_session(token):
+    """An aiohttp session logged in to the UI."""
+    jar = aiohttp.CookieJar(unsafe=True)   # cookies for an IP host like 127.0.0.1
+    async with aiohttp.ClientSession(cookie_jar=jar) as s:
+        async with s.post(f"{UI_URL}/login", data={"token": token, "next": "/workflows"},
+                          headers={"Origin": UI_URL}, allow_redirects=False) as r:
+            assert r.status == 303 and r.headers["Location"] == "/workflows"
+            cookie = r.cookies["gleitzeit_session"]
+            assert cookie["httponly"] and cookie["samesite"].lower() == "strict"
+            assert cookie.value != token          # the token itself never goes to the browser
+        yield s
+
+
+@pytest.mark.ui
+async def test_ui_pages_redirect_to_login():
+    async with aiohttp.ClientSession() as s:
+        async with s.get(f"{UI_URL}/workflows", allow_redirects=False) as r:
+            assert r.status == 303 and r.headers["Location"].startswith("/login?next=/workflows")
+        async with s.get(f"{UI_URL}/api/workflows/list") as r:
+            assert r.status == 401
+        async with s.get(f"{UI_URL}/static/css/main.css") as r:
+            assert r.status == 200
+
+
+@pytest.mark.ui
+async def test_ui_wrong_token_is_rejected():
+    async with aiohttp.ClientSession() as s:
+        async with s.post(f"{UI_URL}/login", data={"token": "wrong"}, headers={"Origin": UI_URL},
+                          allow_redirects=False) as r:
+            assert r.status == 303 and "error=1" in r.headers["Location"]
+            assert "gleitzeit_session" not in r.cookies
+
+
+@pytest.mark.ui
+async def test_ui_login_gives_access(ui_session):
+    async with ui_session.get(f"{UI_URL}/workflows") as r:
+        assert r.status == 200 and "Log out" in await r.text()
+    async with ui_session.get(f"{UI_URL}/api/workflows/list?limit=1") as r:
+        assert r.status == 200
+
+
+@pytest.mark.ui
+@pytest.mark.parametrize("origin", [None, "http://evil.example"])
+async def test_ui_refuses_cross_site_changes(ui_session, origin):
+    headers = {"Origin": origin} if origin else {}
+    async with ui_session.post(f"{UI_URL}/api/workflows/nope/cancel", headers=headers) as r:
+        assert r.status == 403
+
+
+@pytest.mark.ui
+async def test_ui_same_origin_changes_pass(ui_session):
+    async with ui_session.post(f"{UI_URL}/api/workflows/nope/retry", headers={"Origin": UI_URL}) as r:
+        assert r.status == 404          # reached the API: unknown workflow
+
+
+@pytest.mark.ui
+async def test_ui_login_redirect_stays_local(token):
+    async with aiohttp.ClientSession() as s:
+        async with s.post(f"{UI_URL}/login", data={"token": token, "next": "//evil.example/x"},
+                          headers={"Origin": UI_URL}, allow_redirects=False) as r:
+            assert r.headers["Location"] == "/"
+
+
+@pytest.mark.ui
+async def test_ui_event_relay(ui_session):
+    cookie = ui_session.cookie_jar.filter_cookies(UI_URL)["gleitzeit_session"].value
+    ws_url = UI_URL.replace("http", "ws", 1) + "/ws/events"
+    headers = {"Cookie": f"gleitzeit_session={cookie}", "Origin": UI_URL}
+    async with websockets.connect(ws_url, additional_headers=headers) as ws:
+        assert '"connected"' in await ws.recv()     # relayed from the API
+    with pytest.raises(Exception):                   # no cookie: refused
+        async with websockets.connect(ws_url, additional_headers={"Origin": UI_URL}) as ws:
+            await ws.recv()

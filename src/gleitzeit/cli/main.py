@@ -482,6 +482,27 @@ def show_metrics(ctx):
 
 
 # `gleitzeit serve` (native supervisor; Docker runs the same command in a container)
+@cli.command('token')
+@click.option('--create', is_flag=True, help='Create the token file if no token is configured yet')
+def token(create: bool):
+    """
+    Print the API token (for the UI login, curl, other machines).
+
+    \b
+    Taken from: $GLEITZEIT_API_TOKEN, `auth.token` in gleitzeit.yaml, or the
+    token file ~/.gleitzeit/api_token (created by `gleitzeit serve`).
+    Use it as:  curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/...
+    """
+    from ..core.api_token import ensure_token, find_token
+
+    value, source = ensure_token() if create else find_token()
+    if not value:
+        raise click.ClickException(
+            f"No API token yet - `gleitzeit serve` creates one ({source}), or use --create")
+    click.echo(value)
+    click.echo(f"(from {source})", err=True)
+
+
 cli.add_command(serve_unified, name='serve')
 cli.add_command(logs)
 cli.add_command(scale)
