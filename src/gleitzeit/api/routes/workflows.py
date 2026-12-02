@@ -13,7 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Response
 from pydantic import BaseModel, Field
 
 from ...core.sharding import default_sharding
-from ...core.workflow_state import ResumeError, request_resume
+from ...core import replay
+from ...core.event_store import EventLevel, EventStore
+from ...core.events import EventType
+from ...core.workflow_state import (ResumeError, get_workflow_definition, get_workflow_status,
+                                   request_resume)
 from ..dependencies import get_redis
 
 logger = logging.getLogger(__name__)
@@ -238,6 +242,32 @@ async def validate_workflow(
     }
 
 
+async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
+                   metadata: Optional[Dict[str, Any]] = None) -> str:
+    """Hand a workflow to the WorkflowLoader. Returns the stream it went to."""
+    if "workflow_id" not in workflow:
+        workflow["workflow_id"] = workflow_id
+    now = datetime.utcnow().isoformat().encode()
+    # State first: written after the stream entry it could overwrite a status
+    # the loader already set
+    await redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(), mapping={
+        b"workflow_id": workflow_id.encode(),
+        b"status": b"submitted",
+        b"submitted_at": now,
+    })
+    stream_key = default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id)
+    message_id = await redis.xadd(stream_key.encode(), {
+        b"workflow_id": workflow_id.encode(),
+        b"workflow": json.dumps(workflow).encode(),
+        b"metadata": json.dumps(metadata or {}).encode(),
+        b"submitted_at": now,
+        b"source": b"api",
+    })
+    await redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(),
+                     b"stream_message_id", message_id)
+    return stream_key
+
+
 @router.post("/submit", response_model=WorkflowSubmitResponse)
 async def submit_workflow(
     request: WorkflowSubmitRequest,
@@ -252,55 +282,101 @@ async def submit_workflow(
     3. Processed by DependencyWorker to create tasks
     4. Tasks executed by TaskExecutionWorker
     """
-    # Generate workflow ID if not provided
     workflow_id = request.workflow_id or str(uuid.uuid4())
-
-    # Add workflow ID to the workflow if not present
-    if "workflow_id" not in request.workflow:
-        request.workflow["workflow_id"] = workflow_id
-
-    metadata = request.metadata.copy() if request.metadata else {}
-
-    # Prepare submission data
-    submission_data = {
-        b"workflow_id": workflow_id.encode(),
-        b"workflow": json.dumps(request.workflow).encode(),
-        b"metadata": json.dumps(metadata).encode(),
-        b"submitted_at": datetime.utcnow().isoformat().encode(),
-        b"source": b"api",
-    }
-
     try:
-        # Submit to workflow:load stream (sharded by workflow_id)
-        stream_key = default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id)
-
-        # Add to stream
-        message_id = await redis.xadd(
-            stream_key.encode(),
-            submission_data
-        )
-
-        # Store initial workflow state
-        workflow_key = default_sharding.get_workflow_key("state", workflow_id)
-        await redis.hset(
-            workflow_key.encode(),
-            mapping={
-                b"workflow_id": workflow_id.encode(),
-                b"status": b"submitted",
-                b"submitted_at": datetime.utcnow().isoformat().encode(),
-                b"stream_message_id": message_id,
-            }
-        )
-
-        return WorkflowSubmitResponse(
-            workflow_id=workflow_id,
-            status="submitted",
-            message=f"Workflow submitted to stream {stream_key}",
-            submitted_at=datetime.utcnow().isoformat()
-        )
-
+        stream_key = await _enqueue(redis, request.workflow, workflow_id, request.metadata)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to submit workflow: {str(e)}")
+    return WorkflowSubmitResponse(
+        workflow_id=workflow_id,
+        status="submitted",
+        message=f"Workflow submitted to stream {stream_key}",
+        submitted_at=datetime.utcnow().isoformat()
+    )
+
+
+class ReplayRequest(BaseModel):
+    """Replay a finished workflow as a new, linked run."""
+    from_task: Optional[str] = Field(None, description="Task id to re-run from (with everything downstream); "
+                                                      "default: everything, unless the definition changed")
+    workflow: Optional[Dict[str, Any]] = Field(None, description="Corrected workflow definition; "
+                                                                "default: the original one")
+
+
+@router.post("/{workflow_id}/replay")
+async def replay_workflow(
+    workflow_id: str,
+    request: ReplayRequest,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """Replay a finished workflow as a new run linked to it (the original is not
+    changed). Tasks that need not run again reuse the original's results - see
+    core/replay.py for the rules."""
+    original = await get_workflow_definition(redis, workflow_id)
+    if not original:
+        raise HTTPException(status_code=404, detail=f"Workflow {workflow_id} not found")
+    status = await get_workflow_status(redis, workflow_id)
+    if status not in replay.FINISHED:
+        raise HTTPException(status_code=400, detail=f"Only finished workflows can be replayed (this one is {status})")
+
+    new_raw = request.workflow or replay.submittable(original)
+    loaded, errors = await _check_workflow(new_raw)
+    if errors:
+        raise HTTPException(status_code=400, detail={"message": "Invalid workflow", "errors": errors})
+
+    completed = set()
+    for t in original.get("tasks", []):
+        if await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status") == b"completed":
+            completed.add(t.get("key", t["id"]))
+    try:
+        p = replay.plan(original, loaded, completed, request.from_task)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    changed = bool(request.workflow is not None and (p["changed"] or p["added"] or p["removed"]))
+    new_id = f"workflow-{uuid.uuid4()}"
+    await redis.hset(replay.plan_key(new_id), mapping={
+        b"replay_of": workflow_id.encode(),
+        b"from_task": (request.from_task or "").encode(),
+        b"definition_changed": b"1" if changed else b"0",
+        b"changes": json.dumps({k: p[k] for k in ("changed", "added", "removed")}).encode(),
+        b"reuse": json.dumps(p["reuse"]).encode(),
+    })
+    await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
+    await EventStore(redis).store_event(
+        event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
+        data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,
+              "rerun": p["rerun"], "reused": sorted(p["reuse"])})
+    await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id})
+    return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
+            "rerun": p["rerun"], "reused": sorted(p["reuse"]), "definition_changed": changed,
+            "changed": p["changed"], "added": p["added"], "removed": p["removed"]}
+
+
+@router.get("/{workflow_id}/lineage")
+async def workflow_lineage(workflow_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """Where a run comes from (replay_of chain, oldest first) and its replays."""
+    state_key = lambda wf: default_sharding.get_workflow_key("state", wf).encode()
+    if not await redis.exists(state_key(workflow_id)):
+        raise HTTPException(status_code=404, detail=f"Workflow {workflow_id} not found")
+
+    async def describe(wf):
+        st = {k.decode(): v.decode() for k, v in (await redis.hgetall(state_key(wf))).items()}
+        return {k: st.get(k) for k in ("workflow_id", "name", "status", "submitted_at", "replay_of",
+                                       "replay_from_task", "replay_of_task", "replay_definition_changed",
+                                       "reused_tasks")
+                if st.get(k)} | {"workflow_id": wf}
+
+    ancestors, current = [], await describe(workflow_id)
+    seen = {workflow_id}
+    while current.get("replay_of") and current["replay_of"] not in seen:
+        seen.add(current["replay_of"])
+        current = await describe(current["replay_of"])
+        ancestors.insert(0, current)
+    replays = [await describe(m.decode()) for m in await redis.zrange(replay.replays_key(workflow_id), 0, -1)]
+    plan_raw = await redis.hgetall(replay.plan_key(workflow_id))
+    return {"workflow": await describe(workflow_id), "ancestors": ancestors, "replays": replays,
+            "changes": json.loads(plan_raw[b"changes"]) if plan_raw.get(b"changes") else None}
 
 
 @router.get("/{workflow_id}")

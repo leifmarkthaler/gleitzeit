@@ -13,6 +13,7 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core.replay import plan_key
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_definition,
                                    get_workflow_status, is_workflow_finished)
 from ..core.cache import LRUCache
@@ -168,8 +169,19 @@ class DependencyWorker(BaseWorker):
                 json.dumps(deps).encode()
             )
 
-        # Find and emit initial tasks (no dependencies)
-        initial_tasks = self.find_initial_tasks(dependency_graph, workflow_data)
+        # A replay reuses results of the original run (see core/replay.py)
+        reused, replay_plan = await self._apply_replay_plan(workflow_id, workflow_data)
+
+        # Find and emit initial tasks: no dependencies - or, in a replay, only
+        # reused ones (their parameters may reference the reused results)
+        if reused:
+            initial_tasks = [
+                await self.resolve_task_parameters(dict(t), workflow_id)
+                for t in workflow_data.get('tasks', [])
+                if t['id'] not in reused and all(d in reused for d in dependency_graph.get(t['id'], []))
+            ]
+        else:
+            initial_tasks = self.find_initial_tasks(dependency_graph, workflow_data)
         shard = default_sharding.get_shard(workflow_id)
 
         for task_data in initial_tasks:
@@ -215,7 +227,7 @@ class DependencyWorker(BaseWorker):
         )
 
         # Store consolidated workflow state (replaces both workflow:state and workflow:status)
-        pending_count = len(workflow_data.get('tasks', [])) - len(initial_tasks)
+        pending_count = len(workflow_data.get('tasks', [])) - len(initial_tasks) - len(reused)
         now = datetime.utcnow().isoformat()
 
         # Get workflow metadata
@@ -267,7 +279,7 @@ class DependencyWorker(BaseWorker):
 
                 # Task metrics
                 b"total_tasks": str(len(workflow_data.get('tasks', []))).encode(),
-                b"completed_tasks": b"0",
+                b"completed_tasks": str(len(reused)).encode(),
                 b"failed_tasks": b"0",
                 b"skipped_tasks": b"0",
                 b"blocked_tasks": b"0",
@@ -281,6 +293,15 @@ class DependencyWorker(BaseWorker):
             }
         )
 
+        if replay_plan:
+            await self.redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(), mapping={
+                b"replay_of": replay_plan[b"replay_of"],
+                b"replay_from_task": replay_plan.get(b"from_task", b""),
+                b"replay_of_task": replay_plan.get(b"replay_of_task", b""),
+                b"replay_definition_changed": replay_plan.get(b"definition_changed", b"0"),
+                b"reused_tasks": str(len(reused)).encode(),
+            })
+
         # Add workflow to appropriate status index for reconciliation worker
         shard = default_sharding.get_shard(workflow_id)
         status_str = initial_status.decode()
@@ -289,6 +310,43 @@ class DependencyWorker(BaseWorker):
             status_index_key.encode(),
             {workflow_id.encode(): datetime.utcnow().timestamp()}
         )
+
+        if reused and not initial_tasks:
+            await self.check_workflow_completion(workflow_id)   # everything reused
+
+    async def _apply_replay_plan(self, workflow_id: str, workflow_data: Dict):
+        """Mark the tasks a replay reuses as completed, with the original's results.
+
+        Returns (ids of reused tasks, the plan hash or {} for a normal run).
+        """
+        replay_plan = await self.redis.hgetall(plan_key(workflow_id))
+        if not replay_plan:
+            return set(), {}
+        original = replay_plan[b"replay_of"].decode()
+        reuse = json.loads(replay_plan.get(b"reuse", b"{}"))      # key -> original task id
+        by_key = {t.get('key', t['id']): t['id'] for t in workflow_data.get('tasks', [])}
+        reused = set()
+        now = datetime.utcnow().isoformat().encode()
+        for key, source_task_id in reuse.items():
+            task_id = by_key.get(key)
+            if not task_id:
+                continue
+            result = await self.redis.hget(
+                default_sharding.get_task_key(source_task_id, original).encode(), b"result")
+            if result is None:
+                continue   # original result gone: run it instead
+            await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
+                b"status": b"completed",
+                b"result": result,
+                b"completed_at": now,
+                b"reused_from": f"{original}/{source_task_id}".encode(),
+                b"workflow_id": workflow_id.encode(),
+            })
+            await self.redis.sadd(default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
+                                  task_id.encode())
+            reused.add(task_id)
+        logger.info(f"Replay {workflow_id} of {original}: reusing {len(reused)} task result(s)")
+        return reused, replay_plan
 
     async def handle_task_completion(self, workflow_id: str, data: Dict):
         """Handle task completion and resolve dependencies"""

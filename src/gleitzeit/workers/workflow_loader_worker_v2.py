@@ -553,21 +553,17 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
     def _create_retry_config(self, retry_dict: Dict[str, Any]) -> Dict[str, Any]:
         """Create proper retry configuration with exponential backoff."""
-        # Map workflow retry configuration to format used by StatelessRetryService
-        strategy = retry_dict.get('backoff', 'exponential_jitter')
-        if strategy == 'exponential':
-            strategy = 'exponential_jitter'  # Use jitter by default
-        elif strategy == 'linear':
-            strategy = 'linear'
-        elif strategy == 'fixed':
-            strategy = 'fixed'
-        else:
-            strategy = 'exponential_jitter'
+        # Map workflow retry configuration to format used by StatelessRetryService.
+        # Also accepts that format itself (strategy/base_delay/max_retries), so a
+        # stored definition can be submitted again unchanged (replay).
+        strategy = retry_dict.get('backoff') or retry_dict.get('strategy') or 'exponential'
+        if strategy not in ('linear', 'fixed'):
+            strategy = 'exponential_jitter'  # exponential (default) always uses jitter
 
         return {
             'max_retries': retry_dict.get('max_attempts', 3) - 1 if 'max_attempts' in retry_dict else retry_dict.get('max_retries', 2),  # Default to 2 retries (3 attempts total)
             'strategy': strategy,
-            'base_delay': retry_dict.get('delay', 1.0),
+            'base_delay': retry_dict.get('delay', retry_dict.get('base_delay', 1.0)),
             'max_delay': retry_dict.get('max_delay', 30.0),
             'jitter': retry_dict.get('jitter', True),
             'multiplier': retry_dict.get('multiplier', 2.0)

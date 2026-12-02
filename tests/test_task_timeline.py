@@ -194,7 +194,7 @@ async def create_sample_events(event_store, workflow_id="test_workflow_task_time
         data={
             "replay_id": "replay_001",
             "mode": "failed_only",
-            "tasks_to_replay": ["process_payment"]
+            "retried_tasks": ["process_payment"]   # as emitted when a failed workflow is resumed
         }
     )
 
@@ -299,7 +299,7 @@ async def test_get_task_execution_details(event_store):
 
     assert details['task_id'] == "process_payment"
     assert details['status'] == "completed"  # Final status after retry
-    assert details['retry_count'] == 1  # Was replayed once
+    assert details['retry_count'] == 1  # was retried once (workflow resumed)
     assert details['result'] == {"payment_id": "pay_123", "status": "success"}
     assert details['execution_id'] == "exec_004"  # Latest execution
 

@@ -50,6 +50,7 @@ class EventType(str, Enum):
     WORKFLOW_CANCELLED = "workflow:cancelled"
     WORKFLOW_PAUSED = "workflow:paused"
     WORKFLOW_RESUMED = "workflow:resumed"
+    WORKFLOW_REPLAYED = "workflow:replayed"   # a replay (new linked run) was started
     WORKFLOW_WAITING_FOR_SIGNAL = "workflow:waiting_for_signal"
     WORKFLOW_TIMER_SCHEDULED = "workflow:timer_scheduled"
 

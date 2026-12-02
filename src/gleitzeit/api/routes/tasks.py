@@ -1,14 +1,18 @@
 """Task management endpoints"""
 
 import json
+import uuid
 import logging
+from datetime import datetime
 from typing import Dict, Optional, Tuple, List
 
 from fastapi import APIRouter, Depends, HTTPException
 import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
-from ...core.workflow_state import ResumeError, request_resume
+from ...core import replay
+from ...core.task_record import get_attempts, get_input
+from ...core.workflow_state import ResumeError, get_workflow_definition, request_resume
 from ..dependencies import get_redis
 
 router = APIRouter()
@@ -499,6 +503,66 @@ async def retry_task(
         "retried_tasks": retried,
         "message": "Task submitted for retry; the workflow is resumed",
     }
+
+
+class TaskReplayRequest(BaseModel):
+    """Run one task again on its own, with the input it received."""
+    params: Optional[Dict] = Field(None, description="Parameters to change (merged over the recorded input)")
+
+
+@router.post("/{task_id}/replay")
+async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayRequest(),
+                      redis: aioredis.Redis = Depends(get_redis)):
+    """Run a single task again in isolation - a new one-task run linked to the
+    original - with exactly the input its last attempt received (optionally
+    changed). For debugging: the original run is not touched."""
+    from .workflows import _enqueue
+    task_state_key, state = await _find_task_state(redis, task_id)
+    if not task_state_key or not state:
+        raise HTTPException(status_code=404, detail="Task not found")
+    workflow_id = state.get("workflow_id")
+    definition = _find_task_definition(await get_workflow_definition(redis, workflow_id) or {}, task_id)
+    if not definition:
+        raise HTTPException(status_code=404, detail="Task definition not found")
+    recorded, truncated = await get_input(redis, workflow_id, task_id)
+    if recorded is None:
+        raise HTTPException(status_code=409, detail="No recorded input for this task: "
+                            + ("it was too large to store" if truncated else "it has not run since inputs are recorded"))
+
+    key = definition.get("key", task_id)
+    new_id = f"workflow-{uuid.uuid4()}"
+    workflow = {"name": f"replay of {key}", "tasks": [{
+        "id": key,
+        "protocol": definition["protocol"],
+        "method": definition["method"],
+        "params": {**recorded, **(request.params or {})},
+        "timeout": definition.get("timeout", 300),
+        "retry": {"max_attempts": 1},       # debugging: show the first failure as it is
+    }]}
+    await redis.hset(replay.plan_key(new_id), mapping={
+        b"replay_of": workflow_id.encode(), b"replay_of_task": task_id.encode(),
+        b"definition_changed": b"1" if request.params else b"0", b"reuse": b"{}"})
+    await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
+    await _enqueue(redis, workflow, new_id, {"replay_of": workflow_id, "replay_of_task": task_id})
+    return {"workflow_id": new_id, "replay_of": workflow_id, "replay_of_task": task_id, "status": "submitted"}
+
+
+@router.get("/{task_id}/attempts")
+async def task_attempts(task_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """Every attempt of a task (start/end, worker, status, error) and the input of
+    the latest one."""
+    task_state_key, state = await _find_task_state(redis, task_id)
+    if not task_state_key or not state:
+        raise HTTPException(status_code=404, detail="Task not found")
+    workflow_id = state.get("workflow_id")
+    recorded, truncated = await get_input(redis, workflow_id, task_id)
+    definition = _find_task_definition(await get_workflow_definition(redis, workflow_id) or {}, task_id) or {}
+    workflow_status = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
+    return {"task_id": task_id, "workflow_id": workflow_id, "key": definition.get("key", task_id),
+            "workflow_status": workflow_status.decode() if workflow_status else None,
+            "attempts": await get_attempts(redis, workflow_id, task_id),
+            "input": recorded, "input_truncated": truncated,
+            "reused_from": state.get("reused_from")}
 
 
 @router.post("/{task_id}/cancel")

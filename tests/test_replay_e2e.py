@@ -1,0 +1,141 @@
+"""
+Recording, replay and lineage against a running Gleitzeit (`gleitzeit serve`).
+
+Tasks append to a file in tmp_path, so the tests see which tasks really ran
+again and which were reused.
+"""
+
+import asyncio
+
+import pytest
+
+from conftest import API_URL
+from gleitzeit.client import GleitzeitClient
+from test_e2e import finish, py
+
+pytestmark = pytest.mark.api
+
+
+def counting(path, name, expr):
+    """Python task code: note that `name` ran, then compute `expr`."""
+    return f"open({str(path)!r}, 'a').write({name!r} + '\\n')\nresult = {expr}"
+
+
+def runs(path):
+    return path.read_text().split() if path.exists() else []
+
+
+def chain(path, b_expr="inputs['a'] + 1"):
+    return {"name": "replay-chain", "tasks": [
+        py("a", counting(path, "a", "21")),
+        py("b", counting(path, "b", b_expr), deps=["a"]),
+        py("c", counting(path, "c", "inputs['b'] * 2"), deps=["b"]),
+    ]}
+
+
+async def submit_and_finish(c, workflow):
+    wf = (await c.submit_workflow(workflow)).workflow_id
+    return wf, *await finish(c, wf)
+
+
+async def wait_replay(c, response):
+    status, tasks = await finish(c, response["workflow_id"])
+    return status, tasks
+
+
+# ---------------------------------------------------------------- recording
+
+async def test_attempts_and_resolved_input_are_recorded(tmp_path):
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, chain(tmp_path / "log"))
+        assert status == "completed"
+        record = await c.get_task_attempts(tasks["b"]["task_id"])
+    assert record["input"]["inputs"]["a"] == 21            # what b actually received
+    (attempt,) = record["attempts"]
+    assert attempt["attempt"] == 1 and attempt["status"] == "completed"
+    assert attempt["worker_id"] and attempt["finished_at"] >= attempt["started_at"]
+
+
+async def test_failed_attempts_keep_their_errors(tmp_path):
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, {"name": "fails", "tasks": [
+            py("boom", "raise ValueError('first')")]})
+        record = await c.get_task_attempts(tasks["boom"]["task_id"])
+    assert status == "failed"
+    assert record["attempts"][-1]["status"] == "failed"
+    assert "ValueError: first" in record["attempts"][-1]["error"]
+
+
+# ---------------------------------------------------------------- workflow replay
+
+async def test_plain_replay_runs_everything_again(tmp_path):
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, *_ = await submit_and_finish(c, chain(log))
+        r = await c.replay_workflow(wf)
+        status, tasks = await wait_replay(c, r)
+        lineage = await c.get_lineage(r["workflow_id"])
+        original = await c.get_lineage(wf)
+    assert status == "completed" and r["reused"] == []
+    assert runs(log) == ["a", "b", "c", "a", "b", "c"]
+    assert tasks["c"]["result"] == 44
+    assert [a["workflow_id"] for a in lineage["ancestors"]] == [wf]
+    assert r["workflow_id"] in [x["workflow_id"] for x in original["replays"]]
+
+
+async def test_replay_from_task_reuses_upstream(tmp_path):
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, *_ = await submit_and_finish(c, chain(log))
+        r = await c.replay_workflow(wf, from_task="b")
+        status, tasks = await wait_replay(c, r)
+        a_record = await c.get_task_attempts(tasks["a"]["task_id"])
+    assert (r["rerun"], r["reused"]) == (["b", "c"], ["a"])
+    assert status == "completed" and runs(log) == ["a", "b", "c", "b", "c"]   # a did not run again
+    assert tasks["a"]["result"] == 21 and tasks["c"]["result"] == 44
+    assert a_record["reused_from"].startswith(wf + "/") and a_record["attempts"] == []
+
+
+async def test_replay_with_corrected_definition(tmp_path):
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, _ = await submit_and_finish(c, chain(log, b_expr="inputs['a'] / 0"))
+        assert status == "failed"
+        r = await c.replay_workflow(wf, workflow=chain(log, b_expr="inputs['a'] * 10"))
+        status, tasks = await wait_replay(c, r)
+        lineage = await c.get_lineage(r["workflow_id"])
+    assert r["definition_changed"] and r["changed"] == ["b"] and r["reused"] == ["a"]
+    assert status == "completed" and tasks["c"]["result"] == 420
+    assert runs(log) == ["a", "b", "b", "c"]
+    assert lineage["changes"]["changed"] == ["b"]
+    assert lineage["workflow"]["replay_definition_changed"] == "1"
+
+
+async def test_replay_is_refused_while_running_and_for_unknown_tasks(tmp_path):
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "slow", "tasks": [
+            py("s", "import time; time.sleep(3); result = 1")]})).workflow_id
+        await asyncio.sleep(1)
+        with pytest.raises(Exception, match="Only finished workflows"):
+            await c.replay_workflow(wf)
+        await finish(c, wf)
+        with pytest.raises(Exception, match="nope"):
+            await c.replay_workflow(wf, from_task="nope")
+
+
+# ---------------------------------------------------------------- single task replay
+
+async def test_task_replay_uses_the_recorded_input(tmp_path):
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, _, tasks = await submit_and_finish(c, chain(log))
+        b = tasks["b"]["task_id"]
+        same = await c.replay_task(b)
+        changed = await c.replay_task(b, params={"code": "result = inputs['a'] * 3"})
+        s1, t1 = await finish(c, same["workflow_id"])
+        s2, t2 = await finish(c, changed["workflow_id"])
+        lineage = await c.get_lineage(same["workflow_id"])
+    assert (s1, t1["b"]["result"]) == ("completed", 22)        # same input, same result
+    assert (s2, t2["b"]["result"]) == ("completed", 63)        # recorded inputs, changed code
+    assert runs(log) == ["a", "b", "c", "b"]                   # only b ran (the counting copy)
+    assert lineage["workflow"]["replay_of_task"] == b

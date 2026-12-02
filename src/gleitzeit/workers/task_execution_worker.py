@@ -17,6 +17,7 @@ from ..core.sharding import default_sharding
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.cache import get_workflow_cache
 from ..core.config_manager import load_config
+from ..core.task_record import finish_attempt, start_attempt
 from ..core.timers import schedule_timer
 from .signal_worker import SIGNALS_ANNOUNCED
 from ..core.workflow_state import is_workflow_finished
@@ -330,6 +331,10 @@ class TaskExecutionWorker(BaseWorker):
                 }
             )
 
+            # Record the attempt and exactly what the handler receives
+            await start_attempt(self.redis, workflow_id, task_id, task.params,
+                                self.config.worker_id, execution_id)
+
             # Emit task started event
             await self.event_store.store_event(
                 event_type=EventType.TASK_STARTED,
@@ -403,6 +408,11 @@ class TaskExecutionWorker(BaseWorker):
             True if task processing succeeded (even if task itself failed)
             False if we should retry the task
         """
+
+        if result.status in (TaskStatus.COMPLETED, TaskStatus.SCHEDULED, TaskStatus.WAITING):
+            # (failures are recorded in handle_task_failure)
+            await finish_attempt(self.redis, workflow_id, task_id,
+                                 str(getattr(result.status, "value", result.status)))
 
         if result.status == TaskStatus.COMPLETED:
             # Log INFO: Task completed successfully
@@ -778,6 +788,7 @@ class TaskExecutionWorker(BaseWorker):
     ):
         """Handle task execution failure - emit to retry worker for centralized handling"""
         logger.error(f"Task {task_id} failed: {error}")
+        await finish_attempt(self.redis, workflow_id, task_id, "failed", error)
 
         # Use provided error_type or extract from error string if possible
         if not error_type:

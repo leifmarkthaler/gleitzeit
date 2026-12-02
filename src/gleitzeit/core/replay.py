@@ -1,0 +1,101 @@
+"""
+Replaying workflows: a replay is a NEW run linked to the original, which is never
+changed (debugging compares runs; auditing needs the original intact).
+
+A workflow replay re-runs everything from a task onwards (or everything), with the
+original definition or a corrected one. Tasks that need not run again take their
+result from the original run ("reused"):
+
+- rerun = the task given as `from_task`, every task whose definition changed or is
+  new, every validation task (cheap; re-evaluating keeps skip/block decisions
+  right), every task that did not complete in the original - and everything
+  downstream of any of these;
+- every other task is reused. Without `from_task` and without changes, everything
+  runs again.
+
+The plan is stored for the new run in `workflow:replay:<new id>`; the
+DependencyWorker applies it when the run starts. The original lists its replays in
+`workflow:replays:<id>` (sorted set by time).
+"""
+
+import json
+from typing import Any, Dict, List, Optional, Set
+
+from .sharding import default_sharding
+
+FINISHED = {"completed", "completed_with_skips", "failed", "cancelled"}
+
+
+def submittable(stored: Dict[str, Any]) -> Dict[str, Any]:
+    """The stored (loaded) definition in submittable form: the author's task ids."""
+    key_of = {t["id"]: t.get("key") or t["id"] for t in stored.get("tasks", [])}
+    tasks = []
+    for t in stored.get("tasks", []):
+        task = {k: v for k, v in t.items() if k not in ("id", "key", "workflow_id", "dependencies", "name")}
+        task["id"] = key_of[t["id"]]
+        task["depends_on"] = [key_of.get(d, d) for d in t.get("dependencies", [])]
+        tasks.append(task)
+    return {k: v for k, v in stored.items() if k not in ("id", "tasks", "created_at")} | {"tasks": tasks}
+
+
+def _signature(task: Dict[str, Any], key_of: Dict[str, str]) -> str:
+    """What makes a task's work the same: protocol, method, params, dependencies."""
+    return json.dumps({
+        "protocol": task.get("protocol"), "method": task.get("method"), "params": task.get("params"),
+        "depends_on": sorted(key_of.get(d, d) for d in task.get("dependencies", [])),
+    }, sort_keys=True, default=str)
+
+
+def plan(original: Dict[str, Any], new: Dict[str, Any], completed: Set[str],
+         from_task: Optional[str] = None) -> Dict[str, Any]:
+    """Which tasks of `new` (loaded form) run again and which reuse `original`'s results.
+
+    completed: keys of the tasks that completed in the original run.
+    Returns {"rerun": [keys], "reuse": {key: original task id}, "changed": [...],
+             "added": [...], "removed": [...]}.
+    """
+    o_key = {t["id"]: t.get("key", t["id"]) for t in original.get("tasks", [])}
+    n_key = {t["id"]: t.get("key", t["id"]) for t in new.get("tasks", [])}
+    o_tasks = {o_key[t["id"]]: t for t in original.get("tasks", [])}
+    n_tasks = {n_key[t["id"]]: t for t in new.get("tasks", [])}
+
+    if from_task is not None and from_task not in n_tasks:
+        raise ValueError(f"Task '{from_task}' is not in the workflow")
+
+    added = sorted(set(n_tasks) - set(o_tasks))
+    removed = sorted(set(o_tasks) - set(n_tasks))
+    changed = sorted(k for k in set(n_tasks) & set(o_tasks)
+                     if _signature(n_tasks[k], n_key) != _signature(o_tasks[k], o_key))
+
+    if from_task is None and not added and not changed:
+        roots = set(n_tasks)                        # plain replay: run everything again
+    else:
+        roots = set(added) | set(changed) | ({from_task} if from_task else set())
+        roots |= {k for k, t in n_tasks.items()
+                  if k not in completed or str(t.get("protocol", "")).startswith("validation/")}
+
+    # everything downstream of a rerun task runs again too
+    children: Dict[str, List[str]] = {k: [] for k in n_tasks}
+    for k, t in n_tasks.items():
+        for d in t.get("dependencies", []):
+            children.setdefault(n_key.get(d, d), []).append(k)
+    rerun, stack = set(), list(roots)
+    while stack:
+        k = stack.pop()
+        if k not in rerun:
+            rerun.add(k)
+            stack.extend(children.get(k, []))
+
+    return {
+        "rerun": sorted(rerun),
+        "reuse": {k: o_tasks[k]["id"] for k in sorted(set(n_tasks) - rerun)},
+        "changed": changed, "added": added, "removed": removed,
+    }
+
+
+def plan_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key("replay", workflow_id).encode()
+
+
+def replays_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key("replays", workflow_id).encode()

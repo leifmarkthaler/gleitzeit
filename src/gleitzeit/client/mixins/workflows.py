@@ -331,6 +331,32 @@ class WorkflowMixin:
 
             await asyncio.sleep(poll_interval)
 
+    async def replay_workflow(self, workflow_id: str, from_task: Optional[str] = None,
+                              workflow: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Replay a finished workflow as a new run linked to it (the original is not
+        changed). Tasks that need not run again reuse the original's results.
+
+        Args:
+            workflow_id: The run to replay
+            from_task: Re-run this task (your task id) and everything downstream;
+                default: everything, or - with `workflow` - what changed
+            workflow: A corrected definition (default: the original one)
+
+        Returns:
+            {"workflow_id": <new run>, "rerun": [...], "reused": [...], "changed": [...], ...}
+        """
+        body: Dict[str, Any] = {}
+        if from_task:
+            body["from_task"] = from_task
+        if workflow is not None:
+            body["workflow"] = workflow
+        return await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
+
+    async def get_lineage(self, workflow_id: str) -> Dict[str, Any]:
+        """Where a run comes from (replay_of chain) and its replays."""
+        return await self._request("GET", f"/workflows/{workflow_id}/lineage")
+
     async def retry_workflow(self, workflow_id: str) -> Dict[str, Any]:
         """
         Resume a failed workflow: run its failed tasks again, then the tasks

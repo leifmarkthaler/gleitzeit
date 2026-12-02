@@ -283,7 +283,7 @@ class EventStore:
             if event.task_id == task_id or (
                 # Include workflow-level events that affect this task
                 event.data and (
-                    task_id in event.data.get('tasks_to_replay', []) or
+                    task_id in event.data.get('retried_tasks', []) or
                     task_id in event.data.get('failed_tasks', []) or
                     task_id in event.data.get('completed_tasks', []) or
                     task_id in event.data.get('skipped_tasks', []) or
@@ -368,7 +368,7 @@ class EventStore:
                 details['validation_task'] = event.data.get('validation_task')
 
             elif event.event_type == EventType.WORKFLOW_RESUMED:
-                if task_id in event.data.get('tasks_to_replay', []):
+                if task_id in event.data.get('retried_tasks', []):
                     details['retry_count'] += 1
 
         # Calculate duration if we have both start and end times

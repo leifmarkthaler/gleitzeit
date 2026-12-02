@@ -144,6 +144,12 @@ async def test_transient_http_errors_are_retried(flaky_server):
     assert hits["/flaky"] == 3
     assert tasks["use"]["result"] == 3
 
+    # every attempt is recorded, with the error of the failed ones
+    async with GleitzeitClient(API_URL) as c:
+        attempts = (await c.get_task_attempts(tasks["fetch"]["task_id"]))["attempts"]
+    assert [a["status"] for a in attempts] == ["failed", "failed", "completed"]
+    assert "503" in attempts[0]["error"]
+
 
 # ---------------------------------------------------------------- manual retry (resume)
 
