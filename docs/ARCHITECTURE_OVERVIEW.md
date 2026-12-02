@@ -56,11 +56,11 @@ Gleitzeit is a distributed workflow orchestration system built on Redis Streams 
 ┌────────────────────┐                           ┌────────────────────┐
 │  Core Workers      │                           │  Support Workers   │
 │  - Workflow Loader │                           │  - Reconciliation  │
-│  - Workflow Submit │                           │  - Health Monitor  │
+│  - Workflow Submit │                           │                    │
 │  - Task Execution  │                           │  - Redis Monitor   │
 │  - Dependency      │                           │  - Loki Exporter   │
-│  - Timer           │                           │  - File Loader     │
-│  - Signal          │                           │  - Replay          │
+│  - Timer           │                           │                    │
+│  - Signal          │                           │                    │
 │  - Retry           │                           │                    │
 │  - Monitor         │                           │                    │
 └────────────────────┘                           └────────────────────┘
@@ -127,7 +127,7 @@ Stateless validation and transformation:
 
 ## Workers
 
-Gleitzeit has **17 worker types** organized into core and support categories.
+Gleitzeit 0.0.8 has **11 worker types**: 6 core workers that execute workflows (1-6) and 5 infrastructure workers (7-11: API, UI, reconciliation, and the optional Loki exporter and Redis monitor).
 
 ### Core Workers (Workflow Execution)
 
@@ -145,7 +145,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 
 > **Not in 0.0.8:** nested workflows (`type: workflow`) were removed - the feature was never finished (the monitor worker was not even started, so parents waited forever). The 0.0.7 design is kept in `docs/archive/WORKFLOW_HANDLER_EXECUTION_FLOW.md`.
 
-#### 3. **Task Execution Worker**
+#### 2. **Task Execution Worker**
 **File:** `task_execution_worker.py`
 **Purpose:** Executes tasks using registered handlers
 **Listens to:** `{shard:X}:task:ready`
@@ -157,7 +157,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Store result in Redis
 - Emit task:completed or task:failed events
 
-#### 4. **Dependency Worker**
+#### 3. **Dependency Worker**
 **File:** `dependency_worker.py`
 **Purpose:** Manages task dependencies and readiness
 **Listens to:** `{shard:X}:task:completed`, `{shard:X}:task:failed`, `{shard:X}:workflow:submitted`
@@ -170,7 +170,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Resolve input variables from dependencies
 - Update workflow state
 
-#### 5. **Timer Worker**
+#### 4. **Timer Worker**
 **File:** `timer_worker.py`
 **Purpose:** Manages timer tasks (sleep, delayed execution)
 **Listens to:** Direct Redis scan of timer metadata
@@ -182,7 +182,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Atomically delete and wake tasks
 - Support both sleep and retry timers
 
-#### 6. **Signal Worker**
+#### 5. **Signal Worker**
 **File:** `signal_worker.py`
 **Purpose:** Manages signal communication (wait/send/broadcast)
 **Listens to:** Direct Redis scan of signal metadata
@@ -194,7 +194,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Handle broadcast signals
 - Timeout expired signal waits
 
-#### 7. **Retry Worker**
+#### 6. **Retry Worker**
 **File:** `retry_worker.py`
 **Purpose:** Handles task retries with exponential backoff
 **Listens to:** `{shard:X}:task:retry`
@@ -208,7 +208,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 
 ### Support Workers (Infrastructure)
 
-#### 9. **API Worker**
+#### 7. **API Worker**
 **File:** `api_worker.py`
 **Purpose:** Serves REST API and WebSocket connections
 **Port:** 8000 (default)
@@ -221,7 +221,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Workflow submission endpoint
 - Status and monitoring endpoints
 
-#### 10. **UI Worker**
+#### 8. **UI Worker**
 **File:** `ui_worker.py`
 **Purpose:** Serves web UI for workflow monitoring
 **Port:** 8004 (default)
@@ -233,7 +233,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Task timeline visualization
 - Event log viewing
 
-#### 11. **Reconciliation Worker**
+#### 9. **Reconciliation Worker**
 **File:** `reconciliation_worker.py`
 **Purpose:** Cleanup and garbage collection
 
@@ -243,17 +243,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Prune old events from streams
 - Maintain Redis memory usage
 
-#### 12. **File Loader Worker**
-**File:** `file_loader_worker.py`
-**Purpose:** Loads workflow definitions from files
-
-**Key Responsibilities:**
-- Watch filesystem for workflow files
-- Parse YAML/JSON workflow definitions
-- Submit workflows automatically
-- Hot-reload on file changes
-
-#### 13. **Loki Exporter Worker**
+#### 10. **Loki Exporter Worker**
 **File:** `loki_exporter_worker.py`
 **Purpose:** Exports logs to Grafana Loki
 
@@ -263,17 +253,7 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Batch and push to Loki endpoint
 - Add workflow/task metadata labels
 
-#### 14. **Health Monitor Worker**
-**File:** `health_monitor_worker.py`
-**Purpose:** Monitors system health
-
-**Key Responsibilities:**
-- Track worker heartbeats
-- Monitor Redis performance
-- Alert on worker failures
-- Expose health metrics
-
-#### 15. **Redis Monitor Worker**
+#### 11. **Redis Monitor Worker**
 **File:** `redis_monitor_worker.py`
 **Purpose:** Monitors Redis metrics
 
@@ -282,23 +262,6 @@ Gleitzeit has **17 worker types** organized into core and support categories.
 - Monitor memory usage
 - Detect slow commands
 - Alert on Redis issues
-
-#### 16. **Replay Worker**
-**File:** `replay_worker.py`
-**Purpose:** Replays events for debugging
-
-**Key Responsibilities:**
-- Capture event streams
-- Store event history
-- Replay events for debugging
-- Support time-travel debugging
-
-#### 17. **Time Advance Worker** ⚠️
-**File:** `time_advance_worker.py`
-**Status:** Deprecated (kept for backward compatibility)
-**Note:** Replaced by direct timer scanning in TimerWorker
-
----
 
 ## Handlers
 
