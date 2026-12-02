@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-The Gleitzeit documentation is **architecturally accurate** but **incomplete**. Core architecture documents perfectly match the implementation, but **7 workers** and **2 handlers** lack documentation. Handler documentation is scattered across multiple directories.
+The Gleitzeit documentation is **architecturally accurate** but **incomplete**. Core architecture documents perfectly match the implementation, but **6 workers** and **2 handlers** lack documentation. Handler documentation is scattered across multiple directories.
 
 ### Key Findings:
 
@@ -20,7 +20,7 @@ The Gleitzeit documentation is **architecturally accurate** but **incomplete**. 
 - SIGNAL_SEND_BROADCAST.md (100% accurate)
 
 ⚠️ **Incomplete Documentation:**
-- UNIFIED_WORKER_ARCHITECTURE.md (missing 7 workers)
+- UNIFIED_WORKER_ARCHITECTURE.md (missing 6 workers)
 - Missing FILE_HANDLER.md documentation
 - Missing METRICS_HANDLER.md documentation
 - Missing HANDLER_DEVELOPMENT_GUIDE.md
@@ -34,7 +34,9 @@ The Gleitzeit documentation is **architecturally accurate** but **incomplete**. 
 
 ## Component Inventory
 
-### Workers (17 implemented)
+### Workers (16 implemented)
+
+> **0.0.8 note:** `replay_worker.py` (listed in the original review) never ran and was removed; replay now works differently, see [features/replay.md](features/replay.md). Several other workers below were removed in 0.0.8 as well - see [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md#workers) for the current list.
 
 **Documented:**
 1. ✅ api_worker.py
@@ -54,8 +56,7 @@ The Gleitzeit documentation is **architecturally accurate** but **incomplete**. 
 13. 📝 loki_exporter_worker.py (log export integration)
 14. 📝 health_monitor_worker.py (health checks)
 15. 📝 redis_monitor_worker.py (Redis monitoring)
-16. 📝 replay_worker.py (event replay)
-17. ⚠️ time_advance_worker.py (documented as removed, still in code)
+16. ⚠️ time_advance_worker.py (documented as removed, still in code)
 
 ### Handlers (10 implemented)
 
@@ -94,7 +95,6 @@ The Gleitzeit documentation is **architecturally accurate** but **incomplete**. 
 - Loki Exporter Worker (exports logs to Loki)
 - Health Monitor Worker (monitors service health)
 - Redis Monitor Worker (monitors Redis performance)
-- Replay Worker (replays events for debugging)
 
 #### 3. Create FILE_HANDLER.md
 **Location:** /docs/handlers/FILE_HANDLER.md
@@ -159,7 +159,7 @@ The Gleitzeit documentation is **architecturally accurate** but **incomplete**. 
 | Document | Accuracy | Completeness | Notes |
 |----------|----------|--------------|-------|
 | **Core Architecture** |
-| UNIFIED_WORKER_ARCHITECTURE.md | 95% | 80% | Missing 7 workers |
+| UNIFIED_WORKER_ARCHITECTURE.md | 95% | 80% | Missing 6 workers |
 | CONSOLIDATED_STATE_ARCHITECTURE.md | 100% | 100% | Perfect ✅ |
 | WORKFLOW_VALIDATION_ARCHITECTURE.md | 100% | 100% | Perfect ✅ |
 | RECOVERY_SYSTEM.md | 100% | 100% | Perfect ✅ |
@@ -319,7 +319,7 @@ After implementation, documentation should achieve:
 
 Gleitzeit's documentation is **architecturally sound** with **perfect accuracy** in core components. The main issues are:
 
-1. **Incompleteness** - 7 workers and 2 handlers undocumented
+1. **Incompleteness** - 6 workers and 2 handlers undocumented
 2. **Organization** - Handler docs scattered, audit files in wrong location
 3. **Discoverability** - No master index or overview
 

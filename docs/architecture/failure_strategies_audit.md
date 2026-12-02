@@ -86,7 +86,8 @@ if not valid:
 - `TASK_SKIPPED`: Task skipped due to validation
 - `TASK_CANCELLED`: Task blocked/cancelled
 - `WORKFLOW_FAILED`: Entire workflow failed
-- `WORKFLOW_RESUMED`: Workflow replayed after failure
+- `WORKFLOW_RESUMED`: Failed workflow resumed in place via retry (`retried_tasks`, `unblocked_tasks`, `dispatched_tasks`)
+- `WORKFLOW_REPLAYED`: A replay (new linked run) of the workflow was started
 
 #### Event Storage for Debugging
 - All failure events stored in Redis streams
@@ -170,7 +171,7 @@ tasks:
 
 ### 4. Limited Failure Recovery Options
 
-**Issue**: Only retry and replay available
+**Issue**: Only retry (in place) and replay (new linked run, optionally with a corrected definition - see [replay.md](../features/replay.md)) available
 **Current**: No automatic failover to alternative tasks
 **Recommendation**: Add fallback task chains
 
@@ -208,7 +209,7 @@ class FailureRateLimiter:
 
 ### Low Priority
 1. **Fallback task chains** - Alternative execution paths
-2. **Failure replay with modifications** - Edit and retry failed tasks
+2. ~~**Failure replay with modifications**~~ - Implemented: replay with a corrected definition or changed task parameters, see [replay.md](../features/replay.md)
 3. **Failure simulation** - Test failure scenarios
 
 ## Security Considerations

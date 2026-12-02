@@ -53,7 +53,6 @@ details = await event_store.get_task_execution_details(
 The `get_task_timeline()` method returns events that:
 1. Have `task_id` matching the requested task
 2. Are workflow-level events that reference the task in their data:
-   - `tasks_to_replay` - Task marked for replay
    - `failed_tasks` - Task failed in workflow
    - `completed_tasks` - Task completed in workflow
    - `skipped_tasks` - Task was skipped
@@ -90,29 +89,19 @@ The `get_task_timeline()` method returns events that:
 }
 ```
 
-## CLI Commands
+## Viewing a Task Timeline
 
-### View Task Timeline
-
-```bash
-# Show timeline for a specific task
-gleitzeit replay timeline <workflow_id> --task <task_id>
-
-# Example
-gleitzeit replay timeline payment_flow_123 --task process_payment
-```
-
-### Get Task Details
+There is no CLI command for task timelines. Use the API (needs the API token header) or the task page in the web UI:
 
 ```bash
-# Show detailed execution info for a task
-gleitzeit replay task-details <workflow_id> <task_id>
+# Events of a single task
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task_id>/events
 
-# Example
-gleitzeit replay task-details payment_flow_123 process_payment
+# Recorded input and every attempt of the task
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task_id>/attempts
 ```
 
-Example output:
+Example of the information shown:
 ```
 📊 Task Execution Details
 ============================================================
@@ -252,23 +241,22 @@ async def get_task_status_api(workflow_id: str, task_id: str) -> Dict[str, Any]:
     }
 ```
 
-### 5. Replay Analysis
+### 5. Attempts and Replays
 
-Understand task behavior during replay:
+Every attempt of a task (and the input it received) is recorded. In a replay run, tasks that were not run again carry `reused_from`:
 
 ```python
-details = await event_store.get_task_execution_details(workflow_id, task_id)
+record = await client.get_task_attempts(task_id)
 
-# Check if task was replayed
-if details['retry_count'] > 0:
-    print(f"Task was replayed {details['retry_count']} time(s)")
+for attempt in record["attempts"]:
+    print(attempt["attempt"], attempt["status"], attempt.get("error"))
 
-    # Analyze event history to see both attempts
-    for event in details['events']:
-        if event['type'] == 'workflow:resumed':
-            print(f"Replay initiated at: {event['timestamp']}")
-            print(f"Replay mode: {event['data'].get('mode')}")
+if record["reused_from"]:
+    # Result taken from the original run, task was not executed
+    print(f"Reused from {record['reused_from']}")   # "<workflow>/<task>"
 ```
+
+See [Replay, attempts and lineage](replay.md).
 
 ## Event Types for Tasks
 
@@ -284,7 +272,7 @@ Tasks can have the following events in their timeline:
 | `TASK_CANCELLED` | Blocked by validation | `reason`, `validation_task` |
 | `TASK_SLEEPING` | Timer waiting | `duration`, `wake_time` |
 | `TASK_WAITING` | Signal waiting | `signal_name`, `timeout` |
-| `WORKFLOW_RESUMED` | Included in replay | `tasks_to_replay` containing task_id |
+| `WORKFLOW_RESUMED` | Failed workflow resumed in place via retry | `retried_tasks`, `unblocked_tasks`, `dispatched_tasks` |
 
 ## Advanced Features
 
@@ -433,8 +421,8 @@ If `duration_ms` is None:
 
 If retry count seems wrong:
 - Check for multiple WORKFLOW_RESUMED events
-- Verify task_id is in the `tasks_to_replay` list
-- Ensure events are ordered correctly by timestamp
+- Verify task_id is in their `retried_tasks` list
+- Use `get_task_attempts()` for the recorded attempts of the task
 
 ## Future Enhancements
 
@@ -442,7 +430,6 @@ If retry count seems wrong:
 - **Task Dependencies Visualization**: Show upstream/downstream tasks
 - **Live Task Streaming**: WebSocket endpoint for real-time updates
 - **Task Performance Alerts**: Notify when tasks exceed duration thresholds
-- **Task Replay History**: Detailed view of all replay attempts
 
 ## Conclusion
 

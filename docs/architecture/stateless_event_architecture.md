@@ -239,33 +239,23 @@ Each workflow's events stay on the same shard as its tasks - maintaining data lo
 
 ## Replay Maintains Statelessness
 
-### Replay Worker is Also Stateless
+There is no replay worker. A replay is a **new run** linked to the original
+(see [Replay, attempts and lineage](../features/replay.md)):
 
-```python
-class ReplayWorker(BaseWorker):
-    async def replay_workflow(self, workflow_id: str):
-        # 1. Read current state from Redis
-        workflow = await self.redis.get(f"workflow:data:{workflow_id}")
-        timeline = await self.redis.xrange(f"events:{workflow_id}")
-
-        # 2. Compute what needs replay (pure function)
-        tasks_to_clear = self.compute_replay_tasks(workflow, timeline)
-
-        # 3. Write changes back to Redis
-        for task in tasks_to_clear:
-            await self.redis.delete(f"task:result:{task}")
-
-        # 4. Re-submit to existing workers
-        await self.redis.xadd("workflow:submitted", workflow)
-
-        # No state held - existing workers handle normally!
-```
+1. **The API plans it** - `POST /workflows/{id}/replay` reads the stored
+   definition and results of the original from Redis, decides which tasks run
+   again and which results are reused (a pure function of definition + results),
+   and writes the plan to `workflow:replay:<new run>`.
+2. **The new run is submitted normally** - same path as any other workflow.
+3. **The DependencyWorker applies the plan at workflow start** - reused tasks
+   get the original's result (`reused_from`), the others are dispatched as usual.
 
 ### Replay Doesn't Break Statelessness
 
-- **No special replay mode** - Workers process normally
-- **No replay state** - Just cleared results and re-submission
-- **No coordination** - Workers don't know it's a replay
+- **No special replay mode** - Workers process the new run normally
+- **No replay state in workers** - The plan lives in Redis, read once at workflow start
+- **No coordination** - Execution workers don't know it's a replay
+- **Original untouched** - The original run's results and timeline are not modified (only a `workflow:replayed` event is appended)
 
 ## Comparison: Stateful vs Stateless Events
 

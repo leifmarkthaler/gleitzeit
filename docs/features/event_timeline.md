@@ -2,7 +2,7 @@
 
 ## Overview
 
-Gleitzeit provides comprehensive event tracking for workflow execution, enabling full visibility into what happens during workflow runs. Every significant state change is captured as an event, creating a complete timeline that can be viewed, analyzed, and used for replay.
+Gleitzeit provides comprehensive event tracking for workflow execution, enabling full visibility into what happens during workflow runs. Every significant state change is captured as an event, creating a complete timeline that can be viewed and analyzed.
 
 ## Event Types
 
@@ -31,7 +31,8 @@ Gleitzeit provides comprehensive event tracking for workflow execution, enabling
 |-------|--------------|---------------|
 | `TASK_SLEEPING` | Timer task waiting | duration, wake_time |
 | `TASK_WAITING` | Signal task waiting | signal_name, timeout |
-| `WORKFLOW_RESUMED` | Replay started | replay_id, mode, tasks_to_replay |
+| `WORKFLOW_RESUMED` | Failed workflow resumed in place (`POST /workflows/{id}/retry` or `POST /tasks/{id}/retry`) | retried_tasks, unblocked_tasks, dispatched_tasks |
+| `WORKFLOW_REPLAYED` | A replay (new linked run) was started; written to the original's timeline | replay_id, from_task, definition_changed, rerun, reused |
 
 ## Event Levels
 
@@ -44,20 +45,32 @@ Events are categorized by importance:
 
 ## Viewing the Timeline
 
-### CLI Command
+There is no CLI command for timelines. Use the API, the Python client, or the web UI.
+
+### API
+
+Both endpoints need the API token header:
 
 ```bash
-# View complete timeline
-gleitzeit replay timeline <workflow_id>
+# Complete timeline of a workflow (workflow and task events)
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/workflows/<workflow_id>/events
 
-# Filter by event level
-gleitzeit replay timeline <workflow_id> --level important
-
-# Show only critical events
-gleitzeit replay timeline <workflow_id> --level critical
+# Events of a single task
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task_id>/events
 ```
 
-### Example Output
+### Python Client
+
+```python
+async with GleitzeitClient() as client:
+    events = await client.get_workflow_events_history(workflow_id)
+```
+
+### Web UI
+
+The workflow and task pages show the timeline.
+
+### Example Timeline
 
 ```
 Timeline for workflow payment_flow_123:
@@ -168,12 +181,12 @@ event_store = EventStore(redis_client, config={
 
 View the exact sequence of events to understand why a workflow behaved unexpectedly:
 
-```bash
-# See what happened
-gleitzeit replay timeline failed_workflow_123
-
-# Focus on failures
-gleitzeit replay timeline failed_workflow_123 | grep "FAILED\|SKIPPED\|BLOCKED"
+```python
+# See what happened, focusing on failures
+timeline = await event_store.get_timeline(
+    workflow_id='failed_workflow_123',
+    event_types=[EventType.TASK_FAILED, EventType.TASK_SKIPPED, EventType.TASK_CANCELLED]
+)
 ```
 
 ### 2. Performance Analysis
@@ -209,28 +222,12 @@ for event in audit_events:
     print(f"{event.timestamp}: {event.event_type} - {event.task_id or 'workflow'}")
 ```
 
-### 4. Replay Planning
+### 4. XOR Pattern Visibility
 
-Use timeline to understand execution order for replay:
+See how conditional execution patterns played out (workflow page in the web UI, or `GET /workflows/{id}/events`):
 
-```python
-# Get task execution order
-order = await event_store.get_task_execution_order(workflow_id)
-
-# Replay in same order
-for task_id in order:
-    await replay_task(task_id)
 ```
-
-### 5. XOR Pattern Visibility
-
-See how conditional execution patterns played out:
-
-```bash
-# View validation decisions
-gleitzeit replay timeline xor_workflow | grep "validate\|SKIPPED"
-
-# Output shows which path was taken:
+# The timeline shows which path was taken:
 # ✅ Task validate_credit_card COMPLETED - Result: {"valid": true}
 # ✅ Task validate_paypal COMPLETED - Result: {"valid": false}
 # ⏭️ Task process_paypal SKIPPED - Validation: validate_paypal
@@ -238,44 +235,11 @@ gleitzeit replay timeline xor_workflow | grep "validate\|SKIPPED"
 
 ## Comparing Executions
 
-Compare two workflow runs to see differences:
+There is no built-in diff command. To compare two runs, fetch both timelines (or use `event_store.get_task_execution_order()` / `get_execution_summary()`) and compare them yourself.
 
-```bash
-# Compare two workflows
-gleitzeit replay diff workflow_v1 workflow_v2
+## Replay
 
-# Output:
-# Comparing workflows:
-#   Workflow 1: workflow_v1
-#   Workflow 2: workflow_v2
-# ================================================================================
-# Execution Order:
-#   [1] ✅ task_1
-#   [2] ✅ validate_1
-#   [3] ❌ task_2 != task_3  (different task executed)
-#
-# Execution Summary:
-#   Tasks completed: 5 vs 4
-#   Tasks skipped: 1 vs 2
-```
-
-## Integration with Replay
-
-The event timeline is essential for replay functionality:
-
-1. **Deterministic Replay** - Follow same execution order
-2. **Selective Replay** - Only replay specific events
-3. **Debug Replay** - Step through events one by one
-
-```python
-# Use timeline for replay
-timeline = await event_store.get_timeline(workflow_id)
-
-# Replay following original order
-for event in timeline:
-    if event.event_type == EventType.TASK_STARTED:
-        await replay_task(event.task_id, event.data)
-```
+Replay does not re-run events from the stream. A replay is a new run linked to the original, planned from the stored definition and results; it is recorded as a `workflow:replayed` event in the original's timeline. See [Replay, attempts and lineage](replay.md).
 
 ## Best Practices
 
@@ -348,8 +312,7 @@ For detailed visibility into individual task execution, see [Task Timeline Docum
 
 - **Task Timeline Retrieval** - Get all events for a specific task
 - **Task Execution Details** - Comprehensive execution information including timing, status, and results
-- **CLI Commands** - `gleitzeit replay timeline <workflow_id> --task <task_id>`
-- **API Integration** - Ready for UI endpoints
+- **API** - `GET /tasks/{id}/events`; the task page in the web UI shows the same timeline
 
 Example:
 ```python
@@ -364,10 +327,9 @@ details = await event_store.get_task_execution_details(workflow_id, task_id)
 
 - **Event Webhooks** - Real-time event streaming
 - **Event Aggregation** - Rollup events for long workflows
-- **Event Replay** - Replay from event stream
 - **Custom Events** - User-defined event types
 - **Event Export** - Export to external systems (Datadog, etc.)
 
 ## Conclusion
 
-The event timeline provides complete visibility into workflow execution, enabling debugging, performance analysis, audit trails, and intelligent replay. With comprehensive event coverage across all workers, you can understand exactly what happened during any workflow execution.
+The event timeline provides complete visibility into workflow execution, enabling debugging, performance analysis, and audit trails. With comprehensive event coverage across all workers, you can understand exactly what happened during any workflow execution.

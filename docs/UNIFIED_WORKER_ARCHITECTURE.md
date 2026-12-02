@@ -145,7 +145,7 @@ gleitzeit serve --no-ui
 
 ## Worker Types
 
-Gleitzeit has **17 worker types** organized into core execution workers, support workers, and infrastructure workers. All workers follow the same self-registration pattern.
+Gleitzeit 0.0.8 has **11 worker types** organized into core execution workers (1-6), infrastructure workers (7-8), and support workers (9-11). The replay, file loader, health monitor, time advance and workflow submission/monitor workers were removed in 0.0.8. All workers follow the same self-registration pattern.
 
 ### Core Execution Workers
 
@@ -196,7 +196,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
 
 > **Not in 0.0.8:** nested workflows (`type: workflow`) were removed - the feature was never finished (the monitor worker was not even started, so parents waited forever). The 0.0.7 design is kept in `docs/archive/WORKFLOW_HANDLER_EXECUTION_FLOW.md`.
 
-#### 6. **Timer Worker**
+#### 4. **Timer Worker**
 **File:** `timer_worker.py`
 **Purpose:** Manages timer tasks (sleep, delayed execution)
 **Listens to:** Direct Redis scan of timer metadata
@@ -211,7 +211,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
 
 **Related Docs:** [timer-system.md](timer-system.md)
 
-#### 7. **Signal Worker**
+#### 5. **Signal Worker**
 **File:** `signal_worker.py`
 **Purpose:** Manages signal communication (wait/send/broadcast)
 **Listens to:** Direct Redis scan of signal metadata
@@ -226,7 +226,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
 
 **Related Docs:** [SIGNAL_SEND_BROADCAST.md](SIGNAL_SEND_BROADCAST.md)
 
-#### 8. **Retry Worker**
+#### 6. **Retry Worker**
 **File:** `retry_worker.py`
 **Purpose:** Handles task retries with exponential backoff
 **Listens to:** `{shard:X}:task:retry`
@@ -243,7 +243,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
 
 ### Infrastructure Workers
 
-#### 9. **API Worker**
+#### 7. **API Worker**
 **File:** `api_worker.py`
 **Purpose:** Serves REST API and WebSocket connections
 **Port:** 8000 (default, configurable)
@@ -259,7 +259,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
 
 **Related Docs:** [api/QUICK_START.md](api/QUICK_START.md), [api/API_AUTHENTICATION.md](api/API_AUTHENTICATION.md)
 
-#### 10. **UI Worker**
+#### 8. **UI Worker**
 **File:** `ui_worker.py`
 **Purpose:** Serves web UI for workflow monitoring
 **Port:** 8004 (default, configurable)
@@ -276,7 +276,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
 
 ### Support Workers
 
-#### 11. **Reconciliation Worker**
+#### 9. **Reconciliation Worker**
 **File:** `reconciliation_worker.py`
 **Purpose:** Cleanup and garbage collection
 **Scan Interval:** 60 seconds (configurable)
@@ -299,7 +299,7 @@ Gleitzeit has **17 worker types** organized into core execution workers, support
     zombie_threshold: 600
 ```
 
-#### 12. **Loki Exporter Worker**
+#### 10. **Loki Exporter Worker**
 **File:** `loki_exporter_worker.py`
 **Purpose:** Exports logs to Grafana Loki
 **Poll Interval:** 5 seconds (configurable)
@@ -324,37 +324,7 @@ logging:
     poll_interval: 5
 ```
 
-#### 13. **File Loader Worker**
-**File:** `file_loader_worker.py`
-**Purpose:** Loads workflow definitions from files
-**Status:** Available but not in default config
-**Count:** 0-1 (optional)
-
-**Responsibilities:**
-- Watch filesystem for workflow files (.yaml, .json)
-- Parse workflow definitions
-- Submit workflows automatically
-- Hot-reload on file changes
-- Support directory watching
-
-**Use Case:** Development environments, automated workflow deployment
-
-#### 14. **Health Monitor Worker**
-**File:** `health_monitor_worker.py`
-**Purpose:** Monitors system health
-**Status:** Available but not in default config
-**Count:** 0-1 (optional)
-
-**Responsibilities:**
-- Track worker heartbeats
-- Monitor Redis performance
-- Alert on worker failures
-- Check stream lengths
-- Expose health metrics
-
-**Use Case:** Production environments with monitoring dashboards
-
-#### 15. **Redis Monitor Worker**
+#### 11. **Redis Monitor Worker**
 **File:** `redis_monitor_worker.py`
 **Purpose:** Monitors Redis metrics
 **Status:** Available but not in default config
@@ -368,32 +338,6 @@ logging:
 - Collect performance metrics
 
 **Use Case:** Large deployments, performance tuning
-
-#### 16. **Replay Worker**
-**File:** `replay_worker.py`
-**Purpose:** Replays events for debugging
-**Status:** Available but not in default config
-**Count:** 0-1 (optional)
-
-**Responsibilities:**
-- Capture event streams
-- Store event history
-- Replay events for debugging
-- Support time-travel debugging
-- Event filtering and search
-
-**Use Case:** Debugging complex workflows, post-mortem analysis
-
-### Deprecated Workers
-
-#### 17. **Time Advance Worker** ⚠️
-**File:** `time_advance_worker.py`
-**Status:** Deprecated (kept for backward compatibility)
-**Replaced by:** Direct timer scanning in TimerWorker
-
-**Note:** The old bucket-based timer system with TimeAdvanceWorker was replaced by a simpler direct-scan approach in version 0.0.7. This worker is no longer used but remains in the codebase for backward compatibility.
-
-**Related Docs:** [timer-system.md](timer-system.md#migration-from-old-system)
 
 ## Worker Self-Registration
 
