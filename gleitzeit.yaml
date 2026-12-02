@@ -40,6 +40,14 @@ handlers:
     config:
       default_timeout: 300       # seconds; a task's own `timeout` wins
 
+  # Shell handler: runs command-line programs (no shell; minimal environment)
+  shell:
+    execution:
+      mode: native
+    config:
+      default_timeout: 300       # seconds; a task's own `timeout` wins
+      allowed_commands: []       # empty: any program; else e.g. [claude, git, jq]
+
   # Ollama handler configuration
   ollama:
     execution:

@@ -59,7 +59,24 @@ def _load_workflow_file(path: str, file_format: Optional[str] = None) -> dict:
         return json.load(f) if fmt == 'json' else yaml.safe_load(f)
 
 
-async def _submit_files(api_url: str, files, file_format=None, wait: bool = False, timeout: int = 300):
+def _final_task_names(workflow: dict) -> set:
+    """Names of the tasks no other task depends on (as the API lists them)."""
+    tasks = workflow.get('tasks') or []
+    needed = {dep for t in tasks for dep in (t.get('depends_on') or t.get('dependencies') or [])}
+    return {t.get('name') or t.get('id') for t in tasks if t.get('id') not in needed}
+
+
+def _show_result(result) -> str:
+    """A result for the terminal: a command's output as text, anything else as JSON."""
+    if isinstance(result, dict) and 'stdout' in result and 'exit_code' in result:
+        return result['stdout']
+    if isinstance(result, dict) and isinstance(result.get('response'), str):   # LLM handlers
+        return result['response'].strip()
+    return result if isinstance(result, str) else json.dumps(result, indent=2, default=str)
+
+
+async def _submit_files(api_url: str, files, file_format=None, wait: bool = False, timeout: int = 300,
+                        show_result: bool = False):
     """Submit workflow files through the API (the same way the Python client does)."""
     from ..client import GleitzeitClient
     import aiohttp
@@ -80,11 +97,18 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
                         click.echo(f"   status: {getattr(status, 'status', status)}")
                     except TimeoutError:
                         click.echo(f"   still running after {timeout}s")
-                    for task in await client.get_workflow_tasks(response.workflow_id):
-                        task = task if isinstance(task, dict) else task.__dict__
+                    tasks = [t if isinstance(t, dict) else t.__dict__
+                             for t in await client.get_workflow_tasks(response.workflow_id)]
+                    for task in tasks:
                         error = task.get('error')
                         click.echo(f"   - {task.get('name')}: {task.get('status')}"
                                    + (f"  ({str(error)[:120]})" if error else ""))
+                    if show_result:
+                        final = _final_task_names(workflow)
+                        for task in tasks:
+                            if task.get('name') in final and task.get('status') == 'completed':
+                                result = await client.get_task_result(task['task_id'], response.workflow_id)
+                                click.echo(f"\n── {task.get('name')} ──\n{_show_result(result)}\n")
     except aiohttp.ClientConnectorError:
         click.echo(f"❌ Cannot reach the Gleitzeit API at {api_url}")
         click.echo("   Start it with: gleitzeit serve")
@@ -97,18 +121,20 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True, help='Gleitzeit API (also via GLEITZEIT_API_URL)')
 @click.option('--wait', is_flag=True, help='Wait for each workflow to finish and show its task statuses')
 @click.option('--timeout', type=int, default=300, show_default=True, help='Seconds to wait with --wait')
-def submit(workflow_files, file_format, api_url, wait, timeout):
+@click.option('--show-result', is_flag=True, help='Print the result of the final tasks (implies --wait)')
+def submit(workflow_files, file_format, api_url, wait, timeout, show_result):
     """Submit workflow files (YAML/JSON) to a running Gleitzeit.
 
     \b
     Examples:
         gleitzeit submit examples/http_workflow.yaml
         gleitzeit submit --wait examples/*.yaml
+        gleitzeit submit --show-result examples/claude_text_workflow.yaml
     """
     if not workflow_files:
         click.echo("❌ No workflow files given")
         sys.exit(1)
-    asyncio.run(_submit_files(api_url, workflow_files, file_format, wait, timeout))
+    asyncio.run(_submit_files(api_url, workflow_files, file_format, wait or show_result, timeout, show_result))
 
 
 @cli.group()

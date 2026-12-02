@@ -28,7 +28,8 @@ The Python client and the CLI find it themselves. Details:
 ### CLI
 
 ```bash
-gleitzeit submit --wait my_workflow.yaml
+gleitzeit submit --wait my_workflow.yaml          # wait, show task statuses
+gleitzeit submit --show-result my_workflow.yaml   # ... and print the final result
 ```
 
 ### curl

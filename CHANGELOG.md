@@ -66,6 +66,11 @@ is picked up (indexes are backfilled on first start).
 - **UI:** login, attempts and input, replay buttons, lineage, archived badges;
   times in local time.
 - Ollama `think` parameter (reasoning models answer directly).
+- **Shell tasks** (`type: shell`): run a command-line program - no shell,
+  minimal environment, optional `allowed_commands`; e.g. the Claude Code CLI
+  ([docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md),
+  `examples/claude_text_workflow.yaml`, also on the UI Submit page).
+- `gleitzeit submit --show-result` prints the result of the final tasks.
 
 ### Fixed (selection - see the commit history for all)
 
@@ -98,6 +103,8 @@ is picked up (indexes are backfilled on first start).
 - Cancelling: each cancelled task cancelled the workflow again (~n² messages);
   the workflow status went to an unused key.
 - The API health endpoint and the client reported version 0.0.7.
+- Python and shell tasks get `USER` (programs such as the Claude Code CLI
+  need it to find their login in the macOS keychain).
 
 ### Upgrade notes
 

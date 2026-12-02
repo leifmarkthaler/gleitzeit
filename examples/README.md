@@ -28,6 +28,7 @@ python examples/01_quick_start.py
 
 ```bash
 gleitzeit submit --wait examples/http_workflow.yaml
+gleitzeit submit --show-result examples/claude_text_workflow.yaml   # also prints the final result
 ```
 
 | Workflow | Shows | Needs |
@@ -37,6 +38,7 @@ gleitzeit submit --wait examples/http_workflow.yaml
 | [simple_validation_test.yaml](simple_validation_test.yaml) | One validation that skips a task | - |
 | [signal_workflow.yaml](signal_workflow.yaml) + [signal_consumer_workflow.yaml](signal_consumer_workflow.yaml) | Signals between workflows (broadcast + reply) | Submit the consumer first, see the file header |
 | [circuit_breaker_workflow.yaml](circuit_breaker_workflow.yaml) | Circuit breaker around Ollama | Ollama + `ollama pull llama3.2` |
+| [claude_text_workflow.yaml](claude_text_workflow.yaml) | `shell` tasks: write and edit a text with the Claude Code CLI | Claude Code installed and logged in |
 
 ## Writing tasks
 
@@ -60,5 +62,6 @@ tasks:
 - Results of dependencies arrive in `inputs`, keyed by task `id`.
 - In `params` (not inside code), `${fetch.field}` inserts a value from another
   task's result.
-- Python tasks: see [docs/handlers/PYTHON_HANDLER.md](../docs/handlers/PYTHON_HANDLER.md).
+- Python tasks: see [docs/handlers/PYTHON_HANDLER.md](../docs/handlers/PYTHON_HANDLER.md);
+  command-line programs: [docs/handlers/SHELL_HANDLER.md](../docs/handlers/SHELL_HANDLER.md).
 - Nested workflows (`type: workflow`) are not supported in 0.0.8.

@@ -17,7 +17,7 @@ def workflow(task):
 
 
 @pytest.mark.parametrize("task,expected", [
-    ({"type": "shell", "params": {"command": "echo"}}, "unsupported type 'shell'"),
+    ({"type": "teleport", "params": {"to": "mars"}}, "unsupported type 'teleport'"),
     ({"type": "workflow", "params": {"workflow_ref": "x.yaml"}}, "unsupported type 'workflow'"),  # not in 0.0.8
     ({"protocol": "nosuch/v1", "params": {}}, "unsupported protocol 'nosuch/v1'"),
     ({"type": "python", "method": "ollama/generate", "params": {"code": "x"}}, "is not supported by python/v1"),
@@ -34,5 +34,5 @@ def test_supported_types_include_the_documented_ones(loader):
 
 @pytest.mark.asyncio
 async def test_transform_raises_for_unknown_type(loader):
-    with pytest.raises(WorkflowValidationError, match="unsupported task type 'shell'"):
-        await loader.transform_workflow(workflow({"type": "shell"}), "wf-1")
+    with pytest.raises(WorkflowValidationError, match="unsupported task type 'teleport'"):
+        await loader.transform_workflow(workflow({"type": "teleport"}), "wf-1")

@@ -17,7 +17,7 @@ started. Configure it in gleitzeit.yaml under handlers.python:
 subprocess (default) - "trusted code"
     A fresh process per task on the worker's machine, with the worker's user
     rights (files, network). It does NOT get the worker's environment (Redis URL,
-    API keys, ...): only PATH/HOME/LANG/TMPDIR plus the task's own `env`.
+    API keys, ...): only PATH/HOME/USER/LANG/TMPDIR plus the task's own `env`.
 
 container - "untrusted code"
     A fresh, hardened Docker container per task from the Gleitzeit image: no
@@ -51,7 +51,7 @@ from ..core.errors import GleitzeitError, ErrorCode, TaskTimeoutError, HandlerEx
 logger = logging.getLogger(__name__)
 
 # Environment variables passed through to task processes in subprocess mode
-_PASSTHROUGH_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "SYSTEMROOT")
+_PASSTHROUGH_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "SYSTEMROOT")
 
 _CONTAINER_DEFAULTS = {
     "image": f"gleitzeit:{__version__}",

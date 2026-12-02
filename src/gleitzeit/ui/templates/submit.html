@@ -266,6 +266,11 @@
                         <div class="example-description">Use Ollama for AI text generation</div>
                     </div>
 
+                    <div class="example-card" onclick="loadExample('claude')">
+                        <div class="example-title">Claude Code CLI</div>
+                        <div class="example-description">Write and edit a text with the <code>claude</code> CLI (shell task; needs Claude Code logged in)</div>
+                    </div>
+
                     <div class="example-card" onclick="loadExample('signal')">
                         <div class="example-title">Signal Communication</div>
                         <div class="example-description">Inter-workflow communication with signals</div>
@@ -288,6 +293,44 @@
         let currentFormat = 'yaml';
 
         const yamlExamples = {
+            claude: `name: claude-text
+description: "Write and edit a paragraph with the Claude Code CLI"
+
+tasks:
+  - id: draft
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args:
+        - -p
+        - Write a short paragraph (about 100 words) explaining what a workflow
+          orchestrator does, for someone who has never heard of one.
+          Answer with the paragraph only.
+        - --model
+        - haiku
+        - --tools
+        - ""
+
+  - id: edit
+    type: shell
+    depends_on: [draft]
+    timeout: 180
+    params:
+      command: claude
+      args:
+        - -p
+        - |
+          Edit this paragraph - clearer, under 100 words, with one everyday
+          analogy. Answer with the edited paragraph only.
+
+          \${draft.stdout}
+        - --model
+        - haiku
+        - --tools
+        - ""
+`,
+
             simple: `name: Simple Python Task
 tasks:
   - id: hello
@@ -456,6 +499,48 @@ tasks:
         };
 
         const jsonExamples = {
+            claude: `{
+  "name": "claude-text",
+  "description": "Write and edit a paragraph with the Claude Code CLI",
+  "tasks": [
+    {
+      "id": "draft",
+      "type": "shell",
+      "timeout": 180,
+      "params": {
+        "command": "claude",
+        "args": [
+          "-p",
+          "Write a short paragraph (about 100 words) explaining what a workflow orchestrator does, for someone who has never heard of one. Answer with the paragraph only.",
+          "--model",
+          "haiku",
+          "--tools",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "edit",
+      "type": "shell",
+      "depends_on": [
+        "draft"
+      ],
+      "timeout": 180,
+      "params": {
+        "command": "claude",
+        "args": [
+          "-p",
+          "Edit this paragraph - clearer, under 100 words, with one everyday\\nanalogy. Answer with the edited paragraph only.\\n\\n\${draft.stdout}\\n",
+          "--model",
+          "haiku",
+          "--tools",
+          ""
+        ]
+      }
+    }
+  ]
+}`,
+
             simple: `{
   "name": "Simple Python Task",
   "tasks": [

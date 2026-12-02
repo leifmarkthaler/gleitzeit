@@ -85,6 +85,7 @@ Gleitzeit can execute:
 - **Data validation** (`type: 'validation'`)
 - **LLMs** (Ollama, vLLM)
 - **File operations** (`type: 'file'`)
+- **Command-line programs** (`type: 'shell'`, e.g. the Claude Code CLI) - [docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md)
 
 ## Example Workflow
 
@@ -195,6 +196,8 @@ Web UI: http://localhost:8004 (log in once with the token)
   proxy in front before exposing them beyond localhost. Keep Redis private.
 - Python tasks run as the Gleitzeit user (`handlers.python.execution.mode:
   subprocess`) - only run workflows you trust, or use `container` for isolation.
+  The same goes for `shell` tasks; `handlers.shell.config.allowed_commands`
+  limits which programs they may run.
 
 ## Documentation
 

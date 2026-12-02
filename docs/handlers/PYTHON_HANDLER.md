@@ -61,7 +61,7 @@ handlers:
 | Runs as | the worker's user, on the worker's machine | unprivileged user in a fresh Docker container |
 | Files | everything the worker's user can access | read-only root filesystem; `/tmp` only |
 | Network | yes | none, unless `network` is set |
-| Worker secrets (Redis URL, API keys in the environment) | not passed on - only `PATH`, `HOME`, `LANG`, `TMPDIR`, `TZ` and the task's own `env` | not passed on |
+| Worker secrets (Redis URL, API keys in the environment) | not passed on - only `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR`, `TZ` and the task's own `env` | not passed on |
 | Limits | timeout | timeout, memory, CPU, number of processes |
 | Needs | nothing | Docker and the `gleitzeit` image (`docker compose -f docker/docker-compose.yml build`) |
 
