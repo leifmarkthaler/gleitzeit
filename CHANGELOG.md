@@ -76,6 +76,9 @@ is picked up (indexes are backfilled on first start).
   ([docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md),
   `examples/claude_text_workflow.yaml`, also on the UI Submit page).
 - `gleitzeit submit --show-result` prints the result of the final tasks.
+- **Docker without the repository:** `gleitzeit docker init [DIR] [--up]` writes
+  a Docker setup (Gleitzeit from PyPI, Redis, RustFS; random credentials);
+  `scripts/install-docker.sh` does it with only Docker installed and starts it.
 - References index lists: `${task.0}`, `${task.rows.-1}`.
 - **Workflows as Python functions:** `@gleitzeit.task` (a function that runs
   as a task), `@gleitzeit.workflow`, `shell()`/`http()`/`ollama()`/...;

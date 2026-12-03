@@ -29,13 +29,24 @@ Gleitzeit is built for reliability - workers are stateless, all state lives in R
 
 ## Installation
 
+**With pip** (Python 3.11+, a running Redis):
 ```bash
-pip install -e .
+pip install gleitzeit
+gleitzeit serve
 ```
 
-**Requirements:**
-- Python 3.11+
-- Redis 4.5.0+
+**With Docker only** - no Python needed; Gleitzeit, Redis and RustFS (archive)
+in containers, started and checked, prints the URLs and the API token:
+```bash
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.0.8/scripts/install-docker.sh | sh
+```
+Or, with the package installed: `gleitzeit docker init --up` writes the same
+setup into `./gleitzeit-docker` and starts it.
+
+**From source** (development):
+```bash
+pip install -e .            # or: uv sync
+```
 
 ## Quick Start
 
@@ -263,7 +274,8 @@ gleitzeit stop                   # or stop it from another terminal
 
 **Docker** (Redis + one container running `gleitzeit serve`):
 ```bash
-docker compose -f docker/docker-compose.yml up -d --build    # or: make up
+gleitzeit docker init --up                                   # from the installed package
+docker compose -f docker/docker-compose.yml up -d --build    # from source: make up
 ```
 See [docker/README.md](docker/README.md).
 

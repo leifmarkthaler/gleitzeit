@@ -28,6 +28,7 @@ from .scale_command import scale
 from .stop_command import stop
 from .clean_command import clean
 from .ps_command import ps as ps_new
+from .docker_command import docker
 
 # Setup logging
 logging.basicConfig(
@@ -518,6 +519,7 @@ cli.add_command(scale)
 cli.add_command(stop)
 cli.add_command(clean)
 cli.add_command(ps_new, name='ps')
+cli.add_command(docker)
 
 # Add process monitoring commands
 add_process_commands(cli)

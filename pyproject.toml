@@ -17,6 +17,7 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Operating System :: POSIX",
     "Operating System :: MacOS",
 ]
@@ -71,5 +72,8 @@ gleitzeit = [
     "ui/static/**/*",
     "config/*.yaml",
     "config/*.default",
-    "workers/lua/*.lua"
+    "workers/lua/*.lua",
+    "deploy/docker/Dockerfile",
+    "deploy/docker/*.yml",
+    "deploy/docker/*.md"
 ]

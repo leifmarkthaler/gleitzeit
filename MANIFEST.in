@@ -8,7 +8,8 @@ recursive-include src/gleitzeit/ui *.html *.css *.js
 recursive-include src/gleitzeit/workers/lua *.lua
 
 # Include config files
-recursive-include src/gleitzeit/config *.yaml *.yml
+recursive-include src/gleitzeit/config *.yaml *.yml *.default
+recursive-include src/gleitzeit/deploy Dockerfile *.yml *.md
 
 # Include documentation
 recursive-include docs *.md *.rst

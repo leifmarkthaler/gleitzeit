@@ -1,5 +1,19 @@
 # Running Gleitzeit with Docker
 
+Three ways - the same three containers each time:
+
+| | Needs | Installs Gleitzeit from |
+|---|---|---|
+| `scripts/install-docker.sh` (or `curl ... \| sh`, see the main README) | Docker | PyPI |
+| `gleitzeit docker init [DIR] [--up]` | the package (`pip install gleitzeit`) | PyPI (this version) |
+| `make up` / this directory | the repository | the source code |
+
+The first two write a self-contained directory (`Dockerfile`,
+`docker-compose.yml`, `gleitzeit.yaml`, `.env` with random archive
+credentials, a README) that you run with `docker compose` there. The rest of
+this page describes the setup in this directory (built from source); the
+generated one works the same way.
+
 One image runs `gleitzeit serve` - the same supervisor as a native install - with
 the API, UI and all workers. Redis runs in a second container, and
 [RustFS](https://github.com/rustfs/rustfs) (an S3-compatible object store) in a
