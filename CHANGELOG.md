@@ -126,6 +126,9 @@ is picked up (indexes are backfilled on first start).
   The examples had such errors: `${TIMESTAMP}` and other placeholders that
   never existed, an `extract` parameter, Ollama `temperature`/`max_tokens`
   outside `options`.
+- With current dependency versions (what `pip install` gets): redis-py 8
+  timed out every worker's blocking read, Starlette 1.x broke every UI page.
+  Both fixed; the package is tested installed from its wheel.
 - HTTP tasks: `extract_path` works (`jsonpath-ng` is a dependency now - it was
   missing, so the parameter always failed); its errors and those for missing
   auth data used error codes that do not exist, so the message was lost
