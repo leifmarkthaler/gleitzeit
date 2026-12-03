@@ -40,7 +40,9 @@ if [ -n "$WHEEL" ]; then
 elif [ -n "$VERSION" ]; then
     SPEC="gleitzeit==$VERSION"
 else
-    SPEC="gleitzeit"
+    # 0.0.9 is the first version with `gleitzeit docker init` (right after a
+    # release the package index can still serve an older one for a few minutes)
+    SPEC="gleitzeit>=0.0.9"
 fi
 say "==> Writing the Docker setup into $DIR ($SPEC)"
 LOG="$DIR/.install.log"
