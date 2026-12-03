@@ -146,7 +146,7 @@ async def require_login(request: Request, call_next):
 
 @app.get("/login", response_class=HTMLResponse)
 async def login_page(request: Request, next: str = "/", error: str = ""):
-    return templates.TemplateResponse("login.html", {"request": request, "next": next, "error": error})
+    return templates.TemplateResponse(request, "login.html", {"request": request, "next": next, "error": error})
 
 
 @app.post("/login")
@@ -213,21 +213,21 @@ async def index(request: Request):
 async def workflows_list(request: Request):
     """Workflows list page"""
     context = await get_base_context(request)
-    return templates.TemplateResponse("workflows.html", context)
+    return templates.TemplateResponse(request, "workflows.html", context)
 
 
 @app.get("/tasks", response_class=HTMLResponse)
 async def tasks_list(request: Request):
     """Tasks list page"""
     context = await get_base_context(request)
-    return templates.TemplateResponse("tasks.html", context)
+    return templates.TemplateResponse(request, "tasks.html", context)
 
 
 @app.get("/logs", response_class=HTMLResponse)
 async def logs_list(request: Request):
     """Logs list page"""
     context = await get_base_context(request)
-    return templates.TemplateResponse("logs/list.html", context)
+    return templates.TemplateResponse(request, "logs/list.html", context)
 
 
 @app.get("/metrics")
@@ -404,7 +404,7 @@ async def handlers_list(request: Request):
         context["workers"] = {}
         context["queues"] = {}
 
-    return templates.TemplateResponse("handlers/list.html", context)
+    return templates.TemplateResponse(request, "handlers/list.html", context)
 
 
 @app.get("/workflows/{workflow_id}", response_class=HTMLResponse)
@@ -455,7 +455,7 @@ async def workflow_detail(request: Request, workflow_id: str):
 
     context["workflow"] = workflow_data
     context["tasks"] = tasks
-    return templates.TemplateResponse("workflows/detail.html", context)
+    return templates.TemplateResponse(request, "workflows/detail.html", context)
 
 
 @app.get("/tasks/{task_id}", response_class=HTMLResponse)
@@ -492,14 +492,14 @@ async def task_detail(request: Request, task_id: str):
         task_data = {"task_id": task_id, "error": str(e)}
 
     context["task"] = task_data
-    return templates.TemplateResponse("tasks/detail.html", context)
+    return templates.TemplateResponse(request, "tasks/detail.html", context)
 
 
 @app.get("/submit", response_class=HTMLResponse)
 async def submit_workflow_page(request: Request):
     """Workflow submission page"""
     context = await get_base_context(request)
-    return templates.TemplateResponse("submit.html", context)
+    return templates.TemplateResponse(request, "submit.html", context)
 
 
 # API proxy endpoints

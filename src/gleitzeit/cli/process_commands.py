@@ -251,7 +251,8 @@ def logs(process_name: str, follow: bool, lines: int, redis_url: str):
 
 async def _logs_async(process_name: str, follow: bool, lines: int, redis_url: str):
     """Async implementation of logs command"""
-    redis = aioredis.from_url(redis_url, decode_responses=False)
+    redis = aioredis.from_url(redis_url, decode_responses=False,
+                                socket_timeout=30)   # above the blocking xread below
 
     try:
         # Get process owner

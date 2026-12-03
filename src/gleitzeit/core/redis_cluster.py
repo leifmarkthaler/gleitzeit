@@ -136,6 +136,9 @@ class GleitzeitRedisCluster:
                 decode_responses=self.config.decode_responses,
                 socket_keepalive=self.config.socket_keepalive,
                 socket_connect_timeout=self.config.socket_connect_timeout,
+                # passed on: it used to be set here but never given to the
+                # client, so redis-py 8.x timed out every blocking XREADGROUP
+                socket_timeout=self.config.socket_timeout,
                 max_connections=self.config.max_connections_per_node,
             )
             logger.info(f"Redis single instance initialized at {node['host']}:{node['port']}")
@@ -152,6 +155,7 @@ class GleitzeitRedisCluster:
                 "decode_responses": self.config.decode_responses,
                 "socket_keepalive": self.config.socket_keepalive,
                 "socket_connect_timeout": self.config.socket_connect_timeout,
+                "socket_timeout": self.config.socket_timeout,
             }
 
             # Add optional parameters if they're supported
