@@ -61,6 +61,7 @@ manager = ConnectionManager()
 # Load configuration from gleitzeit.yaml
 from gleitzeit.core.config_manager import load_config
 import socket
+from ... import __version__
 
 config = load_config()
 api_host_config = config.get('serve', {}).get('api', {}).get('host', '0.0.0.0')
@@ -197,7 +198,7 @@ async def get_base_context(request: Request) -> dict:
     return {
         "request": request,
         "session_id": session_id,
-        "version": "0.0.8",
+        "version": __version__,
         "api_host": api_host,
         "api_port": api_port
     }

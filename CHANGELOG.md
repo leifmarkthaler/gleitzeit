@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.0.9
+
+A Docker install that needs neither the repository nor Python:
+
+- `gleitzeit docker init [DIR] [--up]` writes a self-contained Docker setup
+  (Dockerfile installing this version from PyPI, docker-compose.yml with
+  Gleitzeit, Redis and RustFS, gleitzeit.yaml, .env with random credentials)
+  and optionally starts it.
+- `scripts/install-docker.sh` does that with only Docker installed, waits
+  until Gleitzeit is healthy and prints the URLs and the API token:
+  `curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.0.9/scripts/install-docker.sh | sh`
+- Python 3.13 listed (clean installs tested on 3.11, 3.12 and 3.13).
+- The API (`/`, OpenAPI) and UI health reported a hard-coded version; they
+  report the package version.
+
 ## 0.0.8
 
 A stabilisation release: startup and shutdown, retries, data flow, signals and
@@ -76,9 +91,6 @@ is picked up (indexes are backfilled on first start).
   ([docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md),
   `examples/claude_text_workflow.yaml`, also on the UI Submit page).
 - `gleitzeit submit --show-result` prints the result of the final tasks.
-- **Docker without the repository:** `gleitzeit docker init [DIR] [--up]` writes
-  a Docker setup (Gleitzeit from PyPI, Redis, RustFS; random credentials);
-  `scripts/install-docker.sh` does it with only Docker installed and starts it.
 - References index lists: `${task.0}`, `${task.rows.-1}`.
 - **Workflows as Python functions:** `@gleitzeit.task` (a function that runs
   as a task), `@gleitzeit.workflow`, `shell()`/`http()`/`ollama()`/...;
@@ -149,7 +161,7 @@ is picked up (indexes are backfilled on first start).
   cancelled (`POST /workflows/{id}/cancel`); lost running tasks are now
   detected automatically.
 
-### Known issues (planned for 0.0.9)
+### Known issues (still open)
 
 - Workflow-wide and global retry overrides (`retry:config:workflow:*`,
   `retry:config:global`) are not reached: tasks always carry their own

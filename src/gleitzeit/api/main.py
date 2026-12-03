@@ -19,6 +19,7 @@ from ..core.sharding import default_sharding
 from ..core.instance import initialize_instance
 from ..core.api_token import ensure_token
 from .token_auth import require_token, set_api_token
+from .. import __version__
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,7 @@ async def lifespan(app: FastAPI):
 # Create FastAPI application
 app = FastAPI(
     title="Gleitzeit API",
-    version="0.0.8",
+    version=__version__,
     description="Workflow orchestration API. Every endpoint except /health needs the API "
                 "token: `X-API-Key: <token>` (print it with `gleitzeit token`).",
     lifespan=lifespan
@@ -153,4 +154,4 @@ app.include_router(workers.router, prefix="/workers", tags=["workers"], dependen
 @app.get("/")
 async def root():
     """Root endpoint"""
-    return {"name": "Gleitzeit API", "version": "0.0.8", "status": "operational", "docs": "/docs"}
+    return {"name": "Gleitzeit API", "version": __version__, "status": "operational", "docs": "/docs"}

@@ -72,4 +72,4 @@ tasks:
   `params` of an http task: the HTTP method is the task's `method: http/post`.
 - Python tasks: see [docs/handlers/PYTHON_HANDLER.md](../docs/handlers/PYTHON_HANDLER.md);
   command-line programs: [docs/handlers/SHELL_HANDLER.md](../docs/handlers/SHELL_HANDLER.md).
-- Nested workflows (`type: workflow`) are not supported in 0.0.8.
+- Nested workflows (`type: workflow`) are not supported (removed in 0.0.8).

@@ -179,7 +179,7 @@ params:
   headers:
     Accept: application/json
     X-Custom-Header: my-value
-    User-Agent: Gleitzeit/0.0.8
+    User-Agent: Gleitzeit/0.0.9
 ```
 
 ### Query Parameters
