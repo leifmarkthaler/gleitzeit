@@ -81,3 +81,22 @@ async def test_duplicate_workflow_id_is_rejected():
         await c.wait_for_workflow(wf_id, timeout=30)
         tasks = await c.get_workflow_tasks(wf_id)
     assert len(tasks) == 1
+
+
+def test_run_with_skipped_branch_finishes():
+    """completed_with_skips is a final status - waiting used to run into the timeout."""
+    import time
+    from gleitzeit import python, custom
+
+    @gleitzeit.workflow
+    def with_skip():
+        data = python("result = {'v': 1}", id="data")
+        check = custom("validation", id="check", method="validation/evaluate", depends_on=[data],
+                       conditions=[{"expression": "v > 5", "name": "big"}], mode="all",
+                       on_failure="skip", context={"v": "${data.v}"})
+        python("result = 'never'", id="big_only", depends_on=[check])
+
+    start = time.time()
+    run = with_skip.run(api_url=API_URL, timeout=60)
+    assert run.status == "completed_with_skips" and time.time() - start < 20
+    assert run.tasks["big_only"]["status"] == "skipped"

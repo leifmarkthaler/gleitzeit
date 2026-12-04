@@ -265,7 +265,8 @@ class TaskMixin:
         while True:
             status = await self.get_task_status(task_id, workflow_id)
 
-            if status.status in ["completed", "failed", "cancelled"]:
+            # skipped / blocked are final too (the task will never run)
+            if status.status in ("completed", "failed", "cancelled", "skipped", "blocked"):
                 return status
 
             if timeout and (asyncio.get_event_loop().time() - start_time) > timeout:

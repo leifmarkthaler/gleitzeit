@@ -287,7 +287,9 @@ class WorkflowMixin:
         while True:
             status = await self.get_workflow_status(workflow_id)
 
-            if status.status in ["completed", "failed", "cancelled"]:
+            # completed_with_skips is final too (a validation skipped a branch) -
+            # it used to be missing, so waiting ran into the timeout
+            if status.status in ("completed", "completed_with_skips", "failed", "cancelled"):
                 return status
 
             if timeout and (asyncio.get_event_loop().time() - start_time) > timeout:
