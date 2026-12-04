@@ -393,3 +393,55 @@ async def test_http_extract_path(json_server):
     ])
     assert t["title"]["result"] == "Two"
     assert t["missing"]["status"] == "failed" and "JSONPath '$.nope' not found" in t["missing"]["error"]
+
+
+# ---------------------------------------------------------------- cancelling
+
+async def _tasks(c, wf):
+    return {t["name"]: t for t in await c.get_workflow_tasks(wf)}
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_running_task_stops_it_and_the_run(tmp_path):
+    marker = tmp_path / "written"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "cancel-running", "tasks": [
+            py("slow", f"import time, pathlib\ntime.sleep(4)\npathlib.Path({str(marker)!r}).write_text('x')\nresult = 1"),
+            py("next", "result = 2", deps=["slow"])]})).workflow_id
+        await asyncio.sleep(1.5)
+        response = await c._request("POST", f"/tasks/{(await _tasks(c, wf))['slow']['task_id']}/cancel")
+        await asyncio.sleep(5)
+        status, tasks = await finish(c, wf, timeout=5)
+    # it used to answer "cancelled" while the task finished and the run completed
+    assert response["workflow_status"] == "cancelled" and status == "cancelled"
+    assert tasks["slow"]["status"] == "cancelled" and tasks["next"]["status"] == "cancelled"
+    assert not marker.exists()                  # the process was stopped
+
+
+@pytest.mark.asyncio
+async def test_cancelling_a_waiting_task_does_not_hang_the_run():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "cancel-waiting", "tasks": [
+            sig("w", "signal/wait", signal_name="never", timeout=4),
+            py("after", "result = 1", deps=["w"])]})).workflow_id
+        await asyncio.sleep(2)
+        tasks = await _tasks(c, wf)
+        assert tasks["after"]["status"] == "pending"     # listed although not dispatched
+        await c._request("POST", f"/tasks/{tasks['w']['task_id']}/cancel")
+        await asyncio.sleep(6)                           # past the signal timeout
+        status, tasks = await finish(c, wf, timeout=5)
+    assert status == "cancelled"                         # it used to hang "waiting"
+    assert tasks["w"]["status"] == "cancelled"           # not overwritten by the timeout
+    assert tasks["after"]["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_finished_runs_and_tasks_cannot_be_cancelled():
+    status, tasks = await run([py("x", "result = 1")])
+    assert status == "completed"
+    async with GleitzeitClient(API_URL) as c:
+        with pytest.raises(Exception, match="409"):
+            await c._request("POST", f"/workflows/{tasks['x']['workflow_id']}/cancel")
+        with pytest.raises(Exception, match="409"):
+            await c._request("POST", f"/tasks/{tasks['x']['task_id']}/cancel")
+        assert (await c.get_workflow_status(tasks["x"]["workflow_id"])).status == "completed"

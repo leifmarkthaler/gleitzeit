@@ -13,6 +13,11 @@
         .badge-running, .badge-submitted { background: rgba(245, 158, 11, 0.1); color: var(--warning-color); }
         .badge-failed { background: rgba(239, 68, 68, 0.1); color: var(--error-color); }
         .badge-archived { background: rgba(100, 116, 139, 0.12); color: var(--text-secondary); }
+        .badge-pending { background: rgba(245, 158, 11, 0.1); color: var(--warning-color); }
+        .badge-completed_with_skips { background: rgba(34, 197, 94, 0.08); color: var(--success-color); }
+        .badge-waiting, .badge-scheduled { background: rgba(245, 158, 11, 0.1); color: var(--warning-color); }
+        .badge-blocked { background: rgba(239, 68, 68, 0.06); color: var(--error-color); }
+        .badge-cancelled, .badge-skipped { background: rgba(100, 116, 139, 0.12); color: var(--text-secondary); }
         .loading { text-align: center; padding: 2rem; color: var(--text-secondary); }
 
         .error-banner {
@@ -114,10 +119,12 @@
                 <select id="status-filter" class="filter-input" style="flex: 0 0 150px;">
                     <option value="">All Statuses</option>
                     <option value="completed">Completed</option>
+                    <option value="completed_with_skips">Completed (with skips)</option>
                     <option value="running">Running</option>
+                    <option value="waiting">Waiting</option>
                     <option value="submitted">Submitted</option>
                     <option value="failed">Failed</option>
-                    <option value="pending">Pending</option>
+                    <option value="cancelled">Cancelled</option>
                 </select>
                 <button onclick="applyFilters()" class="btn btn-primary">Search</button>
                 <button onclick="clearFilters()" class="btn btn-secondary">Clear</button>

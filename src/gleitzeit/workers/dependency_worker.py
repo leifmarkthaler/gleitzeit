@@ -1348,7 +1348,7 @@ class DependencyWorker(BaseWorker):
         task_key = default_sharding.get_task_key(task_id, workflow_id)
         current_status = await self.redis.hget(task_key.encode(), b"status")
 
-        if current_status and current_status.decode() in ["completed", "failed", "cancelled", "blocked"]:
+        if current_status and current_status.decode() in ["completed", "failed", "cancelled", "blocked", "skipped"]:
             logger.info(f"Task {task_id} already in terminal state: {current_status.decode()}")
             return
 
@@ -1394,7 +1394,7 @@ class DependencyWorker(BaseWorker):
             dep_status = await self.redis.hget(dep_task_key.encode(), b"status")
 
             # Only cancel if not already in terminal state
-            if not dep_status or dep_status.decode() not in ["completed", "failed", "cancelled", "blocked"]:
+            if not dep_status or dep_status.decode() not in ["completed", "failed", "cancelled", "blocked", "skipped"]:
                 logger.info(f"Cancelling dependent task {dep_task_id} due to cancelled dependency {task_id} (hard fail policy)")
 
                 # Emit cancellation event for the dependent task (will cascade)
@@ -1438,7 +1438,7 @@ class DependencyWorker(BaseWorker):
             current_status = await self.redis.hget(task_key.encode(), b"status")
 
             # Only cancel non-terminal tasks
-            if not current_status or current_status.decode() not in ["completed", "failed", "cancelled", "blocked"]:
+            if not current_status or current_status.decode() not in ["completed", "failed", "cancelled", "blocked", "skipped"]:
                 # Emit task cancellation event for each task
                 await self.redis.xadd(
                     default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),

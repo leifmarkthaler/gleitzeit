@@ -151,7 +151,7 @@
                 Retry Failed Tasks
             </button>
             {% endif %}
-            {% if workflow.get('state', {}).get('status') == 'running' %}
+            {% if workflow.get('state', {}).get('status') not in ['completed', 'completed_with_skips', 'failed', 'cancelled'] %}
             <button class="btn btn-error" onclick='cancelWorkflow({{ workflow['workflow_id']|tojson }})'>
                 Cancel Workflow
             </button>

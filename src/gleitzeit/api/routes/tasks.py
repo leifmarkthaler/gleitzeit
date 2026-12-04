@@ -15,7 +15,8 @@ from ...core.archive import ManifestRedis, archived_run, archived_task, get_arch
 from ...core.run_index import list_tasks
 from ...core.blobs import BlobMissing, materialize
 from ...core.task_record import get_attempts, get_input
-from ...core.workflow_state import ResumeError, get_workflow_definition, request_resume
+from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, get_workflow_definition,
+                                    get_workflow_status, request_resume)
 from ..dependencies import get_redis
 
 router = APIRouter()
@@ -479,56 +480,51 @@ async def cancel_task(
     task_id: str,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """Cancel a task"""
-    from datetime import datetime
+    """Cancel a task - and with it its workflow.
 
-    task_state_key, state = await _find_task_state(redis, task_id)
+    A cancelled task stops its run (as a failed one does - the hard-fail
+    policy); a running task is stopped by its worker. This used to set the
+    status and leave the rest undone: a running task finished anyway (and the
+    run completed), a waiting one left the run hanging.
+    """
+    from .workflows import cancel_run
 
-    if not task_state_key or not state:
+    _, state = await _find_task_state(redis, task_id)
+    if state and state.get("archived"):
+        raise HTTPException(status_code=409, detail="The task's workflow is finished (archived)")
+    workflow_id = (state or {}).get("workflow_id")
+    if not workflow_id:
+        # not dispatched yet: no state, but the loader indexed it
+        raw = await redis.hget(b"{shard:0}:index:task_workflow", task_id.encode())
+        workflow_id = raw.decode() if raw else None
+    if not workflow_id:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    status = state.get("status", "")
-    if status in ["completed", "failed", "cancelled", "blocked"]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Task cannot be cancelled in status: {status}"
-        )
+    status = (state or {}).get("status") or "pending"
+    if status in ("completed", "failed", "cancelled", "blocked", "skipped"):
+        raise HTTPException(status_code=409, detail=f"Task cannot be cancelled in status: {status}")
+    workflow_status = await get_workflow_status(redis, workflow_id)
+    if workflow_status in TERMINAL_WORKFLOW_STATUSES:
+        raise HTTPException(status_code=409, detail=f"Workflow already finished: {workflow_status}")
 
-    workflow_id = state.get("workflow_id")
-    if not workflow_id:
-        raise HTTPException(status_code=400, detail="Workflow ID missing for task")
-
-    # Update task state to cancelled
     await redis.hset(
-        task_state_key.encode(),
+        default_sharding.get_task_key(task_id, workflow_id).encode(),
         mapping={
             b"status": b"cancelled",
             b"cancelled_at": datetime.utcnow().isoformat().encode(),
-            b"cancelled_reason": b"user_requested"
-        }
-    )
-
-    # Add to workflow's cancelled tasks set
-    await redis.sadd(
-        default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
-        task_id.encode()
-    )
-
-    # Emit cancellation event to stream (similar to blocked)
-    stream_key = default_sharding.get_stream_key("task:cancelled", workflow_id)
-    await redis.xadd(
-        stream_key.encode(),
-        {
-            b"task_id": task_id.encode(),
+            b"cancelled_reason": b"user_requested",
             b"workflow_id": workflow_id.encode(),
-            b"reason": b"user_requested",
-            b"timestamp": datetime.utcnow().isoformat().encode()
         }
     )
-
+    await redis.sadd(default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
+                     task_id.encode())
+    open_tasks = await cancel_run(redis, workflow_id, reason=f"task {task_id} cancelled")
     return {
         "task_id": task_id,
         "status": "cancelled",
-        "message": "Task cancellation requested"
+        "workflow_id": workflow_id,
+        "workflow_status": "cancelled",
+        "tasks_cancelled": open_tasks,
+        "message": "Task cancelled - and its workflow (a cancelled task stops the run)",
     }
 

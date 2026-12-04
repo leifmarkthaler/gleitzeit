@@ -18,7 +18,7 @@ from ...core.archive import archived_run, delete_run, get_archive, mark_finished
 from ...core.run_index import archived_index_key, list_runs
 from ...core.event_store import EventLevel, EventStore
 from ...core.events import EventType
-from ...core.workflow_state import (ResumeError, get_workflow_definition, get_workflow_status,
+from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, get_workflow_definition, get_workflow_status,
                                    request_resume)
 from ..dependencies import get_redis
 
@@ -435,6 +435,10 @@ async def get_workflow_tasks(
         task_id = task_id_bytes.decode()
         task_key = default_sharding.get_task_key(task_id, workflow_id)
         task_data = await redis.hgetall(task_key.encode())
+        # A task not dispatched yet has no state - list it as pending (it was
+        # left out, so it had no id to look at or cancel)
+        if not task_data:
+            task_data = {b"status": b"pending", b"workflow_id": workflow_id.encode()}
 
         if task_data:
             decoded = {k.decode(): v.decode() for k, v in task_data.items()}
@@ -546,52 +550,52 @@ async def retry_workflow(
     }
 
 
-@router.post("/{workflow_id}/cancel")
-async def cancel_workflow(
-    workflow_id: str,
-    redis: aioredis.Redis = Depends(get_redis)
-):
-    """Cancel a running workflow and all its tasks"""
-
-    # Update workflow state
+async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") -> int:
+    """Cancel a run: final status `cancelled`; the DependencyWorker cancels its
+    open tasks (workflow:cancelled), and workers stop tasks that are running.
+    Returns how many tasks were still open."""
     state_key = default_sharding.get_workflow_key("state", workflow_id)
-    exists = await redis.exists(state_key.encode())
-
-    if not exists:
-        raise HTTPException(status_code=404, detail="Workflow not found")
-
-    # Set workflow cancellation status
     await mark_finished(redis, workflow_id)
     await redis.hset(
         state_key.encode(),
         mapping={
             b"status": b"cancelled",
             b"cancelled_at": datetime.utcnow().isoformat().encode(),
-            b"cancelled_reason": b"user_requested"
+            b"cancelled_reason": reason.encode(),
         }
     )
-
-    # Emit workflow cancellation event to stream
-    workflow_stream_key = default_sharding.get_stream_key("workflow:cancelled", workflow_id)
     await redis.xadd(
-        workflow_stream_key.encode(),
+        default_sharding.get_stream_key("workflow:cancelled", workflow_id).encode(),
         {
             b"workflow_id": workflow_id.encode(),
-            b"reason": b"user_requested",
+            b"reason": reason.encode(),
             b"timestamp": datetime.utcnow().isoformat().encode()
         }
     )
-
-    # The DependencyWorker cancels the open tasks (workflow:cancelled above).
-    # Count them for the answer (this used to loop over a task set nothing
-    # writes - it reported 0 and changed nothing).
     definition = await get_workflow_definition(redis, workflow_id) or {}
-    cancelled_count = 0
+    open_tasks = 0
     for task in definition.get("tasks", []):
         status = await redis.hget(default_sharding.get_task_key(task["id"], workflow_id).encode(), b"status")
         if not status or status.decode() not in ("completed", "failed", "cancelled", "blocked", "skipped"):
-            cancelled_count += 1
+            open_tasks += 1
+    return open_tasks
 
+
+@router.post("/{workflow_id}/cancel")
+async def cancel_workflow(
+    workflow_id: str,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """Cancel a running workflow and all its tasks"""
+    status = await get_workflow_status(redis, workflow_id)
+    if not status:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    # A finished run stays as it ended (a completed run could be turned into
+    # "cancelled" afterwards)
+    if status in TERMINAL_WORKFLOW_STATUSES:
+        raise HTTPException(status_code=409, detail=f"Workflow already finished: {status}")
+
+    cancelled_count = await cancel_run(redis, workflow_id)
     return {
         "workflow_id": workflow_id,
         "status": "cancelled",

@@ -1,5 +1,28 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Cancelling a task** (`POST /tasks/{id}/cancel`, the UI): a running task
+  was not stopped - it finished, its dependents ran and the run completed,
+  while the API answered "cancelled"; a waiting task (signal, timer) left the
+  run hanging. Now the task is cancelled and, as a failed task does, stops its
+  run: running tasks of a cancelled run are stopped by their worker (python
+  and shell tasks kill their process), a late result or a signal timeout no
+  longer overwrites `cancelled`.
+- Tasks not dispatched yet were missing from `GET /workflows/{id}/tasks` (and
+  the UI) - they are listed as `pending` and can be cancelled.
+- A finished run or task can no longer be cancelled (409; a completed run
+  could be turned into "cancelled").
+- Cancelling a run overwrote `skipped` tasks with `cancelled`.
+- Waiting for a run with skipped tasks (`workflow.run()`, `gleitzeit submit
+  --wait`) ran into the timeout: `completed_with_skips` was not a final status
+  for the client (likewise `skipped`/`blocked` tasks).
+- UI: status filters and colours for `completed_with_skips`, `cancelled`,
+  `skipped`, `blocked`, `waiting`; "Cancel Workflow" for every unfinished run
+  (it was offered only while `running`).
+
 ## 0.0.9
 
 A Docker install that needs neither the repository nor Python:

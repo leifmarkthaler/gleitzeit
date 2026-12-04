@@ -374,7 +374,12 @@ class TaskExecutionWorker(BaseWorker):
                     task=task, status=TaskStatus.FAILED,
                     error="[TASK_PARAMETER_ERROR] Cannot resolve " + "; ".join(unresolved))
             else:
-                result = await handler.execute(task)
+                result = await self._execute_cancellable(handler, task, task_id, workflow_id)
+                if result is None:
+                    # cancelled while it ran: stopped, recorded, nothing to report
+                    logger.info(f"Task {task_id} was cancelled while running - stopped")
+                    await finish_attempt(self.redis, workflow_id, task_id, "cancelled")
+                    return True
             duration = (datetime.utcnow() - start_time).total_seconds()
 
             # WARNING: Slow execution
@@ -404,6 +409,42 @@ class TaskExecutionWorker(BaseWorker):
             # retry) the task twice.
             return True
 
+    # How often a running task checks whether it was cancelled (one HGET each)
+    CANCEL_POLL_SECONDS = 1.0
+
+    async def _was_cancelled(self, task_id: str, workflow_id: str) -> bool:
+        """The task, or its whole run, was cancelled. (A run that *failed* lets
+        its running tasks finish - a resume relies on their results.)"""
+        status = await self.redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+        if status is not None and status.decode() == "cancelled":
+            return True
+        state = await self.redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
+        return state is not None and state.decode() == "cancelled"
+
+    async def _execute_cancellable(self, handler, task, task_id: str, workflow_id: str):
+        """Run the handler; stop it if the task or its run gets cancelled.
+
+        Returns the handler's result, or None if it was cancelled (python and
+        shell handlers kill their process then, as on a timeout). A cancel used
+        to be ignored: the task finished and its run completed.
+        """
+        run = asyncio.ensure_future(handler.execute(task))
+        try:
+            while True:
+                done, _ = await asyncio.wait({run}, timeout=self.CANCEL_POLL_SECONDS)
+                if done:
+                    return run.result()
+                if await self._was_cancelled(task_id, workflow_id):
+                    run.cancel()
+                    try:
+                        await run
+                    except BaseException:       # CancelledError or the handler's own error
+                        pass
+                    return None
+        except asyncio.CancelledError:          # the worker itself is stopping
+            run.cancel()
+            raise
+
     async def handle_execution_result(
         self,
         task_id: str,
@@ -418,6 +459,11 @@ class TaskExecutionWorker(BaseWorker):
             True if task processing succeeded (even if task itself failed)
             False if we should retry the task
         """
+        # Cancelled meanwhile (between the last check and the result): the
+        # result must not overwrite "cancelled" - nor be reported as completed
+        if await self._was_cancelled(task_id, workflow_id):
+            await finish_attempt(self.redis, workflow_id, task_id, "cancelled")
+            return True
 
         if result.status in (TaskStatus.SCHEDULED, TaskStatus.WAITING):
             # (completions are recorded once the result is stored, failures in
@@ -808,6 +854,10 @@ class TaskExecutionWorker(BaseWorker):
         task_payload: Optional[str] = None
     ):
         """Handle task execution failure - emit to retry worker for centralized handling"""
+        if await self._was_cancelled(task_id, workflow_id):
+            # a cancelled task stays cancelled (no failure, no retry)
+            await finish_attempt(self.redis, workflow_id, task_id, "cancelled")
+            return
         logger.error(f"Task {task_id} failed: {error}")
         await finish_attempt(self.redis, workflow_id, task_id, "failed", error)
 

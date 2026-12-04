@@ -163,7 +163,14 @@ From a read of the code (DependencyWorker, resolution, replay, archive,
 reconciliation, API, client, UI) and runs against a live instance. Line numbers
 refer to 0.0.9 and are given to find the places, not as a fixed plan.
 
-### Existing bugs found on the way (task cancel, verified with runs)
+### Existing bugs found on the way (task cancel, verified with runs) - fixed
+
+Fixed after this analysis (see CHANGELOG, Unreleased): a task cancel now cancels
+its run as the hard-fail policy intends, running tasks are stopped, late
+results and signal timeouts no longer overwrite `cancelled`, undispatched
+tasks are listed and cancellable, cancelling a run keeps `skipped` tasks.
+What they showed still matters for feature 4:
+
 
 1. **Cancelling a running task is silently ignored.** `POST /tasks/{id}/cancel`
    answers `cancelled`, but the task finishes, overwrites its status with
@@ -178,15 +185,10 @@ refer to 0.0.9 and are given to find the places, not as a fixed plan.
 3. A task that is not dispatched yet has no id in the task list - it cannot
    be cancelled at all.
 
-Until feature 4 exists, the endpoint should either cancel the whole run (what
-the hard-fail policy intends) or refuse (409) - not claim success.
-
-Reported by the analysis, not yet verified: cancelling a run overwrites
-`skipped` tasks with `cancelled` (the DependencyWorker's terminal list lacks
-`skipped`, ~1441); the reconciliation worker's `mark_workflow_completed`
+Reported by the analysis and not yet verified: the reconciliation worker's `mark_workflow_completed`
 always writes `completed`, never `completed_with_skips` (~805); the
 `WorkflowStatus` enum has no `completed_with_skips`; UI status filters and
-badges lack `completed_with_skips` and `cancelled`.
+badges lacked `completed_with_skips` and `cancelled` (fixed).
 
 ### Cross-cutting: the places every feature touches
 

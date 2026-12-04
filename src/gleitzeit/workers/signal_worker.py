@@ -260,6 +260,8 @@ class SignalWorker(BaseWorker):
         await self.redis.delete(default_sharding.get_signal_key("metadata", workflow_id, task_id).encode())
         await self.redis.zrem(default_sharding.get_global_key("signal:timeouts").encode(),
                               f"{workflow_id}:{task_id}".encode())
+        if await self._cancelled(workflow_id, task_id):
+            return                      # cancelled meanwhile: registrations removed, nothing else
 
         encoded = json.dumps(result).encode()
         await self.redis.hset(
@@ -280,6 +282,15 @@ class SignalWorker(BaseWorker):
             }
         )
         logger.info(f"Signal task {task_id} in {workflow_id} completed")
+
+    async def _cancelled(self, workflow_id: str, task_id: str) -> bool:
+        """The waiting task or its run was cancelled meanwhile: a timeout or a
+        late signal must not overwrite that (it used to set failed/completed)."""
+        status = await self.redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+        if status is not None and status.decode() == "cancelled":
+            return True
+        run = await self.redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
+        return run is not None and run.decode() == "cancelled"
 
     async def _check_signal_timeouts(self):
         """Fail signal tasks whose timeout has passed."""
@@ -304,6 +315,8 @@ class SignalWorker(BaseWorker):
                 for name in json.loads(meta.get("signal_names") or "[]"):
                     await self.redis.srem(default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
                 await self.redis.delete(meta_key)
+                if await self._cancelled(workflow_id, task_id):
+                    continue            # registrations removed; it stays cancelled
 
                 await self.event_store.store_event(
                     event_type=EventType.SIGNAL_TIMEOUT,
