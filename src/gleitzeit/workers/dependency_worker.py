@@ -499,6 +499,16 @@ class DependencyWorker(BaseWorker):
         task_id = data.get('task_id')
         logger.info(f"Processing task failure: {task_id} from workflow {workflow_id}")
 
+        # Count each failure once: a redelivered task:permanently_failed message
+        # (at-least-once streams) used to increment failed_tasks and decrement
+        # running_tasks again. tasks:failed cannot be the guard - the RetryWorker
+        # adds the task there before emitting; resume removes the task from both.
+        if not await self.redis.sadd(
+                default_sharding.get_workflow_key("tasks:failure_counted", workflow_id).encode(),
+                task_id.encode()):
+            logger.debug(f"Failure of {task_id} already counted, skipping duplicate")
+            return
+
         # Update failed tasks count in consolidated state
         await self.redis.hincrby(
             default_sharding.get_workflow_key("state", workflow_id).encode(),
@@ -668,6 +678,7 @@ class DependencyWorker(BaseWorker):
                                                      b"workflow_id": workflow_id.encode()})
         if retry:
             await self.redis.srem(key("tasks:failed"), *retry)
+            await self.redis.srem(key("tasks:failure_counted"), *retry)   # their next failure counts again
         if unblock:
             await self.redis.srem(key("tasks:blocked"), *unblock)
         await self.redis.srem(key("tasks:running"), *(retry | unblock))  # so they can be claimed again

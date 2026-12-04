@@ -436,6 +436,38 @@ async def test_cancelling_a_waiting_task_does_not_hang_the_run():
 
 
 @pytest.mark.asyncio
+async def test_a_redelivered_failure_is_counted_once(tmp_path):
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.sharding import default_sharding as sh
+
+    marker = tmp_path / "ready"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "redelivery", "tasks": [
+            py("flaky", _needs_file(marker)), py("after", "result = 1", deps=["flaky"])]})).workflow_id
+        await _wait_status(c, wf, "failed")
+        task_id = (await _tasks(c, wf))["flaky"]["task_id"]
+        r = aioredis.from_url(REDIS_URL)
+        state_key = sh.get_workflow_key("state", wf).encode()
+        before = await r.hmget(state_key, b"failed_tasks", b"running_tasks")
+        # the same final failure once more - streams deliver at least once
+        await r.xadd(sh.get_stream_key("task:permanently_failed", wf).encode(), {
+            b"workflow_id": wf.encode(), b"task_id": task_id.encode(), b"status": b"failed",
+            b"error": b"redelivered", b"timestamp": b"2026-01-01T00:00:00"})
+        await asyncio.sleep(2)
+        after = await r.hmget(state_key, b"failed_tasks", b"running_tasks")
+        await r.aclose()
+        assert before == after and int(after[0]) == 1          # it used to become 2
+
+        # after a resume the task's next outcome counts again
+        marker.write_text("x")
+        await c.retry_task(task_id)
+        await _resumed(c, wf)
+        status, tasks = await finish(c, wf)
+    assert status == "completed" and tasks["after"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
 async def test_finished_runs_and_tasks_cannot_be_cancelled():
     status, tasks = await run([py("x", "result = 1")])
     assert status == "completed"

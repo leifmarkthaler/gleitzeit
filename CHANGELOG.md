@@ -10,6 +10,9 @@
   UI.
 - `Run.ok` (Python workflows) is true for `completed_with_skips` too - a
   validation skipping a branch is not a failure.
+- A redelivered final failure (streams deliver at least once, e.g. after a
+  worker crash) was counted twice: `failed_tasks` +1 again, `running_tasks`
+  negative. Each failure is now counted once.
 
 ### Added
 

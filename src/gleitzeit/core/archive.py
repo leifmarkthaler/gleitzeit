@@ -315,7 +315,7 @@ async def _definition(redis, workflow_id: str) -> Dict[str, Any]:
 
 
 WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "signals", "replay", "replays",
-                      "blobs", "tasks:completed", "tasks:failed", "tasks:running", "tasks:blocked",
+                      "blobs", "tasks:completed", "tasks:failed", "tasks:failure_counted", "tasks:running", "tasks:blocked",
                       "tasks:skipped", "tasks:cancelled", "tasks:pending", "tasks:waiting")
 
 
