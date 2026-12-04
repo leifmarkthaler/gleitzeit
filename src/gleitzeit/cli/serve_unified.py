@@ -212,8 +212,13 @@ async def serve_native_async(
     import redis
     effective_redis_url = redis_url or os.environ.get('REDIS_URL', 'redis://localhost:6379')
     try:
-        redis.Redis.from_url(effective_redis_url, socket_connect_timeout=2).ping()
+        redis_client = redis.Redis.from_url(effective_redis_url, socket_connect_timeout=2)
+        redis_client.ping()
         click.echo(f"✅ Redis is running ({effective_redis_url})")
+        # Redis persistence is Gleitzeit's durability guarantee - say how durable it is
+        from ..core import redis_persistence
+        level, message = redis_persistence.describe(redis_client)
+        click.echo({"ok": "✅ ", "note": "ℹ️  ", "warn": "⚠️  ", "unknown": "ℹ️  "}[level] + message)
     except Exception:
         click.echo(f"❌ Redis is not reachable at {effective_redis_url}")
         click.echo("Please start Redis first:")
