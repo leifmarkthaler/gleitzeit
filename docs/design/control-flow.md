@@ -1,4 +1,4 @@
-# Design draft: control flow - join rules, map, loops, task cancel
+# Design draft: control flow - join rules, a versioned run graph, task cancel
 
 Status: **draft** - not implemented. For discussion.
 
@@ -8,10 +8,10 @@ Gleitzeit runs a fixed DAG: every task runs once, when **all** its
 dependencies completed; a failed task fails the run. That covers pipelines,
 but not several patterns agent workflows need: "continue when 3 of 5 agents
 answered", "one agent per document found", "revise until the judge
-approves". Measured against the standard catalogue - *Workflow Control-Flow
-Patterns: A Revised View* (Russell, ter Hofstede, van der Aalst, Mulyar,
-BPM Center Report BPM-06-22, 2006; 43 patterns, WCP-1 to WCP-43) - Gleitzeit
-0.0.9 supports 9, partly 4, not 30:
+approves", "a planner adds the next steps". Measured against the standard
+catalogue - *Workflow Control-Flow Patterns: A Revised View* (Russell,
+ter Hofstede, van der Aalst, Mulyar, BPM Center Report BPM-06-22, 2006; 43
+patterns, WCP-1 to WCP-43) - Gleitzeit 0.0.9 supports 9, partly 4, not 30:
 
 | Group | + supported | ± partly | – not |
 |---|---|---|---|
@@ -25,19 +25,20 @@ BPM Center Report BPM-06-22, 2006; 43 patterns, WCP-1 to WCP-43) - Gleitzeit
 
 Checked with runs, not only from the code: after an exclusive choice
 (validation tasks with `on_failure: skip`), a task depending on both branches
-is always skipped - a skipped dependency skips its dependents
-(`docs/handlers/validation_behavior.md`). In the five-agent experiment one
-failed agent blocked the tally of the other four.
+is always skipped - a skipped dependency skips its dependents. In the
+five-agent experiment one failed agent blocked the tally of the other four.
 
 For a DAG engine the score is normal (the catalogue targets BPM systems).
-Four features close the gaps that matter for Gleitzeit's use:
+Three pieces close the gaps that matter for Gleitzeit's use:
 
-| Feature | Patterns | Agent use |
+| Piece | Patterns | Agent use |
 |---|---|---|
-| 1. Join rules | 5, 7, 9, 28-32, 34, 35, 37 | quorum of agents; merge after a choice; first answer wins |
-| 2. Map (dynamic fan-out) | 12-15, 27, 36 | one agent per item of an upstream result |
-| 3. Loops with a limit | 21 (10 no: only structured loops) | revise until approved, at most N times |
-| 4. Cancel a task | 19 (25 with several) | stop one slow agent, keep the run |
+| 1. Join rules - *when* a task runs | 5, 7, 9, 28-32, 34, 35, 37 | quorum of agents; merge after a choice; first answer wins |
+| 2. A versioned run graph - tasks *added* while a run runs | | |
+|   2a. map | 12-15, 27, 36 | one agent per item of an upstream result |
+|   2b. loops with a limit | 21 | revise until approved, at most N times |
+|   2c. adding tasks | (beyond the catalogue) | a planner agent adds the next steps; auditable |
+| 3. Cancel a task | 19 (25 with several) | stop one slow agent, keep the run |
 
 Not proposed: arbitrary cycles (10), recursion (22), critical sections and
 interleaving (17, 39, 40), milestones (18), thread split/merge (41, 42),
@@ -71,30 +72,104 @@ A task says when it may run, based on the outcome of its dependencies:
 
 Optional `cancel_remaining: true` with `min_succeeded` / `first_succeeded`:
 dependencies still running when the join fires are cancelled (patterns 29,
-32, 35) - only with feature 4.
+32, 35) - with piece 3.
 
 **Inputs:** `inputs` contains the dependencies that completed; the others
 are missing, and `inputs["_join"]` lists `{succeeded, failed, skipped,
 cancelled}` task ids, so the task knows what it got. A `${dep.field}`
 reference to a dependency that did not complete fails the task as today
-(use `inputs` for optional dependencies) - see "Where it might break".
+(use `inputs` for optional dependencies).
 
 **Run status:** a failed task no longer fails the run by itself if a join
 tolerates it. The run is:
 
-- `failed` - a task failed and nothing tolerated it (something was blocked
-  by it, or it has no dependents and is not tolerated - see below);
+- `failed` - a task failed and nothing tolerated it;
 - `completed_with_failures` - every task finished, some failed, all
   failures were absorbed by joins;
 - `completed_with_skips`, `completed` - as today.
 
 A failed task with **no** dependents fails the run as today, unless marked
-`optional: true` (e.g. a best-effort notification).
+`optional: true` (e.g. a best-effort notification). Retries are unchanged: a
+failing agent is retried as configured; only its final failure counts.
 
-**Retries are unchanged:** a failing agent is retried as configured; only
-its final failure counts for the join.
+## 2. A versioned run graph
 
-## 2. Map: one task per item
+### The idea
+
+A run's graph is versioned like a git history, append-only:
+
+- **v0 is the definition as submitted** - immutable, content-addressed (as
+  the archive stores manifests and blobs).
+- **Every change while the run runs is a commit on top** - a map expanding,
+  a loop iteration starting, a task added by an agent or a person. A commit
+  only **adds nodes**; it never changes or removes one. It records its
+  parent version, the nodes, and its **cause**.
+- **The run's graph = v0 + all commits** (its HEAD).
+
+```
+v0  definition: find_documents, summarise (map), index
+v1  + summarise[0..4]          cause: find_documents completed, 5 items
+v2  + critique#2, revise#2     cause: loop "improve", critique#1.approved = false
+v3  + notify                   cause: added by "planner" (POST /workflows/{id}/tasks)
+```
+
+### Why not change the graph in place
+
+The analysis below shows that "the graph is fixed" and "every task runs at
+most once" are assumed all over the code - dedup sets, one result and one
+attempt list per task, input reconstruction ("results of completed tasks
+never change"), replay, the archive. Changing the graph in place breaks all of
+them. Appending nodes **keeps every one of these assumptions true**:
+
+- A loop iteration is not a re-run of `critique` - it is a new node
+  `critique#2`. Every node still runs once, has one result that never
+  changes; an attempt's input stays reconstructable.
+- "The graph is fixed" becomes "**each version** is fixed": a reader asks for
+  the graph at HEAD (or at a version) instead of the definition.
+- Auditing gets better: the history says when which tasks appeared, and why.
+
+### Data model
+
+| | |
+|---|---|
+| Node | as a task today, plus `origin`: `definition` / `map` / `loop` / `added`, and `template` (the node it was made from, e.g. `summarise`) |
+| Commit | `{version, parent, nodes: [...], cause: {kind, by_task or author, detail}, at}`, content-addressed (`sha256`) |
+| HEAD | the run's latest version number |
+| Node ids | from the template and position: `summarise[3]` (map item 3), `critique#2` (loop iteration 2), added nodes by their own `id` (must be unique in the run) |
+
+In Redis: the commits as a list per run (`{shard:N}:workflow:graph:<run>`),
+HEAD in the run state; the dependency graph and the per-run task index
+(today written once by the loader) extended by each commit.
+
+### Committing
+
+One operation, `commit_nodes(run, parent, nodes, cause)`, used by map, loops
+and the API:
+
+1. **Validated** like a definition: known task types and parameters,
+   references only to existing nodes, unique ids, limits.
+2. **Atomic and conflict-safe** (a Lua script or a Redis transaction, like
+   git updating a ref): only if HEAD is still `parent` - otherwise re-read
+   and retry. Two expansions at the same time cannot lose one.
+3. In the same step: append the commit, add the nodes to the dependency
+   graph and the per-run task index, raise `total_tasks` / `pending_tasks`.
+   The new nodes exist and are counted **before** any of them can run.
+4. Then the new nodes are dispatched like any task whose dependencies are
+   met.
+
+Cycles are impossible by construction: a commit only adds nodes, and their
+dependencies already exist.
+
+**Collectors.** A node in v0 cannot get new dependencies later (append-only).
+So the node that stands for "all of them" - the map's result, the loop's
+result - is a **collector**: its dependencies are defined by membership
+("every node made from template `summarise`"), resolved at HEAD, plus the
+condition that the expansion has happened. A collector does no work; it
+completes with the aggregate result (map: the list of instance results;
+loop: the last iteration's result) and its join rule applies (e.g. a map
+with `join: {min_succeeded: 3}`).
+
+### 2a. Map: one task per item
 
 ```yaml
 - id: find_documents
@@ -104,7 +179,7 @@ its final failure counts for the join.
       import pathlib
       result = sorted(str(p) for p in pathlib.Path("docs").glob("*.md"))
 
-- id: summarise
+- id: summarise                      # in v0: the template and its collector
   depends_on: [find_documents]
   map: ${find_documents}             # a list from an upstream result
   max_items: 50                      # required: a run must stay bounded
@@ -114,48 +189,83 @@ its final failure counts for the join.
     args: [-p, "Summarise ${item}", --tools, ""]
 
 - id: index
-  depends_on: [summarise]            # waits for all instances (join rules apply)
+  depends_on: [summarise]            # the collector: waits for the instances
 ```
 
-- When `find_documents` completes, the task `summarise` becomes N instances
-  `summarise[0]` ... `summarise[N-1]`; `${item}` / `${item_index}` are the
-  element and its position.
-- The result of `summarise` (for `${summarise}`, `inputs["summarise"]`) is the
-  list of instance results in item order; with a join rule that tolerates
-  failures, failed instances are `null`.
-- `max_items` is required (more items fail the task), so an upstream result
-  cannot create millions of tasks.
-- Python builder: `summarise = shell.map(docs.lines, lambda item: ...)` or
-  similar - to be designed.
+- When `find_documents` completes, the DependencyWorker commits
+  `summarise[0]` ... `summarise[N-1]` (cause: `find_documents`, N items);
+  `${item}` / `${item_index}` are the element and its position.
+- `${summarise}` / `inputs["summarise"]` is the collector's result: the
+  instance results in item order (`null` for failed ones if the join
+  tolerates failures).
+- More than `max_items` items fail the map; zero items complete the
+  collector with `[]`.
 
-## 3. Loops with a limit
+### 2b. Loops with a limit
 
 ```yaml
-- id: draft
-  ...
-- id: revise_until_approved
+- id: improve
+  depends_on: [draft]
   loop:
-    tasks: [critique, revise]        # a group of tasks, run in order, repeated
+    tasks:                            # the body, one iteration
+      - id: critique
+        ...
+      - id: revise
+        depends_on: [critique]
+        ...
     until: ${critique.approved} == true
-    max_iterations: 3                # required
+    max_iterations: 3                 # required
 ```
 
-- A loop is a **group** of tasks in the graph, entered once and left once
-  (structured loop, pattern 21); the graph outside stays a DAG.
-- Each iteration's tasks are new task instances (`critique#1`, `critique#2`),
-  each with its own attempts, result and input - auditable and replayable
-  like any task. `${critique}` after the loop is the last iteration.
-- `until` is evaluated with the validation expressions (same syntax).
-- Hitting `max_iterations` is not an error by default (`on_limit: fail`
-  makes it one).
+- v0 contains iteration 1 (`critique#1`, `revise#1`) and the collector
+  `improve`.
+- When an iteration's last node completes, `until` is evaluated (validation
+  expressions); if false and below the limit, a commit adds the next
+  iteration (`critique#2` depending on `revise#1`, ...). Otherwise the
+  collector completes with the last iteration's result.
+- Hitting `max_iterations` is not an error by default (`on_limit: fail`).
+- A structured loop (pattern 21): entered once, left once; outside, the
+  graph stays a DAG.
 
-## 4. Cancel a task
+### 2c. Adding tasks to a running run
 
-`POST /tasks/{id}/cancel` (and the UI button) cancel that task: it stops if
-running (as on a timeout), its status is `cancelled`, and its dependents are
-treated like after a failure - blocked, unless a join rule tolerates it. The
-run is not cancelled (today any task cancel cancels the run).
-`POST /workflows/{id}/cancel` stays as it is.
+```
+POST /workflows/{id}/tasks        {"tasks": [...], "author": "planner"}
+```
+
+- The tasks are validated and committed (cause: `added`, the author) - for
+  an agent that plans the next steps, or a person fixing a run without
+  restarting it.
+- Only new nodes; they may depend on existing ones. Not on a finished run
+  (to continue a finished run, replay it - a branch, see below).
+- Python builder: `run.add(...)` on a running workflow - to be designed.
+
+### Replay is a branch
+
+- Replaying from v0 with a corrected definition is already a new run linked
+  to the original - in git terms a branch. With versions, a replay can also
+  start from a version (`from_version`).
+- A replay recomputes its expansions: if a task finds 6 documents instead of
+  5, the replay's graph differs. Correct - but the replay view shows the two
+  histories side by side.
+- Reuse of results works per node id (`summarise[3]` reuses
+  `summarise[3]`'s result when its inputs are unchanged).
+
+### Archive and UI
+
+- The archive manifest stores the commit chain; commits are content-addressed
+  objects like blobs (`commits/sha256/...`).
+- The run page shows the history (v0, v1 ... with causes), the graph at
+  HEAD, and instances grouped under their template.
+- API: `GET /workflows/{id}/graph?version=N`, `GET /workflows/{id}/history`.
+
+## 3. Cancel a task
+
+Since 0.0.10 a task cancel stops the task and **cancels its run** (the
+hard-fail policy). With join rules it can mean the task only: it stops if
+running, its status is `cancelled`, its dependents are resolved by their join
+rule (blocked by default) - the run continues. `POST /workflows/{id}/cancel`
+stays as it is.
 
 ## Where it might break Gleitzeit
 
@@ -163,155 +273,124 @@ From a read of the code (DependencyWorker, resolution, replay, archive,
 reconciliation, API, client, UI) and runs against a live instance. Line numbers
 refer to 0.0.9 and are given to find the places, not as a fixed plan.
 
-### Existing bugs found on the way (task cancel, verified with runs) - fixed
+### Found on the way and fixed in 0.0.10
 
-Fixed after this analysis (see CHANGELOG, Unreleased): a task cancel now cancels
-its run as the hard-fail policy intends, running tasks are stopped, late
-results and signal timeouts no longer overwrite `cancelled`, undispatched
-tasks are listed and cancellable, cancelling a run keeps `skipped` tasks.
-What they showed still matters for feature 4:
+A task cancel was ignored for running tasks (they finished, the run
+completed) and hung the run for waiting ones; undispatched tasks could not be
+cancelled; a signal timeout overwrote `cancelled`; cancelling a run
+overwrote `skipped`; the client waited for `completed_with_skips` runs until
+its timeout. Not yet verified: the reconciliation worker's
+`mark_workflow_completed` always writes `completed`, never
+`completed_with_skips` (~805), and the `WorkflowStatus` enum has no
+`completed_with_skips`.
 
-
-1. **Cancelling a running task is silently ignored.** `POST /tasks/{id}/cancel`
-   answers `cancelled`, but the task finishes, overwrites its status with
-   `completed` (`task_execution_worker.py` ~542, no check), its dependents
-   run, and the run ends `completed`. Nothing interrupts a running handler.
-2. **Cancelling a waiting task hangs the run.** The endpoint sets the status
-   to `cancelled` *before* emitting `task:cancelled`; the DependencyWorker's
-   `handle_task_cancellation` sees "already cancelled" and returns
-   (~1351). Dependents are never resolved; `check_workflow_completion` does
-   not count cancelled tasks (~986). Seen: a run stuck in `waiting` with its
-   task `cancelled`.
-3. A task that is not dispatched yet has no id in the task list - it cannot
-   be cancelled at all.
-
-Reported by the analysis and not yet verified: the reconciliation worker's `mark_workflow_completed`
-always writes `completed`, never `completed_with_skips` (~805); the
-`WorkflowStatus` enum has no `completed_with_skips`; UI status filters and
-badges lacked `completed_with_skips` and `cancelled` (fixed).
-
-### Cross-cutting: the places every feature touches
+### Cross-cutting
 
 - **Readiness is checked in three places** - initial dispatch (and replay),
   after a completion (`find_ready_tasks`), resume - each with
-  "all dependencies in `tasks:completed`". All three need the same rule
-  (one function, not three copies).
+  "all dependencies in `tasks:completed`". One function for all three.
 - **Readiness is only re-checked when a dependency *completes*.** A
   dependency that ends skipped, failed, blocked or cancelled never triggers
-  a check of its dependents. For join rules this is the central change: every
-  terminal outcome of a task must re-evaluate its dependents - otherwise an
-  `all_done` or quorum join whose last dependency failed waits forever.
+  a check of its dependents - an `all_done` or quorum join whose last
+  dependency failed would wait forever. Every terminal outcome must
+  re-evaluate the dependents.
 - **The loader drops unknown task fields.** `transform_task` builds a fixed
-  dict; `join`, `map`, `loop` must be added there (and pass validation),
-  or they silently do nothing.
-- **Final statuses are listed in many places**: `TERMINAL_WORKFLOW_STATUSES`,
-  `archive.TERMINAL`, `replay.FINISHED`, the client's waits, `Run.ok`, the UI
-  templates (detail pages, filters, badges), reconciliation's Lua status
-  lists. A new status (`completed_with_failures`) must be added everywhere -
-  the `completed_with_skips` timeout bug (fixed in 4e0244d4c) is what
-  happens when one is missed. Better: one list in the code, imported
-  everywhere; the API exposes it for the UI.
+  dict; `join`, `map`, `loop` must be added there, or they silently do
+  nothing.
+- **Final statuses are listed in many places** (`TERMINAL_WORKFLOW_STATUSES`,
+  `archive.TERMINAL`, `replay.FINISHED`, the client's waits, `Run.ok`, the UI,
+  reconciliation's Lua lists). The `completed_with_skips` timeout bug (fixed in
+  0.0.10) is what happens when one is missed: one list in the code, the API
+  exposes it for the UI.
 - **The reconciliation worker re-enforces the old rules**: it fails any
   running run with `failed_tasks > 0` (~488, ~556), treats
   `completed < total` without active tasks as a zombie, sums counters without
-  `scheduled` and `cancelled`. It must use the same completion logic as the
-  DependencyWorker - otherwise it "repairs" correct runs into failed ones.
+  `scheduled` and `cancelled`. It must use the DependencyWorker's completion
+  logic - otherwise it "repairs" correct runs into failed ones.
 
-### 1. Join rules
+### Join rules
 
 - **Skip propagation skips the whole downstream cone** (`_resolve_without_running`,
   a BFS over all descendants). It must stop at a task whose join can still be
-  met, and evaluate the join instead.
+  met.
 - **Hard fail**: `handle_task_failure` blocks every unstarted task and fails the
-  run immediately; `check_workflow_completion` fails a run with any failed or
+  run at once; `check_workflow_completion` fails a run with any failed or
   blocked task. Both must ask "was this failure absorbed by a join?".
-- **Counters**: `failed_tasks > 0` currently means "the run failed". A run
-  `completed_with_failures` has failed tasks - the meaning changes; the
-  reconciliation and event monitor (`event_monitor.py` ~242) rely on it.
-- **References to optional dependencies**: `${dep.x}` to a skipped or failed
-  dependency fails the task (correct, but surprising); the loader's check
-  "is an ancestor" passes. Validation should warn when a task under a
-  tolerant join references a dependency by `${}` (use `inputs`).
+- **Counters**: `failed_tasks > 0` means "the run failed" today
+  (reconciliation, `event_monitor.py` ~242). With `completed_with_failures`
+  that meaning changes.
 - **Idempotency**: `handle_task_failure` increments `failed_tasks` without a
-  guard (completion has one). With joins depending on exact counts, a
-  redelivered failure message would be counted twice - needs the same
-  set-based guard as completion.
-- **Resume** unblocks tasks blocked by failed ones and recomputes doomed
-  descendants; with joins, "blocked" must be re-derived from the join rules.
-- **Replay** plans "what re-runs" from completed keys; a task that ran under a
-  join with some failed inputs - should a replay re-run the failed ones? (yes
-  by default: that is the point of a replay).
+  guard (completion has one) - a redelivered failure would be counted twice.
+- **Resume** re-derives "blocked" from the join rules; **replay** re-runs
+  failed dependencies by default.
+- **References to optional dependencies**: `${dep.x}` to a skipped or failed
+  dependency fails the task - validation should warn for tasks under a
+  tolerant join (use `inputs`).
 
-### 2. Map
+### The versioned run graph - what it resolves, what still changes
 
-- **The graph and `total_tasks` are fixed at submission**: `dependency:graph`
-  hash, `total_tasks` / `pending_tasks` counters, `MAX_TASKS_PER_WORKFLOW`.
-  Completion is `accounted >= total` - a run could finish before the instances
-  exist, or never if they are not counted. Expansion must add the instances
-  to the graph and raise `total_tasks` atomically, before any of them runs.
-- **Everything iterates the definition's tasks**: task lists in the API, the
-  task->workflow index (written only by the loader - instances would be 404
-  in the API), lost-task detection, counts, run index, archive manifest and
-  deletion (`run_keys`, `delete_run`), replay. Instances must be recorded
-  where definition tasks are (a per-run "tasks" set that all of these read).
-- **Names and results**: the client and `Run` key tasks by name - instances
-  would overwrite each other; `${summarise}` must mean the list of instance
-  results (an aggregate, written when the last instance resolves).
-- **Replay** needs instance-level reuse (re-run only the failed instances).
+| Found in the analysis | With commits |
+|---|---|
+| Dedup sets `tasks:running` / `tasks:completed` drop a second run of a task | **resolved** - iterations are new nodes, each runs once |
+| One state hash, one attempts list, one result per task | **resolved** - per node, as today |
+| `task_record.get_input` assumes upstream results never change | **resolved** - they never change |
+| The loader rejects cycles and self-references | **resolved** - no cycles; loops are unrolled by commits |
+| `${ref}` always reads "the latest" result | **resolved** - `${critique}` means the collector (last iteration); `${critique#1}` a node |
+| `total_tasks` / `pending_tasks` fixed at submission; completion `accounted >= total` | **changes**: raised in the commit, atomically, before new nodes run |
+| `dependency:graph` hash written once | **changes**: extended by each commit (same transaction) |
+| Readers iterate the definition's tasks: API task list, task->workflow index (loader only), lost-task detection, counts, run index, archive (`run_keys`, `delete_run`, manifest), replay, client `Run` (by name) | **changes**: all read the graph at HEAD through one function (`run_graph(run, version=None)`), and the per-run task index includes committed nodes |
+| Replay plans by definition key | **changes**: by node id; histories can differ |
+| Collector readiness ("all instances") | **new**: membership-based dependencies |
 
-### 3. Loops
+The "changes" rows are the groundwork: the same refactoring the analysis asks
+for anyway, with a clear target - every reader goes through `run_graph()`.
 
-The deepest change - "each task runs at most once per run" is assumed in:
+### Task cancel (per task)
 
-- the dedup sets `tasks:running` / `tasks:completed` (a second iteration is
-  dropped as a redelivery);
-- one state hash and one attempts list per task id; `task_record.get_input`
-  reconstructs an attempt's input from *current* upstream results - with
-  loops, upstream results change, so earlier iterations' inputs could no
-  longer be reconstructed (its docstring states the assumption);
-- `${ref}` always reads the latest result; the loader rejects cycles and
-  self-references.
-
-So iterations must be **separate task instances** (`critique#1`,
-`critique#2`), not re-runs of one task - which reuses the instance mechanism of
-map. That is why map comes before loops.
-
-### 4. Task cancel
-
-- Fix the two bugs above first (ordering in the endpoint; the guard in
-  `handle_task_cancellation`).
-- Stopping a running task: the TaskExecutionWorker must notice the cancel
-  (a per-task cancel key it checks, or a command like worker stop) and kill
-  the handler's process (shell and python handlers already kill on timeout;
-  ollama/http requests can be cancelled as asyncio tasks).
-- A completion arriving after a cancel must not overwrite `cancelled`.
-- Today a cancel cascades to dependents and cancels the run (~1391-1422) -
-  remove both; dependents are resolved by the join rule (blocked by default).
-- `cancelled` must count towards completion, and pending (not yet
-  dispatched) tasks must be cancellable by their definition key.
+- Dependents resolved by their join rule instead of cancelling the run (~1391-1422).
+- `cancelled` must count towards completion (~986) and in reconciliation.
+- `cancel_remaining` (join rules) uses the same stop mechanism as 0.0.10
+  (the worker's 1 s cancel check).
 
 ### What does not break
 
 - Results, blobs, the archive format for completed runs, signals, timers,
-  retries of a single task, validation tasks with the default join: the
-  default join rule is today's behaviour, so existing workflows behave the
-  same.
-- Lost-task detection works per execution id - fine for instances and
-  iterations once they are in the per-run task set.
+  retries of a single task, validation tasks with the default join: existing
+  workflows have v0 only and the default join - they behave as today.
+- Lost-task detection works per execution id - fine for committed nodes once
+  it reads the graph at HEAD.
 
 ## Order
 
-0. **Groundwork** (no new features, makes the rest safe): one function for
-   "is this task ready" used by all three dispatch paths; re-check dependents
-   on *every* terminal outcome; one list of final statuses used everywhere;
-   reconciliation using the DependencyWorker's completion logic; an
-   idempotency guard for failures; a per-run set of all task ids that the API,
-   archive and reconciliation read. Fix the task-cancel bugs.
+0. **Groundwork** (no new features): one readiness function for all dispatch
+   paths; re-check dependents on *every* terminal outcome; one list of final
+   statuses; reconciliation using the DependencyWorker's completion logic;
+   an idempotency guard for failures; **`run_graph()` as the only way to read
+   a run's graph** (v0 only at first), and the per-run task index.
 1. **Join rules** - the core change; quorum and merges are what agents need.
-2. **Task cancel** - small once joins define what a cancelled dependency means.
-3. **Map** - task instances added at runtime.
-4. **Loops** - reuse instances (iterations are instances).
+2. **Task cancel per task** - small once joins define what a cancelled
+   dependency means.
+3. **Commits**: `commit_nodes()`, history and graph API, archive - first used
+   by **adding tasks** (2c), the simplest use.
+4. **Map** - commits made by the DependencyWorker; collectors.
+5. **Loops** - map's mechanism plus the `until` check.
 
-Each step keeps existing workflows working unchanged (the default join is
-today's rule); the test suite plus new end-to-end tests per pattern (the WCP
-numbers above) show it.
+Each step keeps existing workflows working unchanged; the test suite plus
+end-to-end tests per pattern (the WCP numbers above) show it.
+
+## Open questions - with suggested answers
+
+1. **Where do commits live in Redis?** *Suggestion: a list per run* (ordered,
+   append-only, cheap to read whole); a stream would add consumer semantics
+   nobody needs.
+2. **Node id format** (`summarise[3]`, `critique#2`)? *Suggestion: as shown* -
+   readable in the UI and in `${...}`; added nodes must not use `[` or `#`.
+3. **May tasks be added to a failed run** (to repair it in place)?
+   *Suggestion: no* - resume continues a failed run, replay branches it;
+   adding stays for running runs.
+4. **Limits**: *Suggestion:* `max_items` and `max_iterations` required;
+   a run-wide cap on committed nodes (`limits.max_nodes`, default 1000) and
+   commits (default 200) in `gleitzeit.yaml`.
+5. **Who may add tasks?** Today one token can do everything. *Suggestion:*
+   same as submitting a workflow for now; scoped tokens (e.g. "may only add
+   tasks of type python/shell to run X") come with token scopes.
