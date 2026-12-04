@@ -70,24 +70,33 @@ async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
     return counts
 
 
+async def absorbed_failures(redis, workflow_id: str) -> int:
+    """How many failed tasks a join rule (or optional: true) absorbed - the
+    DependencyWorker records them in the run's tasks:failure_absorbed set."""
+    return await redis.scard(default_sharding.get_workflow_key("tasks:failure_absorbed", workflow_id).encode())
+
+
 def open_tasks(counts: Dict[str, int]) -> int:
     return sum(counts.get(c, 0) for c in OPEN)
 
 
-def failure_ends_run(counts: Dict[str, int]) -> bool:
-    """A failed task ends the run at once (the hard-fail policy) - join rules
-    will make this depend on whether the failure is absorbed."""
-    return counts.get("failed", 0) > 0
+def failure_ends_run(counts: Dict[str, int], absorbed: int = 0) -> bool:
+    """A failure nothing absorbed ends the run at once (the hard-fail policy);
+    failures absorbed by join rules (core/joins.py) do not."""
+    return counts.get("failed", 0) - absorbed > 0
 
 
-def final_status(counts: Dict[str, int]) -> Optional[str]:
-    """None while tasks are open; else the run's final status."""
+def final_status(counts: Dict[str, int], absorbed: int = 0) -> Optional[str]:
+    """None while tasks are open; else the run's final status. `absorbed`:
+    how many of the failed tasks a join rule (or optional: true) absorbed."""
     if sum(counts.values()) == 0 or open_tasks(counts) > 0:
         return None
-    if counts.get("failed", 0) or counts.get("blocked", 0):
+    if counts.get("failed", 0) - absorbed > 0 or counts.get("blocked", 0):
         return "failed"
     if counts.get("cancelled", 0):
         return "cancelled"
+    if absorbed:
+        return "completed_with_failures"
     if counts.get("skipped", 0):
         return "completed_with_skips"
     return "completed"

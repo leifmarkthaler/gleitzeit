@@ -19,7 +19,7 @@ from conftest import API_URL
 
 pytestmark = pytest.mark.api
 
-FINAL = ("completed", "completed_with_skips", "failed", "cancelled")
+from gleitzeit.core.statuses import WORKFLOW_FINAL as FINAL
 
 
 def py(id_, code, deps=(), **extra):

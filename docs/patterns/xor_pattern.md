@@ -9,7 +9,7 @@ The XOR (exclusive OR) pattern ensures exactly one of multiple paths executes in
 1. **Each path gets a validation task** that checks if it should run
 2. **Validation conditions are mutually exclusive** - only one can be true
 3. **Failed validations cause tasks to skip** using `on_failure: "skip"`
-4. **A skip propagates downstream** - every task that depends (directly or indirectly) on a skipped task is skipped too, so the branches cannot be joined again with `depends_on` (see [Converging after an XOR](#converging-after-an-xor))
+4. **A skip propagates downstream** - every task that depends (directly or indirectly) on a skipped task is skipped too - unless its [join rule](join_rules.md) says otherwise; `join: any_succeeded` joins the branches again (see [Converging after an XOR](#converging-after-an-xor))
 
 ## Basic XOR Example
 
@@ -109,15 +109,21 @@ The workflow ends as `completed_with_skips` (two of the three paths are skipped)
 
 ### Converging after an XOR
 
-A task that depends on all paths does **not** run:
+With the default join rule a task that depends on all paths does **not** run
+(two of its dependencies are skipped). `join: any_succeeded` merges them - it
+runs once every path is finished and at least one completed:
 
 ```yaml
     - name: send_receipt
       dependencies: [process_credit_card, process_paypal, process_crypto]
-      # SKIPPED: two of its dependencies are skipped, and a skip propagates downstream
+      join: any_succeeded
+      params:
+        code: |
+          # inputs has the path that ran; inputs["_join"] says which completed / were skipped
+          paid_with = inputs["_join"]["completed"][0]
 ```
 
-Put the follow-up steps into each path instead (e.g. `send_receipt_paypal` depending on `process_paypal`), or make the decision inside one task.
+See [Join rules](join_rules.md).
 
 ## Multi-Condition XOR
 
@@ -288,7 +294,7 @@ context:
 When a validation fails with `on_failure: "skip"`:
 1. The validation task itself completes successfully
 2. Tasks depending on it are marked as SKIPPED
-3. Every task downstream of a skipped task is marked SKIPPED as well (it can never get its inputs) - including tasks that also depend on a path that ran
+3. Every task downstream of a skipped task is marked SKIPPED as well (it can never get its inputs) - unless its join rule lets it run (`any_succeeded`, `all_done`, `min_succeeded`)
 4. The workflow still finishes: it ends as `completed_with_skips`
 
 ## Patterns Enabled
@@ -394,7 +400,6 @@ Passed count: 1
 
 - Conditions must be deterministic (same input = same output)
 - All paths evaluate even if one already matched (no short-circuit)
-- Paths cannot be joined again with `depends_on` (skips propagate downstream)
 - Complex conditions may be hard to debug
 
 ## Conclusion

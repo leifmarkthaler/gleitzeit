@@ -557,6 +557,12 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             'timeout': raw_task.get('timeout', 300),  # 5 minutes default
             'retry': self._create_retry_config(raw_task.get('retry', {}))
         }
+        # join rules (core/joins.py) - kept only when given, so existing
+        # definitions stay as they were
+        if raw_task.get('join') is not None:
+            task['join'] = raw_task['join']
+        if raw_task.get('optional') is not None:
+            task['optional'] = raw_task['optional']
 
         return task
 
@@ -688,6 +694,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
         errors += graph_errors
+        joins_errors, joins_warnings = self._check_joins(tasks, names)
+        errors += joins_errors
+        self.last_warnings += joins_warnings
 
         # Validate dependencies reference existing tasks
         for task in tasks:
@@ -701,6 +710,36 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     errors.append(f"Task {names.get(task_id, task_id)} has unknown dependency: {names.get(dep, dep)}")
 
         return errors
+
+    @staticmethod
+    def _check_joins(tasks: List[Dict], names: Dict[str, str]):
+        """(errors, warnings) for join rules and optional (core/joins.py)."""
+        from ..core import joins
+        from ..core.resolution import references
+        errors, warnings = [], []
+        for task in tasks:
+            me = names.get(task.get('id'), task.get('id'))
+            deps = task.get('dependencies') or []
+            if 'join' in task:
+                if not deps:
+                    errors.append(f"Task {me}: a join rule needs dependencies")
+                else:
+                    problem = joins.check(task['join'], len(deps))
+                    if problem:
+                        errors.append(f"Task {me}: {problem}")
+                if deps and joins.tolerates_failure(task['join']):
+                    # a dependency may have failed or been skipped - it has no result then
+                    dep_keys = {names.get(d, d) for d in deps}
+                    used = sorted({r.split('.')[0] for r in references(task.get('params') or {})} & dep_keys)
+                    if used:
+                        warnings.append(
+                            f"Task {me}: join {task['join']!r} may run without some dependencies, "
+                            f"but its params reference {', '.join('${' + u + '...}' for u in used)} - "
+                            f"if that one did not complete, the task fails; read inputs[...] instead "
+                            f"(inputs['_join'] says which completed)")
+            if 'optional' in task and not isinstance(task['optional'], bool):
+                errors.append(f"Task {me}: optional must be true or false")
+        return errors, warnings
 
     # Parameters every task may have (`timeout` is read by several handlers)
     COMMON_PARAMS = frozenset({'timeout'})

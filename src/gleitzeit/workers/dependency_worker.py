@@ -18,7 +18,7 @@ from ..core.blobs import contains_ref, copy_blobs
 from ..core.replay import plan_key
 from ..core.resolution import resolve_task_parameters
 from ..core.statuses import TASK_FINAL
-from ..core import run_graph, run_progress
+from ..core import joins, run_graph, run_progress
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_status,
                                    is_workflow_finished)
 from ..core.cache import LRUCache
@@ -392,18 +392,9 @@ class DependencyWorker(BaseWorker):
             logger.warning(f"No dependency graph found for workflow {workflow_id}")
             return
 
-        # Find newly ready tasks
-        ready_tasks = await self.find_ready_tasks(
-            workflow_id,
-            task_id,
-            dependency_graph
-        )
-
-        # Emit ready tasks to same shard
+        # Its dependents: each one's join rule decides (core/joins.py)
+        ready_tasks = await self._evaluate_dependents(workflow_id, task_id)
         if ready_tasks:
-            shard = default_sharding.get_shard(workflow_id)
-
-            # Log INFO: Dependencies resolved
             await self.log_worker_info(
                 "dependencies_resolved",
                 f"Resolved {len(ready_tasks)} newly ready tasks after {task_id} completion",
@@ -411,44 +402,7 @@ class DependencyWorker(BaseWorker):
                 task_id=task_id,
                 ready_task_count=len(ready_tasks)
             )
-
-            graph = await run_graph.load(self.redis, workflow_id)
-            for ready_task_id in ready_tasks:
-                if graph:
-                    task_data = graph.task(ready_task_id)
-
-                    if task_data:
-                        # Resolve parameters before emitting
-                        resolved_task = await self.resolve_task_parameters(
-                            task_data.copy(),
-                            workflow_id
-                        )
-
-                        # Emit task ready event
-                        await self.event_store.store_event(
-                            event_type=EventType.TASK_READY,
-                            workflow_id=workflow_id,
-                            task_id=ready_task_id,
-                            level=EventLevel.IMPORTANT,
-                            data={
-                                'is_initial': False,
-                                'triggered_by': task_id,  # Fixed: was using undefined completed_task_id
-                                'dependencies': task_data.get('dependencies', [])
-                            }
-                        )
-
-                        # All tasks go to task:ready stream (including timer tasks)
-                        # Timer provider will handle the sleeping status
-                        await self.redis.xadd(
-                            default_sharding.get_stream_key("task:ready", workflow_id).encode(),
-                            {
-                                b"workflow_id": workflow_id.encode(),
-                                b"task_id": ready_task_id.encode(),
-                                b"task": json.dumps(resolved_task).encode(),
-                                b"timestamp": datetime.utcnow().isoformat().encode()
-                            }
-                        )
-                        logger.info(f"Emitted ready task {ready_task_id} to shard {shard}")
+        await self._dispatch(workflow_id, ready_tasks, triggered_by=task_id)
 
         # Check if workflow is complete
         await self.check_workflow_completion(workflow_id)
@@ -501,6 +455,18 @@ class DependencyWorker(BaseWorker):
             default_sharding.get_workflow_key("state", workflow_id).encode()
         )
         current_status = workflow_state.get(b"status", b"unknown").decode()
+
+        # Absorbed: every dependent tolerates failures (a join rule other than
+        # all_succeeded), or it has none and is optional - the run continues
+        if current_status not in TERMINAL_WORKFLOW_STATUSES and await self._failure_absorbed(workflow_id, task_id):
+            await self.redis.sadd(default_sharding.get_workflow_key("tasks:failure_absorbed", workflow_id).encode(),
+                                  task_id.encode())
+            logger.info(f"Task {task_id} failed - absorbed by join rules, workflow {workflow_id} continues")
+            ready = await self._evaluate_dependents(workflow_id, task_id)
+            await self._dispatch(workflow_id, ready, triggered_by=task_id)
+            await self.check_workflow_completion(workflow_id)
+            await self.check_workflow_status_transition(workflow_id)
+            return
 
         # Only fail workflow if it's still active (not already failed/completed/cancelled)
         # Active states: running, waiting, scheduled, paused, pending
@@ -613,16 +579,20 @@ class DependencyWorker(BaseWorker):
             return
 
         graph = await run_graph.dependency_map(self.redis, workflow_id)
-        completed = members(await self.redis.smembers(key("tasks:completed")))
         blocked = members(await self.redis.smembers(key("tasks:blocked")))
 
-        # Everything downstream of a task that stays failed can still never run
+        # Everything downstream of a task that stays failed can still never run -
+        # unless its join rule tolerates that (a merge, a quorum)
+        run_def = await run_graph.load(self.redis, workflow_id)
         doomed = failed - retry
         changed = True
         while changed:
             changed = False
             for tid, deps in graph.items():
-                if tid not in doomed and doomed.intersection(deps):
+                if tid in doomed or not doomed.intersection(deps):
+                    continue
+                join = (run_def.task(tid) or {}).get("join") if run_def else None
+                if joins.evaluate(join, {d: joins.FAILED if d in doomed else joins.OPEN for d in deps}) == joins.BLOCK:
                     doomed.add(tid)
                     changed = True
 
@@ -644,6 +614,7 @@ class DependencyWorker(BaseWorker):
         if retry:
             await self.redis.srem(key("tasks:failed"), *retry)
             await self.redis.srem(key("tasks:failure_counted"), *retry)   # their next failure counts again
+            await self.redis.srem(key("tasks:failure_absorbed"), *retry)
         if unblock:
             await self.redis.srem(key("tasks:blocked"), *unblock)
         await self.redis.srem(key("tasks:running"), *(retry | unblock))  # so they can be claimed again
@@ -663,9 +634,12 @@ class DependencyWorker(BaseWorker):
 
         # Dispatch what can run now; the rest follows when its dependencies complete
         run = await run_graph.load(self.redis, workflow_id)
+        outcomes = await self._task_outcomes(workflow_id)
         dispatched = []
         for tid in sorted(retry | unblock):
-            if not self._dependencies_met(graph.get(tid, []), completed):
+            deps = graph.get(tid, [])
+            join = (run.task(tid) or {}).get("join") if run else None
+            if joins.evaluate(join, {d: outcomes.get(d, joins.OPEN) for d in deps}) != joins.READY:
                 continue
             # the validation check too: it used to be skipped here, so a resume
             # ran a task that a validation had stopped
@@ -706,6 +680,126 @@ class DependencyWorker(BaseWorker):
         """The readiness rule: every dependency completed."""
         return all(dep in completed for dep in dependencies)
 
+    # ---------------------------------------------------------------- join rules
+
+    async def _failure_absorbed(self, workflow_id: str, task_id: str) -> bool:
+        graph = await run_graph.load(self.redis, workflow_id)
+        if not graph:
+            return False
+        dependents = graph.dependents(task_id)
+        if dependents:
+            return all(joins.tolerates_failure((graph.task(d) or {}).get("join")) for d in dependents)
+        return (graph.task(task_id) or {}).get("optional") is True
+
+    async def _task_outcomes(self, workflow_id: str) -> Dict[str, str]:
+        """{task id: completed | failed | skipped | blocked | cancelled} for the
+        tasks that reached a final state (the sets this worker maintains)."""
+        outcomes: Dict[str, str] = {}
+        for name, outcome in (("tasks:cancelled", joins.CANCELLED), ("tasks:blocked", joins.BLOCKED),
+                              ("tasks:skipped", joins.SKIPPED), ("tasks:failed", joins.FAILED),
+                              ("tasks:completed", joins.COMPLETED)):
+            for member in await self.redis.smembers(default_sharding.get_workflow_key(name, workflow_id).encode()):
+                outcomes[member.decode()] = outcome
+        return outcomes
+
+    async def _mark_resolved(self, workflow_id: str, task_id: str, outcome: str,
+                             reason: Optional[str] = None) -> bool:
+        """Record that a task is skipped/blocked without running. False if it
+        already was. `reason` None: its status was recorded already (validation)."""
+        state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
+        if not await self.redis.sadd(default_sharding.get_workflow_key(f"tasks:{outcome}", workflow_id).encode(),
+                                     task_id.encode()):
+            return False
+        if reason is not None:
+            await self.redis.hset(
+                default_sharding.get_task_key(task_id, workflow_id).encode(),
+                mapping={b"status": outcome.encode(), f"{outcome}_reason".encode(): reason.encode(),
+                         b"workflow_id": workflow_id.encode()})
+        await self.redis.hincrby(state_key, f"{outcome}_tasks".encode(), 1)
+        await self.redis.hincrby(state_key, b"pending_tasks", -1)
+        return True
+
+    async def _evaluate_dependents(self, workflow_id: str, task_id: str) -> List[str]:
+        """`task_id` reached a final state: decide each dependent by its join
+        rule. Ready ones are admitted (claimed, counted) and returned for
+        dispatch; skipped/blocked ones are recorded and their dependents decided
+        in turn. Replaces "skip/block everything downstream": a merge after a
+        choice (any_succeeded) or a quorum (min_succeeded) runs instead."""
+        graph = await run_graph.load(self.redis, workflow_id)
+        if not graph:
+            return []
+        dependency_map = graph.dependency_map
+        state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
+        running_key = default_sharding.get_workflow_key("tasks:running", workflow_id).encode()
+        ready: List[str] = []
+        frontier = [task_id]
+        while frontier:
+            upstream = frontier.pop(0)
+            outcomes = await self._task_outcomes(workflow_id)
+            for dependent in graph.dependents(upstream):
+                if dependent in outcomes or await self.redis.sismember(running_key, dependent.encode()):
+                    continue                    # decided already, or dispatched
+                deps = dependency_map.get(dependent, [])
+                join = (graph.task(dependent) or {}).get("join")
+                decision = joins.evaluate(join, {d: outcomes.get(d, joins.OPEN) for d in deps})
+                if decision == joins.READY:
+                    if await self._admit(workflow_id, dependent, deps, dependency_map):
+                        await self.redis.hincrby(
+                            state_key, run_progress.dispatch_counter(graph.task(dependent)), 1)
+                        await self.redis.hincrby(state_key, b"pending_tasks", -1)
+                        ready.append(dependent)
+                elif decision in (joins.SKIP, joins.BLOCK):
+                    outcome = "skipped" if decision == joins.SKIP else "blocked"
+                    rule = "" if joins.is_default(join) else f" (join {join!r})"
+                    if await self._mark_resolved(workflow_id, dependent, outcome,
+                                                 f"Upstream task {graph.key_of(upstream)} was "
+                                                 f"{outcomes.get(upstream, outcome)}{rule}"):
+                        if outcome == "blocked":
+                            # the failed tasks at the root - resume unblocks it when they run again
+                            causes = set()
+                            for d in deps:
+                                if outcomes.get(d) == joins.FAILED:
+                                    causes.add(d)
+                                elif outcomes.get(d) == joins.BLOCKED:
+                                    by = await self.redis.hget(
+                                        default_sharding.get_task_key(d, workflow_id).encode(), b"blocked_by")
+                                    causes |= set((by or b"").decode().split(",")) - {""}
+                            if causes:
+                                await self.redis.hset(default_sharding.get_task_key(dependent, workflow_id).encode(),
+                                                      b"blocked_by", ",".join(sorted(causes)).encode())
+                        frontier.append(dependent)
+        return ready
+
+    async def _dispatch(self, workflow_id: str, task_ids: List[str], triggered_by: Optional[str] = None) -> None:
+        """Emit admitted tasks to task:ready, with their parameters resolved."""
+        if not task_ids:
+            return
+        graph = await run_graph.load(self.redis, workflow_id)
+        for ready_task_id in task_ids:
+            task_data = graph.task(ready_task_id) if graph else None
+            if not task_data:
+                continue
+            resolved_task = await self.resolve_task_parameters(task_data.copy(), workflow_id)
+            await self.event_store.store_event(
+                event_type=EventType.TASK_READY,
+                workflow_id=workflow_id,
+                task_id=ready_task_id,
+                level=EventLevel.IMPORTANT,
+                data={'is_initial': False, 'triggered_by': triggered_by,
+                      'dependencies': task_data.get('dependencies', [])}
+            )
+            # All tasks go to task:ready (timer tasks too - the TimerWorker sleeps them)
+            await self.redis.xadd(
+                default_sharding.get_stream_key("task:ready", workflow_id).encode(),
+                {
+                    b"workflow_id": workflow_id.encode(),
+                    b"task_id": ready_task_id.encode(),
+                    b"task": json.dumps(resolved_task).encode(),
+                    b"timestamp": datetime.utcnow().isoformat().encode()
+                }
+            )
+            logger.info(f"Emitted ready task {ready_task_id}")
+
     async def _admit(self, workflow_id: str, task_id: str, dependencies,
                      dependency_graph: Dict[str, List[str]]) -> bool:
         """A ready task's last gate: its validation dependencies, then the claim.
@@ -727,95 +821,6 @@ class DependencyWorker(BaseWorker):
         return bool(await self.redis.sadd(
             default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
             task_id.encode()))
-
-    async def find_ready_tasks(
-        self,
-        workflow_id: str,
-        completed_task_id: str,
-        dependency_graph: Dict[str, List[str]]
-    ) -> List[str]:
-        """Find tasks that are now ready after a completion"""
-        ready_tasks = []
-        completed_set = await self.redis.smembers(
-            default_sharding.get_workflow_key("tasks:completed", workflow_id).encode()
-        )
-        completed_tasks = {t.decode() for t in completed_set}
-
-        # Also get failed tasks to check if dependencies have failed
-        failed_set = await self.redis.smembers(
-            default_sharding.get_workflow_key("tasks:failed", workflow_id).encode()
-        )
-        failed_tasks = {t.decode() for t in failed_set}
-
-        # Check each task's dependencies
-        for task_id, dependencies in dependency_graph.items():
-            if task_id in completed_tasks:
-                continue  # Already completed
-
-            # Check if this task depends on the completed task
-            if completed_task_id in dependencies:
-                # Check if any dependency has failed
-                failed_deps = [dep for dep in dependencies if dep in failed_tasks]
-                if failed_deps:
-                    # Mark task as blocked due to failed dependency
-                    logger.info(f"Task {task_id} blocked due to failed dependencies: {failed_deps}")
-
-                    # Log WARNING: Task blocked due to failed dependency
-                    await self.log_worker_warning(
-                        "task_blocked_failed_dependency",
-                        f"Task {task_id} blocked due to failed dependencies: {', '.join(failed_deps)}",
-                        workflow_id=workflow_id,
-                        task_id=task_id,
-                        failed_dependencies=failed_deps
-                    )
-                    await self.redis.sadd(
-                        default_sharding.get_workflow_key("tasks:blocked", workflow_id).encode(),
-                        task_id.encode()
-                    )
-                    await self.redis.hset(
-                        default_sharding.get_task_key(task_id, workflow_id).encode(),
-                        mapping={
-                            b"status": b"blocked",
-                            b"blocked_by": ','.join(failed_deps).encode(),
-                            b"blocked_reason": f"Dependencies failed: {', '.join(failed_deps)}".encode()
-                        }
-                    )
-                    # Update blocked count in consolidated state
-                    await self.redis.hincrby(
-                        default_sharding.get_workflow_key("state", workflow_id).encode(),
-                        b"blocked_tasks",
-                        1
-                    )
-                    # Decrement pending tasks
-                    await self.redis.hincrby(
-                        default_sharding.get_workflow_key("state", workflow_id).encode(),
-                        b"pending_tasks",
-                        -1
-                    )
-                    continue
-
-                if self._dependencies_met(dependencies, completed_tasks):
-                    if await self._admit(workflow_id, task_id, dependencies, dependency_graph):
-                        ready_tasks.append(task_id)
-
-                        # The in-flight counter it counts in (core/run_progress.py)
-                        counter_field = run_progress.dispatch_counter(
-                            await run_graph.task(self.redis, workflow_id, task_id))
-
-                        # Update appropriate task count in consolidated state
-                        await self.redis.hincrby(
-                            default_sharding.get_workflow_key("state", workflow_id).encode(),
-                            counter_field,
-                            1
-                        )
-                        # Decrement pending tasks
-                        await self.redis.hincrby(
-                            default_sharding.get_workflow_key("state", workflow_id).encode(),
-                            b"pending_tasks",
-                            -1
-                        )
-
-        return ready_tasks
 
     # How each task status counts for the workflow's *in-progress* status
     _ACTIVE_TASK_STATUSES = {"pending", "queued", "routed", "validating", "executing", "running",
@@ -952,14 +957,21 @@ class DependencyWorker(BaseWorker):
 
             skipped_count = len(skipped_set)
             blocked_count = len(blocked_set)
-            failed_count = len(failed_set)
+            # A failure counts once this worker has processed it (absorbed or
+            # hard fail): the RetryWorker adds the task to tasks:failed before
+            # that, and a completion in between ended the run as "failed" with
+            # the absorption not yet recorded. Until then the task is open.
+            processed = await self.redis.smembers(
+                default_sharding.get_workflow_key("tasks:failure_counted", workflow_id).encode())
+            failed_count = len(failed_set & processed)
 
             # The shared rule (core/run_progress.py - the reconciliation uses it too)
             accounted_tasks = completed + skipped_count + blocked_count + failed_count
             counts = run_progress.empty_counts()
             counts.update(completed=completed, skipped=skipped_count, blocked=blocked_count,
                           failed=failed_count, pending=max(0, total - accounted_tasks))
-            final = run_progress.final_status(counts) if total > 0 else None
+            absorbed = await run_progress.absorbed_failures(self.redis, workflow_id)
+            final = run_progress.final_status(counts, absorbed) if total > 0 else None
 
             if final:
                 workflow_status = final.encode()
@@ -1075,42 +1087,14 @@ class DependencyWorker(BaseWorker):
         return await resolve_task_parameters(self.redis, task, workflow_id)
 
     async def _resolve_without_running(self, workflow_id: str, task_id: str, outcome: str,
-                                       dependency_graph: Dict[str, List[str]]) -> None:
-        """A task was skipped/blocked instead of run: give every task downstream of
-        it the same final state (it can never get its inputs), so nothing waits
-        forever and check_workflow_completion can account for every task.
-        """
-        state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
-        set_key = default_sharding.get_workflow_key(f"tasks:{outcome}", workflow_id).encode()
-        counter = f"{outcome}_tasks".encode()
-        reason_field = f"{outcome}_reason".encode()
-
-        # The task itself (its status was recorded by the validation check)
-        if await self.redis.sadd(set_key, task_id.encode()):
-            await self.redis.hincrby(state_key, counter, 1)
-            await self.redis.hincrby(state_key, b"pending_tasks", -1)
-
-        resolved, frontier = {task_id}, [task_id]
-        while frontier:
-            upstream = frontier.pop()
-            for tid, deps in dependency_graph.items():
-                if upstream not in deps or tid in resolved:
-                    continue
-                resolved.add(tid)
-                frontier.append(tid)
-                if not await self.redis.sadd(set_key, tid.encode()):
-                    continue  # already resolved this way
-                await self.redis.hset(
-                    default_sharding.get_task_key(tid, workflow_id).encode(),
-                    mapping={
-                        b"status": outcome.encode(),
-                        reason_field: f"Upstream task {task_id} was {outcome}".encode(),
-                        b"workflow_id": workflow_id.encode(),
-                    })
-                await self.redis.hincrby(state_key, counter, 1)
-                await self.redis.hincrby(state_key, b"pending_tasks", -1)
-        if len(resolved) > 1:
-            logger.info(f"Task {task_id} {outcome}: {len(resolved) - 1} downstream task(s) {outcome} too")
+                                       dependency_graph: Optional[Dict[str, List[str]]] = None) -> None:
+        """A task was skipped/blocked instead of run (its status recorded by the
+        validation check): record it, then decide its dependents by their join
+        rules - with the default rule they are skipped/blocked too, as before;
+        a merge or a quorum may run."""
+        await self._mark_resolved(workflow_id, task_id, outcome)
+        ready = await self._evaluate_dependents(workflow_id, task_id)
+        await self._dispatch(workflow_id, ready, triggered_by=task_id)
 
     async def _check_validation_dependencies(
         self,

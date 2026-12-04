@@ -2,8 +2,22 @@
 
 ## Unreleased
 
+### Added
+
+- **Join rules** (`join:` on a task with dependencies): `all_done`,
+  `any_succeeded` (merge after a validation choice), `{min_succeeded: N}`
+  (quorum - runs without waiting for the rest), default `all_succeeded` as
+  before; `optional: true` for a task whose failure should not fail the run.
+  A failure every dependent tolerates is absorbed; the run then ends
+  `completed_with_failures`. Tasks with a join get `inputs["_join"]`.
+  Resume re-decides blocked merges. See docs/patterns/join_rules.md.
+
 ### Fixed
 
+- A task failure and the completion of another task arriving together could
+  end the run before the failure was processed, and count the failed task
+  twice (`failed_tasks=2`). A failure now counts once the DependencyWorker
+  has processed it.
 - A firing timer could complete a task that was already blocked or skipped
   (the timer worker's list of final statuses lacked them). Final statuses
   now come from one place (`core/statuses.py`) everywhere - server, client,

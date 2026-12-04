@@ -24,7 +24,7 @@ def test_no_copies_of_the_final_status_lists():
 
 
 def test_the_sets():
-    assert S.WORKFLOW_FINAL == {"completed", "completed_with_skips", "failed", "cancelled"}
+    assert S.WORKFLOW_FINAL == {"completed", "completed_with_skips", "completed_with_failures", "failed", "cancelled"}
     assert S.WORKFLOW_SUCCEEDED < S.WORKFLOW_FINAL
     assert not set(S.WORKFLOW_ACTIVE) & S.WORKFLOW_FINAL
     assert S.TASK_FINAL == {"completed", "failed", "cancelled", "skipped", "blocked"}

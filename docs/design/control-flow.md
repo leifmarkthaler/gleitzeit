@@ -46,6 +46,12 @@ explicit termination (43). Rare in practice, costly in an event-driven engine.
 
 ## 1. Join rules
 
+> **Implemented** (all but `first_succeeded` / `cancel_remaining`, which come
+> with piece 3) - user documentation: [docs/patterns/join_rules.md](../patterns/join_rules.md).
+> Differences from this draft: a join that can never be met is *blocked* if a
+> dependency failed, else *skipped* (for every rule); `inputs["_join"]` groups
+> the dependencies by status with their author names.
+
 A task says when it may run, based on the outcome of its dependencies:
 
 ```yaml

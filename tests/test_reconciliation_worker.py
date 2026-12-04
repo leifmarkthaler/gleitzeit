@@ -49,6 +49,7 @@ def worker(worker_config):
     """Create test reconciliation worker with mocked Redis"""
     worker = WorkflowReconciliationWorker(worker_config)
     worker.redis = AsyncMock()
+    worker.redis.scard = AsyncMock(return_value=0)      # no failures absorbed by join rules
     return worker
 
 

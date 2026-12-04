@@ -45,6 +45,7 @@ class WorkflowStatus(str, Enum):
     PAUSED = "paused"
     COMPLETED = "completed"
     COMPLETED_WITH_SKIPS = "completed_with_skips"  # a validation skipped a branch
+    COMPLETED_WITH_FAILURES = "completed_with_failures"  # failures absorbed by join rules
     FAILED = "failed"
     CANCELLED = "cancelled"
 

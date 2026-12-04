@@ -97,14 +97,19 @@ async def resolve_task_parameters(redis, task: Dict, workflow_id: str) -> Dict:
         inputs = task['params'].get('inputs', {})
         id_to_key = {v: k for k, v in (await task_keys(redis, workflow_id)).items()}
 
-        # Fetch results from each dependency
+        # with a join rule: which dependencies completed, failed, were skipped...
+        join_summary: Dict[str, list] = {}
+
+        # Fetch results from each dependency (only completed ones have a result to pass on)
         for dep_id in dependencies:
             dep_key = id_to_key.get(dep_id, dep_id)
             task_status = await redis.hgetall(
                 default_sharding.get_task_key(dep_id, workflow_id).encode()
             )
+            dep_status = (task_status or {}).get(b'status', b'pending').decode()
+            join_summary.setdefault(dep_status, []).append(dep_key)
 
-            if task_status and b'result' in task_status:
+            if task_status and b'result' in task_status and dep_status == 'completed':
                 # Parse the result
                 try:
                     result_data = json.loads(task_status[b'result'].decode())
@@ -113,6 +118,9 @@ async def resolve_task_parameters(redis, task: Dict, workflow_id: str) -> Dict:
                 except json.JSONDecodeError:
                     # If result is not JSON, add as string
                     inputs[dep_key] = task_status[b'result'].decode()
+
+        if task.get('join') is not None:
+            inputs['_join'] = {k: sorted(v) for k, v in join_summary.items()}
 
         # Update task params with inputs
         if inputs:
