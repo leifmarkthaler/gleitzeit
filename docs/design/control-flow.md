@@ -181,17 +181,79 @@ the run, without `[` or `#`).
   (compare-and-swap);
 - later: `workflows/<name>` → a definition, and tags.
 
-**Storage:**
+**Storage** (the decision and its reasons: *Persistence* below):
 
-- *Live, in Redis:* per run the commit list (`{shard:N}:workflow:graph:<run>`)
-  and HEAD in the run state; plus a **materialised index** of the graph at
-  HEAD - the dependency graph and the per-run task index (today written once
-  by the loader), extended by each commit. Like git's index it is derived:
-  rebuildable from the commits at any time (reconciliation can check it).
-- *Archive (filesystem / S3):* `objects/sha256/<ab>/<rest>` for nodes,
-  commits and definitions, next to today's `blobs/`; `refs/runs/<run id>`.
-  The existing mark-and-sweep GC extends naturally: everything reachable from
-  a ref (and the manifests) stays.
+- *Primary, in Redis:* per run the commit objects and the commit list
+  (`{shard:N}:workflow:graph:<run>`), HEAD in the run state; plus a
+  **materialised index** of the graph at HEAD - the dependency graph and the
+  per-run task index (today written once by the loader), extended by each
+  commit. Like git's index it is derived: rebuildable from the commits at any
+  time (reconciliation can check it).
+- *Backup and archive (filesystem / S3):* `objects/sha256/<ab>/<rest>` for
+  nodes, commits and definitions, next to today's `blobs/`;
+  `refs/runs/<run id>`. Written shortly after each commit (outbox), and at
+  archive time for the rest of the run. The existing mark-and-sweep GC extends
+  naturally: everything reachable from a ref (and the manifests) stays.
+
+### Persistence: Redis first, commits backed up to S3
+
+**Decision.** Redis is the primary store for commits, refs, the graph index
+and execution state - as for everything live today. Every commit is copied to
+the archive store (filesystem or S3) shortly after, through an outbox.
+
+**Why Redis first:**
+
+- **One system, one transaction.** The commit, the graph index, the task
+  index and the counters change in one atomic Redis transaction (a Lua
+  script, which also does the compare-and-swap on HEAD). No ordering problem
+  between two systems, no "written to one, crashed before the other".
+- **It is the existing rule:** Redis holds what is live, the archive what is
+  finished. Commits follow it - no new principle.
+- **No new runtime dependency:** a slow or unavailable S3 delays the backup,
+  never a run.
+- **Durability beyond Redis buys little for the plan alone:** a run's
+  execution state (completed tasks, results, attempts) is in Redis anyway; a
+  plan without it cannot continue a run. What matters is that Redis itself is
+  durable (below).
+
+**The outbox** - so that the backup cannot silently miss a commit:
+
+1. The commit transaction also appends an entry to a backup stream
+   (`{shard:N}:objects:outbox`) - in the same transaction, so a commit
+   cannot exist without its backup entry.
+2. The ArchiveWorker reads the stream (consumer group), writes the objects
+   and the run's ref to the archive store, and acknowledges only after the
+   write succeeded. At-least-once; objects are content-addressed, so a repeated
+   write is harmless (same key, same content).
+3. **Lag is visible:** commits not yet backed up, and the age of the oldest,
+   are a metric (`/system/metrics`, UI); a stuck backup is noticed.
+4. **Tamper evidence:** the backed-up ref carries the chain head (the latest
+   commit hash) - an external copy of the hash chain, seconds after the
+   commit. With S3 Object Lock it cannot be altered even with the store's
+   credentials. Verifying a run = recomputing its chain and comparing with the
+   external head.
+
+**Redis persistence becomes the durability guarantee.** The Docker setup runs
+Redis with `appendonly yes`; a native install depends on the user's Redis
+configuration. `gleitzeit serve` checks at start (`CONFIG GET appendonly` /
+`save`) and warns clearly if Redis persists nothing - worth doing on its own,
+since all live state depends on it today.
+
+**Rejected alternative: S3 as the source of truth** (objects and refs in S3,
+Redis only a cache). It would keep the plan even if Redis were lost, and is
+attractive for several machines. Rejected for now:
+
+- Two systems per commit: S3 first, then Redis - a crash in between needs
+  repair by reconciliation (the class of bugs this design avoids).
+- Refs need conditional writes (`If-None-Match: *`, create-only ref versions
+  `refs/runs/<run>/v0003`): supported by AWS S3 (since 2024), not verified for
+  RustFS, our Docker archive.
+- S3 latency on every commit, and S3 as a runtime dependency.
+- The benefit is small while execution state stays in Redis (above).
+
+**Revisit when** runs span several data centres, or very long runs make Redis
+memory the limit. The content-addressed format allows moving objects to S3 as
+primary later without changing the data model.
 
 **What falls out of it:**
 
@@ -223,7 +285,8 @@ and the API:
    git updating a ref): only if HEAD is still `parent` - otherwise re-read
    and retry. Two expansions at the same time cannot lose one.
 3. In the same step: append the commit, add the nodes to the dependency
-   graph and the per-run task index, raise `total_tasks` / `pending_tasks`.
+   graph and the per-run task index, raise `total_tasks` / `pending_tasks`,
+   and add the backup entry to the outbox (see *Persistence*).
    The new nodes exist and are counted **before** any of them can run.
 4. Then the new nodes are dispatched like any task whose dependencies are
    met.
@@ -438,7 +501,8 @@ for anyway, with a clear target - every reader goes through `run_graph()`.
    paths; re-check dependents on *every* terminal outcome; one list of final
    statuses; reconciliation using the DependencyWorker's completion logic;
    an idempotency guard for failures; **`run_graph()` as the only way to read
-   a run's graph** (v0 only at first), and the per-run task index.
+   a run's graph** (v0 only at first), and the per-run task index; the
+   **Redis persistence check** at `serve` start.
 1. **Join rules** - the core change; quorum and merges are what agents need.
 2. **Task cancel per task** - small once joins define what a cancelled
    dependency means.
@@ -454,7 +518,7 @@ end-to-end tests per pattern (the WCP numbers above) show it.
 
 ## Open questions - with suggested answers
 
-1. **Where do commits live in Redis?** *Suggestion: a list per run* (ordered,
+1. **Where do commits live in Redis?** (Redis is primary - see Persistence.) *Suggestion: a list per run* (ordered,
    append-only, cheap to read whole); a stream would add consumer semantics
    nobody needs.
 2. **Node id format** (`summarise[3]`, `critique#2`)? *Suggestion: as shown* -
