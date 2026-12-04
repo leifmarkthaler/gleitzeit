@@ -182,7 +182,7 @@ class DependencyWorker(BaseWorker):
             initial_tasks = [
                 await self.resolve_task_parameters(dict(t), workflow_id)
                 for t in workflow_data.get('tasks', [])
-                if t['id'] not in reused and all(d in reused for d in dependency_graph.get(t['id'], []))
+                if t['id'] not in reused and self._dependencies_met(dependency_graph.get(t['id'], []), reused)
             ]
         else:
             # resolved as well: no references (validation), but `$${...}` escapes
@@ -700,9 +700,11 @@ class DependencyWorker(BaseWorker):
         workflow = await get_workflow_definition(self.redis, workflow_id) or {}
         dispatched = []
         for tid in sorted(retry | unblock):
-            if not all(dep in completed for dep in graph.get(tid, [])):
+            if not self._dependencies_met(graph.get(tid, []), completed):
                 continue
-            if not await self.redis.sadd(key("tasks:running"), tid.encode()):
+            # the validation check too: it used to be skipped here, so a resume
+            # ran a task that a validation had stopped
+            if not await self._admit(workflow_id, tid, graph.get(tid, []), graph):
                 continue
             task_def = self.find_task_by_id(workflow, tid)
             if not task_def:
@@ -729,6 +731,37 @@ class DependencyWorker(BaseWorker):
         )
         logger.info(f"Resumed workflow {workflow_id}: retrying {sorted(retry)}, "
                     f"unblocked {len(unblock)}, dispatched {len(dispatched)}")
+
+    # ---------------------------------------------------------------- readiness
+    # One rule and one admission for every dispatch path (after a completion,
+    # resume, the start of a run/replay). Join rules will extend the rule here.
+
+    @staticmethod
+    def _dependencies_met(dependencies, completed) -> bool:
+        """The readiness rule: every dependency completed."""
+        return all(dep in completed for dep in dependencies)
+
+    async def _admit(self, workflow_id: str, task_id: str, dependencies,
+                     dependency_graph: Dict[str, List[str]]) -> bool:
+        """A ready task's last gate: its validation dependencies, then the claim.
+
+        True: dispatch it now (this caller claimed it). False: a validation
+        skipped/blocked it (resolved downstream) or failed it, or another
+        caller already claimed it.
+        """
+        outcome = await self._check_validation_dependencies(workflow_id, task_id, dependencies)
+        if outcome in ("skipped", "blocked"):
+            # Resolved without running: resolve everything downstream the same
+            # way, so the workflow can finish
+            await self._resolve_without_running(workflow_id, task_id, outcome, dependency_graph)
+            return False
+        if outcome == "failed":
+            return False            # RetryWorker -> permanent failure -> workflow fails
+        # Claim atomically: SADD returns 1 only for the caller that added it (a
+        # separate SISMEMBER + SADD let two completing dependencies both dispatch it)
+        return bool(await self.redis.sadd(
+            default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
+            task_id.encode()))
 
     async def find_ready_tasks(
         self,
@@ -796,32 +829,8 @@ class DependencyWorker(BaseWorker):
                     )
                     continue
 
-                # Check if all dependencies are satisfied
-                if all(dep in completed_tasks for dep in dependencies):
-                    # Validation outcome: None (run it), or "skipped" / "blocked" /
-                    # "failed" (status already recorded by the check)
-                    outcome = await self._check_validation_dependencies(
-                        workflow_id, task_id, dependencies
-                    )
-
-                    if outcome in ("skipped", "blocked"):
-                        # Resolved without running: resolve everything downstream
-                        # the same way, so the workflow can finish.
-                        await self._resolve_without_running(
-                            workflow_id, task_id, outcome, dependency_graph)
-                        continue
-                    if outcome == "failed":
-                        continue  # RetryWorker -> permanent failure -> workflow fails
-
-                    # Claim the task atomically: SADD returns 1 only for the caller
-                    # that added it. (A separate SISMEMBER + SADD let two
-                    # dependencies completing at the same time both dispatch it.)
-                    claimed = await self.redis.sadd(
-                        default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
-                        task_id.encode()
-                    )
-
-                    if claimed:
+                if self._dependencies_met(dependencies, completed_tasks):
+                    if await self._admit(workflow_id, task_id, dependencies, dependency_graph):
                         ready_tasks.append(task_id)
 
                         # Get workflow data to check task protocol
@@ -1206,6 +1215,8 @@ class DependencyWorker(BaseWorker):
 
             if not dep_task:
                 continue
+            # messages name the validation as the author wrote it (they showed the internal UUID)
+            dep_name = dep_task.get('key') or dep_task.get('name') or dep_id
 
             # Check if this is a validation task (convention-based behavior)
             if dep_task.get('protocol') == 'validation/v1':
@@ -1224,7 +1235,7 @@ class DependencyWorker(BaseWorker):
                         on_failure = result_data.get('on_failure', 'skip')
 
                         if on_failure == 'skip':
-                            logger.info(f"Validation {dep_id} returned valid=false, skipping {task_id}")
+                            logger.info(f"Validation '{dep_name}' returned valid=false, skipping {task_id}")
 
                             # Emit task skipped event
                             await self.event_store.store_event(
@@ -1233,7 +1244,7 @@ class DependencyWorker(BaseWorker):
                                 task_id=task_id,
                                 level=EventLevel.IMPORTANT,
                                 data={
-                                    'reason': f"Validation {dep_id} returned false",
+                                    'reason': f"Validation '{dep_name}' returned false",
                                     'validation_task': dep_id,
                                     'on_failure': on_failure
                                 }
@@ -1244,7 +1255,7 @@ class DependencyWorker(BaseWorker):
                                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                                 mapping={
                                     b"status": b"skipped",
-                                    b"skipped_reason": f"Validation {dep_id} failed".encode(),
+                                    b"skipped_reason": f"Validation '{dep_name}' failed".encode(),
                                     b"skipped_at": datetime.utcnow().isoformat().encode()
                                 }
                             )
@@ -1256,13 +1267,13 @@ class DependencyWorker(BaseWorker):
                             return "skipped"
 
                         elif on_failure == 'fail':
-                            logger.info(f"Validation {dep_id} returned valid=false, failing {task_id}")
+                            logger.info(f"Validation '{dep_name}' returned valid=false, failing {task_id}")
                             # Mark task as failed
                             await self.redis.hset(
                                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                                 mapping={
                                     b"status": b"failed",
-                                    b"error": f"Validation dependency {dep_id} failed".encode(),
+                                    b"error": f"Validation '{dep_name}' failed".encode(),
                                     b"failed_at": datetime.utcnow().isoformat().encode()
                                 }
                             )
@@ -1277,7 +1288,7 @@ class DependencyWorker(BaseWorker):
                                 {
                                     b"workflow_id": workflow_id.encode(),
                                     b"task_id": task_id.encode(),
-                                    b"error": f"Validation dependency {dep_id} failed".encode(),
+                                    b"error": f"Validation '{dep_name}' failed".encode(),
                                     b"error_type": b"ValidationError",  # not retried
                                     b"timestamp": datetime.utcnow().isoformat().encode()
                                 }
@@ -1285,7 +1296,7 @@ class DependencyWorker(BaseWorker):
                             return "failed"
 
                         elif on_failure == 'block':
-                            logger.info(f"Validation {dep_id} returned valid=false, blocking {task_id}")
+                            logger.info(f"Validation '{dep_name}' returned valid=false, blocking {task_id}")
 
                             # Emit task blocked event (using CANCELLED as closest match)
                             await self.event_store.store_event(
@@ -1294,7 +1305,7 @@ class DependencyWorker(BaseWorker):
                                 task_id=task_id,
                                 level=EventLevel.IMPORTANT,
                                 data={
-                                    'reason': f"Blocked by validation {dep_id}",
+                                    'reason': f"Blocked by validation '{dep_name}'",
                                     'validation_task': dep_id,
                                     'on_failure': on_failure,
                                     'status': 'blocked'
@@ -1306,7 +1317,7 @@ class DependencyWorker(BaseWorker):
                                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                                 mapping={
                                     b"status": b"blocked",
-                                    b"blocked_reason": f"Validation {dep_id} failed".encode(),
+                                    b"blocked_reason": f"Validation '{dep_name}' failed".encode(),
                                     b"blocked_at": datetime.utcnow().isoformat().encode()
                                 }
                             )
@@ -1321,7 +1332,7 @@ class DependencyWorker(BaseWorker):
                                 {
                                     b"workflow_id": workflow_id.encode(),
                                     b"task_id": task_id.encode(),
-                                    b"reason": f"Validation {dep_id} failed".encode(),
+                                    b"reason": f"Validation '{dep_name}' failed".encode(),
                                     b"timestamp": datetime.utcnow().isoformat().encode()
                                 }
                             )
@@ -1339,7 +1350,7 @@ class DependencyWorker(BaseWorker):
                                     default_sharding.get_task_key(task_id, workflow_id).encode(),
                                     mapping={
                                         b"status": b"skipped",
-                                        b"skipped_reason": f"Skipped by validation gate {dep_id}".encode(),
+                                        b"skipped_reason": f"Skipped by validation gate '{dep_name}'".encode(),
                                         b"skipped_at": datetime.utcnow().isoformat().encode()
                                     }
                                 )

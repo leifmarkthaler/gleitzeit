@@ -468,6 +468,33 @@ async def test_a_redelivered_failure_is_counted_once(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_resume_evaluates_validations_again(tmp_path):
+    """A task a validation stopped (on_failure: fail) must not run on a resume
+    while the validation still fails - resume used to skip the check."""
+    ran = tmp_path / "ran"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "resume-validation", "tasks": [
+            py("data", "result = {'v': 1}"),
+            {"id": "check", "type": "validation", "method": "validation/evaluate", "depends_on": ["data"],
+             "params": {"conditions": [{"expression": "v > 5", "name": "big"}], "mode": "all",
+                        "on_failure": "fail", "context": {"v": "${data.v}"}}},
+            py("guarded", f"import pathlib\npathlib.Path({str(ran)!r}).write_text('x')\nresult = 1",
+               deps=["check"])]})).workflow_id
+        await _wait_status(c, wf, "failed")
+        guarded = (await _tasks(c, wf))["guarded"]
+        assert guarded["status"] == "failed"
+        response = await c.retry_workflow(wf)
+        assert guarded["task_id"] in response["retried_tasks"]
+        # resumed, the validation is checked again and fails the task again at
+        # once (too fast to watch the run leave "failed"), so wait and look
+        await asyncio.sleep(4)
+        status, tasks = await finish(c, wf, timeout=20)
+    assert status == "failed" and tasks["guarded"]["status"] == "failed"
+    assert not ran.exists()                     # it used to run on the resume
+    assert tasks["guarded"]["error"] == "Validation 'check' failed"   # its name, not its UUID
+
+
+@pytest.mark.asyncio
 async def test_finished_runs_and_tasks_cannot_be_cancelled():
     status, tasks = await run([py("x", "result = 1")])
     assert status == "completed"

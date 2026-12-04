@@ -10,6 +10,12 @@
   UI.
 - `Run.ok` (Python workflows) is true for `completed_with_skips` too - a
   validation skipping a branch is not a failure.
+- Resuming a failed workflow ran a task that a validation (`on_failure:
+  fail`) had stopped, without evaluating the validation again. All dispatch
+  paths now share one readiness rule and one admission (validation check,
+  claim).
+- Validation messages name the validation as written (`Validation 'check'
+  failed`), not by its internal UUID (still in the event data).
 - A redelivered final failure (streams deliver at least once, e.g. after a
   worker crash) was counted twice: `failed_tasks` +1 again, `running_tasks`
   negative. Each failure is now counted once.
@@ -221,8 +227,6 @@ is picked up (indexes are backfilled on first start).
   `retry:config:global`) are not reached: tasks always carry their own
   `retry` settings (defaults included). The `successful_retries` metric stays 0.
 - `timer/schedule` accepts `interval`/`max_runs` but fires once.
-- Resuming a failed workflow re-runs a task that a validation (`on_failure:
-  fail`) stopped, without evaluating the validation again.
 - Two `workers:` entries with the same `worker_type` get the same worker ids.
 - The Ollama/vLLM handler `timeout` setting has no effect (tasks use their own
   `timeout`, default 300 s).
