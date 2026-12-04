@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A run's history** (core/commits.py): every run gets v0 - its definition
+  and tasks as content-addressed objects (sha256 of canonical JSON); the same
+  definition has the same address in every run. Commits on top add tasks
+  atomically (compare-and-swap on HEAD, only while the run is active; the
+  tasks are indexed and counted in the same step). `run_graph` reads the graph
+  at HEAD; the archive manifest carries the history; `verify_chain` re-hashes
+  it. The DependencyWorker finishes a run only if no tasks were added meanwhile.
+
 ## 0.0.12
 
 Join rules, cancelling single tasks, and groundwork: readiness, completion

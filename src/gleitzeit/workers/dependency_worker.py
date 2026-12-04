@@ -28,6 +28,17 @@ from ..core.event_store import EventStore, EventLevel
 logger = logging.getLogger(__name__)
 
 
+# Set a run's final status only if total_tasks is unchanged and it is not
+# finished already (KEYS: state; ARGV: status, expected total, final statuses)
+_FINISH_LUA = """
+if (redis.call('HGET', KEYS[1], 'total_tasks') or '0') ~= ARGV[2] then return 0 end
+local status = redis.call('HGET', KEYS[1], 'status') or ''
+for s in string.gmatch(ARGV[3], '[^,]+') do if s == status then return 0 end end
+redis.call('HSET', KEYS[1], 'status', ARGV[1])
+return 1
+"""
+
+
 class DependencyWorker(BaseWorker):
     """
     Worker that resolves task dependencies after completions.
@@ -1001,6 +1012,15 @@ class DependencyWorker(BaseWorker):
 
             if final:
                 workflow_status = final.encode()
+                # Finish only if no tasks were added meanwhile (total_tasks is
+                # what we counted with) and nobody finished it first - atomic,
+                # like commit_nodes, which refuses a finished run: tasks are
+                # either added before the run finishes or not at all.
+                if not await self.redis.eval(
+                        _FINISH_LUA, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
+                        final, str(total), ",".join(TERMINAL_WORKFLOW_STATUSES)):
+                    logger.info(f"Workflow {workflow_id}: not finished - tasks were added or it finished meanwhile")
+                    return
                 logger.info(f"Workflow {workflow_id} {final} (completed={completed}, skipped={skipped_count}, "
                             f"blocked={blocked_count}, failed={failed_count})")
 

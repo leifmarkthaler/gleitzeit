@@ -1,0 +1,130 @@
+"""A run's history: content-addressed objects and commits (core/objects.py, core/commits.py)."""
+
+import json
+
+import pytest
+import redis.asyncio as aioredis
+
+from conftest import REDIS_URL
+from gleitzeit.core import commits, objects, run_graph
+from gleitzeit.core.sharding import default_sharding as sh
+
+
+def test_canonical_json_and_address_are_stable():
+    a = {"b": 1, "a": [1, "ü"], "c": {"y": None, "x": True}}
+    b = {"c": {"x": True, "y": None}, "a": [1, "ü"], "b": 1}
+    assert objects.canonical(a) == objects.canonical(b) == '{"a":[1,"ü"],"b":1,"c":{"x":true,"y":null}}'.encode()
+    assert objects.address(a) == objects.address(b)
+    assert objects.address(a).startswith("sha256:") and len(objects.address(a)) == 7 + 64
+    assert objects.verify(objects.address(a), objects.canonical(a))
+    assert not objects.verify(objects.address(a), objects.canonical({**a, "b": 2}))
+
+
+@pytest.fixture
+async def r():
+    client = aioredis.from_url(REDIS_URL, db=15)
+    await client.flushdb()
+    yield client
+    await client.flushdb()
+    await client.aclose()
+
+
+def task(tid, key, deps=()):
+    return {"id": tid, "key": key, "type": "python", "protocol": "python/v1", "method": "python/execute",
+            "dependencies": list(deps), "params": {"code": "result = 1"}}
+
+
+async def _run(r, wf="workflow-commits", status="running"):
+    definition = {"name": "c", "tasks": [{"id": "a", "type": "python", "params": {"code": "result = 1"}}]}
+    tasks = [task("id-a", "a")]
+    await r.hset(sh.get_workflow_key("data", wf), "workflow", json.dumps({"name": "c", "tasks": tasks}))
+    await r.hset(sh.get_workflow_key("state", wf), mapping={"status": status, "total_tasks": 1, "pending_tasks": 0})
+    v0 = await commits.commit_definition(r, wf, definition, tasks)
+    return wf, v0
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_v0_is_the_definition_and_idempotent(r):
+    wf, v0 = await _run(r)
+    assert await commits.commit_definition(r, wf, {"other": True}, []) == v0     # redelivered load
+    history = await commits.history(r, wf)
+    assert [c["version"] for c in history] == [0] and history[0]["cause"]["kind"] == "submitted"
+    assert history[0]["definition"] == objects.address(
+        {"name": "c", "tasks": [{"id": "a", "type": "python", "params": {"code": "result = 1"}}]})
+    assert await commits.verify_chain(r, wf) == []
+    state = await r.hgetall(sh.get_workflow_key("state", wf))
+    assert state[b"total_tasks"] == b"1"                    # v0 does not count (the DependencyWorker does)
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_commit_adds_nodes_counts_them_and_extends_the_graph(r):
+    wf, v0 = await _run(r)
+    addr, version = await commits.commit_nodes(r, wf, v0, [task("id-b", "b", ["id-a"]), task("id-c", "c", ["id-b"])],
+                                               {"kind": "added", "author": "planner"})
+    assert version == 1 and (await commits.head(r, wf)) == (addr, 1)
+    state = await r.hgetall(sh.get_workflow_key("state", wf))
+    assert (state[b"total_tasks"], state[b"pending_tasks"]) == (b"3", b"2")
+    graph = await run_graph.load(r, wf)
+    assert graph.task_ids == ["id-a", "id-b", "id-c"] and graph.id_of("c") == "id-c"
+    assert graph.dependents("id-a") == ["id-b"]
+    assert (await run_graph.dependency_map(r, wf))["id-c"] == ["id-b"]
+    assert set(await run_graph.task_ids(r, wf)) >= {"id-b", "id-c"}
+    history = await commits.history(r, wf)
+    assert history[1]["parent"] == v0 and history[1]["cause"] == {"kind": "added", "author": "planner"}
+    assert await commits.verify_chain(r, wf) == []
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_a_stale_parent_is_a_conflict(r):
+    wf, v0 = await _run(r)
+    await commits.commit_nodes(r, wf, v0, [task("id-b", "b")], {"kind": "added"})
+    with pytest.raises(commits.CommitConflict):
+        await commits.commit_nodes(r, wf, v0, [task("id-x", "x")], {"kind": "added"})
+    assert (await run_graph.load(r, wf)).id_of("x") is None          # nothing of it was written
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "loaded"])
+async def test_no_nodes_for_a_run_that_is_not_active(r, status):
+    wf, v0 = await _run(r, status=status)
+    with pytest.raises(commits.NotAddable):
+        await commits.commit_nodes(r, wf, v0, [task("id-b", "b")], {"kind": "added"})
+    assert (await r.hget(sh.get_workflow_key("state", wf), "total_tasks")) == b"1"
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_tampering_is_detected(r):
+    wf, v0 = await _run(r)
+    _, _ = await commits.commit_nodes(r, wf, v0, [task("id-b", "b")], {"kind": "added"})
+    node = objects.address(task("id-b", "b"))
+    altered = json.loads(await r.hget(commits.objects_key(wf), node))
+    altered["params"]["code"] = "result = 2"
+    await r.hset(commits.objects_key(wf), node, objects.canonical(altered))
+    assert any("altered" in p for p in await commits.verify_chain(r, wf))
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_a_run_from_before_commits_gets_v0_from_its_definition(r):
+    wf = "workflow-old"
+    await r.hset(sh.get_workflow_key("data", wf), "workflow", json.dumps({"name": "o", "tasks": [task("id-a", "a")]}))
+    await r.hset(sh.get_workflow_key("state", wf), mapping={"status": "running", "total_tasks": 1})
+    v0 = await commits.ensure_definition_commit(r, wf)
+    assert v0 and await commits.verify_chain(r, wf) == []
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_the_same_definition_has_the_same_address_in_every_run(r):
+    definition = {"name": "d", "tasks": [{"id": "a", "type": "python", "params": {"code": "result = 1"}}]}
+    addresses = []
+    for wf in ("workflow-one", "workflow-two"):
+        await r.hset(sh.get_workflow_key("state", wf), mapping={"status": "loaded"})
+        await commits.commit_definition(r, wf, {**definition, "workflow_id": wf}, [task(f"{wf}-a", "a")])
+        addresses.append((await commits.history(r, wf))[0]["definition"])
+    assert addresses[0] == addresses[1] == objects.address(definition)

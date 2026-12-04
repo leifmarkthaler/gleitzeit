@@ -13,6 +13,7 @@ from datetime import datetime
 import yaml
 
 from ..core import run_graph
+from ..core import commits
 import importlib.util
 from pathlib import Path
 import uuid
@@ -219,6 +220,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     b"workflow": json.dumps(workflow).encode()
                 }
             )
+            # v0 of the run's history: the definition as submitted and its
+            # tasks, content-addressed (core/commits.py)
+            source = raw_workflow.get('workflow') if isinstance(raw_workflow.get('workflow'), dict) else raw_workflow
+            await commits.commit_definition(self.redis, workflow_id, source, workflow.get('tasks', []))
 
             # Update consolidated state to loaded status
             now = datetime.utcnow().isoformat()

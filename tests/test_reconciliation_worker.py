@@ -134,6 +134,7 @@ class TestBug15_TaskIDDiscovery:
         # mock a GET, matching the bug: real Redis answered WRONGTYPE)
         worker.redis.smembers = AsyncMock(return_value=set())
         worker.redis.hget = AsyncMock(return_value=json.dumps(workflow_data).encode())
+        worker.redis.hgetall = AsyncMock(return_value={})        # no tasks added after v0
 
         task_ids = await worker.get_workflow_task_ids(workflow_id, shard)
 

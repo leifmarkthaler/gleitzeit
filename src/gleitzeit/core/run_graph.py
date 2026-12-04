@@ -6,7 +6,8 @@ dependency-graph hash or the task index directly - so that the graph can grow
 while a run runs (map, loops, tasks added by agents or people: commits on top
 of the definition, docs/design/control-flow.md) by changing this module only.
 
-Today a run's graph is its definition (v0).
+A run's graph is its definition (v0) plus the tasks committed on top of it
+while it runs (core/commits.py) - its HEAD.
 
 Task ids are internal (UUIDs); a task's *key* is the id the author wrote
 ("fetch") - what messages, `inputs[...]` and `${...}` use.
@@ -24,7 +25,7 @@ TASK_WORKFLOW_INDEX = b"{shard:0}:index:task_workflow"
 
 @dataclass(frozen=True)
 class RunGraph:
-    """A run's graph at one version (today: the definition)."""
+    """A run's graph at HEAD: the definition's tasks, then the added ones."""
 
     workflow_id: str
     definition: Dict[str, Any]
@@ -65,10 +66,12 @@ class RunGraph:
         return dict(self._by_key)
 
 
-def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]]) -> RunGraph:
-    """A run's graph from its stored definition (also an archived manifest's)."""
+def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
+                    added: Optional[List[Dict[str, Any]]] = None) -> RunGraph:
+    """A run's graph from its stored definition (also an archived manifest's)
+    and the tasks added after it (in commit order)."""
     definition = definition or {}
-    tasks = tuple(t for t in definition.get("tasks", []) if t.get("id"))
+    tasks = tuple(t for t in list(definition.get("tasks", [])) + list(added or []) if t.get("id"))
     return RunGraph(
         workflow_id=workflow_id,
         definition=definition,
@@ -80,11 +83,12 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]]) -> R
 
 async def load(redis, workflow_id: str) -> Optional[RunGraph]:
     """The run's graph at HEAD; None if the run is not in Redis."""
+    from . import commits
     raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
     if not raw:
         return None
     try:
-        return from_definition(workflow_id, json.loads(raw))
+        return from_definition(workflow_id, json.loads(raw), await commits.added_tasks(redis, workflow_id))
     except (ValueError, TypeError):
         return None
 
@@ -108,8 +112,10 @@ def _tasks_key(workflow_id: str) -> bytes:
 
 async def index_tasks(redis, workflow_id: str, task_ids: Iterable[str]) -> None:
     """Record tasks as belonging to the run: the per-run task set and the
-    task -> workflow lookup. The loader calls it for the definition; commits will
-    for the tasks they add. (The per-run set used to be read but never written.)"""
+    task -> workflow lookup. The loader calls it for the definition, the API
+    for tasks it adds (the commit writes the per-run set itself, atomically;
+    the lookup lives in another hash slot). (The per-run set used to be read
+    but never written.)"""
     ids = [t for t in task_ids if t]
     if not ids:
         return

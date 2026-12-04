@@ -315,7 +315,14 @@ async def _definition(redis, workflow_id: str) -> Dict[str, Any]:
         return {}
 
 
+async def _graph_tasks(redis, workflow_id: str) -> List[Dict[str, Any]]:
+    """The run's tasks at HEAD (definition + added) - not the definition alone."""
+    graph = await run_graph.load(redis, workflow_id)
+    return list(graph.tasks) if graph else []
+
+
 WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "signals", "replay", "replays",
+                      "graph:objects", "graph:commits", "graph:nodes",
                       "blobs", "tasks:completed", "tasks:failed", "tasks:failure_counted", "tasks:absorbed", "tasks:running", "tasks:blocked",
                       "tasks:skipped", "tasks:cancelled", "tasks:pending", "tasks:waiting")
 
@@ -326,7 +333,8 @@ async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]]
     from .task_record import attempts_key
     shard = default_sharding.get_shard(workflow_id)
     definition = definition if definition is not None else await _definition(redis, workflow_id)
-    task_ids = {t["id"] for t in definition.get("tasks", []) if t.get("id")}
+    tasks = list(definition.get("tasks", [])) + await _graph_tasks(redis, workflow_id)
+    task_ids = {t["id"] for t in tasks if t.get("id")}
     task_ids |= set(await run_graph.task_ids(redis, workflow_id))     # the per-run task index
 
     keys = [default_sharding.get_workflow_key(kind, workflow_id) for kind in WORKFLOW_KEY_KINDS]
@@ -337,7 +345,7 @@ async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]]
                  default_sharding.get_signal_key("metadata", workflow_id, tid),
                  default_sharding.get_timer_key("metadata", workflow_id, tid)]
     # signal waiter sets are per signal name
-    for t in definition.get("tasks", []):
+    for t in tasks:
         params = t.get("params") or {}
         names = list(params.get("signal_names") or []) + ([params["signal_name"]] if params.get("signal_name") else [])
         keys += [default_sharding.get_signal_key("waiters", workflow_id, n) for n in names]
@@ -356,8 +364,9 @@ async def delete_run(redis, workflow_id: str) -> int:
     from ..workers.signal_worker import SIGNALS_ANNOUNCED
     shard = default_sharding.get_shard(workflow_id)
     definition = await _definition(redis, workflow_id)
+    graph_tasks = await _graph_tasks(redis, workflow_id) or list(definition.get("tasks", []))
     keys = await run_keys(redis, workflow_id, definition)
-    task_ids = [t["id"] for t in definition.get("tasks", []) if t.get("id")]
+    task_ids = [t["id"] for t in graph_tasks if t.get("id")]
 
     deleted = 0
     for i in range(0, len(keys), 200):
@@ -375,7 +384,7 @@ async def delete_run(redis, workflow_id: str) -> int:
         await redis.zrem(due_index_key(shard).encode(),
                          *[default_sharding.get_timer_key("metadata", workflow_id, t).encode() for t in task_ids])
     # announced signals and retry bookkeeping (no hash tag: deleted one by one)
-    for t in definition.get("tasks", []):
+    for t in graph_tasks:
         params = t.get("params") or {}
         for name in list(params.get("signal_names") or []) + ([params["signal_name"]] if params.get("signal_name") else []):
             registry = f"signal:registry:{workflow_id}:{name}"
@@ -410,9 +419,10 @@ async def build_manifest(redis, workflow_id: str) -> Dict[str, Any]:
     from .task_record import get_attempts
     shard = default_sharding.get_shard(workflow_id)
     state = _decode_hash(await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode()))
+    from . import commits
     definition = await _definition(redis, workflow_id)
     tasks = []
-    for t in definition.get("tasks", []):
+    for t in await _graph_tasks(redis, workflow_id) or definition.get("tasks", []):
         h = _decode_hash(await redis.hgetall(default_sharding.get_task_key(t["id"], workflow_id).encode()))
         tasks.append({"task_id": t["id"], "key": t.get("key", t["id"]), "state": h,
                       "attempts": await get_attempts(redis, workflow_id, t["id"])})
@@ -434,6 +444,14 @@ async def build_manifest(redis, workflow_id: str) -> Dict[str, Any]:
         "state": state,
         "definition": definition,
         "tasks": tasks,
+        # the run's history (core/commits.py): commit addresses in order, every
+        # object, and the tasks added after v0 - verifiable by re-hashing
+        "graph": {
+            "commits": [_text(a) for a in await redis.lrange(commits.commits_key(workflow_id), 0, -1)],
+            "objects": {_text(k): json.loads(v) for k, v in
+                        (await redis.hgetall(commits.objects_key(workflow_id))).items()},
+            "added": await commits.added_tasks(redis, workflow_id),
+        },
         "events": events,
         "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays},
         "blobs": digests,
@@ -534,13 +552,21 @@ class ManifestRedis:
     miss here and fall back to the archive."""
 
     def __init__(self, manifest: Dict[str, Any]):
+        from . import commits, objects
         wf = manifest["workflow_id"]
+        graph = manifest.get("graph") or {}
         self._hashes: Dict[bytes, Dict[bytes, bytes]] = {
             default_sharding.get_workflow_key("data", wf).encode():
                 {b"workflow": json.dumps(manifest.get("definition") or {}).encode()},
             default_sharding.get_workflow_key("state", wf).encode():
                 {k.encode(): str(v).encode() for k, v in (manifest.get("state") or {}).items()},
+            # the history, as in Redis (core/commits.py reads it unchanged)
+            commits.objects_key(wf): {a.encode(): objects.canonical(o) for a, o in (graph.get("objects") or {}).items()},
+            commits.nodes_key(wf): {t["id"].encode(): json.dumps({"v": 1, "pos": i, "task": t}).encode()
+                                    for i, t in enumerate(graph.get("added") or [])},
         }
+        self._lists: Dict[bytes, List[bytes]] = {
+            commits.commits_key(wf): [a.encode() for a in graph.get("commits") or []]}
         for task in manifest.get("tasks", []):
             state = {}
             for k, v in (task.get("state") or {}).items():
@@ -563,6 +589,10 @@ class ManifestRedis:
 
     async def get(self, key):
         return None
+
+    async def lrange(self, key, start, end):
+        items = self._lists.get(self._b(key), [])
+        return items[start:] if end == -1 else items[start:end + 1]
 
     async def set(self, *args, **kwargs):
         return None
