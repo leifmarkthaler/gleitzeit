@@ -474,6 +474,193 @@ async def get_task_dependents(
     return {"task_id": task_id, "workflow_id": workflow_id, "dependents": dependents}
 
 
+# ---------------------------------------------------------------- the run's history (core/commits.py)
+
+class AddTasksRequest(BaseModel):
+    """Tasks to add to a running workflow"""
+    tasks: List[Dict[str, Any]] = Field(..., description="Tasks as in a workflow definition; "
+                                        "they may depend on existing tasks")
+    author: Optional[str] = Field(None, max_length=200,
+                                  description="Who adds them (an agent, a person) - recorded in the commit")
+
+
+async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any):
+    """Transform and validate tasks to add: (tasks, errors, warnings). Keys must
+    be new; dependencies may name existing tasks; the whole graph is validated
+    as it will be (references, cycles, join rules, parameters)."""
+    import copy
+    from ...workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
+    from ...workers.base import WorkerConfig
+
+    if not isinstance(raw_tasks, list) or not raw_tasks:
+        return [], ["Give at least one task"], []
+    worker = WorkflowLoaderWorkerV2(WorkerConfig(
+        worker_type="workflow_loader", worker_id="validation_worker", consumer_group="validation",
+        redis_url="redis://localhost:6379", batch_size=1))       # not used: no Redis needed
+    existing = graph.keys
+    errors: List[str] = []
+    new_keys: Dict[str, str] = {}
+    added = []
+    for idx, raw in enumerate(raw_tasks):
+        key = raw.get("id") or raw.get("name") if isinstance(raw, dict) else None
+        if not isinstance(key, str) or not key:
+            errors.append(f"Task at index {idx} needs an 'id'")
+            continue
+        if key in existing:
+            errors.append(f"Task {key}: the workflow has a task '{key}' already")
+        elif key in new_keys:
+            errors.append(f"Task {key}: given twice")
+        elif "[" in key or "#" in key:
+            errors.append(f"Task {key}: '[' and '#' are reserved in task ids (map and loop instances)")
+        try:
+            task = await worker.transform_task(copy.deepcopy(raw), workflow_id)
+        except Exception as e:                              # unknown type, ...
+            errors.append(getattr(e, "validation_errors", None) and "; ".join(e.validation_errors) or str(e))
+            continue
+        task["origin"] = "added"
+        new_keys[key] = task["id"]
+        added.append(task)
+    if errors:
+        return [], errors, []
+    ids = {**existing, **new_keys}
+    known = set(graph.task_ids) | set(new_keys.values())
+    for task in added:
+        deps = [ids.get(d, d) for d in task.get("dependencies") or []]
+        for d in deps:
+            if d not in known:
+                errors.append(f"Task {task['key']}: depends on unknown task '{d}'")
+        task["dependencies"] = deps
+    limit = worker.loader_config.MAX_TASKS_PER_WORKFLOW
+    if len(graph.task_ids) + len(added) > limit:
+        errors.append(f"The workflow would have {len(graph.task_ids) + len(added)} tasks (limit {limit})")
+    if errors:
+        return [], errors, []
+    errors = worker.validate_workflow({"name": graph.definition.get("name") or "workflow",
+                                       "tasks": list(graph.tasks) + added})
+    return added, errors, worker.last_warnings
+
+
+@router.post("/{workflow_id}/tasks")
+async def add_tasks(
+    workflow_id: str,
+    request: AddTasksRequest,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """Add tasks to a running workflow - a commit on its history.
+
+    The tasks may depend on existing tasks (by the ids the author gave them);
+    they run as soon as their join rules allow. Only for a running, waiting or
+    scheduled workflow: a finished one is continued by resume (failed) or
+    replay (a branch). The commit records the author.
+    """
+    from ...core import commits
+
+    status = await get_workflow_status(redis, workflow_id)
+    if not status:
+        if await archived_run(workflow_id):
+            raise HTTPException(status_code=409, detail="The workflow is finished (archived)")
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    if status not in commits.ADDABLE_STATUSES:
+        raise HTTPException(status_code=409, detail=str(commits.NotAddable(status)))
+
+    for _ in range(5):                      # HEAD moved: validate against the new graph
+        graph = await run_graph.load(redis, workflow_id)
+        parent = await commits.ensure_definition_commit(redis, workflow_id)
+        tasks, errors, warnings = await _check_added_tasks(workflow_id, graph, request.tasks)
+        if errors:
+            raise HTTPException(status_code=422, detail={"message": "Tasks not added", "errors": errors,
+                                                         "warnings": warnings})
+        try:
+            address, version = await commits.commit_nodes(
+                redis, workflow_id, parent, tasks, {"kind": "added", "author": request.author or "api"})
+            break
+        except commits.CommitConflict:
+            continue
+        except commits.NotAddable as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        except ValueError as e:                             # limits
+            raise HTTPException(status_code=422, detail={"message": "Tasks not added", "errors": [str(e)]})
+    else:
+        raise HTTPException(status_code=409, detail="The workflow changed too often meanwhile - try again")
+
+    # the task -> workflow lookup (another hash slot than the commit)
+    await run_graph.index_tasks(redis, workflow_id, [t["id"] for t in tasks])
+    # the DependencyWorker decides the new tasks (their dependencies may be done)
+    await redis.xadd(
+        default_sharding.get_stream_key("workflow:tasks_added", workflow_id).encode(),
+        {b"workflow_id": workflow_id.encode(), b"commit": address.encode(),
+         b"task_ids": json.dumps([t["id"] for t in tasks]).encode(),
+         b"timestamp": datetime.utcnow().isoformat().encode()})
+    return {
+        "workflow_id": workflow_id,
+        "version": version,
+        "commit": address,
+        "tasks": [{"key": t["key"], "task_id": t["id"]} for t in tasks],
+        "warnings": warnings,
+    }
+
+
+async def _history_reader(redis, workflow_id: str):
+    """Redis for a live run, the archived manifest's view for an archived one."""
+    from ...core.archive import ManifestRedis
+    if await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow"):
+        return redis
+    manifest = await archived_run(workflow_id)
+    if not manifest:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return ManifestRedis(manifest)
+
+
+@router.get("/{workflow_id}/history")
+async def get_workflow_history(
+    workflow_id: str,
+    verify: bool = False,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """The run's versions, oldest first: v0 (the definition as submitted) and
+    each commit on top - its cause (who added what), time and tasks.
+    `verify=true` re-hashes the history (every object, the parent chain)."""
+    from ...core import commits
+    reader = await _history_reader(redis, workflow_id)
+    graph = await run_graph.load(reader, workflow_id)
+    by_address = {}
+    if graph:
+        for task in graph.tasks:
+            by_address.setdefault(commits.node_address(task), task.get("key") or task["id"])
+    versions = [{"version": c.get("version"), "commit": c["address"], "parent": c.get("parent"),
+                 "cause": c.get("cause"), "time": c.get("time"), "definition": c.get("definition"),
+                 "tasks": [by_address.get(n, n) for n in c.get("nodes", [])]}
+                for c in await commits.history(reader, workflow_id)]
+    result = {"workflow_id": workflow_id, "versions": versions}
+    if verify:
+        problems = await commits.verify_chain(reader, workflow_id)
+        result["verified"] = not problems
+        result["problems"] = problems
+    return result
+
+
+@router.get("/{workflow_id}/graph")
+async def get_workflow_graph(
+    workflow_id: str,
+    version: Optional[int] = None,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """The run's graph at a version (default: HEAD) - its tasks, what each
+    depends on (by the ids the author gave them), and which version added it."""
+    from ...core import commits
+    reader = await _history_reader(redis, workflow_id)
+    graph = await commits.graph_at(reader, workflow_id, version)
+    if graph is None:
+        raise HTTPException(status_code=404, detail=f"No version {version}")
+    keys = {t["id"]: t.get("key") or t["id"] for t in graph["tasks"]}
+    graph["tasks"] = [{"key": keys[t["id"]], "task_id": t["id"], "type": t.get("type"), "method": t.get("method"),
+                       "depends_on": [keys.get(d, d) for d in t.get("dependencies") or []],
+                       **({"join": t["join"]} if "join" in t else {}),
+                       "origin": t.get("origin", "definition"), "version": t["version"]}
+                      for t in graph["tasks"]]
+    return {"workflow_id": workflow_id, **graph}
+
+
 @router.post("/{workflow_id}/retry")
 async def retry_workflow(
     workflow_id: str,

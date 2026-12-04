@@ -1,0 +1,95 @@
+"""Adding tasks to a running run, and its history (core/commits.py), end to end."""
+
+import asyncio
+
+import pytest
+
+from gleitzeit.client import GleitzeitClient
+from conftest import API_URL
+from test_e2e import finish, py, sig
+
+pytestmark = pytest.mark.api
+
+
+async def _wait_for(c, wf, key, status="completed", timeout=20):
+    for _ in range(timeout * 4):
+        tasks = {t["name"]: t for t in await c.get_workflow_tasks(wf)}
+        if tasks.get(key, {}).get("status") == status:
+            return tasks
+        await asyncio.sleep(0.25)
+    raise AssertionError(f"{key} did not become {status}")
+
+
+@pytest.mark.asyncio
+async def test_tasks_added_to_a_running_run_run_and_are_recorded():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "grow", "tasks": [
+            py("a", "result = 10"),
+            py("gate", "import time; time.sleep(4); result = 'open'"),
+        ]})).workflow_id
+        await _wait_for(c, wf, "a")
+        added = await c.add_tasks(wf, [
+            py("double", "result = inputs['a'] * 2", deps=["a"]),             # a is done: runs at once
+            py("after_gate", "result = inputs['gate'] + '!'", deps=["gate"]),  # runs when gate completes
+            py("chain", "result = inputs['double'] + 1", deps=["double"]),    # on another new task
+        ], author="planner")
+        assert added["version"] == 1 and [t["key"] for t in added["tasks"]] == ["double", "after_gate", "chain"]
+        tasks = await _wait_for(c, wf, "double", timeout=5)
+        assert tasks["gate"]["status"] != "completed"                         # it did not wait for the gate
+        status, tasks = await finish(c, wf, timeout=30)
+        history = await c.get_workflow_history(wf, verify=True)
+        v0 = await c.get_workflow_graph(wf, version=0)
+        head = await c.get_workflow_graph(wf)
+
+    assert status == "completed"
+    assert (tasks["double"]["result"], tasks["chain"]["result"], tasks["after_gate"]["result"]) == (20, 21, "open!")
+    assert history["verified"] and history["problems"] == []
+    versions = history["versions"]
+    assert [v["version"] for v in versions] == [0, 1]
+    assert versions[0]["cause"]["kind"] == "submitted" and sorted(versions[0]["tasks"]) == ["a", "gate"]
+    assert versions[1]["cause"] == {"kind": "added", "author": "planner"}
+    assert versions[1]["tasks"] == ["double", "after_gate", "chain"] and versions[1]["parent"] == versions[0]["commit"]
+    assert [t["key"] for t in v0["tasks"]] == ["a", "gate"]
+    by_key = {t["key"]: t for t in head["tasks"]}
+    assert by_key["chain"]["depends_on"] == ["double"] and by_key["chain"]["origin"] == "added"
+    assert by_key["chain"]["version"] == 1 and by_key["a"]["origin"] == "definition"
+
+
+@pytest.mark.asyncio
+async def test_an_added_task_can_release_a_waiting_run():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "stuck", "tasks": [
+            sig("wait", "signal/wait", signal_name="add-test-go", timeout=30),
+            py("then", "result = 'done'", deps=["wait"]),
+        ]})).workflow_id
+        for _ in range(40):
+            if getattr(await c.get_workflow_status(wf), "status", None) == "waiting":
+                break
+            await asyncio.sleep(0.25)
+        await c.add_tasks(wf, [sig("release", "signal/send", signal_name="add-test-go")], author="operator")
+        status, tasks = await finish(c, wf, timeout=30)
+    assert status == "completed" and tasks["then"]["result"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_invalid_additions_are_refused_and_change_nothing():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "refuse", "tasks": [
+            py("a", "result = 1"), py("slow", "import time; time.sleep(5); result = 2")]})).workflow_id
+        await _wait_for(c, wf, "a")
+        for tasks, error in [
+            ([py("a", "result = 2")], "has a task 'a' already"),
+            ([py("x", "result = 1", deps=["nope"])], "unknown task 'nope'"),
+            ([py("x[1]", "result = 1")], "reserved"),
+            ([py("x", "result = 1"), py("x", "result = 2")], "given twice"),
+            ([{"id": "x", "type": "teleport", "params": {}}], "teleport"),
+            ([{"id": "x", "type": "python", "params": {"code": "result = ${a}"}}], "does not depend on 'a'"),
+            ([], "at least one task"),
+        ]:
+            with pytest.raises(Exception, match=error):
+                await c.add_tasks(wf, tasks)
+        assert len(await c.get_workflow_history(wf)) == 1                    # still only v0
+        status, _ = await finish(c, wf, timeout=20)
+        assert status == "completed"
+        with pytest.raises(Exception, match="completed"):
+            await c.add_tasks(wf, [py("late", "result = 1")])

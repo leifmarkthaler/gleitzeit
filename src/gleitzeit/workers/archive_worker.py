@@ -28,7 +28,8 @@ logger = logging.getLogger(__name__)
 
 # Work streams (per shard) whose old, fully processed entries are trimmed
 TRIMMED_STREAMS = ("workflow:load", "workflow:submitted", "workflow:completed", "workflow:failed",
-                   "workflow:cancelled", "workflow:resume", "task:ready", "task:retry", "task:completed",
+                   "workflow:cancelled", "workflow:resume", "workflow:tasks_added", "task:ready", "task:retry",
+                   "task:completed",
                    "task:failed", "task:permanently_failed", "task:cancelled", "task:blocked",
                    "signal:waiting")
 

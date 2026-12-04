@@ -11,6 +11,19 @@
   tasks are indexed and counted in the same step). `run_graph` reads the graph
   at HEAD; the archive manifest carries the history; `verify_chain` re-hashes
   it. The DependencyWorker finishes a run only if no tasks were added meanwhile.
+- **Adding tasks to a running workflow**: `POST /workflows/{id}/tasks`
+  (`client.add_tasks(workflow_id, tasks, author=...)`) - for an agent planning
+  the next steps or a person fixing a run without restarting it. The tasks may
+  depend on existing ones (by the ids you gave them), run as soon as their
+  join rules allow, and are recorded as a commit with the author. Only for a
+  running, waiting or scheduled workflow.
+- `GET /workflows/{id}/history` (`?verify=true` re-hashes it) and
+  `GET /workflows/{id}/graph?version=N` - live and archived runs.
+
+### Fixed
+
+- Client errors show the server's message (validation errors listed) instead
+  of the raw JSON body.
 
 ## 0.0.12
 

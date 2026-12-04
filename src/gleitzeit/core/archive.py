@@ -450,7 +450,7 @@ async def build_manifest(redis, workflow_id: str) -> Dict[str, Any]:
             "commits": [_text(a) for a in await redis.lrange(commits.commits_key(workflow_id), 0, -1)],
             "objects": {_text(k): json.loads(v) for k, v in
                         (await redis.hgetall(commits.objects_key(workflow_id))).items()},
-            "added": await commits.added_tasks(redis, workflow_id),
+            "added": await commits.added_entries(redis, workflow_id),
         },
         "events": events,
         "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays},
@@ -562,8 +562,8 @@ class ManifestRedis:
                 {k.encode(): str(v).encode() for k, v in (manifest.get("state") or {}).items()},
             # the history, as in Redis (core/commits.py reads it unchanged)
             commits.objects_key(wf): {a.encode(): objects.canonical(o) for a, o in (graph.get("objects") or {}).items()},
-            commits.nodes_key(wf): {t["id"].encode(): json.dumps({"v": 1, "pos": i, "task": t}).encode()
-                                    for i, t in enumerate(graph.get("added") or [])},
+            commits.nodes_key(wf): {e["task"]["id"].encode(): json.dumps(e).encode()
+                                    for e in graph.get("added") or []},
         }
         self._lists: Dict[bytes, List[bytes]] = {
             commits.commits_key(wf): [a.encode() for a in graph.get("commits") or []]}

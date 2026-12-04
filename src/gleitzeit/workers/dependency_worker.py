@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import re
-from typing import Dict, Any, List, Set, Optional
+from typing import Dict, Any, List, Set, Optional, Tuple
 from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
@@ -73,7 +73,7 @@ class DependencyWorker(BaseWorker):
         # Task failures go to the RetryWorker first; only failures it gives up on
         # (task:permanently_failed) fail the workflow here.
         return ["task:completed", "task:permanently_failed", "workflow:submitted",
-                "task:cancelled", "workflow:cancelled", "workflow:resume"]
+                "task:cancelled", "workflow:cancelled", "workflow:resume", "workflow:tasks_added"]
 
     async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
         """Process dependency-related events
@@ -101,6 +101,8 @@ class DependencyWorker(BaseWorker):
                 await self.handle_workflow_cancellation(workflow_id, data)
             elif "workflow:resume" in stream:
                 await self.handle_workflow_resume(workflow_id, data)
+            elif "workflow:tasks_added" in stream:
+                await self.handle_tasks_added(workflow_id, data)
 
             return True  # Successfully processed
 
@@ -746,63 +748,96 @@ class DependencyWorker(BaseWorker):
         await self.redis.hincrby(state_key, b"pending_tasks", -1)
         return True
 
-    async def _evaluate_dependents(self, workflow_id: str, task_id: str) -> List[str]:
-        """`task_id` reached a final state: decide each dependent by its join
-        rule. Ready ones are admitted (claimed, counted) and returned for
-        dispatch; skipped/blocked ones are recorded and their dependents decided
-        in turn. Replaces "skip/block everything downstream": a merge after a
-        choice (any_succeeded) or a quorum (min_succeeded) runs instead."""
-        graph = await run_graph.load(self.redis, workflow_id)
-        if not graph:
-            return []
+    async def _decide(self, workflow_id: str, graph, candidates: List[str],
+                      outcomes: Dict[str, str]) -> Tuple[List[str], List[str]]:
+        """Decide open `candidates` by their join rules, given the outcomes of
+        the tasks that are final. Returns (ready: admitted - claimed and counted
+        - for dispatch, resolved: recorded as skipped/blocked/cancelled)."""
         dependency_map = graph.dependency_map
         state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
         running_key = default_sharding.get_workflow_key("tasks:running", workflow_id).encode()
+        ready: List[str] = []
+        resolved: List[str] = []
+        for dependent in candidates:
+            if dependent in outcomes or await self.redis.sismember(running_key, dependent.encode()):
+                continue                    # decided already, or dispatched
+            deps = dependency_map.get(dependent, [])
+            join = (graph.task(dependent) or {}).get("join")
+            decision = joins.evaluate(join, {d: outcomes.get(d, joins.OPEN) for d in deps})
+            if decision == joins.READY:
+                if await self._admit(workflow_id, dependent, deps, dependency_map):
+                    await self.redis.hincrby(state_key, run_progress.dispatch_counter(graph.task(dependent)), 1)
+                    await self.redis.hincrby(state_key, b"pending_tasks", -1)
+                    ready.append(dependent)
+                    if (graph.task(dependent) or {}).get("cancel_remaining") is True:
+                        # the quorum is there: stop the dependencies still open
+                        for d in deps:
+                            if outcomes.get(d, joins.OPEN) == joins.OPEN:
+                                await self.request_cancel(
+                                    workflow_id, d, f"cancel_remaining: {graph.key_of(dependent)} has what it needs")
+            elif decision in (joins.SKIP, joins.BLOCK, joins.CANCEL):
+                outcome = {joins.SKIP: "skipped", joins.BLOCK: "blocked", joins.CANCEL: "cancelled"}[decision]
+                rule = "" if joins.is_default(join) else f" (join {join!r})"
+                # name the dependency that decided it (a failure before a cancel before a skip)
+                rank = {joins.FAILED: 0, joins.BLOCKED: 0, joins.CANCELLED: 1, joins.SKIPPED: 2}
+                upstream = min((d for d in deps if outcomes.get(d) in rank),
+                               key=lambda d: rank[outcomes[d]], default=None)
+                reason = (f"Upstream task {graph.key_of(upstream)} was {outcomes[upstream]}{rule}"
+                          if upstream else f"Its dependencies cannot be met{rule}")
+                if await self._mark_resolved(workflow_id, dependent, outcome, reason):
+                    if outcome == "blocked":
+                        # the failed tasks at the root - resume unblocks it when they run again
+                        causes = set()
+                        for d in deps:
+                            if outcomes.get(d) == joins.FAILED:
+                                causes.add(d)
+                            elif outcomes.get(d) == joins.BLOCKED:
+                                by = await self.redis.hget(
+                                    default_sharding.get_task_key(d, workflow_id).encode(), b"blocked_by")
+                                causes |= set((by or b"").decode().split(",")) - {""}
+                        if causes:
+                            await self.redis.hset(default_sharding.get_task_key(dependent, workflow_id).encode(),
+                                                  b"blocked_by", ",".join(sorted(causes)).encode())
+                    resolved.append(dependent)
+        return ready, resolved
+
+    async def _evaluate_dependents(self, workflow_id: str, task_id: str) -> List[str]:
+        """`task_id` reached a final state: decide each dependent by its join
+        rule (_decide); the dependents of those skipped/blocked/cancelled are
+        decided in turn. Returns the tasks admitted for dispatch. Replaces
+        "skip/block everything downstream": a merge after a choice
+        (any_succeeded) or a quorum (min_succeeded) runs instead."""
+        graph = await run_graph.load(self.redis, workflow_id)
+        if not graph:
+            return []
         ready: List[str] = []
         frontier = [task_id]
         while frontier:
             upstream = frontier.pop(0)
             outcomes = await self._task_outcomes(workflow_id)
-            for dependent in graph.dependents(upstream):
-                if dependent in outcomes or await self.redis.sismember(running_key, dependent.encode()):
-                    continue                    # decided already, or dispatched
-                deps = dependency_map.get(dependent, [])
-                join = (graph.task(dependent) or {}).get("join")
-                decision = joins.evaluate(join, {d: outcomes.get(d, joins.OPEN) for d in deps})
-                if decision == joins.READY:
-                    if await self._admit(workflow_id, dependent, deps, dependency_map):
-                        await self.redis.hincrby(
-                            state_key, run_progress.dispatch_counter(graph.task(dependent)), 1)
-                        await self.redis.hincrby(state_key, b"pending_tasks", -1)
-                        ready.append(dependent)
-                        if (graph.task(dependent) or {}).get("cancel_remaining") is True:
-                            # the quorum is there: stop the dependencies still open
-                            for d in deps:
-                                if outcomes.get(d, joins.OPEN) == joins.OPEN:
-                                    await self.request_cancel(
-                                        workflow_id, d, f"cancel_remaining: {graph.key_of(dependent)} "
-                                                        f"has what it needs")
-                elif decision in (joins.SKIP, joins.BLOCK, joins.CANCEL):
-                    outcome = {joins.SKIP: "skipped", joins.BLOCK: "blocked", joins.CANCEL: "cancelled"}[decision]
-                    rule = "" if joins.is_default(join) else f" (join {join!r})"
-                    if await self._mark_resolved(workflow_id, dependent, outcome,
-                                                 f"Upstream task {graph.key_of(upstream)} was "
-                                                 f"{outcomes.get(upstream, outcome)}{rule}"):
-                        if outcome == "blocked":
-                            # the failed tasks at the root - resume unblocks it when they run again
-                            causes = set()
-                            for d in deps:
-                                if outcomes.get(d) == joins.FAILED:
-                                    causes.add(d)
-                                elif outcomes.get(d) == joins.BLOCKED:
-                                    by = await self.redis.hget(
-                                        default_sharding.get_task_key(d, workflow_id).encode(), b"blocked_by")
-                                    causes |= set((by or b"").decode().split(",")) - {""}
-                            if causes:
-                                await self.redis.hset(default_sharding.get_task_key(dependent, workflow_id).encode(),
-                                                      b"blocked_by", ",".join(sorted(causes)).encode())
-                        frontier.append(dependent)
+            admitted, resolved = await self._decide(workflow_id, graph, graph.dependents(upstream), outcomes)
+            ready += admitted
+            frontier += resolved
         return ready
+
+    async def handle_tasks_added(self, workflow_id: str, data: Dict):
+        """Tasks were committed to a running run (POST /workflows/{id}/tasks):
+        decide each by its join rule now - its dependencies may be complete
+        already, so no completion would trigger it. Those not decidable yet are
+        decided when a dependency finishes (the graph at HEAD includes them)."""
+        task_ids = json.loads(data.get("task_ids") or "[]")
+        if not task_ids or await is_workflow_finished(self.redis, workflow_id):
+            return
+        graph = await run_graph.load(self.redis, workflow_id)
+        if not graph:
+            return
+        ready, resolved = await self._decide(workflow_id, graph, task_ids, await self._task_outcomes(workflow_id))
+        for task_id in resolved:
+            ready += await self._evaluate_dependents(workflow_id, task_id)
+        logger.info(f"Workflow {workflow_id}: {len(task_ids)} task(s) added, {len(ready)} ready now")
+        await self._dispatch(workflow_id, ready, triggered_by=data.get("commit"))
+        await self.check_workflow_status_transition(workflow_id)
+        await self.check_workflow_completion(workflow_id)
 
     async def _dispatch(self, workflow_id: str, task_ids: List[str], triggered_by: Optional[str] = None) -> None:
         """Emit admitted tasks to task:ready, with their parameters resolved."""

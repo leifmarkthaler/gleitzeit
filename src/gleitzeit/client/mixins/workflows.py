@@ -220,6 +220,31 @@ class WorkflowMixin:
         )
         return response.get("tasks", [])
 
+    async def add_tasks(self, workflow_id: str, tasks: List[Dict[str, Any]],
+                        author: Optional[str] = None) -> Dict[str, Any]:
+        """Add tasks to a running workflow (a new version of its graph).
+
+        Tasks are given as in a definition and may depend on existing tasks by
+        the ids you gave them. Returns {"version", "commit", "tasks": [{key,
+        task_id}], "warnings"}; raises if they are invalid or the workflow is
+        not running.
+        """
+        return await self._request("POST", f"/workflows/{workflow_id}/tasks",
+                                   json_data={"tasks": tasks, "author": author})
+
+    async def get_workflow_history(self, workflow_id: str, verify: bool = False) -> List[Dict[str, Any]]:
+        """The workflow's versions: v0 (as submitted) and each commit on top
+        (cause, author, time, tasks). With verify=True the history is re-hashed
+        and the result is {"versions", "verified", "problems"}."""
+        response = await self._request("GET", f"/workflows/{workflow_id}/history",
+                                       params={"verify": "true"} if verify else None)
+        return response if verify else response.get("versions", [])
+
+    async def get_workflow_graph(self, workflow_id: str, version: Optional[int] = None) -> Dict[str, Any]:
+        """The workflow's graph at a version (default: the latest)."""
+        return await self._request("GET", f"/workflows/{workflow_id}/graph",
+                                   params={"version": version} if version is not None else None)
+
     async def cancel_workflow(self, workflow_id: str) -> Dict[str, Any]:
         """
         Cancel a workflow.

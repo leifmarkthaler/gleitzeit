@@ -118,6 +118,10 @@ def _node(task: Dict[str, Any]) -> Dict[str, Any]:
     return {k: v for k, v in task.items() if not k.startswith("_")}
 
 
+def node_address(task: Dict[str, Any]) -> str:
+    return objects.address(_node(task))
+
+
 async def _apply(redis, workflow_id: str, parent: str, commit: Dict[str, Any],
                  extra_objects: List[Tuple[str, Any]], tasks: List[Dict[str, Any]],
                  allowed: Iterable[str], count: bool) -> Tuple[str, int]:
@@ -199,14 +203,37 @@ async def commit_nodes(redis, workflow_id: str, parent: str, tasks: List[Dict[st
 
 # ---------------------------------------------------------------- reading
 
-async def added_tasks(redis, workflow_id: str) -> List[Dict[str, Any]]:
-    """The tasks committed after v0, in commit order (the materialised index)."""
+async def added_entries(redis, workflow_id: str) -> List[Dict[str, Any]]:
+    """The tasks committed after v0 as {"v": version, "pos": i, "task": {...}},
+    in commit order (the materialised index)."""
     raw = await redis.hgetall(nodes_key(workflow_id))
     if not raw:
         return []
     entries = [json.loads(v) for v in raw.values()]
     entries.sort(key=lambda e: (e["v"], e["pos"]))
-    return [e["task"] for e in entries]
+    return entries
+
+
+async def added_tasks(redis, workflow_id: str) -> List[Dict[str, Any]]:
+    """The tasks committed after v0, in commit order."""
+    return [e["task"] for e in await added_entries(redis, workflow_id)]
+
+
+async def graph_at(redis, workflow_id: str, version: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """The run's graph at `version` (HEAD if None): {"version", "commit",
+    "tasks": [task with "version" - the version that added it]}; None if the
+    run or the version does not exist."""
+    raw = await redis.hget(_key("data", workflow_id), b"workflow")
+    if not raw:
+        return None
+    addrs = [a.decode() for a in await redis.lrange(commits_key(workflow_id), 0, -1)]
+    head_version = len(addrs) - 1
+    version = head_version if version is None else version
+    if version < 0 or (addrs and version > head_version):
+        return None
+    tasks = [{**t, "version": 0} for t in json.loads(raw).get("tasks", [])]
+    tasks += [{**e["task"], "version": e["v"]} for e in await added_entries(redis, workflow_id) if e["v"] <= version]
+    return {"version": version, "commit": addrs[version] if addrs else None, "tasks": tasks}
 
 
 async def get_object(redis, workflow_id: str, addr: str) -> Optional[Dict[str, Any]]:

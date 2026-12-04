@@ -14,6 +14,20 @@ import aiohttp
 logger = logging.getLogger(__name__)
 
 
+
+def _readable(error_text: str) -> str:
+    """The server's `detail` as text: its message and errors (validation),
+    instead of the raw JSON body with escaped quotes."""
+    import json
+    try:
+        detail = json.loads(error_text).get("detail")
+    except (ValueError, AttributeError):
+        return error_text
+    if isinstance(detail, dict):
+        parts = [str(detail.get("message") or "")] + [str(e) for e in detail.get("errors") or []]
+        return " - ".join(p for p in parts if p) or error_text
+    return str(detail) if detail is not None else error_text
+
 class RetryMixin:
     """
     Retry and error handling mixin.
@@ -98,7 +112,7 @@ class RetryMixin:
                             request_info=resp.request_info,
                             history=resp.history,
                             status=resp.status,
-                            message=f"Client error: {error_text}"
+                            message=f"Client error: {_readable(error_text)}"
                         )
 
                     # Success - parse response

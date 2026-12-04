@@ -128,3 +128,33 @@ async def test_the_same_definition_has_the_same_address_in_every_run(r):
         await commits.commit_definition(r, wf, {**definition, "workflow_id": wf}, [task(f"{wf}-a", "a")])
         addresses.append((await commits.history(r, wf))[0]["definition"])
     assert addresses[0] == addresses[1] == objects.address(definition)
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_an_archived_manifest_keeps_the_history(r):
+    from gleitzeit.core.archive import ManifestRedis, build_manifest
+    wf, v0 = await _run(r)
+    await commits.commit_nodes(r, wf, v0, [task("id-b", "b", ["id-a"])], {"kind": "added", "author": "x"})
+    manifest = json.loads(json.dumps(await build_manifest(r, wf)))        # as stored
+    assert [t["key"] for t in manifest["tasks"]] == ["a", "b"]             # the tasks at HEAD
+    view = ManifestRedis(manifest)
+    assert [c["version"] for c in await commits.history(view, wf)] == [0, 1]
+    assert await commits.verify_chain(view, wf) == []
+    assert (await run_graph.load(view, wf)).task_ids == ["id-a", "id-b"]
+    assert [t["key"] for t in (await commits.graph_at(view, wf, 0))["tasks"]] == ["a"]
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_a_run_does_not_finish_when_tasks_were_added_meanwhile(r):
+    from gleitzeit.workers.dependency_worker import _FINISH_LUA
+    wf, v0 = await _run(r)
+    state = sh.get_workflow_key("state", wf)
+    final = "completed,completed_with_skips,completed_with_failures,failed,cancelled"
+    counted = "1"                                   # what the DependencyWorker counted with
+    await commits.commit_nodes(r, wf, v0, [task("id-b", "b")], {"kind": "added"})
+    assert await r.eval(_FINISH_LUA, 1, state, "completed", counted, final) == 0
+    assert await r.hget(state, "status") == b"running"
+    assert await r.eval(_FINISH_LUA, 1, state, "completed", "2", final) == 1
+    assert await r.eval(_FINISH_LUA, 1, state, "failed", "2", final) == 0       # finished already
