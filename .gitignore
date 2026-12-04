@@ -78,3 +78,7 @@ docker/.env
 
 # Local experiments (not versioned)
 playground/
+
+# research reports and notes (local)
+reports/
+research_notes/
