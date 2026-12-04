@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.0.10
+
+Bug fixes - cancelling, and waiting for runs with skipped tasks. No new
+features; existing workflows behave the same.
 
 ### Fixed
 
