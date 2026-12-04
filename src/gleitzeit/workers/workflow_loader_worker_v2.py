@@ -563,6 +563,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             task['join'] = raw_task['join']
         if raw_task.get('optional') is not None:
             task['optional'] = raw_task['optional']
+        if raw_task.get('cancel_remaining') is not None:
+            task['cancel_remaining'] = raw_task['cancel_remaining']
 
         return task
 
@@ -724,7 +726,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 if not deps:
                     errors.append(f"Task {me}: a join rule needs dependencies")
                 else:
-                    problem = joins.check(task['join'], len(deps))
+                    problem = joins.check(task['join'], len(deps), task.get('cancel_remaining'))
                     if problem:
                         errors.append(f"Task {me}: {problem}")
                 if deps and joins.tolerates_failure(task['join']):
@@ -739,6 +741,19 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                             f"(inputs['_join'] says which completed)")
             if 'optional' in task and not isinstance(task['optional'], bool):
                 errors.append(f"Task {me}: optional must be true or false")
+            if 'cancel_remaining' in task and 'join' not in task:
+                problem = joins.check(None, len(deps), task['cancel_remaining'])
+                if problem:
+                    errors.append(f"Task {me}: {problem}")
+            if task.get('cancel_remaining') is True and 'join' in task:
+                # a dependency another task needs as well would be cancelled for it too
+                for d in deps:
+                    others = [names.get(t.get('id'), t.get('id')) for t in tasks
+                              if t is not task and d in (t.get('dependencies') or [])]
+                    if others:
+                        warnings.append(
+                            f"Task {me}: cancel_remaining may cancel {names.get(d, d)}, which "
+                            f"{', '.join(sorted(others))} depend(s) on as well")
         return errors, warnings
 
     # Parameters every task may have (`timeout` is read by several handlers)

@@ -120,7 +120,7 @@ async def test_resume_unblocks_a_merge(tmp_path):
     (py("m", "result = 1", join="any_succeeded"), "needs dependencies"),
     (py("m", "result = 1", deps=["a"], join="most"), "unknown join"),
     (py("m", "result = 1", deps=["a"], join={"min_succeeded": 2}), "only 1 dependencies"),
-    (py("m", "result = 1", deps=["a"], join="first_succeeded"), "not available yet"),
+    (py("m", "result = 1", deps=["a"], join="any_succeeded", cancel_remaining=True), "needs join"),
     (py("m", "result = 1", optional="yes"), "optional must be true or false"),
 ])
 def test_invalid_join_rules_are_rejected(task, error):
@@ -136,3 +136,62 @@ def test_a_result_reference_under_a_tolerant_join_warns():
         {"id": "m", "type": "python", "depends_on": ["a", "b"], "join": "any_succeeded",
          "params": {"code": "result = v", "v": "${a.v}"}}]}))
     assert any("inputs['_join']" in w for w in warnings), (errors, warnings)
+
+
+# ---------------------------------------------------------------- cancel (per task)
+
+async def _cancel(c, wf, name):
+    tasks = {t["name"]: t for t in await c.get_workflow_tasks(wf)}
+    return await c._request("POST", f"/tasks/{tasks[name]['task_id']}/cancel")
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_a_merge_tolerates_lets_the_run_complete():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "cancel-merge", "tasks": [
+            py("fast", "result = 1"),
+            py("slow", "import time; time.sleep(6); result = 2"),
+            py("merge", "result = inputs['_join']", deps=["fast", "slow"], join="any_succeeded"),
+        ]})).workflow_id
+        await asyncio.sleep(1.5)
+        await _cancel(c, wf, "slow")
+        status, tasks = await finish(c, wf, timeout=15)
+    assert status == "completed_with_skips"           # the cancel was absorbed
+    assert tasks["merge"]["result"] == {"completed": ["fast"], "cancelled": ["slow"]}
+
+
+@pytest.mark.asyncio
+async def test_first_succeeded_with_cancel_remaining_stops_the_others(tmp_path):
+    marker = tmp_path / "slow-finished"
+    status, tasks = await run([
+        py("quick", "import time; time.sleep(0.5); result = 'quick'"),
+        py("slow", f"import time, pathlib\ntime.sleep(5)\npathlib.Path({str(marker)!r}).write_text('x')\nresult = 1"),
+        py("waiting", "result = 0", deps=["slow"]),          # needs slow: cancelled with it
+        py("winner", "result = inputs['quick']", deps=["quick", "slow"],
+           join="first_succeeded", cancel_remaining=True),
+    ], timeout=20)
+    await asyncio.sleep(1)
+    assert tasks["winner"]["result"] == "quick"
+    assert tasks["slow"]["status"] == "cancelled" and not marker.exists()
+    assert tasks["waiting"]["status"] == "cancelled"
+    assert status == "cancelled"        # waiting's cancel was not absorbed (validation warns about this)
+
+
+@pytest.mark.asyncio
+async def test_quorum_with_cancel_remaining_completes():
+    status, tasks = await run([
+        py("a", "result = 1"), py("b", "result = 2"),
+        py("c", "import time; time.sleep(8); result = 3"),
+        py("tally", "result = sum(v for k, v in inputs.items() if not k.startswith('_'))",
+           deps=["a", "b", "c"], join={"min_succeeded": 2}, cancel_remaining=True),
+    ], timeout=20)
+    assert status == "completed_with_skips" and tasks["tally"]["result"] == 3
+    assert tasks["c"]["status"] == "cancelled"
+
+
+def test_cancel_remaining_shared_dependency_warns():
+    from gleitzeit.api.routes.workflows import _check_workflow
+    _, errors, warnings = asyncio.run(_check_workflow({"name": "w", "tasks": [
+        py("a", "result = 1"), py("b", "result = 2"), py("uses_b", "result = 1", deps=["b"]),
+        py("w", "result = 1", deps=["a", "b"], join="first_succeeded", cancel_remaining=True)]}))
+    assert not errors and any("cancel_remaining may cancel b" in w for w in warnings), warnings

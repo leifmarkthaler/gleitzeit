@@ -11,6 +11,19 @@
   A failure every dependent tolerates is absorbed; the run then ends
   `completed_with_failures`. Tasks with a join get `inputs["_join"]`.
   Resume re-decides blocked merges. See docs/patterns/join_rules.md.
+- `join: first_succeeded` and `cancel_remaining: true` (with
+  `min_succeeded` / `first_succeeded`): the dependencies still open when the
+  join fires are cancelled - the other agents stop.
+
+### Changed
+
+- **Cancelling a task cancels the task only** (`POST /tasks/{id}/cancel`):
+  the run continues, the task's dependents follow their join rules
+  (cancelled by default), and the run ends `cancelled` once the rest has
+  finished - unless the cancel was absorbed. Until 0.0.11 it cancelled the
+  whole run; `POST /workflows/{id}/cancel` still does. Cancelled tasks now
+  count towards completion, and a completion or failure that arrives after
+  the cancel does not overwrite it.
 
 ### Fixed
 

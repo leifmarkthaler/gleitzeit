@@ -133,7 +133,12 @@ class TaskMixin:
 
     async def cancel_task(self, task_id: str, workflow_id: Optional[str] = None) -> Dict[str, Any]:
         """
-        Cancel a task.
+        Cancel a task - the task only, the run continues.
+
+        A running task is stopped. Its dependents follow their join rules
+        (cancelled too by default); the run ends "cancelled" once the rest has
+        finished, unless the cancel was absorbed (docs/patterns/join_rules.md).
+        To stop the whole run use cancel_workflow().
 
         Args:
             task_id: Task ID

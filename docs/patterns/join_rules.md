@@ -26,10 +26,30 @@ tasks:
 | `all_succeeded` (default) | every dependency completed | skipped if one was skipped, blocked if one failed |
 | `all_done` | every dependency finished, however | - |
 | `any_succeeded` | every dependency finished, at least one completed | none completed: blocked if one failed, else skipped |
-| `{min_succeeded: N}` | N completed - it does **not** wait for the rest | N can no longer be reached: blocked if one failed, else skipped |
+| `{min_succeeded: N}` | N completed - it does **not** wait for the rest | N can no longer be reached |
+| `first_succeeded` | the first one completed (= `{min_succeeded: 1}`) | none can complete any more |
 
-A skipped or blocked task passes the decision on: its dependents are decided
-by *their* join rules, so a merge further down can still run.
+When a task can never run, it is **blocked** if a dependency failed (or was
+blocked), else **cancelled** if one was cancelled, else **skipped**. It passes
+the decision on: its dependents are decided by *their* join rules, so a merge
+further down can still run.
+
+### cancel_remaining
+
+With `min_succeeded` or `first_succeeded`, `cancel_remaining: true` cancels
+the dependencies still open once the join fires - the other agents stop
+(running ones within a second):
+
+```yaml
+  - id: answer
+    depends_on: [model_a, model_b, model_c]
+    join: first_succeeded
+    cancel_remaining: true
+```
+
+The cancelled dependencies are absorbed by the join (the run ends
+`completed_with_skips`). If another task depends on one of them as well, it is
+cancelled with it - validation warns about that.
 
 ## Inputs
 
@@ -53,13 +73,24 @@ A failed task (after its retries) ends the run at once - unless the failure is
 - every task that depends on it has a join rule other than `all_succeeded`, or
 - it has no dependents and is `optional: true`.
 
-An absorbed failure does not stop anything. The run ends:
+An absorbed failure does not stop anything.
+
+## Cancelling a task
+
+`POST /tasks/{id}/cancel` (`client.cancel_task`) cancels **the task only**: a
+running task is stopped, its dependents are decided by their join rules
+(cancelled too by default), the rest of the run continues. A cancel is
+absorbed like a failure. `POST /workflows/{id}/cancel` stops the whole run.
+(Until 0.0.11 cancelling a task cancelled its run.)
+
+The run ends:
 
 | status | when |
 |---|---|
 | `completed` | every task completed |
-| `completed_with_skips` | some were skipped (validation), none failed |
+| `completed_with_skips` | some were skipped (validation), or cancels were absorbed - nothing failed |
 | `completed_with_failures` | some failed, every failure was absorbed |
+| `cancelled` | a cancel was not absorbed (when the rest has finished) |
 | `failed` | a failure was not absorbed, or a task was blocked |
 
 `completed_with_failures` is not counted as success (`Run.ok` is false in the
@@ -73,9 +104,6 @@ the retried dependencies completes.
 
 ## Not yet
 
-- `first_succeeded` and `cancel_remaining` (stop the dependencies still
-  running once a quorum is reached) come with cancelling single tasks. Today
-  the rest finish; their results are simply not waited for.
 - In the Python API (`@gleitzeit.task`) joins are not available yet.
 
 Design: [docs/design/control-flow.md](../design/control-flow.md).

@@ -402,19 +402,22 @@ async def _tasks(c, wf):
 
 
 @pytest.mark.asyncio
-async def test_cancelling_a_running_task_stops_it_and_the_run(tmp_path):
+async def test_cancelling_a_running_task_stops_it_not_the_run(tmp_path):
     marker = tmp_path / "written"
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "cancel-running", "tasks": [
             py("slow", f"import time, pathlib\ntime.sleep(4)\npathlib.Path({str(marker)!r}).write_text('x')\nresult = 1"),
-            py("next", "result = 2", deps=["slow"])]})).workflow_id
+            py("next", "result = 2", deps=["slow"]),
+            py("side", "import time; time.sleep(3); result = 3"),      # unrelated: keeps running
+        ]})).workflow_id
         await asyncio.sleep(1.5)
         response = await c._request("POST", f"/tasks/{(await _tasks(c, wf))['slow']['task_id']}/cancel")
         await asyncio.sleep(5)
-        status, tasks = await finish(c, wf, timeout=5)
-    # it used to answer "cancelled" while the task finished and the run completed
-    assert response["workflow_status"] == "cancelled" and status == "cancelled"
+        status, tasks = await finish(c, wf, timeout=10)
+    assert response["workflow_status"] == "running"
+    assert status == "cancelled"                # once the rest finished: something was cancelled
     assert tasks["slow"]["status"] == "cancelled" and tasks["next"]["status"] == "cancelled"
+    assert tasks["side"]["status"] == "completed" and tasks["side"]["result"] == 3
     assert not marker.exists()                  # the process was stopped
 
 
@@ -432,6 +435,13 @@ async def test_cancelling_a_waiting_task_does_not_hang_the_run():
         status, tasks = await finish(c, wf, timeout=5)
     assert status == "cancelled"                         # it used to hang "waiting"
     assert tasks["w"]["status"] == "cancelled"           # not overwritten by the timeout
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.sharding import default_sharding as sh
+    r = aioredis.from_url(REDIS_URL)
+    counters = await r.hmget(sh.get_workflow_key("state", wf), ["waiting_tasks", "pending_tasks", "cancelled_tasks"])
+    await r.aclose()
+    assert [int(v or 0) for v in counters] == [0, 0, 2]
     assert tasks["after"]["status"] == "cancelled"
 
 

@@ -13,7 +13,7 @@
   Join rules will extend this function.
 """
 
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from . import run_graph
 from .sharding import default_sharding
@@ -70,34 +70,46 @@ async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
     return counts
 
 
-async def absorbed_failures(redis, workflow_id: str) -> int:
-    """How many failed tasks a join rule (or optional: true) absorbed - the
-    DependencyWorker records them in the run's tasks:failure_absorbed set."""
-    return await redis.scard(default_sharding.get_workflow_key("tasks:failure_absorbed", workflow_id).encode())
+ABSORBED = "tasks:absorbed"     # failed/cancelled tasks whose outcome a join rule (or optional) absorbed
+
+
+async def absorbed(redis, workflow_id: str) -> Tuple[int, int]:
+    """(failed, cancelled) tasks whose outcome join rules absorbed - the
+    DependencyWorker records them in the run's tasks:absorbed set."""
+    key = lambda name: default_sharding.get_workflow_key(name, workflow_id).encode()
+    members = await redis.smembers(key(ABSORBED))
+    if not members:
+        return 0, 0
+    failed = await redis.smembers(key("tasks:failed"))
+    cancelled = await redis.smembers(key("tasks:cancelled"))
+    return len(set(members) & set(failed)), len(set(members) & set(cancelled))
 
 
 def open_tasks(counts: Dict[str, int]) -> int:
     return sum(counts.get(c, 0) for c in OPEN)
 
 
-def failure_ends_run(counts: Dict[str, int], absorbed: int = 0) -> bool:
+def failure_ends_run(counts: Dict[str, int], absorbed_failed: int = 0) -> bool:
     """A failure nothing absorbed ends the run at once (the hard-fail policy);
     failures absorbed by join rules (core/joins.py) do not."""
-    return counts.get("failed", 0) - absorbed > 0
+    return counts.get("failed", 0) - absorbed_failed > 0
 
 
-def final_status(counts: Dict[str, int], absorbed: int = 0) -> Optional[str]:
-    """None while tasks are open; else the run's final status. `absorbed`:
-    how many of the failed tasks a join rule (or optional: true) absorbed."""
+def final_status(counts: Dict[str, int], absorbed_failed: int = 0, absorbed_cancelled: int = 0) -> Optional[str]:
+    """None while tasks are open; else the run's final status. absorbed_*: how
+    many failed / cancelled tasks a join rule (or optional: true) absorbed. A
+    cancel nothing absorbed (a task cancelled on its own, its dependents
+    cancelled with it) ends the run `cancelled` - once the rest has finished;
+    an absorbed cancel counts like a skip (cancel_remaining after a quorum)."""
     if sum(counts.values()) == 0 or open_tasks(counts) > 0:
         return None
-    if counts.get("failed", 0) - absorbed > 0 or counts.get("blocked", 0):
+    if counts.get("failed", 0) - absorbed_failed > 0 or counts.get("blocked", 0):
         return "failed"
-    if counts.get("cancelled", 0):
+    if counts.get("cancelled", 0) - absorbed_cancelled > 0:
         return "cancelled"
-    if absorbed:
+    if absorbed_failed:
         return "completed_with_failures"
-    if counts.get("skipped", 0):
+    if counts.get("skipped", 0) or absorbed_cancelled:
         return "completed_with_skips"
     return "completed"
 

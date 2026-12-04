@@ -355,6 +355,13 @@ class DependencyWorker(BaseWorker):
             task_id=task_id
         )
 
+        # Cancelled while its completion was on the way: the cancel was processed
+        # first and stands (see handle_task_cancellation)
+        if await self.redis.sismember(default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
+                                      task_id.encode()):
+            logger.info(f"Task {task_id} completed after it was cancelled - stays cancelled")
+            return
+
         # Check if task is already completed to prevent duplicate processing
         completed_key = default_sharding.get_workflow_key("tasks:completed", workflow_id)
         was_added = await self.redis.sadd(completed_key.encode(), task_id.encode())
@@ -418,6 +425,14 @@ class DependencyWorker(BaseWorker):
         task_id = data.get('task_id')
         logger.info(f"Processing task failure: {task_id} from workflow {workflow_id}")
 
+        if await self.redis.sismember(default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
+                                      task_id.encode()):
+            # cancelled meanwhile: the cancel stands (the RetryWorker added it to tasks:failed)
+            await self.redis.srem(default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
+                                  task_id.encode())
+            await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status", b"cancelled")
+            return
+
         # Count each failure once: a redelivered task:permanently_failed message
         # (at-least-once streams) used to increment failed_tasks and decrement
         # running_tasks again. tasks:failed cannot be the guard - the RetryWorker
@@ -458,8 +473,8 @@ class DependencyWorker(BaseWorker):
 
         # Absorbed: every dependent tolerates failures (a join rule other than
         # all_succeeded), or it has none and is optional - the run continues
-        if current_status not in TERMINAL_WORKFLOW_STATUSES and await self._failure_absorbed(workflow_id, task_id):
-            await self.redis.sadd(default_sharding.get_workflow_key("tasks:failure_absorbed", workflow_id).encode(),
+        if current_status not in TERMINAL_WORKFLOW_STATUSES and await self._absorbed(workflow_id, task_id):
+            await self.redis.sadd(default_sharding.get_workflow_key(run_progress.ABSORBED, workflow_id).encode(),
                                   task_id.encode())
             logger.info(f"Task {task_id} failed - absorbed by join rules, workflow {workflow_id} continues")
             ready = await self._evaluate_dependents(workflow_id, task_id)
@@ -614,7 +629,7 @@ class DependencyWorker(BaseWorker):
         if retry:
             await self.redis.srem(key("tasks:failed"), *retry)
             await self.redis.srem(key("tasks:failure_counted"), *retry)   # their next failure counts again
-            await self.redis.srem(key("tasks:failure_absorbed"), *retry)
+            await self.redis.srem(key(run_progress.ABSORBED), *retry)
         if unblock:
             await self.redis.srem(key("tasks:blocked"), *unblock)
         await self.redis.srem(key("tasks:running"), *(retry | unblock))  # so they can be claimed again
@@ -682,7 +697,7 @@ class DependencyWorker(BaseWorker):
 
     # ---------------------------------------------------------------- join rules
 
-    async def _failure_absorbed(self, workflow_id: str, task_id: str) -> bool:
+    async def _absorbed(self, workflow_id: str, task_id: str) -> bool:
         graph = await run_graph.load(self.redis, workflow_id)
         if not graph:
             return False
@@ -695,9 +710,10 @@ class DependencyWorker(BaseWorker):
         """{task id: completed | failed | skipped | blocked | cancelled} for the
         tasks that reached a final state (the sets this worker maintains)."""
         outcomes: Dict[str, str] = {}
-        for name, outcome in (("tasks:cancelled", joins.CANCELLED), ("tasks:blocked", joins.BLOCKED),
-                              ("tasks:skipped", joins.SKIPPED), ("tasks:failed", joins.FAILED),
-                              ("tasks:completed", joins.COMPLETED)):
+        # later entries win: a cancel stands over a failure not processed yet
+        for name, outcome in (("tasks:blocked", joins.BLOCKED), ("tasks:skipped", joins.SKIPPED),
+                              ("tasks:failed", joins.FAILED), ("tasks:completed", joins.COMPLETED),
+                              ("tasks:cancelled", joins.CANCELLED)):
             for member in await self.redis.smembers(default_sharding.get_workflow_key(name, workflow_id).encode()):
                 outcomes[member.decode()] = outcome
         return outcomes
@@ -748,8 +764,15 @@ class DependencyWorker(BaseWorker):
                             state_key, run_progress.dispatch_counter(graph.task(dependent)), 1)
                         await self.redis.hincrby(state_key, b"pending_tasks", -1)
                         ready.append(dependent)
-                elif decision in (joins.SKIP, joins.BLOCK):
-                    outcome = "skipped" if decision == joins.SKIP else "blocked"
+                        if (graph.task(dependent) or {}).get("cancel_remaining") is True:
+                            # the quorum is there: stop the dependencies still open
+                            for d in deps:
+                                if outcomes.get(d, joins.OPEN) == joins.OPEN:
+                                    await self.request_cancel(
+                                        workflow_id, d, f"cancel_remaining: {graph.key_of(dependent)} "
+                                                        f"has what it needs")
+                elif decision in (joins.SKIP, joins.BLOCK, joins.CANCEL):
+                    outcome = {joins.SKIP: "skipped", joins.BLOCK: "blocked", joins.CANCEL: "cancelled"}[decision]
                     rule = "" if joins.is_default(join) else f" (join {join!r})"
                     if await self._mark_resolved(workflow_id, dependent, outcome,
                                                  f"Upstream task {graph.key_of(upstream)} was "
@@ -964,14 +987,17 @@ class DependencyWorker(BaseWorker):
             processed = await self.redis.smembers(
                 default_sharding.get_workflow_key("tasks:failure_counted", workflow_id).encode())
             failed_count = len(failed_set & processed)
+            cancelled_count = await self.redis.scard(
+                default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode())
 
             # The shared rule (core/run_progress.py - the reconciliation uses it too)
-            accounted_tasks = completed + skipped_count + blocked_count + failed_count
+            accounted_tasks = completed + skipped_count + blocked_count + failed_count + cancelled_count
             counts = run_progress.empty_counts()
             counts.update(completed=completed, skipped=skipped_count, blocked=blocked_count,
-                          failed=failed_count, pending=max(0, total - accounted_tasks))
-            absorbed = await run_progress.absorbed_failures(self.redis, workflow_id)
-            final = run_progress.final_status(counts, absorbed) if total > 0 else None
+                          failed=failed_count, cancelled=cancelled_count,
+                          pending=max(0, total - accounted_tasks))
+            absorbed_failed, absorbed_cancelled = await run_progress.absorbed(self.redis, workflow_id)
+            final = run_progress.final_status(counts, absorbed_failed, absorbed_cancelled) if total > 0 else None
 
             if final:
                 workflow_status = final.encode()
@@ -1270,86 +1296,75 @@ class DependencyWorker(BaseWorker):
 
         return None
 
+    async def request_cancel(self, workflow_id: str, task_id: str, reason: str) -> None:
+        """Cancel one task: its status first (workers stop a running task within
+        a second, a dispatched one never starts), then this worker decides what
+        follows (task:cancelled -> handle_task_cancellation)."""
+        task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
+        await self.redis.hset(task_key, mapping={b"status": b"cancelled", b"cancelled_reason": reason.encode(),
+                                                 b"workflow_id": workflow_id.encode()})
+        await self.redis.hsetnx(task_key, b"cancelled_at", datetime.utcnow().isoformat().encode())
+        await self.redis.xadd(
+            default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),
+            {b"task_id": task_id.encode(), b"workflow_id": workflow_id.encode(),
+             b"reason": reason.encode(), b"timestamp": datetime.utcnow().isoformat().encode()})
+
     async def handle_task_cancellation(self, workflow_id: str, data: Dict):
-        """Handle task cancellation - with hard fail policy, cancel dependent tasks and workflow"""
+        """A task was cancelled (the API, cancel_remaining, a cancelled run, or a
+        worker confirming it did not start it).
+
+        The task only - the run continues: its dependents are decided by their
+        join rules (cancelled too by default), and the run ends `cancelled` once
+        the rest has finished - unless the cancel was absorbed (every dependent
+        tolerates it, or an optional task without dependents). Before join rules
+        a cancelled task cancelled its whole run.
+        """
         task_id = data.get('task_id')
         if not task_id:
-            logger.error(f"Missing task_id in cancellation message")
+            logger.error("Missing task_id in cancellation message")
             return
+        reason = data.get('reason') or 'user_requested'
+        reason = reason.decode() if isinstance(reason, bytes) else str(reason)
+        key = lambda name: default_sharding.get_workflow_key(name, workflow_id).encode()
+        task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
 
-        logger.info(f"Processing task cancellation with hard fail policy: {task_id} in workflow {workflow_id}")
+        # It finished before the cancel was processed: it keeps that outcome
+        # (the API set "cancelled" already - put the real status back)
+        for outcome in sorted(TASK_FINAL - {"cancelled"}):
+            if await self.redis.sismember(key(f"tasks:{outcome}"), task_id.encode()):
+                if outcome == "failed" and not await self.redis.sismember(key("tasks:failure_counted"),
+                                                                          task_id.encode()):
+                    break       # its failure is not processed yet: the cancel wins (see handle_task_failure)
+                await self.redis.hset(task_key, b"status", outcome.encode())
+                logger.info(f"Task {task_id} was {outcome} before its cancel was processed - stays {outcome}")
+                return
 
-        # Mark task as cancelled in Redis (if not already)
-        task_key = default_sharding.get_task_key(task_id, workflow_id)
-        current_status = await self.redis.hget(task_key.encode(), b"status")
+        await self.redis.hset(task_key, mapping={b"status": b"cancelled", b"workflow_id": workflow_id.encode()})
+        await self.redis.hsetnx(task_key, b"cancelled_reason", reason.encode())
+        await self.redis.hsetnx(task_key, b"cancelled_at", datetime.utcnow().isoformat().encode())
+        if not await self.redis.sadd(key("tasks:cancelled"), task_id.encode()):
+            return                                  # processed already (redelivery, a second cancel)
 
-        if current_status and current_status.decode() in TASK_FINAL:
-            logger.info(f"Task {task_id} already in terminal state: {current_status.decode()}")
-            return
-
-        # Update task status to cancelled
-        await self.redis.hset(
-            task_key.encode(),
-            mapping={
-                b"status": b"cancelled",
-                b"cancelled_at": datetime.utcnow().isoformat().encode(),
-                b"cancelled_reason": data.get('reason', b'user_requested')
-            }
-        )
-
-        # Add to cancelled tasks set
-        await self.redis.sadd(
-            default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
-            task_id.encode()
-        )
-
-        # The workflow is being cancelled already: this is one of its tasks -
-        # marking it is all there is to do. (Each task used to cancel the
-        # workflow again, which re-cancelled all open tasks: ~n^2 messages.)
+        # Part of a cancelled (or otherwise finished) run: marking it is all
         if await is_workflow_finished(self.redis, workflow_id):
             return
 
-        # The run's dependencies, to find the dependent tasks
-        dependency_graph = await run_graph.dependency_map(self.redis, workflow_id)
+        state_key = key("state")
+        await self.redis.hincrby(state_key, b"cancelled_tasks", 1)
+        if await self.redis.sismember(key("tasks:running"), task_id.encode()):
+            # dispatched: it leaves the counter it was dispatched in
+            await self.redis.hincrby(
+                state_key, run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)), -1)
+        else:
+            await self.redis.hincrby(state_key, b"pending_tasks", -1)
+        logger.info(f"Task {task_id} cancelled ({reason}) - workflow {workflow_id} continues")
 
-        # Find tasks that depend on the cancelled task
-        dependent_tasks = []
-        for tid, deps in dependency_graph.items():
-            if task_id in deps:
-                dependent_tasks.append(tid)
-
-        # HARD FAIL POLICY: Cancel all dependent tasks (not just block them)
-        for dep_task_id in dependent_tasks:
-            dep_task_key = default_sharding.get_task_key(dep_task_id, workflow_id)
-            dep_status = await self.redis.hget(dep_task_key.encode(), b"status")
-
-            # Only cancel if not already in terminal state
-            if not dep_status or dep_status.decode() not in TASK_FINAL:
-                logger.info(f"Cancelling dependent task {dep_task_id} due to cancelled dependency {task_id} (hard fail policy)")
-
-                # Emit cancellation event for the dependent task (will cascade)
-                await self.redis.xadd(
-                    default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),
-                    {
-                        b"task_id": dep_task_id.encode(),
-                        b"workflow_id": workflow_id.encode(),
-                        b"reason": f"dependency_{task_id}_cancelled".encode(),
-                        b"timestamp": datetime.utcnow().isoformat().encode()
-                    }
-                )
-
-        # HARD FAIL POLICY: Cancel the entire workflow when any task is cancelled
-        logger.info(f"Cancelling entire workflow {workflow_id} due to task {task_id} cancellation (hard fail policy)")
-
-        # Emit workflow cancellation event
-        await self.redis.xadd(
-            default_sharding.get_stream_key("workflow:cancelled", workflow_id).encode(),
-            {
-                b"workflow_id": workflow_id.encode(),
-                b"reason": f"task_{task_id}_cancelled_hard_fail".encode(),
-                b"timestamp": datetime.utcnow().isoformat().encode()
-            }
-        )
+        if await self._absorbed(workflow_id, task_id):
+            await self.redis.sadd(key(run_progress.ABSORBED), task_id.encode())
+        ready = await self._evaluate_dependents(workflow_id, task_id)
+        await self._dispatch(workflow_id, ready, triggered_by=task_id)
+        await self.check_workflow_completion(workflow_id)
+        await self.check_workflow_status_transition(workflow_id)
 
     async def handle_workflow_cancellation(self, workflow_id: str, data: Dict):
         """Handle workflow cancellation - cancel all non-terminal tasks"""

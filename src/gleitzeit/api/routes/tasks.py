@@ -483,15 +483,15 @@ async def cancel_task(
     task_id: str,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """Cancel a task - and with it its workflow.
+    """Cancel a task - the task only; the run continues.
 
-    A cancelled task stops its run (as a failed one does - the hard-fail
-    policy); a running task is stopped by its worker. This used to set the
-    status and leave the rest undone: a running task finished anyway (and the
-    run completed), a waiting one left the run hanging.
+    A running task is stopped by its worker (within a second). The
+    DependencyWorker decides what follows: dependents by their join rules
+    (cancelled too by default - docs/patterns/join_rules.md), and the run ends
+    `cancelled` once the rest has finished, unless the cancel was absorbed.
+    (Until 0.0.11 a cancelled task cancelled its whole run; to stop everything
+    use POST /workflows/{id}/cancel.)
     """
-    from .workflows import cancel_run
-
     _, state = await _find_task_state(redis, task_id)
     if state and state.get("archived"):
         raise HTTPException(status_code=409, detail="The task's workflow is finished (archived)")
@@ -510,6 +510,8 @@ async def cancel_task(
     if workflow_status in TERMINAL_WORKFLOW_STATUSES:
         raise HTTPException(status_code=409, detail=f"Workflow already finished: {workflow_status}")
 
+    # the status first: workers stop it / never start it; then the
+    # DependencyWorker (task:cancelled) records it and decides what follows
     await redis.hset(
         default_sharding.get_task_key(task_id, workflow_id).encode(),
         mapping={
@@ -519,15 +521,16 @@ async def cancel_task(
             b"workflow_id": workflow_id.encode(),
         }
     )
-    await redis.sadd(default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
-                     task_id.encode())
-    open_tasks = await cancel_run(redis, workflow_id, reason=f"task {task_id} cancelled")
+    await redis.xadd(
+        default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),
+        {b"task_id": task_id.encode(), b"workflow_id": workflow_id.encode(),
+         b"reason": b"user_requested", b"timestamp": datetime.utcnow().isoformat().encode()})
     return {
         "task_id": task_id,
         "status": "cancelled",
         "workflow_id": workflow_id,
-        "workflow_status": "cancelled",
-        "tasks_cancelled": open_tasks,
-        "message": "Task cancelled - and its workflow (a cancelled task stops the run)",
+        "workflow_status": workflow_status,
+        "message": "Task cancelled - its dependents follow their join rules (cancelled by default); "
+                   "the run continues",
     }
 

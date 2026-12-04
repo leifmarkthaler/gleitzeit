@@ -837,7 +837,7 @@ asyncio.run(stress_test(1000))
 - `get_task_attempts(task_id) -> dict`
 - `get_task_dependencies(task_id, workflow_id) -> List[str]`
 - `get_task_dependents(task_id, workflow_id) -> List[str]`
-- `cancel_task(task_id, workflow_id=None) -> dict`
+- `cancel_task(task_id, workflow_id=None) -> dict` - the task only; the run continues (dependents follow their join rules)
 - `retry_task(task_id, workflow_id=None) -> dict`
 - `retry_failed_tasks(workflow_id) -> dict`
 - `replay_task(task_id, params=None) -> dict`

@@ -46,11 +46,12 @@ explicit termination (43). Rare in practice, costly in an event-driven engine.
 
 ## 1. Join rules
 
-> **Implemented** (all but `first_succeeded` / `cancel_remaining`, which come
-> with piece 3) - user documentation: [docs/patterns/join_rules.md](../patterns/join_rules.md).
+> **Implemented** - user documentation: [docs/patterns/join_rules.md](../patterns/join_rules.md).
 > Differences from this draft: a join that can never be met is *blocked* if a
-> dependency failed, else *skipped* (for every rule); `inputs["_join"]` groups
-> the dependencies by status with their author names.
+> dependency failed, else *cancelled* if one was cancelled, else *skipped* (for
+> every rule); `first_succeeded` does not wait for the rest either
+> (`{min_succeeded: 1}`); `inputs["_join"]` groups the dependencies by status
+> with their author names; absorbed cancels end the run `completed_with_skips`.
 
 A task says when it may run, based on the outcome of its dependencies:
 
@@ -401,6 +402,9 @@ POST /workflows/{id}/tasks        {"tasks": [...], "author": "planner"}
   later `GET /workflows/{a}/diff/{b}`.
 
 ## 3. Cancel a task
+
+> **Implemented** as described; a cancel nothing absorbs ends the run
+> `cancelled` once the rest has finished.
 
 Since 0.0.10 a task cancel stops the task and **cancels its run** (the
 hard-fail policy). With join rules it can mean the task only: it stops if
