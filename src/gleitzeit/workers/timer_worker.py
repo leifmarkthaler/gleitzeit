@@ -17,6 +17,7 @@ from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.timers import due_index_key, index_existing_timers
 from ..core.workflow_state import is_workflow_finished
+from ..core.statuses import TASK_FINAL
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
 
@@ -291,7 +292,8 @@ class TimerWorker(BaseWorker):
             return
 
         current_status = task_state.get(b"status", b"").decode()
-        if current_status in ["cancelled", "completed", "failed"]:
+        # skipped/blocked tasks were missing: a timer could "complete" a blocked task
+        if current_status in TASK_FINAL:
             logger.info(f"Task {task_id} is {current_status}, skipping timer completion")
             return
 

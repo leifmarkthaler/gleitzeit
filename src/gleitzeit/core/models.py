@@ -44,6 +44,7 @@ class WorkflowStatus(str, Enum):
     SCHEDULED = "scheduled"  # Workflow has scheduled tasks
     PAUSED = "paused"
     COMPLETED = "completed"
+    COMPLETED_WITH_SKIPS = "completed_with_skips"  # a validation skipped a branch
     FAILED = "failed"
     CANCELLED = "cancelled"
 

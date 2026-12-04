@@ -10,6 +10,8 @@ import asyncio
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass
 
+from ...core.statuses import WORKFLOW_FINAL
+
 logger = logging.getLogger(__name__)
 
 
@@ -287,9 +289,9 @@ class WorkflowMixin:
         while True:
             status = await self.get_workflow_status(workflow_id)
 
-            # completed_with_skips is final too (a validation skipped a branch) -
-            # it used to be missing, so waiting ran into the timeout
-            if status.status in ("completed", "completed_with_skips", "failed", "cancelled"):
+            # the one list (core/statuses.py) - completed_with_skips was missing
+            # here once, so waiting ran into the timeout
+            if status.status in WORKFLOW_FINAL:
                 return status
 
             if timeout and (asyncio.get_event_loop().time() - start_time) > timeout:

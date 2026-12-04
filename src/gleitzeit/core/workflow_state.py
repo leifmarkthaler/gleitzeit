@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 from .sharding import default_sharding
 
 # A workflow in one of these states is finished: nothing more may run for it.
-TERMINAL_WORKFLOW_STATUSES = frozenset({"completed", "completed_with_skips", "failed", "cancelled"})
+from .statuses import WORKFLOW_FINAL as TERMINAL_WORKFLOW_STATUSES  # noqa: E402 (the one list)
 
 
 async def get_workflow_status(redis, workflow_id: str) -> str:

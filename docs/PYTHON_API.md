@@ -125,7 +125,8 @@ run = report.run(api_url="http://server:8000", api_key="...", timeout=600)
 run = await report.run_async()            # in async code
 workflow_id = report.submit()             # don't wait
 
-run.ok, run.status                        # "completed", "failed", ... ("timeout")
+run.status                                # "completed", "completed_with_skips", "failed", ... ("timeout")
+run.ok                                    # finished without failure (completed, also with skips)
 run["say"]                                # a result; TaskFailed if that task did not complete
 run.results                               # {task id: result}
 run.errors                                # {task id: error}

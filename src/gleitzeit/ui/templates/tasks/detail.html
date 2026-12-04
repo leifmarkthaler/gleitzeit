@@ -626,7 +626,7 @@ async function loadAttempts() {
                  <a href="/workflows/${esc(encodeURIComponent(wf))}">${esc(wf)}</a> (not run again in this replay).</p>`;
         }
         if (data.input && !missing.length) document.getElementById('replay-task-btn').hidden = false;
-        const finished = ['completed', 'completed_with_skips', 'failed', 'cancelled'];
+        const finished = {{ WORKFLOW_FINAL|tojson }};
         if (finished.includes(data.workflow_status)) {
             const btn = document.getElementById('replay-from-btn');
             btn.hidden = false;

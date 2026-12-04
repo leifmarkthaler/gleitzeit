@@ -16,6 +16,7 @@ from ...core.sharding import default_sharding
 from ...core import replay
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
 from ...core.run_index import archived_index_key, list_runs
+from ...core.statuses import TASK_FINAL
 from ...core.event_store import EventLevel, EventStore
 from ...core.events import EventType
 from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, get_workflow_definition, get_workflow_status,
@@ -576,7 +577,7 @@ async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") ->
     open_tasks = 0
     for task in definition.get("tasks", []):
         status = await redis.hget(default_sharding.get_task_key(task["id"], workflow_id).encode(), b"status")
-        if not status or status.decode() not in ("completed", "failed", "cancelled", "blocked", "skipped"):
+        if not status or status.decode() not in TASK_FINAL:
             open_tasks += 1
     return open_tasks
 

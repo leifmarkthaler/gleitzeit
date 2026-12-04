@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
+from ...core.statuses import TASK_FINAL
 from ...core import replay
 from ...core.archive import ManifestRedis, archived_run, archived_task, get_archive
 from ...core.run_index import list_tasks
@@ -501,7 +502,7 @@ async def cancel_task(
         raise HTTPException(status_code=404, detail="Task not found")
 
     status = (state or {}).get("status") or "pending"
-    if status in ("completed", "failed", "cancelled", "blocked", "skipped"):
+    if status in TASK_FINAL:
         raise HTTPException(status_code=409, detail=f"Task cannot be cancelled in status: {status}")
     workflow_status = await get_workflow_status(redis, workflow_id)
     if workflow_status in TERMINAL_WORKFLOW_STATUSES:

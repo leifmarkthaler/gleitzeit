@@ -368,7 +368,10 @@ class Run:
 
     @property
     def ok(self) -> bool:
-        return self.status == "completed"
+        """Finished without failure - also when a validation skipped a branch
+        (completed_with_skips); "completed" only, before."""
+        from .core.statuses import WORKFLOW_SUCCEEDED
+        return self.status in WORKFLOW_SUCCEEDED
 
     @property
     def errors(self) -> Dict[str, str]:

@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from .sharding import default_sharding
 
-FINISHED = {"completed", "completed_with_skips", "failed", "cancelled"}
+from .statuses import WORKFLOW_FINAL as FINISHED  # noqa: E402 (the one list)
 
 
 def submittable(stored: Dict[str, Any]) -> Dict[str, Any]:

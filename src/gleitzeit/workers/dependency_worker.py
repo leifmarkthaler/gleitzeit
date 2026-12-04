@@ -17,6 +17,7 @@ from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs
 from ..core.replay import plan_key
 from ..core.resolution import resolve_task_parameters, task_keys
+from ..core.statuses import TASK_FINAL
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_definition,
                                    get_workflow_status, is_workflow_finished)
 from ..core.cache import LRUCache
@@ -848,7 +849,7 @@ class DependencyWorker(BaseWorker):
     # How each task status counts for the workflow's *in-progress* status
     _ACTIVE_TASK_STATUSES = {"pending", "queued", "routed", "validating", "executing", "running",
                              "retry_pending", "rewound", ""}
-    _DONE_TASK_STATUSES = {"completed", "failed", "cancelled", "skipped", "blocked"}
+    _DONE_TASK_STATUSES = TASK_FINAL
 
     async def compute_workflow_status(self, workflow_id: str) -> tuple[Optional[str], Dict[str, int]]:
         """
@@ -1348,7 +1349,7 @@ class DependencyWorker(BaseWorker):
         task_key = default_sharding.get_task_key(task_id, workflow_id)
         current_status = await self.redis.hget(task_key.encode(), b"status")
 
-        if current_status and current_status.decode() in ["completed", "failed", "cancelled", "blocked", "skipped"]:
+        if current_status and current_status.decode() in TASK_FINAL:
             logger.info(f"Task {task_id} already in terminal state: {current_status.decode()}")
             return
 
@@ -1394,7 +1395,7 @@ class DependencyWorker(BaseWorker):
             dep_status = await self.redis.hget(dep_task_key.encode(), b"status")
 
             # Only cancel if not already in terminal state
-            if not dep_status or dep_status.decode() not in ["completed", "failed", "cancelled", "blocked", "skipped"]:
+            if not dep_status or dep_status.decode() not in TASK_FINAL:
                 logger.info(f"Cancelling dependent task {dep_task_id} due to cancelled dependency {task_id} (hard fail policy)")
 
                 # Emit cancellation event for the dependent task (will cascade)
@@ -1438,7 +1439,7 @@ class DependencyWorker(BaseWorker):
             current_status = await self.redis.hget(task_key.encode(), b"status")
 
             # Only cancel non-terminal tasks
-            if not current_status or current_status.decode() not in ["completed", "failed", "cancelled", "blocked", "skipped"]:
+            if not current_status or current_status.decode() not in TASK_FINAL:
                 # Emit task cancellation event for each task
                 await self.redis.xadd(
                     default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),

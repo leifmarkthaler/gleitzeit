@@ -8,6 +8,8 @@ import logging
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass
 
+from ...core.statuses import TASK_FINAL
+
 logger = logging.getLogger(__name__)
 
 
@@ -265,8 +267,7 @@ class TaskMixin:
         while True:
             status = await self.get_task_status(task_id, workflow_id)
 
-            # skipped / blocked are final too (the task will never run)
-            if status.status in ("completed", "failed", "cancelled", "skipped", "blocked"):
+            if status.status in TASK_FINAL:          # core/statuses.py
                 return status
 
             if timeout and (asyncio.get_event_loop().time() - start_time) > timeout:

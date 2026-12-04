@@ -38,8 +38,7 @@ from .sharding import default_sharding
 logger = logging.getLogger(__name__)
 
 FORMAT = 1
-TERMINAL = ("completed", "completed_with_skips", "failed", "cancelled")
-ALL_STATUSES = ("pending", "submitted", "loaded", "running", "waiting", "scheduled", "paused") + TERMINAL
+from .statuses import WORKFLOW_ALL as ALL_STATUSES, WORKFLOW_FINAL_ORDERED as TERMINAL  # noqa: E402
 
 
 # --------------------------------------------------------------------------- object stores

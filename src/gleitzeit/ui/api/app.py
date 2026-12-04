@@ -103,6 +103,10 @@ app = FastAPI(title="Gleitzeit UI")
 ui_dir = Path(__file__).parent.parent
 app.mount("/static", StaticFiles(directory=str(ui_dir / "static")), name="static")
 templates = Jinja2Templates(directory=str(ui_dir / "templates"))
+# The one list of final statuses (core/statuses.py) - templates used their own copies
+from ...core.statuses import WORKFLOW_FINAL_ORDERED, TASK_FINAL  # noqa: E402
+templates.env.globals["WORKFLOW_FINAL"] = list(WORKFLOW_FINAL_ORDERED)
+templates.env.globals["TASK_FINAL"] = sorted(TASK_FINAL)
 
 # Disable all caching
 templates.env.auto_reload = True

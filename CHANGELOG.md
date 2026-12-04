@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A firing timer could complete a task that was already blocked or skipped
+  (the timer worker's list of final statuses lacked them). Final statuses
+  now come from one place (`core/statuses.py`) everywhere - server, client,
+  UI.
+- `Run.ok` (Python workflows) is true for `completed_with_skips` too - a
+  validation skipping a branch is not a failure.
+
+### Added
+
+- `gleitzeit serve` reports how durable Redis is (append-only file,
+  snapshots only, or nothing) - all live state depends on it.
+
 ## 0.0.11
 
 - **Fresh installs work again.** FastAPI 0.165.1 (released 3 Dec 2026)
