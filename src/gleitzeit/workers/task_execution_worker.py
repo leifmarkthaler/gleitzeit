@@ -15,7 +15,6 @@ from datetime import datetime
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.models import Task, TaskResult, TaskStatus
-from ..core.cache import get_workflow_cache
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core.task_record import finish_attempt, start_attempt
@@ -56,11 +55,6 @@ class TaskExecutionWorker(BaseWorker):
         self.handlers = {}
         self.protocol_to_handler = {}
         self._init_handlers()
-
-        # Workflow cache with LRU eviction
-        cache_size = config.__dict__.get('workflow_cache_size', 1000)
-        cache_ttl = config.__dict__.get('workflow_cache_ttl', 3600)  # 1 hour default
-        self.workflow_cache = get_workflow_cache(max_size=cache_size, ttl=cache_ttl)
 
     def _init_handlers(self):
         """Initialize handlers based on enabled task types"""
@@ -145,7 +139,6 @@ class TaskExecutionWorker(BaseWorker):
 
         logger.info(f"TaskExecutionWorker initialized with enabled types: {self.enabled_types}")
         logger.info(f"Available handlers: {list(self.handlers.keys())}")
-        logger.info(f"Workflow cache configured: size={self.workflow_cache.max_size}, ttl={self.workflow_cache.default_ttl}s")
 
         # Initialize handlers that support async initialization
         for protocol, handler in self.handlers.items():
@@ -923,24 +916,6 @@ class TaskExecutionWorker(BaseWorker):
 
         # IMPORTANT: If RetryWorker is not running, tasks will fail permanently
         # This is intentional - RetryWorker is now a required component
-
-    async def get_cached_workflow(self, workflow_id: str) -> Optional[Dict]:
-        """Get workflow from cache or Redis"""
-        if workflow_id in self.workflow_cache:
-            return self.workflow_cache[workflow_id]
-
-        # Load from Redis
-        workflow_data = await self.redis.hget(
-            default_sharding.get_workflow_key("data", workflow_id).encode(),
-            b"workflow"
-        )
-
-        if workflow_data:
-            workflow = json.loads(workflow_data)
-            self.workflow_cache[workflow_id] = workflow
-            return workflow
-
-        return None
 
     async def cleanup(self):
         """Cleanup handler resources"""

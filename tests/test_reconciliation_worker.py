@@ -128,17 +128,28 @@ class TestBug15_TaskIDDiscovery:
             ]
         }
 
-        # The definition is the "workflow" field of a hash (this test used to
+        # No per-run task index (a run from before it existed): the ids come
+        # from the definition - the "workflow" field of a hash (this test used to
         # mock a GET, matching the bug: real Redis answered WRONGTYPE)
+        worker.redis.smembers = AsyncMock(return_value=set())
         worker.redis.hget = AsyncMock(return_value=json.dumps(workflow_data).encode())
 
         task_ids = await worker.get_workflow_task_ids(workflow_id, shard)
 
         expected_key = default_sharding.get_workflow_key("data", workflow_id)
         worker.redis.hget.assert_called_once_with(expected_key.encode(), b"workflow")
-
-        # Verify all task IDs extracted
         assert task_ids == ['task-1', 'task-2', 'task-3']
+
+    @pytest.mark.asyncio
+    async def test_reads_task_ids_from_the_per_run_index(self, worker):
+        """With the per-run task index (core/run_graph.py) the definition is not read."""
+        worker.redis.smembers = AsyncMock(return_value={b"task-2", b"task-1"})
+        worker.redis.hget = AsyncMock()
+
+        task_ids = await worker.get_workflow_task_ids("wf-123", 0)
+
+        assert task_ids == ['task-1', 'task-2']
+        worker.redis.hget.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handles_missing_workflow_data(self, worker):

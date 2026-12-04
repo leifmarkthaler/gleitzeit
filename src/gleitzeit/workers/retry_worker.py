@@ -22,7 +22,8 @@ from ..core.stateless_retry_service import (
 )
 from ..core.sharding import default_sharding
 from ..core.timers import schedule_timer
-from ..core.workflow_state import get_task_definition, is_workflow_finished
+from ..core.workflow_state import is_workflow_finished
+from ..core import run_graph
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +177,7 @@ class RetryWorker(BaseWorker):
             task_data = await self.redis.hgetall(task_key)
 
             # The task's own `retry:` settings from the workflow definition
-            task_def = await get_task_definition(self.redis, workflow_id, task_id)
+            task_def = await run_graph.task(self.redis, workflow_id, task_id)
             task_retry = (task_def or {}).get('retry') or None
 
             # Get current retry count

@@ -18,6 +18,7 @@ from ..core.sharding import default_sharding
 from ..core.timers import due_index_key, index_existing_timers
 from ..core.workflow_state import is_workflow_finished
 from ..core.statuses import TASK_FINAL
+from ..core import run_graph
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
 
@@ -352,19 +353,7 @@ class TimerWorker(BaseWorker):
         if payload:
             task_json = payload
         else:
-            workflow_data = await self.redis.hget(
-                default_sharding.get_workflow_key("data", workflow_id).encode(),
-                b"workflow"
-            )
-            if not workflow_data:
-                logger.error(f"Workflow data not found for retry: {workflow_id}")
-                return
-            try:
-                workflow = json.loads(workflow_data)
-            except json.JSONDecodeError as e:
-                logger.error(f"Failed to parse workflow data: {e}")
-                return
-            task_data = next((t for t in workflow.get('tasks', []) if t['id'] == task_id), None)
+            task_data = await run_graph.task(self.redis, workflow_id, task_id)
             if not task_data:
                 logger.error(f"Task {task_id} not found in workflow {workflow_id}")
                 return

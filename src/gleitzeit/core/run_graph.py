@@ -1,0 +1,158 @@
+"""A run's graph - the one way to read which tasks a run has.
+
+Which tasks, what each depends on, and the names the author gave them. Every
+reader goes through this module instead of the stored definition, the
+dependency-graph hash or the task index directly - so that the graph can grow
+while a run runs (map, loops, tasks added by agents or people: commits on top
+of the definition, docs/design/control-flow.md) by changing this module only.
+
+Today a run's graph is its definition (v0).
+
+Task ids are internal (UUIDs); a task's *key* is the id the author wrote
+("fetch") - what messages, `inputs[...]` and `${...}` use.
+"""
+
+import json
+from dataclasses import dataclass, field
+from typing import Any, Dict, Iterable, List, Optional
+
+from .sharding import default_sharding
+
+# task id -> workflow id, for looking a task up by id alone (API, UI)
+TASK_WORKFLOW_INDEX = b"{shard:0}:index:task_workflow"
+
+
+@dataclass(frozen=True)
+class RunGraph:
+    """A run's graph at one version (today: the definition)."""
+
+    workflow_id: str
+    definition: Dict[str, Any]
+    tasks: tuple = ()
+    _by_id: Dict[str, Dict[str, Any]] = field(default_factory=dict, repr=False)
+    _by_key: Dict[str, str] = field(default_factory=dict, repr=False)
+
+    @property
+    def task_ids(self) -> List[str]:
+        return [t["id"] for t in self.tasks]
+
+    def task(self, task_id: str) -> Optional[Dict[str, Any]]:
+        return self._by_id.get(task_id)
+
+    def deps(self, task_id: str) -> List[str]:
+        return list((self._by_id.get(task_id) or {}).get("dependencies") or [])
+
+    @property
+    def dependency_map(self) -> Dict[str, List[str]]:
+        """{task id: [dependency ids]} for every task."""
+        return {t["id"]: list(t.get("dependencies") or []) for t in self.tasks}
+
+    def dependents(self, task_id: str) -> List[str]:
+        return [t["id"] for t in self.tasks if task_id in (t.get("dependencies") or [])]
+
+    def key_of(self, task_id: str) -> str:
+        """The id the author wrote; the internal id if there is none."""
+        task = self._by_id.get(task_id) or {}
+        return task.get("key") or task.get("name") or task_id
+
+    def id_of(self, key: str) -> Optional[str]:
+        """The internal id of a task by the author's id (or an internal id)."""
+        return self._by_key.get(key) or (key if key in self._by_id else None)
+
+    @property
+    def keys(self) -> Dict[str, str]:
+        """{author's id: internal id}."""
+        return dict(self._by_key)
+
+
+def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]]) -> RunGraph:
+    """A run's graph from its stored definition (also an archived manifest's)."""
+    definition = definition or {}
+    tasks = tuple(t for t in definition.get("tasks", []) if t.get("id"))
+    return RunGraph(
+        workflow_id=workflow_id,
+        definition=definition,
+        tasks=tasks,
+        _by_id={t["id"]: t for t in tasks},
+        _by_key={t["key"]: t["id"] for t in tasks if t.get("key")},
+    )
+
+
+async def load(redis, workflow_id: str) -> Optional[RunGraph]:
+    """The run's graph at HEAD; None if the run is not in Redis."""
+    raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
+    if not raw:
+        return None
+    try:
+        return from_definition(workflow_id, json.loads(raw))
+    except (ValueError, TypeError):
+        return None
+
+
+async def task(redis, workflow_id: str, task_id: str) -> Optional[Dict[str, Any]]:
+    graph = await load(redis, workflow_id)
+    return graph.task(task_id) if graph else None
+
+
+async def task_keys(redis, workflow_id: str) -> Dict[str, str]:
+    """{author's id: internal id} for a run."""
+    graph = await load(redis, workflow_id)
+    return graph.keys if graph else {}
+
+
+# ---------------------------------------------------------------- the per-run task index
+
+def _tasks_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key("tasks", workflow_id).encode()
+
+
+async def index_tasks(redis, workflow_id: str, task_ids: Iterable[str]) -> None:
+    """Record tasks as belonging to the run: the per-run task set and the
+    task -> workflow lookup. The loader calls it for the definition; commits will
+    for the tasks they add. (The per-run set used to be read but never written.)"""
+    ids = [t for t in task_ids if t]
+    if not ids:
+        return
+    async with redis.pipeline(transaction=False) as pipe:
+        pipe.sadd(_tasks_key(workflow_id), *[t.encode() for t in ids])
+        pipe.hset(TASK_WORKFLOW_INDEX, mapping={t.encode(): workflow_id.encode() for t in ids})
+        await pipe.execute()
+
+
+async def task_ids(redis, workflow_id: str) -> List[str]:
+    """All task ids of a run - from the per-run index, else from the graph
+    (runs indexed before the index was written)."""
+    members = await redis.smembers(_tasks_key(workflow_id))
+    if members:
+        return sorted(m.decode() if isinstance(m, bytes) else m for m in members)
+    graph = await load(redis, workflow_id)
+    return graph.task_ids if graph else []
+
+
+async def workflow_of(redis, task_id: str) -> Optional[str]:
+    raw = await redis.hget(TASK_WORKFLOW_INDEX, task_id.encode())
+    return raw.decode() if raw else None
+
+
+# ---------------------------------------------------------------- the dependency index
+
+def _dependency_index_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key("dependency:graph", workflow_id).encode()
+
+
+async def write_dependency_index(redis, workflow_id: str, dependency_map: Dict[str, List[str]]) -> None:
+    """The derived {task id: [dependency ids]} hash - read on every completion,
+    so it is kept as an index next to the definition; rebuildable from it."""
+    if dependency_map:
+        await redis.hset(_dependency_index_key(workflow_id),
+                         mapping={t.encode(): json.dumps(d).encode() for t, d in dependency_map.items()})
+
+
+async def dependency_map(redis, workflow_id: str) -> Dict[str, List[str]]:
+    """{task id: [dependency ids]} from the index; from the graph if the index
+    is missing (it is derived)."""
+    raw = await redis.hgetall(_dependency_index_key(workflow_id))
+    if raw:
+        return {(k.decode() if isinstance(k, bytes) else k): json.loads(v) for k, v in raw.items()}
+    graph = await load(redis, workflow_id)
+    return graph.dependency_map if graph else {}

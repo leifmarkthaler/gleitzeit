@@ -84,13 +84,14 @@ async def get_input(redis, workflow_id: str, task_id: str):
     `missing` lists the upstream task ids whose result is not available (then
     the reconstruction is incomplete). None if the task definition is unknown.
     """
-    from .resolution import resolve_task_parameters, task_keys
-    from .workflow_state import get_task_definition
+    from . import run_graph
+    from .resolution import resolve_task_parameters
 
-    definition = await get_task_definition(redis, workflow_id, task_id)
+    graph = await run_graph.load(redis, workflow_id)
+    definition = graph.task(task_id) if graph else None
     if not definition:
         return None, []
-    id_to_key = {v: k for k, v in (await task_keys(redis, workflow_id)).items()}
+    id_to_key = {v: k for k, v in graph.keys.items()}
     missing = []
     for dep in definition.get("dependencies", []):
         if await redis.hget(default_sharding.get_task_key(dep, workflow_id).encode(), b"result") is None:

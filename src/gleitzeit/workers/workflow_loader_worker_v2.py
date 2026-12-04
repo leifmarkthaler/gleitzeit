@@ -11,6 +11,8 @@ import logging
 from typing import Dict, Any, Optional, List
 from datetime import datetime
 import yaml
+
+from ..core import run_graph
 import importlib.util
 from pathlib import Path
 import uuid
@@ -257,15 +259,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             # ... and to the time-ordered index lists page through
             await index_live(self.redis, workflow_id, data.get('submitted_at'))
 
-            # Store task to workflow mappings for direct task lookups
-            for task in workflow.get('tasks', []):
-                task_id = task.get('id')
-                if task_id:
-                    await self.redis.hset(
-                        b"{shard:0}:index:task_workflow",
-                        task_id.encode(),
-                        workflow_id.encode()
-                    )
+            # The run's tasks: the per-run task index and the task -> workflow
+            # lookup (core/run_graph.py - commits will add their tasks the same way)
+            await run_graph.index_tasks(self.redis, workflow_id,
+                                        [t.get('id') for t in workflow.get('tasks', [])])
 
             # Log WARNING: Large workflows
             task_count = len(workflow.get('tasks', []))

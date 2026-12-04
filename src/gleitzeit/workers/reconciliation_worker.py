@@ -16,8 +16,8 @@ from contextlib import asynccontextmanager
 from .base import BaseWorker, WorkerConfig
 from ..core.models import WorkflowStatus
 from ..core.resolution import resolve_task_parameters
+from ..core import run_graph
 from ..core.task_record import finish_attempt
-from ..core.workflow_state import get_workflow_definition
 from ..core.sharding import default_sharding
 from ..core.reconciliation_sharding import ReconciliationShardAssignment
 
@@ -393,10 +393,10 @@ class WorkflowReconciliationWorker(BaseWorker):
         resolved payload), so the RetryWorker retries it or fails the workflow.
         A result that still arrives later is dropped as a duplicate.
         """
-        definition = await get_workflow_definition(self.redis, workflow_id) or {}
+        graph = await run_graph.load(self.redis, workflow_id)
         now = datetime.utcnow()
         lost = []
-        for task in definition.get("tasks", []):
+        for task in (graph.tasks if graph else ()):
             task_id = task.get("id")
             if not task_id:
                 continue
@@ -658,25 +658,11 @@ class WorkflowReconciliationWorker(BaseWorker):
             logger.error(f"Failed to recalculate task counts for {workflow_id}: {e}")
 
     async def get_workflow_task_ids(self, workflow_id: str, shard: int) -> List[str]:
-        """Get all task IDs for a workflow from workflow data"""
-        # Bug #15: Read task IDs from workflow data, not from a non-existent set
+        """All task ids of a run (core/run_graph.py)."""
         try:
-            # The definition is a hash field (it was read with GET: WRONGTYPE on
-            # every pass, so task counts were never recalculated and stuck
-            # workflows never detected)
-            workflow_data = await get_workflow_definition(self.redis, workflow_id)
-            if not workflow_data:
-                logger.warning(f"No workflow data found for {workflow_id}")
-                return []
-            tasks = workflow_data.get('tasks', [])
-
-            # Extract task IDs
-            task_ids = []
-            for task in tasks:
-                task_id = task.get('id')
-                if task_id:
-                    task_ids.append(task_id)
-
+            task_ids = await run_graph.task_ids(self.redis, workflow_id)
+            if not task_ids:
+                logger.warning(f"No tasks found for {workflow_id}")
             return task_ids
 
         except Exception as e:

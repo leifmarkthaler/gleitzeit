@@ -15,7 +15,6 @@ from typing import Any, Dict
 
 from .blobs import is_ref, load, store_value
 from .sharding import default_sharding
-from .workflow_state import get_workflow_definition
 
 logger = logging.getLogger(__name__)
 
@@ -27,9 +26,9 @@ def _short(value, limit: int = 200) -> str:
 
 
 async def task_keys(redis, workflow_id: str) -> Dict[str, str]:
-    """{user task id: internal task id} for a workflow."""
-    workflow = await get_workflow_definition(redis, workflow_id)
-    return {t['key']: t['id'] for t in (workflow or {}).get('tasks', []) if t.get('key')}
+    """{user task id: internal task id} for a workflow (core/run_graph.py)."""
+    from . import run_graph
+    return await run_graph.task_keys(redis, workflow_id)
 
 # `${task}` / `${task.field.0}` - a reference when `task` is a task of the
 # workflow; any other `${...}` is plain text (Python f-strings, shell variables).

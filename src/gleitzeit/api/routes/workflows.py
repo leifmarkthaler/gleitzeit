@@ -17,6 +17,7 @@ from ...core import replay
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
 from ...core.run_index import archived_index_key, list_runs
 from ...core.statuses import TASK_FINAL
+from ...core import run_graph
 from ...core.event_store import EventLevel, EventStore
 from ...core.events import EventType
 from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, get_workflow_definition, get_workflow_status,
@@ -388,24 +389,11 @@ async def get_workflow_tasks(
 ):
     """Get all tasks for a workflow"""
 
-    # Use index to get shard directly
-    shard_bytes = await redis.hget(b"{shard:0}:index:workflow_shards", workflow_id.encode())
+    # The run's tasks (core/run_graph.py)
+    graph = await run_graph.load(redis, workflow_id)
+    task_ids = set(await run_graph.task_ids(redis, workflow_id)) if graph else set()
 
-    task_ids = set()
-
-    if shard_bytes:
-        # Direct lookup using shard - no scanning!
-        shard = shard_bytes.decode()
-        graph_key = f"{{shard:{shard}}}:workflow:dependency:graph:{workflow_id}"
-        graph_data = await redis.hgetall(graph_key.encode())
-
-        if graph_data:
-            task_ids = set(graph_data.keys())
-        else:
-            # Fallback to workflow:tasks set
-            task_list_key = default_sharding.get_workflow_key("tasks", workflow_id)
-            task_ids = await redis.smembers(task_list_key.encode())
-    else:
+    if not graph:
         # Not in Redis (any more): the archive (it used to SCAN the keyspace here)
         manifest = await archived_run(workflow_id)
         if manifest:
@@ -415,25 +403,12 @@ async def get_workflow_tasks(
     if not task_ids:
         return {"workflow_id": workflow_id, "tasks": []}
 
-    # Get workflow definition to look up task names
-    workflow_data_key = default_sharding.get_workflow_key("data", workflow_id)
-    workflow_data_raw = await redis.hget(workflow_data_key.encode(), b"workflow")
-
-    task_id_to_name = {}
-    if workflow_data_raw:
-        try:
-            workflow_def = json.loads(workflow_data_raw.decode())
-            # Build map of task ID to task name
-            for task in workflow_def.get("tasks", []):
-                if "id" in task and "name" in task:
-                    task_id_to_name[task["id"]] = task["name"]
-        except (json.JSONDecodeError, AttributeError):
-            pass
+    # Task names as the author wrote them
+    task_id_to_name = {t["id"]: t["name"] for t in graph.tasks if t.get("name")}
 
     # Get task details
     tasks = []
-    for task_id_bytes in task_ids:
-        task_id = task_id_bytes.decode()
+    for task_id in sorted(task_ids):
         task_key = default_sharding.get_task_key(task_id, workflow_id)
         task_data = await redis.hgetall(task_key.encode())
         # A task not dispatched yet has no state - list it as pending (it was
@@ -473,28 +448,14 @@ async def get_task_dependencies(
     task_id: str,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """Get dependencies for a specific task in a workflow"""
-
-    # Get workflow data
-    data_key = default_sharding.get_workflow_key("data", workflow_id)
-    workflow_data = await redis.hget(data_key.encode(), b"workflow")
-
-    if not workflow_data:
+    """The task ids a task depends on (the task by its id or its name)."""
+    graph = await run_graph.load(redis, workflow_id)
+    if not graph:
         raise HTTPException(status_code=404, detail="Workflow not found")
-
-    workflow = json.loads(workflow_data)
-    tasks = workflow.get("tasks", [])
-
-    # Find the task and its dependencies
-    for task in tasks:
-        if task.get("name") == task_id or task.get("id") == task_id:
-            return {
-                "task_id": task_id,
-                "workflow_id": workflow_id,
-                "dependencies": task.get("dependencies", [])
-            }
-
-    raise HTTPException(status_code=404, detail="Task not found in workflow")
+    internal = graph.id_of(task_id) or next((t["id"] for t in graph.tasks if t.get("name") == task_id), None)
+    if not internal:
+        raise HTTPException(status_code=404, detail="Task not found in workflow")
+    return {"task_id": task_id, "workflow_id": workflow_id, "dependencies": graph.deps(internal)}
 
 
 @router.get("/{workflow_id}/tasks/{task_id}/dependents")
@@ -503,31 +464,14 @@ async def get_task_dependents(
     task_id: str,
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """Get tasks that depend on a specific task"""
-
-    # Get workflow data
-    data_key = default_sharding.get_workflow_key("data", workflow_id)
-    workflow_data = await redis.hget(data_key.encode(), b"workflow")
-
-    if not workflow_data:
+    """The names of the tasks that depend on a task (the task by its id or its
+    name - a name used to match nothing: dependencies are stored by id)."""
+    graph = await run_graph.load(redis, workflow_id)
+    if not graph:
         raise HTTPException(status_code=404, detail="Workflow not found")
-
-    workflow = json.loads(workflow_data)
-    tasks = workflow.get("tasks", [])
-
-    # Find all tasks that depend on this task
-    dependents = []
-    for task in tasks:
-        task_name = task.get("name", task.get("id", ""))
-        dependencies = task.get("dependencies", [])
-        if task_id in dependencies:
-            dependents.append(task_name)
-
-    return {
-        "task_id": task_id,
-        "workflow_id": workflow_id,
-        "dependents": dependents
-    }
+    internal = graph.id_of(task_id) or next((t["id"] for t in graph.tasks if t.get("name") == task_id), None)
+    dependents = [(graph.task(d) or {}).get("name") or d for d in graph.dependents(internal)] if internal else []
+    return {"task_id": task_id, "workflow_id": workflow_id, "dependents": dependents}
 
 
 @router.post("/{workflow_id}/retry")
@@ -573,10 +517,9 @@ async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") ->
             b"timestamp": datetime.utcnow().isoformat().encode()
         }
     )
-    definition = await get_workflow_definition(redis, workflow_id) or {}
     open_tasks = 0
-    for task in definition.get("tasks", []):
-        status = await redis.hget(default_sharding.get_task_key(task["id"], workflow_id).encode(), b"status")
+    for task_id in await run_graph.task_ids(redis, workflow_id):
+        status = await redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
         if not status or status.decode() not in TASK_FINAL:
             open_tasks += 1
     return open_tasks
@@ -618,12 +561,12 @@ async def delete_workflow(
     state_key = default_sharding.get_workflow_key("state", workflow_id)
     if not await redis.exists(state_key.encode()):
         raise HTTPException(status_code=404, detail="Workflow not found")
-    definition = await get_workflow_definition(redis, workflow_id) or {}
+    task_count = len(await run_graph.task_ids(redis, workflow_id))
     deleted = await delete_run(redis, workflow_id)
     return {
         "workflow_id": workflow_id,
         "status": "deleted",
-        "deleted_tasks": len(definition.get("tasks", [])),
+        "deleted_tasks": task_count,
         "deleted_keys": deleted,
         "message": "Workflow and all associated data deleted successfully"
     }
@@ -739,10 +682,7 @@ async def get_workflow_events(
 
                 # Try to get minimum task execution time for more accurate started_at
                 try:
-                    shard = default_sharding.get_shard(workflow_id)
-                    graph_key = f"{{shard:{shard}}}:workflow:dependency:graph:{workflow_id}"
-                    graph_data = await redis.hgetall(graph_key.encode())
-                    task_ids = [k.decode() for k in graph_data.keys()] if graph_data else []
+                    task_ids = await run_graph.task_ids(redis, workflow_id)
 
                     min_task_start = None
                     for task_id in task_ids:
@@ -783,36 +723,10 @@ async def get_workflow_events(
                 })
 
     # Now get task events for all tasks in this workflow
-    # Get task IDs from dependency graph or task set
-    shard_bytes = await redis.hget(b"{shard:0}:index:workflow_shards", workflow_id.encode())
-    task_ids = set()
-
-    if shard_bytes:
-        # Direct lookup using shard
-        shard = shard_bytes.decode()
-        graph_key = f"{{shard:{shard}}}:workflow:dependency:graph:{workflow_id}"
-        graph_data = await redis.hgetall(graph_key.encode())
-
-        if graph_data:
-            task_ids = set(k.decode() for k in graph_data.keys())
-        else:
-            # Fallback to workflow:tasks set
-            task_list_key = default_sharding.get_workflow_key("tasks", workflow_id)
-            task_ids_bytes = await redis.smembers(task_list_key.encode())
-            task_ids = set(t.decode() for t in task_ids_bytes)
-
-    # Get workflow definition to map task IDs to names
-    task_id_to_name = {}
-    workflow_data_key = default_sharding.get_workflow_key("data", workflow_id)
-    workflow_data_raw = await redis.hget(workflow_data_key.encode(), b"workflow")
-    if workflow_data_raw:
-        try:
-            workflow_def = json.loads(workflow_data_raw.decode())
-            for task in workflow_def.get("tasks", []):
-                if "id" in task and "name" in task:
-                    task_id_to_name[task["id"]] = task["name"]
-        except (json.JSONDecodeError, AttributeError):
-            pass
+    # The run's tasks and their names (core/run_graph.py)
+    graph = await run_graph.load(redis, workflow_id)
+    task_ids = set(await run_graph.task_ids(redis, workflow_id)) if graph else set()
+    task_id_to_name = {t["id"]: t["name"] for t in graph.tasks if t.get("name")} if graph else {}
 
     # Fetch events for each task
     for task_id in task_ids:

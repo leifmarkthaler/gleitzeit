@@ -16,6 +16,9 @@
   claim).
 - Validation messages name the validation as written (`Validation 'check'
   failed`), not by its internal UUID (still in the event data).
+- `GET /workflows/{id}/tasks/{task}/dependents` found nothing when given a
+  task's name (dependencies are stored by id); both dependency endpoints
+  accept the name or the id.
 - A redelivered final failure (streams deliver at least once, e.g. after a
   worker crash) was counted twice: `failed_tasks` +1 again, `running_tasks`
   negative. Each failure is now counted once.

@@ -35,12 +35,10 @@ async def get_workflow_definition(redis, workflow_id: str) -> Optional[Dict[str,
 
 
 async def get_task_definition(redis, workflow_id: str, task_id: str) -> Optional[Dict[str, Any]]:
-    """The task as stored by the workflow loader (includes its `retry` settings)."""
-    workflow = await get_workflow_definition(redis, workflow_id)
-    for task in (workflow or {}).get("tasks", []):
-        if task.get("id") == task_id:
-            return task
-    return None
+    """The task as stored by the workflow loader (includes its `retry` settings).
+    Through the run's graph (core/run_graph.py), like every task read."""
+    from . import run_graph
+    return await run_graph.task(redis, workflow_id, task_id)
 
 
 class ResumeError(ValueError):

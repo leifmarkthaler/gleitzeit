@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 
 from .run_index import index_archived, unindex_archived, unindex_live, utc_timestamp
 from .sharding import default_sharding
+from . import run_graph
 
 logger = logging.getLogger(__name__)
 
@@ -326,7 +327,7 @@ async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]]
     shard = default_sharding.get_shard(workflow_id)
     definition = definition if definition is not None else await _definition(redis, workflow_id)
     task_ids = {t["id"] for t in definition.get("tasks", []) if t.get("id")}
-    task_ids |= {_text(t) for t in await redis.smembers(default_sharding.get_workflow_key("tasks", workflow_id).encode())}
+    task_ids |= set(await run_graph.task_ids(redis, workflow_id))     # the per-run task index
 
     keys = [default_sharding.get_workflow_key(kind, workflow_id) for kind in WORKFLOW_KEY_KINDS]
     keys += [f"{{shard:{shard}}}:events:{workflow_id}"]
@@ -370,7 +371,7 @@ async def delete_run(redis, workflow_id: str) -> int:
     await unindex_live(redis, workflow_id)
     await redis.hdel(b"{shard:0}:index:workflow_shards", wf)
     if task_ids:
-        await redis.hdel(b"{shard:0}:index:task_workflow", *[t.encode() for t in task_ids])
+        await redis.hdel(run_graph.TASK_WORKFLOW_INDEX, *[t.encode() for t in task_ids])
         await redis.zrem(due_index_key(shard).encode(),
                          *[default_sharding.get_timer_key("metadata", workflow_id, t).encode() for t in task_ids])
     # announced signals and retry bookkeeping (no hash tag: deleted one by one)

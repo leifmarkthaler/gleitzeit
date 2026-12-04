@@ -16,10 +16,11 @@ from ..core.sharding import default_sharding
 from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs
 from ..core.replay import plan_key
-from ..core.resolution import resolve_task_parameters, task_keys
+from ..core.resolution import resolve_task_parameters
 from ..core.statuses import TASK_FINAL
-from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_definition,
-                                   get_workflow_status, is_workflow_finished)
+from ..core import run_graph
+from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_status,
+                                   is_workflow_finished)
 from ..core.cache import LRUCache
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -164,14 +165,8 @@ class DependencyWorker(BaseWorker):
         # Build dependency graph
         dependency_graph = self.build_dependency_graph(workflow_data)
 
-        # Store dependency graph in Redis
-        graph_key = default_sharding.get_workflow_key("dependency:graph", workflow_id)
-        for task_id, deps in dependency_graph.items():
-            await self.redis.hset(
-                graph_key.encode(),
-                task_id.encode(),
-                json.dumps(deps).encode()
-            )
+        # Store the dependency index (derived from the definition - core/run_graph.py)
+        await run_graph.write_dependency_index(self.redis, workflow_id, dependency_graph)
 
         # A replay reuses results of the original run (see core/replay.py)
         reused, replay_plan = await self._apply_replay_plan(workflow_id, workflow_data)
@@ -408,18 +403,11 @@ class DependencyWorker(BaseWorker):
             logger.info(f"Task {task_id} completed after workflow {workflow_id} finished - not dispatching dependents")
             return
 
-        # Get dependency graph (all on same shard!)
-        graph_key = default_sharding.get_workflow_key("dependency:graph", workflow_id)
-        raw_graph = await self.redis.hgetall(graph_key.encode())
-
-        if not raw_graph:
+        # The run's dependencies (the index; core/run_graph.py)
+        dependency_graph = await run_graph.dependency_map(self.redis, workflow_id)
+        if not dependency_graph:
             logger.warning(f"No dependency graph found for workflow {workflow_id}")
             return
-
-        # Parse dependency graph
-        dependency_graph = {}
-        for tid, deps in raw_graph.items():
-            dependency_graph[tid.decode()] = json.loads(deps.decode())
 
         # Find newly ready tasks
         ready_tasks = await self.find_ready_tasks(
@@ -441,16 +429,10 @@ class DependencyWorker(BaseWorker):
                 ready_task_count=len(ready_tasks)
             )
 
+            graph = await run_graph.load(self.redis, workflow_id)
             for ready_task_id in ready_tasks:
-                # Get task data
-                workflow_data = await self.redis.hget(
-                    default_sharding.get_workflow_key("data", workflow_id).encode(),
-                    b"workflow"
-                )
-
-                if workflow_data:
-                    workflow = json.loads(workflow_data)
-                    task_data = self.find_task_by_id(workflow, ready_task_id)
+                if graph:
+                    task_data = graph.task(ready_task_id)
 
                     if task_data:
                         # Resolve parameters before emitting
@@ -591,9 +573,7 @@ class DependencyWorker(BaseWorker):
         retry (the TimerWorker drops retries of finished workflows). Tasks that are
         executing right now are left alone - they finish normally.
         """
-        graph = await self.redis.hgetall(
-            default_sharding.get_workflow_key("dependency:graph", workflow_id).encode())
-        all_tasks = {k.decode() for k in graph}
+        all_tasks = set(await run_graph.dependency_map(self.redis, workflow_id))
 
         def members(name):
             return default_sharding.get_workflow_key(name, workflow_id).encode()
@@ -646,8 +626,7 @@ class DependencyWorker(BaseWorker):
             logger.info(f"Not resuming {workflow_id}: none of {sorted(requested)} failed")
             return
 
-        graph = {k.decode(): json.loads(v) for k, v in
-                 (await self.redis.hgetall(key("dependency:graph"))).items()}
+        graph = await run_graph.dependency_map(self.redis, workflow_id)
         completed = members(await self.redis.smembers(key("tasks:completed")))
         blocked = members(await self.redis.smembers(key("tasks:blocked")))
 
@@ -697,7 +676,7 @@ class DependencyWorker(BaseWorker):
                               {workflow_id.encode(): datetime.utcnow().timestamp()})
 
         # Dispatch what can run now; the rest follows when its dependencies complete
-        workflow = await get_workflow_definition(self.redis, workflow_id) or {}
+        run = await run_graph.load(self.redis, workflow_id)
         dispatched = []
         for tid in sorted(retry | unblock):
             if not self._dependencies_met(graph.get(tid, []), completed):
@@ -706,7 +685,7 @@ class DependencyWorker(BaseWorker):
             # ran a task that a validation had stopped
             if not await self._admit(workflow_id, tid, graph.get(tid, []), graph):
                 continue
-            task_def = self.find_task_by_id(workflow, tid)
+            task_def = run.task(tid) if run else None
             if not task_def:
                 continue
             resolved = await self.resolve_task_parameters(task_def.copy(), workflow_id)
@@ -833,23 +812,14 @@ class DependencyWorker(BaseWorker):
                     if await self._admit(workflow_id, task_id, dependencies, dependency_graph):
                         ready_tasks.append(task_id)
 
-                        # Get workflow data to check task protocol
-                        workflow_data = await self.redis.hget(
-                            default_sharding.get_workflow_key("data", workflow_id).encode(),
-                            b"workflow"
-                        )
-
                         # Determine which counter to update based on task protocol
                         counter_field = b"running_tasks"
-                        if workflow_data:
-                            workflow = json.loads(workflow_data)
-                            task_def = self.find_task_by_id(workflow, task_id)
-                            if task_def:
-                                protocol = task_def.get('protocol', '')
-                                if protocol.startswith('timer/'):
-                                    counter_field = b"scheduled_tasks"
-                                elif protocol.startswith('signal/'):
-                                    counter_field = b"waiting_tasks"
+                        task_def = await run_graph.task(self.redis, workflow_id, task_id)
+                        protocol = (task_def or {}).get('protocol', '')
+                        if protocol.startswith('timer/'):
+                            counter_field = b"scheduled_tasks"
+                        elif protocol.startswith('signal/'):
+                            counter_field = b"waiting_tasks"
 
                         # Update appropriate task count in consolidated state
                         await self.redis.hincrby(
@@ -882,8 +852,8 @@ class DependencyWorker(BaseWorker):
         """
         counts = {"active": 0, "waiting": 0, "scheduled": 0, "paused": 0, "done": 0}
 
-        workflow = await get_workflow_definition(self.redis, workflow_id)
-        tasks = (workflow or {}).get("tasks", [])
+        graph = await run_graph.load(self.redis, workflow_id)
+        tasks = list(graph.tasks) if graph else []
         if not tasks:
             # Don't invent a status from missing data (this used to return "pending"
             # for every workflow because it read a key that is never written).
@@ -1026,12 +996,8 @@ class DependencyWorker(BaseWorker):
                 # This ensures the workflow completed_at is never before any task completed_at
                 workflow_completed_at = None
                 try:
-                    # Get all task IDs for this workflow
-                    shard = default_sharding.get_shard(workflow_id)
-                    graph_key = f"{{shard:{shard}}}:workflow:dependency:graph:{workflow_id}"
-                    graph_data = await self.redis.hgetall(graph_key.encode())
-
-                    task_ids = [k.decode() for k in graph_data.keys()] if graph_data else []
+                    # All task ids of this workflow
+                    task_ids = await run_graph.task_ids(self.redis, workflow_id)
 
                     # Get completed_at for each task
                     max_timestamp = None
@@ -1091,7 +1057,6 @@ class DependencyWorker(BaseWorker):
                 )
 
                 # Emit workflow completion event
-                shard = default_sharding.get_shard(workflow_id)
                 await self.redis.xadd(
                     default_sharding.get_stream_key("workflow:completed", workflow_id).encode(),
                     {
@@ -1124,16 +1089,9 @@ class DependencyWorker(BaseWorker):
 
         return initial_tasks
 
-    def find_task_by_id(self, workflow: Dict, task_id: str) -> Optional[Dict]:
-        """Find task data by ID"""
-        for task in workflow.get('tasks', []):
-            if task.get('id', task.get('name')) == task_id:
-                return task
-        return None
-
     async def _task_keys(self, workflow_id: str) -> Dict[str, str]:
         """{user task id: internal task id} for a workflow."""
-        return await task_keys(self.redis, workflow_id)
+        return await run_graph.task_keys(self.redis, workflow_id)
 
     async def resolve_task_parameters(self, task: Dict, workflow_id: str) -> Dict:
         """Resolve ${...} references and inject dependency results as `inputs`
@@ -1197,21 +1155,15 @@ class DependencyWorker(BaseWorker):
             None if the task should run, otherwise the outcome already recorded
             for it: "skipped", "blocked" or "failed"
         """
-        # Get workflow data to check task protocols
-        workflow_data = await self.redis.hget(
-            default_sharding.get_workflow_key("data", workflow_id).encode(),
-            b"workflow"
-        )
-
-        if not workflow_data:
+        # The run's tasks (to check the dependencies' protocols)
+        graph = await run_graph.load(self.redis, workflow_id)
+        if not graph:
             return None
-
-        workflow = json.loads(workflow_data)
 
         # Check each dependency
         for dep_id in dependencies:
             # Find the dependency task in workflow
-            dep_task = self.find_task_by_id(workflow, dep_id)
+            dep_task = graph.task(dep_id)
 
             if not dep_task:
                 continue
@@ -1343,7 +1295,7 @@ class DependencyWorker(BaseWorker):
                         if control:
                             skip_tasks = control.get('skip_tasks', [])
                             # Find current task to get its name
-                            current_task = self.find_task_by_id(workflow, task_id) or {}
+                            current_task = graph.task(task_id) or {}
                             names = {current_task.get('key'), current_task.get('name'), task_id}
                             if names & set(skip_tasks):
                                 await self.redis.hset(
@@ -1397,13 +1349,8 @@ class DependencyWorker(BaseWorker):
         if await is_workflow_finished(self.redis, workflow_id):
             return
 
-        # Get dependency graph to find dependent tasks
-        graph_key = default_sharding.get_workflow_key("dependency:graph", workflow_id)
-        dependency_graph = {}
-
-        graph_data = await self.redis.hgetall(graph_key.encode())
-        for tid, deps in graph_data.items():
-            dependency_graph[tid.decode()] = json.loads(deps.decode())
+        # The run's dependencies, to find the dependent tasks
+        dependency_graph = await run_graph.dependency_map(self.redis, workflow_id)
 
         # Find tasks that depend on the cancelled task
         dependent_tasks = []
@@ -1448,9 +1395,8 @@ class DependencyWorker(BaseWorker):
         """Handle workflow cancellation - cancel all non-terminal tasks"""
         logger.info(f"Processing workflow cancellation: {workflow_id}")
 
-        # The workflow's tasks (from its definition)
-        workflow = await get_workflow_definition(self.redis, workflow_id) or {}
-        task_ids = [task['id'] for task in workflow.get('tasks', [])]
+        # The run's tasks
+        task_ids = await run_graph.task_ids(self.redis, workflow_id)
 
         cancelled_count = 0
         for task_id_bytes in task_ids:

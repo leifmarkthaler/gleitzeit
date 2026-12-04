@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from .sharding import default_sharding
+from . import run_graph
 
 ARCHIVE_COUNTS = b"{shard:0}:archive:counts"
 
@@ -250,7 +251,6 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
                      workflow_id: Optional[str] = None) -> Tuple[List[Dict[str, Any]], bool]:
     """A page of tasks of the newest runs (or of one run), with details. Returns
     (tasks, more)."""
-    from .workflow_state import get_workflow_definition
 
     async def tasks_of(wf: str, archived: bool, run_name: str):
         if archived:
@@ -263,8 +263,8 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
                        "state": {"status": t.get("status", ""), "completed_at": t.get("completed_at", ""),
                                  "executed_at": t.get("executed_at", "")}}
             return
-        definition = await get_workflow_definition(redis, wf) or {}
-        for t in definition.get("tasks", []):
+        graph = await run_graph.load(redis, wf)
+        for t in (graph.tasks if graph else ()):
             values = await redis.hmget(default_sharding.get_task_key(t["id"], wf).encode(),
                                        [b"status", b"completed_at", b"executed_at"])
             h = dict(zip(("status", "completed_at", "executed_at"), (_t(v) for v in values)))
@@ -305,7 +305,6 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
 async def counts(redis) -> Dict[str, Dict[str, int]]:
     """Runs and tasks by status, tasks by type - live (bounded by the archive's
     retention) plus archived (counters). No keyspace SCAN."""
-    from .workflow_state import get_workflow_definition
     totals = await archive_counts(redis)
     runs, tasks, types = dict(totals["runs"]), dict(totals["tasks"]), dict(totals.get("types", {}))
 
@@ -319,7 +318,8 @@ async def counts(redis) -> Dict[str, Dict[str, int]]:
             if status is None:
                 continue
             add(runs, _t(status))
-            for t in (await get_workflow_definition(redis, wf) or {}).get("tasks", []):
+            graph = await run_graph.load(redis, wf)
+            for t in (graph.tasks if graph else ()):
                 add(tasks, _t(await redis.hget(default_sharding.get_task_key(t["id"], wf).encode(), b"status"))
                     or "pending")
                 add(types, (t.get("protocol") or "unknown").split("/")[0])

@@ -11,6 +11,7 @@ import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
 from ...core.statuses import TASK_FINAL
+from ...core import run_graph
 from ...core import replay
 from ...core.archive import ManifestRedis, archived_run, archived_task, get_archive
 from ...core.run_index import list_tasks
@@ -28,7 +29,7 @@ async def _find_task_state(redis: aioredis.Redis, task_id: str) -> Tuple[Optiona
     """Locate and decode the Redis hash that stores task state."""
 
     # First try to find the workflow ID for this task using the index
-    workflow_id_bytes = await redis.hget(b"{shard:0}:index:task_workflow", task_id.encode())
+    workflow_id_bytes = await redis.hget(run_graph.TASK_WORKFLOW_INDEX, task_id.encode())
 
     if workflow_id_bytes:
         # Found the workflow, now get its shard
@@ -82,11 +83,12 @@ def _decode_logs(entries):
     return decoded
 
 
-def _find_task_definition(workflow: Dict[str, Dict], task_id: str) -> Optional[Dict]:
-    for task in workflow.get("tasks", []):
-        if task.get("id") == task_id or task.get("name") == task_id:
-            return task
-    return None
+async def _task_definition(reader, workflow_id: str, task_id: str) -> Optional[Dict]:
+    """A task of a run (live or archived reader) by its id or its name."""
+    graph = await run_graph.load(reader, workflow_id)
+    if not graph:
+        return None
+    return graph.task(task_id) or next((t for t in graph.tasks if t.get("name") == task_id), None)
 
 
 @router.get("/list")
@@ -161,7 +163,7 @@ async def get_task(
     workflow_id = state.get("workflow_id")
     if not workflow_id:
         # Check the task->workflow index
-        workflow_id_bytes = await redis.hget(b"{shard:0}:index:task_workflow", task_id.encode())
+        workflow_id_bytes = await redis.hget(run_graph.TASK_WORKFLOW_INDEX, task_id.encode())
         if workflow_id_bytes:
             workflow_id = workflow_id_bytes.decode()
 
@@ -421,7 +423,7 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
         raise HTTPException(status_code=404, detail="Task not found")
     workflow_id = state.get("workflow_id")
     reader, manifest = await _reader(redis, workflow_id)
-    definition = _find_task_definition(await get_workflow_definition(reader, workflow_id) or {}, task_id)
+    definition = await _task_definition(reader, workflow_id, task_id)
     if not definition:
         raise HTTPException(status_code=404, detail="Task definition not found")
     recorded, missing = await get_input(reader, workflow_id, task_id)
@@ -462,7 +464,7 @@ async def task_attempts(task_id: str, redis: aioredis.Redis = Depends(get_redis)
     workflow_id = state.get("workflow_id")
     reader, manifest = await _reader(redis, workflow_id)
     recorded, missing = await get_input(reader, workflow_id, task_id)
-    definition = _find_task_definition(await get_workflow_definition(reader, workflow_id) or {}, task_id) or {}
+    definition = await _task_definition(reader, workflow_id, task_id) or {}
     workflow_status = await reader.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
     if manifest:
         attempts = next((t["attempts"] for t in manifest["tasks"] if t["task_id"] == task_id), [])
@@ -496,7 +498,7 @@ async def cancel_task(
     workflow_id = (state or {}).get("workflow_id")
     if not workflow_id:
         # not dispatched yet: no state, but the loader indexed it
-        raw = await redis.hget(b"{shard:0}:index:task_workflow", task_id.encode())
+        raw = await redis.hget(run_graph.TASK_WORKFLOW_INDEX, task_id.encode())
         workflow_id = raw.decode() if raw else None
     if not workflow_id:
         raise HTTPException(status_code=404, detail="Task not found")
