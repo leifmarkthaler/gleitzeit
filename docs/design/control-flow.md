@@ -128,18 +128,89 @@ them. Appending nodes **keeps every one of these assumptions true**:
   the graph at HEAD (or at a version) instead of the definition.
 - Auditing gets better: the history says when which tasks appeared, and why.
 
-### Data model
+### Organisation: layers, objects, refs
 
-| | |
-|---|---|
-| Node | as a task today, plus `origin`: `definition` / `map` / `loop` / `added`, and `template` (the node it was made from, e.g. `summarise`) |
-| Commit | `{version, parent, nodes: [...], cause: {kind, by_task or author, detail}, at}`, content-addressed (`sha256`) |
-| HEAD | the run's latest version number |
-| Node ids | from the template and position: `summarise[3]` (map item 3), `critique#2` (loop iteration 2), added nodes by their own `id` (must be unique in the run) |
+Modelled on git's object model - immutable content-addressed objects plus a
+few mutable pointers - but not using git itself (a repository per run would
+be far too slow and coarse; the model is what is worth taking).
 
-In Redis: the commits as a list per run (`{shard:N}:workflow:graph:<run>`),
-HEAD in the run state; the dependency graph and the per-run task index
-(today written once by the loader) extended by each commit.
+**Three layers, kept apart:**
+
+```
+ definitions (like a repo)      runs (like branches)            execution (like CI results)
+ ─────────────────────────      ─────────────────────           ───────────────────────────
+ brainstorm  d1 ── d2 ── d3     run A:  d2 ─ c1 ─ c2  (HEAD)    per node: status, attempts,
+   ref "brainstorm" → d3        run B:  d3 ─ c1'                result → blob (immutable)
+   tag "prod" → d2              replay of A:  A@c1 ─ c1'' ...
+```
+
+1. **Definitions** - a submitted workflow is an object; the same definition
+   submitted twice is the same object ("which runs used exactly this?").
+   Later: a ref per workflow name, so edits to a workflow have a history, and
+   tags (`prod`). *Optional, a later step.*
+2. **Runs** - a run is a branch whose root is its definition object; every
+   runtime change (map, loop, added task) is a commit on top; the run's ref
+   points to its HEAD. A replay is a new branch from a commit of the original
+   (v0 or vN).
+3. **Execution** - status, attempts and results per node: attached to node
+   ids, **not part of any hash** (like CI results attached to a git commit).
+   Status changes (pending → running → completed) are mutable; a completed
+   result is immutable (a blob).
+
+The core decision: **commits describe what should run; execution records what
+happened.** If statuses were part of commits, every status change would be a
+commit - noise, and a conflict between workers.
+
+**Objects** - immutable, addressed by the sha256 of their canonical JSON
+(sorted keys, no whitespace):
+
+| Object | Contents | git |
+|---|---|---|
+| blob | a value: a result, a large input (exists today) | blob |
+| node | task spec: id, type, method, params, dependencies (node ids), join, `origin` (`definition` / `map` / `loop` / `added`), `template` (e.g. `summarise`) | tree entry |
+| commit | parent commit, node objects added, cause (`{kind, by_task or author, detail}`), time | commit |
+| definition | the workflow as submitted (normalised) | the root commit of a run |
+
+**Node ids** come from the template and position: `summarise[3]` (map item
+3), `critique#2` (loop iteration 2); added nodes keep their own `id` (unique in
+the run, without `[` or `#`).
+
+**Refs** - the only mutable things besides execution state:
+
+- `runs/<run id>` → the run's HEAD commit; moved only by `commit_nodes()`
+  (compare-and-swap);
+- later: `workflows/<name>` → a definition, and tags.
+
+**Storage:**
+
+- *Live, in Redis:* per run the commit list (`{shard:N}:workflow:graph:<run>`)
+  and HEAD in the run state; plus a **materialised index** of the graph at
+  HEAD - the dependency graph and the per-run task index (today written once
+  by the loader), extended by each commit. Like git's index it is derived:
+  rebuildable from the commits at any time (reconciliation can check it).
+- *Archive (filesystem / S3):* `objects/sha256/<ab>/<rest>` for nodes,
+  commits and definitions, next to today's `blobs/`; `refs/runs/<run id>`.
+  The existing mark-and-sweep GC extends naturally: everything reachable from
+  a ref (and the manifests) stays.
+
+**What falls out of it:**
+
+- **Result reuse like a build cache.** A node's *execution key* is the hash
+  of its node object plus the hashes of its resolved inputs. Equal key →
+  equal result: a replay reuses every result whose node *and* inputs are
+  unchanged - automatically, instead of today's rules - and only what
+  actually changed runs again (an LLM finding 6 documents instead of 5
+  re-runs only what depends on that). Opt-out per task for non-deterministic
+  steps that must run again (`cache: false`).
+- **Diff between runs or versions:** nodes added/changed, and per node the
+  inputs and results side by side - "what changed between the original and
+  the replay".
+- **Integrity:** an archived run can be verified - its commits form a hash
+  chain from the definition; nothing can be changed afterwards unnoticed.
+
+**Not taken from git:** merges (runs do not merge - there is no meaningful
+merge of two executions), rewriting history (rebase, amend: append-only is the
+point), git as storage.
 
 ### Committing
 
@@ -253,11 +324,12 @@ POST /workflows/{id}/tasks        {"tasks": [...], "author": "planner"}
 
 ### Archive and UI
 
-- The archive manifest stores the commit chain; commits are content-addressed
-  objects like blobs (`commits/sha256/...`).
+- The archive manifest references the run's ref and commit chain; the objects
+  themselves are in `objects/` (see Organisation).
 - The run page shows the history (v0, v1 ... with causes), the graph at
   HEAD, and instances grouped under their template.
-- API: `GET /workflows/{id}/graph?version=N`, `GET /workflows/{id}/history`.
+- API: `GET /workflows/{id}/graph?version=N`, `GET /workflows/{id}/history`,
+  later `GET /workflows/{a}/diff/{b}`.
 
 ## 3. Cancel a task
 
@@ -374,6 +446,8 @@ for anyway, with a clear target - every reader goes through `run_graph()`.
    by **adding tasks** (2c), the simplest use.
 4. **Map** - commits made by the DependencyWorker; collectors.
 5. **Loops** - map's mechanism plus the `until` check.
+6. Later, on the same objects: **diff** between runs; **result reuse by
+   execution key** in replays; **definition refs and tags** (layer 1).
 
 Each step keeps existing workflows working unchanged; the test suite plus
 end-to-end tests per pattern (the WCP numbers above) show it.
@@ -394,3 +468,14 @@ end-to-end tests per pattern (the WCP numbers above) show it.
 5. **Who may add tasks?** Today one token can do everything. *Suggestion:*
    same as submitting a workflow for now; scoped tokens (e.g. "may only add
    tasks of type python/shell to run X") come with token scopes.
+6. **Hashing:** *Suggestion:* sha256 of canonical JSON (sorted keys, no
+   whitespace, UTF-8) - the archive's blobs already use sha256; a hash format
+   change later would need a migration, so it is fixed now.
+7. **Should execution keys reuse results across runs** (not only within a
+   replay's lineage)? *Suggestion: not by default* - reusing a result from an
+   unrelated run is surprising and has privacy implications (another
+   project's data); allow it per workflow (`cache: shared`) later.
+8. **Do definitions become objects already in step 3** (before refs and
+   tags)? *Suggestion: yes* - storing the definition as an object costs
+   nothing and gives "runs of this exact definition" immediately; refs and
+   tags can follow.
