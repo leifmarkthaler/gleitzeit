@@ -18,7 +18,7 @@ from ..core.blobs import contains_ref, copy_blobs
 from ..core.replay import plan_key
 from ..core.resolution import resolve_task_parameters
 from ..core.statuses import TASK_FINAL
-from ..core import run_graph
+from ..core import run_graph, run_progress
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_status,
                                    is_workflow_finished)
 from ..core.cache import LRUCache
@@ -236,33 +236,14 @@ class DependencyWorker(BaseWorker):
         workflow_description = workflow_data.get('description', '')
         workflow_version = workflow_data.get('version', '1.0.0')
 
-        # Determine initial workflow status based on initial tasks
-        # Count task types in initial tasks
-        scheduled_count = sum(1 for task in initial_tasks if task.get('protocol', '').startswith('timer/'))
-        signal_count = sum(1 for task in initial_tasks if task.get('protocol', '').startswith('signal/'))
-        active_count = len(initial_tasks) - scheduled_count - signal_count
-
-        # Determine initial status intelligently
-        if active_count > 0:
-            # Has actively running tasks
-            initial_status = b"running"
-            running_count = active_count
-            waiting_count = signal_count
-        elif signal_count > 0:
-            # Only signal tasks (waiting for signals)
-            initial_status = b"waiting"
-            running_count = 0
-            waiting_count = signal_count
-        elif scheduled_count > 0:
-            # Only scheduled tasks (waiting for timers)
-            initial_status = b"scheduled"
-            running_count = 0
-            waiting_count = 0
-        else:
-            # No initial tasks (all tasks have dependencies)
-            initial_status = b"running"
-            running_count = 0
-            waiting_count = 0
+        # In-flight counters of the initial tasks - by the shared rule
+        # (core/run_progress.py; signal/send counted as waiting before)
+        counters = [run_progress.dispatch_counter(t) for t in initial_tasks]
+        running_count = counters.count(b"running_tasks")
+        waiting_count = counters.count(b"waiting_tasks")
+        scheduled_count = counters.count(b"scheduled_tasks")
+        initial_status = (b"running" if running_count or not initial_tasks
+                          else b"waiting" if waiting_count else b"scheduled")
 
         await self.redis.hset(
             default_sharding.get_workflow_key("state", workflow_id).encode(),
@@ -390,18 +371,20 @@ class DependencyWorker(BaseWorker):
             1
         )
 
-        # Decrement running tasks
-        await self.redis.hincrby(
-            default_sharding.get_workflow_key("state", workflow_id).encode(),
-            b"running_tasks",
-            -1
-        )
-
         # A finished workflow (e.g. failed because another branch failed for good)
         # must not start new tasks or have its final status recomputed.
         if await is_workflow_finished(self.redis, workflow_id):
             logger.info(f"Task {task_id} completed after workflow {workflow_id} finished - not dispatching dependents")
             return
+
+        # It left the counter it was dispatched in (running / scheduled / waiting).
+        # (A finished run has all in-flight counters at 0 - decrementing them then
+        # made them negative.)
+        await self.redis.hincrby(
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
+            run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)),
+            -1
+        )
 
         # The run's dependencies (the index; core/run_graph.py)
         dependency_graph = await run_graph.dependency_map(self.redis, workflow_id)
@@ -498,12 +481,13 @@ class DependencyWorker(BaseWorker):
             1
         )
 
-        # Decrement running tasks
-        await self.redis.hincrby(
-            default_sharding.get_workflow_key("state", workflow_id).encode(),
-            b"running_tasks",
-            -1
-        )
+        # It left its in-flight counter (only while the run is active - see completion)
+        if not await is_workflow_finished(self.redis, workflow_id):
+            await self.redis.hincrby(
+                default_sharding.get_workflow_key("state", workflow_id).encode(),
+                run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)),
+                -1
+            )
 
         # Mark task as failed in the failed set
         await self.redis.sadd(
@@ -540,7 +524,9 @@ class DependencyWorker(BaseWorker):
                     b"completed_at": datetime.utcnow().isoformat().encode(),
                     b"blocked_tasks": str(blocked_count).encode(),
                     b"pending_tasks": b"0",
-                    b"running_tasks": b"0"
+                    b"running_tasks": b"0",
+                    b"scheduled_tasks": b"0",
+                    b"waiting_tasks": b"0",
                 }
             )
 
@@ -698,7 +684,7 @@ class DependencyWorker(BaseWorker):
                     b"timestamp": datetime.utcnow().isoformat().encode(),
                 },
             )
-            await self.redis.hincrby(state_key, b"running_tasks", 1)
+            await self.redis.hincrby(state_key, run_progress.dispatch_counter(task_def), 1)
             dispatched.append(tid)
 
         await self.event_store.store_event(
@@ -812,14 +798,9 @@ class DependencyWorker(BaseWorker):
                     if await self._admit(workflow_id, task_id, dependencies, dependency_graph):
                         ready_tasks.append(task_id)
 
-                        # Determine which counter to update based on task protocol
-                        counter_field = b"running_tasks"
-                        task_def = await run_graph.task(self.redis, workflow_id, task_id)
-                        protocol = (task_def or {}).get('protocol', '')
-                        if protocol.startswith('timer/'):
-                            counter_field = b"scheduled_tasks"
-                        elif protocol.startswith('signal/'):
-                            counter_field = b"waiting_tasks"
+                        # The in-flight counter it counts in (core/run_progress.py)
+                        counter_field = run_progress.dispatch_counter(
+                            await run_graph.task(self.redis, workflow_id, task_id))
 
                         # Update appropriate task count in consolidated state
                         await self.redis.hincrby(
@@ -973,24 +954,17 @@ class DependencyWorker(BaseWorker):
             blocked_count = len(blocked_set)
             failed_count = len(failed_set)
 
-            # Workflow is complete when all tasks are either completed, skipped, blocked, or failed
+            # The shared rule (core/run_progress.py - the reconciliation uses it too)
             accounted_tasks = completed + skipped_count + blocked_count + failed_count
+            counts = run_progress.empty_counts()
+            counts.update(completed=completed, skipped=skipped_count, blocked=blocked_count,
+                          failed=failed_count, pending=max(0, total - accounted_tasks))
+            final = run_progress.final_status(counts) if total > 0 else None
 
-            if accounted_tasks >= total and total > 0:
-                # Determine overall workflow status
-                if failed_count > 0:
-                    workflow_status = b"failed"
-                    logger.info(f"Workflow {workflow_id} failed with {failed_count} failed tasks")
-                elif blocked_count > 0:
-                    # Blocked tasks prevent workflow completion - similar to failed
-                    workflow_status = b"failed"
-                    logger.info(f"Workflow {workflow_id} failed with {blocked_count} blocked tasks")
-                elif skipped_count > 0:
-                    workflow_status = b"completed_with_skips"
-                    logger.info(f"Workflow {workflow_id} completed with {skipped_count} skipped tasks")
-                else:
-                    workflow_status = b"completed"
-                    logger.info(f"Workflow {workflow_id} completed successfully!")
+            if final:
+                workflow_status = final.encode()
+                logger.info(f"Workflow {workflow_id} {final} (completed={completed}, skipped={skipped_count}, "
+                            f"blocked={blocked_count}, failed={failed_count})")
 
                 # Find the maximum completed_at timestamp from all tasks to use as workflow completion time
                 # This ensures the workflow completed_at is never before any task completed_at
@@ -1052,6 +1026,8 @@ class DependencyWorker(BaseWorker):
                         b"blocked_tasks": str(blocked_count).encode(),
                         b"failed_tasks": str(failed_count).encode(),
                         b"running_tasks": b"0",  # All tasks done
+                        b"scheduled_tasks": b"0",
+                        b"waiting_tasks": b"0",
                         b"pending_tasks": b"0"   # All tasks done
                     }
                 )

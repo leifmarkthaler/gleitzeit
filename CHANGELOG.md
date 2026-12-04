@@ -16,6 +16,17 @@
   claim).
 - Validation messages name the validation as written (`Validation 'check'
   failed`), not by its internal UUID (still in the event data).
+- In-flight counters leaked: a timer stayed in `scheduled_tasks`, a signal
+  task in `waiting_tasks` after it ended, `signal/send` counted as waiting,
+  and resume counted every task as running. One rule now decides the counter
+  at dispatch and when the task ends; they return to 0.
+- The reconciliation used its own completion rule (completed == total): a run
+  with skipped tasks that the DependencyWorker missed would have been failed
+  as stalled. It now decides with the DependencyWorker's rule, from the task
+  statuses, and finishes it as `completed_with_skips`; runs it finishes are
+  archived (they were never added to the archive index); it no longer
+  rewrites `completed_tasks`/`failed_tasks` (racing with the DependencyWorker
+  could count a task twice).
 - `GET /workflows/{id}/tasks/{task}/dependents` found nothing when given a
   task's name (dependencies are stored by id); both dependency endpoints
   accept the name or the id.

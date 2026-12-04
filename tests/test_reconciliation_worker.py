@@ -206,34 +206,6 @@ class TestBug2_4_9_AllTaskCounters:
         # Should have NO task_count_mismatch
         assert not any('task_count_mismatch' in i for i in inconsistencies)
 
-    @pytest.mark.asyncio
-    async def test_detects_mismatch_with_missing_counters(self, worker):
-        """Verify mismatch detected when counters don't add up"""
-        workflow_id = "wf-123"
-        shard = 0
-
-        workflow = {
-            b'total_tasks': b'100',
-            b'completed_tasks': b'50',
-            b'failed_tasks': b'5',
-            b'running_tasks': b'10',
-            b'pending_tasks': b'20',
-            b'waiting_tasks': b'10',
-            b'blocked_tasks': b'0',  # Missing 5!
-            b'skipped_tasks': b'0',
-            b'status': b'running'
-        }
-
-        worker.redis.hget = AsyncMock(return_value=None)
-
-        inconsistencies = await worker.check_workflow_consistency(
-            workflow_id, workflow, shard
-        )
-
-        # Total = 95, but should be 100
-        assert any('task_count_mismatch' in i for i in inconsistencies)
-
-
 class TestBug3_ZombieDetection:
     """Test Bug #3: Zombie detection accounts for waiting tasks"""
 
@@ -302,33 +274,6 @@ class TestBug6_StatusTransitionToWaiting:
     """Test Bug #6: Workflow status transitions to waiting"""
 
     @pytest.mark.asyncio
-    async def test_detects_should_be_waiting(self, worker):
-        """Verify workflows with only waiting tasks get flagged"""
-        workflow_id = "wf-123"
-        shard = 0
-
-        workflow = {
-            b'total_tasks': b'10',
-            b'completed_tasks': b'5',
-            b'failed_tasks': b'0',
-            b'running_tasks': b'0',
-            b'pending_tasks': b'0',
-            b'waiting_tasks': b'5',  # Should transition to waiting!
-            b'blocked_tasks': b'0',
-            b'skipped_tasks': b'0',
-            b'status': b'running'
-        }
-
-        worker.redis.hget = AsyncMock(return_value=None)
-
-        inconsistencies = await worker.check_workflow_consistency(
-            workflow_id, workflow, shard
-        )
-
-        # Should detect status_should_be_waiting
-        assert any('status_should_be_waiting' in i for i in inconsistencies)
-
-    @pytest.mark.asyncio
     async def test_mark_workflow_waiting_uses_lua_script(self, worker):
         """Verify mark_workflow_waiting uses Lua script for atomicity"""
         workflow_id = "wf-123"
@@ -355,54 +300,6 @@ class TestBug6_StatusTransitionToWaiting:
 
 class TestBug7_AllTaskStatuses:
     """Test Bug #7: recalculate_task_counts handles all 17 statuses"""
-
-    @pytest.mark.asyncio
-    async def test_counts_all_task_statuses(self, worker):
-        """Verify all task statuses are counted correctly"""
-        workflow_id = "wf-123"
-        shard = 0
-
-        # Mock task IDs
-        worker.get_workflow_task_ids = AsyncMock(return_value=[
-            'task-1', 'task-2', 'task-3', 'task-4', 'task-5',
-            'task-6', 'task-7', 'task-8', 'task-9', 'task-10'
-        ])
-
-        # Mock tasks with various statuses
-        task_statuses = [
-            {b'status': b'pending'},
-            {b'status': b'running'},
-            {b'status': b'executing'},  # Should map to 'running'
-            {b'status': b'waiting'},
-            {b'status': b'waiting_signal'},  # Should map to 'waiting'
-            {b'status': b'completed'},
-            {b'status': b'failed'},
-            {b'status': b'blocked'},
-            {b'status': b'skipped'},
-            {b'status': b'cancelled'},
-        ]
-
-        worker.get_task = AsyncMock(side_effect=task_statuses)
-        worker.redis.hset = AsyncMock()
-
-        await worker.recalculate_task_counts(workflow_id, shard)
-
-        # Verify hset was called with all counters
-        call_args = worker.redis.hset.call_args
-        mapping = call_args[1]['mapping']
-
-        assert b'pending_tasks' in mapping
-        assert b'running_tasks' in mapping  # Should include 'executing'
-        assert b'waiting_tasks' in mapping  # Should include 'waiting_signal'
-        assert b'completed_tasks' in mapping
-        assert b'failed_tasks' in mapping
-        assert b'blocked_tasks' in mapping
-        assert b'skipped_tasks' in mapping
-
-        # Verify correct key was used
-        expected_key = default_sharding.get_workflow_key("state", workflow_id)
-        assert call_args[0][0] == expected_key.encode()
-
 
 class TestBug8_StreamKeyPatterns:
     """Test Bug #8: Correct stream key patterns for events"""
@@ -603,24 +500,111 @@ class TestEdgeCases:
         # Should return None
         assert workflow is None
 
+
+# ---------------------------------------------------------------- the shared rule (core/run_progress.py)
+
+from unittest.mock import patch
+from gleitzeit.core import run_progress
+
+
+def _counts(**kw):
+    counts = run_progress.empty_counts()
+    counts.update(kw)
+    return counts
+
+
+class TestDecisionsFromTaskStatuses:
+    """The reconciliation decides from the task statuses, not from counters."""
+
     @pytest.mark.asyncio
-    async def test_handles_missing_task_status(self, worker):
-        """Verify tasks with no status field are skipped or handled gracefully"""
-        workflow_id = "wf-123"
-        shard = 0
+    async def test_should_be_waiting_when_only_signal_waits_are_open(self, worker):
+        state = {b'status': b'running', b'failed_tasks': b'0', b'waiting_tasks': b'1'}
+        with patch.object(run_progress, "count_tasks", AsyncMock(return_value=_counts(completed=3, waiting=1))):
+            found = await worker.check_workflow_consistency("wf", state, 0)
+        assert any(i.startswith("status_should_be_waiting") for i in found)
 
-        worker.get_workflow_task_ids = AsyncMock(return_value=['task-1'])
-        # Task with no status - .get(b'status', b'pending') will use default
-        worker.get_task = AsyncMock(return_value={b'id': b'task-1'})  # No status field
+    @pytest.mark.asyncio
+    async def test_completion_with_skips_is_detected(self, worker):
+        state = {b'status': b'running', b'failed_tasks': b'0'}
+        with patch.object(run_progress, "count_tasks", AsyncMock(return_value=_counts(completed=2, skipped=1))):
+            found = await worker.check_workflow_consistency("wf", state, 0)
+        assert "completion_undetected: completed_with_skips" in found     # completed == total only, before
+
+    @pytest.mark.asyncio
+    async def test_leaked_in_flight_counters_are_stale(self, worker):
+        state = {b'status': b'running', b'failed_tasks': b'0', b'scheduled_tasks': b'1'}   # a timer that ended
+        with patch.object(run_progress, "count_tasks", AsyncMock(return_value=_counts(completed=1, running=0))):
+            found = await worker.check_workflow_consistency("wf", state, 0)
+        assert any(i.startswith("counters_stale") for i in found)
+
+    @pytest.mark.asyncio
+    async def test_counter_repair_never_rewrites_completed_or_failed(self, worker):
         worker.redis.hset = AsyncMock()
+        with patch.object(run_progress, "count_tasks",
+                          AsyncMock(return_value=_counts(pending=1, running=2, waiting=1, completed=5, failed=1))):
+            await worker.recalculate_task_counts("wf", 0)
+        mapping = worker.redis.hset.call_args[1]["mapping"]
+        assert (mapping[b'pending_tasks'], mapping[b'running_tasks'], mapping[b'waiting_tasks']) == (b'1', b'2', b'1')
+        assert b'completed_tasks' not in mapping and b'failed_tasks' not in mapping
 
-        await worker.recalculate_task_counts(workflow_id, shard)
 
-        # Verify hset was called (task counts updated)
-        assert worker.redis.hset.called
-        call_args = worker.redis.hset.call_args
-        mapping = call_args[1]['mapping']
+def test_final_status_rule():
+    assert run_progress.final_status(_counts(completed=2, running=1)) is None
+    assert run_progress.final_status(_counts(completed=2)) == "completed"
+    assert run_progress.final_status(_counts(completed=1, skipped=1)) == "completed_with_skips"
+    assert run_progress.final_status(_counts(completed=1, blocked=1)) == "failed"
+    assert run_progress.final_status(_counts()) is None
+    assert run_progress.category(None) == "pending" and run_progress.category(b"executing") == "running"
 
-        # When task has no status field, get() returns default b'pending' → decoded as 'pending'
-        pending_count = int(mapping[b'pending_tasks'].decode())
-        assert pending_count == 1
+
+def test_dispatch_counter_rule():
+    assert run_progress.dispatch_counter({"protocol": "timer/v1", "method": "timer/sleep"}) == b"scheduled_tasks"
+    assert run_progress.dispatch_counter({"protocol": "signal/v1", "method": "signal/wait"}) == b"waiting_tasks"
+    assert run_progress.dispatch_counter({"protocol": "signal/v1", "method": "signal/send"}) == b"running_tasks"
+    assert run_progress.dispatch_counter({"protocol": "python/v1"}) == b"running_tasks"
+    assert run_progress.dispatch_counter(None) == b"running_tasks"
+
+
+# ---------------------------------------------------------------- against Redis (db 15)
+
+@pytest.fixture
+async def real_worker(worker):
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    worker.redis = aioredis.from_url(REDIS_URL, db=15)
+    await worker.redis.flushdb()
+    yield worker
+    await worker.redis.flushdb()
+    await worker.redis.aclose()
+
+
+async def _run(r, wf, statuses, **state):
+    tasks = [{"id": f"t{i}", "key": f"t{i}"} for i in range(len(statuses))]
+    await r.hset(default_sharding.get_workflow_key("data", wf), "workflow", json.dumps({"name": wf, "tasks": tasks}))
+    for t, status in zip(tasks, statuses):
+        await r.hset(default_sharding.get_task_key(t["id"], wf), mapping={"status": status})
+    await r.hset(default_sharding.get_workflow_key("state", wf), mapping={"status": "running", **state})
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_a_finished_run_with_skips_is_completed_and_archivable(real_worker):
+    r, wf = real_worker.redis, "workflow-recon-skips"
+    await _run(r, wf, ["completed", "completed", "skipped"], total_tasks="3", completed_tasks="2", failed_tasks="0")
+    await real_worker.reconcile_workflow(wf, default_sharding.get_shard(wf))
+    assert (await r.hget(default_sharding.get_workflow_key("state", wf), "status")) == b"completed_with_skips"
+    from gleitzeit.core.archive import finished_index_key
+    assert await r.zscore(finished_index_key(default_sharding.get_shard(wf)), wf) is not None   # archived later
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_leaked_counters_are_repaired_completed_untouched(real_worker):
+    r, wf = real_worker.redis, "workflow-recon-leak"
+    await _run(r, wf, ["completed", "running"], total_tasks="2", completed_tasks="1", failed_tasks="0",
+               running_tasks="1", scheduled_tasks="1", waiting_tasks="2")
+    await real_worker.reconcile_workflow(wf, default_sharding.get_shard(wf))
+    state = await r.hgetall(default_sharding.get_workflow_key("state", wf))
+    assert (state[b"running_tasks"], state[b"scheduled_tasks"], state[b"waiting_tasks"]) == (b"1", b"0", b"0")
+    assert state[b"completed_tasks"] == b"1" and state[b"status"] == b"running"
+

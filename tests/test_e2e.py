@@ -495,6 +495,34 @@ async def test_resume_evaluates_validations_again(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_in_flight_counters_follow_the_tasks():
+    """running / waiting / scheduled count what is in flight, and return to 0.
+    (A timer stayed in scheduled_tasks, a signal task in waiting_tasks, and
+    signal/send counted as waiting.)"""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.sharding import default_sharding as sh
+
+    fields = [b"running_tasks", b"waiting_tasks", b"scheduled_tasks"]
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "counters", "tasks": [
+            sig("wait", "signal/wait", signal_name="counter-go", timeout=30),
+            py("slow", "import time; time.sleep(3); result = 1"),
+            sig("send", "signal/send", ["slow"], signal_name="counter-go"),
+            {"id": "nap", "type": "timer", "method": "timer/sleep", "depends_on": ["wait"],
+             "params": {"duration": 1}}]})).workflow_id
+        r = aioredis.from_url(REDIS_URL)
+        state_key = sh.get_workflow_key("state", wf).encode()
+        await asyncio.sleep(1.5)
+        during = [int(v or 0) for v in await r.hmget(state_key, fields)]
+        status, _ = await finish(c, wf, timeout=30)
+        after = [int(v or 0) for v in await r.hmget(state_key, fields)]
+        await r.aclose()
+    assert during == [1, 1, 0]          # slow running, wait waiting, nothing scheduled yet
+    assert status == "completed" and after == [0, 0, 0]
+
+
+@pytest.mark.asyncio
 async def test_finished_runs_and_tasks_cannot_be_cancelled():
     status, tasks = await run([py("x", "result = 1")])
     assert status == "completed"

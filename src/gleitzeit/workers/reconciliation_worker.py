@@ -16,7 +16,8 @@ from contextlib import asynccontextmanager
 from .base import BaseWorker, WorkerConfig
 from ..core.models import WorkflowStatus
 from ..core.resolution import resolve_task_parameters
-from ..core import run_graph
+from ..core import run_graph, run_progress
+from ..core.archive import mark_finished
 from ..core.task_record import finish_attempt
 from ..core.sharding import default_sharding
 from ..core.reconciliation_sharding import ReconciliationShardAssignment
@@ -447,87 +448,61 @@ class WorkflowReconciliationWorker(BaseWorker):
     async def check_workflow_consistency(
         self, workflow_id: str, workflow: Dict, shard: int
     ) -> List[str]:
-        """
-        Check workflow for inconsistencies.
+        """Inconsistencies of a running run, decided by the shared rule
+        (core/run_progress.py) on the task statuses - the truth.
 
-        Returns:
-            List of inconsistency descriptions
+        The counters in the run state are a fast copy: completed_tasks and
+        failed_tasks belong to the DependencyWorker (guarded by its sets - they
+        are never rewritten here: a rewrite racing with its increment counted a
+        task twice); the in-flight counters are repaired when they are
+        impossible (negative, or more in flight than open tasks).
         """
         inconsistencies = []
 
-        # Parse workflow counts
-        def get_int(key: bytes, default: int = 0) -> int:
+        def get_int(key: bytes) -> int:
             val = workflow.get(key, b'0')
-            if isinstance(val, bytes):
-                val = val.decode()
-            return int(val) if val else default
+            val = val.decode() if isinstance(val, bytes) else val
+            try:
+                return int(val) if val else 0
+            except ValueError:
+                return 0
 
-        total_tasks = get_int(b'total_tasks', 0)
-        completed_tasks = get_int(b'completed_tasks', 0)
-        failed_tasks = get_int(b'failed_tasks', 0)
-        running_tasks = get_int(b'running_tasks', 0)
-        pending_tasks = get_int(b'pending_tasks', 0)
-        # Bug #2, #4, #9: Extract all task counters
-        waiting_tasks = get_int(b'waiting_tasks', 0)
-        blocked_tasks = get_int(b'blocked_tasks', 0)
-        skipped_tasks = get_int(b'skipped_tasks', 0)
+        counts = await run_progress.count_tasks(self.redis, workflow_id)
 
-        # Check 1: Task count consistency (include all counters)
-        total_accounted = (completed_tasks + failed_tasks + running_tasks +
-                          pending_tasks + waiting_tasks + blocked_tasks + skipped_tasks)
-        if total_accounted != total_tasks:
+        # In-flight counters that cannot be right (they used to leak: a timer
+        # stayed "scheduled", a signal task "waiting", after the task ended)
+        in_flight = {f: get_int(f) for f in (b'running_tasks', b'waiting_tasks', b'scheduled_tasks', b'pending_tasks')}
+        if min(in_flight.values()) < 0 or sum(in_flight.values()) > run_progress.open_tasks(counts):
             inconsistencies.append(
-                f"task_count_mismatch: total={total_tasks} but "
-                f"accounted={total_accounted} "
-                f"(completed={completed_tasks}, failed={failed_tasks}, "
-                f"running={running_tasks}, pending={pending_tasks}, "
-                f"waiting={waiting_tasks}, blocked={blocked_tasks}, skipped={skipped_tasks})"
-            )
+                "counters_stale: " + ", ".join(f"{k.decode()}={v}" for k, v in in_flight.items())
+                + f" but {run_progress.open_tasks(counts)} open tasks")
 
-        # Check 2: Hard fail policy enforcement
-        if failed_tasks > 0:
+        # The hard-fail policy: a task that failed for good ends the run
+        if get_int(b'failed_tasks') > 0:
             inconsistencies.append(
-                f"hard_fail_policy: workflow has {failed_tasks} failed tasks "
-                f"but status is still 'running'"
-            )
+                f"hard_fail_policy: workflow has {get_int(b'failed_tasks')} failed tasks "
+                f"but status is still 'running'")
 
-        # Check 3: Completion detection
-        if completed_tasks == total_tasks and total_tasks > 0 and failed_tasks == 0:
-            inconsistencies.append(
-                f"completion_undetected: all {total_tasks} tasks completed "
-                f"but status is still 'running'"
-            )
-
-        # Bug #3: Fix zombie detection to account for waiting tasks
-        # Check 4: Zombie workflow detection
-        if (running_tasks == 0 and pending_tasks == 0 and waiting_tasks == 0 and
-            completed_tasks < total_tasks):
-            # No active tasks but workflow incomplete - check last activity
+        final = run_progress.final_status(counts)
+        if final:
+            # every task is final but the run was not finished (it used to look
+            # for completed == total only: a run with skipped tasks never matched)
+            inconsistencies.append(f"completion_undetected: {final}")
+        elif counts["running"] + counts["waiting"] + counts["scheduled"] == 0:
+            # tasks are open but nothing runs, waits or sleeps: stuck if no activity
             last_activity = await self.get_last_workflow_activity(workflow_id, shard)
             if last_activity:
-                time_since_activity = (datetime.utcnow() - last_activity).total_seconds()
-                if time_since_activity > self.zombie_threshold:
+                idle = (datetime.utcnow() - last_activity).total_seconds()
+                if idle > self.zombie_threshold:
                     inconsistencies.append(
-                        f"zombie_workflow: no active tasks for {time_since_activity:.0f}s "
-                        f"(threshold={self.zombie_threshold}s)"
-                    )
-
-        # Get scheduled tasks count
-        scheduled_tasks = get_int(b'scheduled_tasks', 0)
-
-        # Bug #6: Check if workflow should transition to waiting status
-        if running_tasks == 0 and pending_tasks == 0 and waiting_tasks > 0 and scheduled_tasks == 0:
-            inconsistencies.append(
-                f"status_should_be_waiting: workflow has {waiting_tasks} waiting tasks "
-                f"but status is 'running'"
-            )
-
-        # Check if workflow should transition to scheduled status
-        if running_tasks == 0 and pending_tasks == 0 and waiting_tasks == 0 and scheduled_tasks > 0:
-            inconsistencies.append(
-                f"status_should_be_scheduled: workflow has {scheduled_tasks} scheduled tasks "
-                f"but status is 'running'"
-            )
+                        f"zombie_workflow: no active tasks for {idle:.0f}s "
+                        f"(threshold={self.zombie_threshold}s)")
+        else:
+            progress = run_progress.progress_status(counts)
+            if progress in ("waiting", "scheduled"):
+                inconsistencies.append(
+                    f"status_should_be_{progress}: only {progress} tasks are open "
+                    f"but status is 'running'")
 
         return inconsistencies
 
@@ -535,125 +510,48 @@ class WorkflowReconciliationWorker(BaseWorker):
         self, workflow_id: str, workflow: Dict, inconsistencies: List[str], shard: int
     ):
         """Fix workflow state based on detected inconsistencies"""
+        def found(prefix):
+            return next((i for i in inconsistencies if i.startswith(prefix)), None)
 
-        # Check what needs fixing
-        has_task_count_mismatch = any('task_count_mismatch' in i for i in inconsistencies)
-        has_failed_tasks = any('hard_fail_policy' in i for i in inconsistencies)
-        is_completed = any('completion_undetected' in i for i in inconsistencies)
-        is_zombie = any('zombie_workflow' in i for i in inconsistencies)
-        should_be_waiting = any('status_should_be_waiting' in i for i in inconsistencies)
-        should_be_scheduled = any('status_should_be_scheduled' in i for i in inconsistencies)
-
-        # Recalculate task counts if mismatch detected
-        if has_task_count_mismatch:
+        if found("counters_stale"):
             await self.recalculate_task_counts(workflow_id, shard)
-            # Re-fetch workflow after recalculation
-            workflow = await self.get_workflow(workflow_id, shard)
-            if not workflow:
-                return
 
+        completion = found("completion_undetected")
         # Apply state fixes (priority order matters)
-        if has_failed_tasks:
-            # Enforce hard fail policy
+        if found("hard_fail_policy"):
             await self.mark_workflow_failed(
-                workflow_id,
-                shard,
-                reason="Task failure detected during reconciliation"
-            )
-        elif is_completed:
-            # Mark as completed
-            await self.mark_workflow_completed(workflow_id, shard)
-        elif is_zombie:
-            # Mark as stalled/failed
+                workflow_id, shard, reason="Task failure detected during reconciliation")
+        elif completion:
+            await self.mark_workflow_completed(workflow_id, shard, status=completion.split(": ", 1)[1])
+        elif found("zombie_workflow"):
             await self.mark_workflow_failed(
-                workflow_id,
-                shard,
-                reason="Workflow stalled with no activity"
-            )
-        elif should_be_scheduled:
-            # Transition to scheduled status
+                workflow_id, shard, reason="Workflow stalled with no activity")
+        elif found("status_should_be_scheduled"):
             await self.mark_workflow_scheduled(workflow_id, shard)
-        elif should_be_waiting:
-            # Bug #6: Transition to waiting status
+        elif found("status_should_be_waiting"):
             await self.mark_workflow_waiting(workflow_id, shard)
 
     async def recalculate_task_counts(self, workflow_id: str, shard: int):
-        """
-        Recalculate workflow task counts from actual task states.
+        """Repair the in-flight counters (pending / running / waiting /
+        scheduled) from the task statuses (core/run_progress.py).
+
+        completed / failed / skipped / blocked are not rewritten: the
+        DependencyWorker owns them (guarded by its sets) - rewriting them while it
+        increments one counted that task twice, which can finish a run early.
         """
         try:
-            # Bug #15: Get all task IDs from workflow data (not from a non-existent set)
-            task_ids = await self.get_workflow_task_ids(workflow_id, shard)
-
-            # Bug #7: Track all task statuses, not just 5
-            counts = {
-                'pending': 0,
-                'running': 0,      # Also includes: executing, queued, routed, validating
-                'completed': 0,
-                'failed': 0,
-                'waiting': 0,      # Also includes: waiting_signal
-                'scheduled': 0,    # Timer/scheduled tasks
-                'blocked': 0,
-                'skipped': 0,
-                'cancelled': 0,
-                'paused': 0,
-                'other': 0
-            }
-
-            # Fetch actual task states
-            for task_id in task_ids:
-                task = await self.get_task(task_id, workflow_id, shard)
-                if task:
-                    status = task.get(b'status', b'pending').decode() if isinstance(task.get(b'status'), bytes) else task.get('status', 'pending')
-
-                    # Map status to workflow counter (with status aliasing)
-                    if status == 'pending':
-                        counts['pending'] += 1
-                    elif status in ['running', 'executing', 'queued', 'routed', 'validating']:
-                        counts['running'] += 1
-                    elif status in ['waiting', 'waiting_signal']:
-                        counts['waiting'] += 1
-                    elif status in ['scheduled', 'sleeping']:
-                        counts['scheduled'] += 1
-                    elif status == 'completed':
-                        counts['completed'] += 1
-                    elif status == 'failed':
-                        counts['failed'] += 1
-                    elif status == 'blocked':
-                        counts['blocked'] += 1
-                    elif status == 'skipped':
-                        counts['skipped'] += 1
-                    elif status == 'cancelled':
-                        counts['cancelled'] += 1
-                    elif status in ['paused', 'retry_pending', 'rewound']:
-                        counts['paused'] += 1
-                    else:
-                        counts['other'] += 1
-                        logger.warning(f"Unknown task status '{status}' for task {task_id} in workflow {workflow_id}")
-
-            # Bug #1: Use helper for workflow key
-            workflow_key = default_sharding.get_workflow_key("state", workflow_id)
-
-            # Bug #17: Always update timestamp
+            counts = await run_progress.count_tasks(self.redis, workflow_id)
             await self.redis.hset(
-                workflow_key.encode(),
+                default_sharding.get_workflow_key("state", workflow_id).encode(),
                 mapping={
                     b'pending_tasks': str(counts['pending']).encode(),
-                    b'running_tasks': str(counts['running']).encode(),
-                    b'completed_tasks': str(counts['completed']).encode(),
-                    b'failed_tasks': str(counts['failed']).encode(),
+                    b'running_tasks': str(counts['running'] + counts['paused']).encode(),
                     b'waiting_tasks': str(counts['waiting']).encode(),
                     b'scheduled_tasks': str(counts['scheduled']).encode(),
-                    b'blocked_tasks': str(counts['blocked']).encode(),
-                    b'skipped_tasks': str(counts['skipped']).encode(),
-                    b'updated_at': datetime.utcnow().isoformat().encode()
+                    b'updated_at': datetime.utcnow().isoformat().encode(),
                 }
             )
-
-            logger.info(
-                f"Recalculated task counts for workflow {workflow_id}: {counts}"
-            )
-
+            logger.info(f"Recalculated in-flight counters for workflow {workflow_id}: {counts}")
         except Exception as e:
             logger.error(f"Failed to recalculate task counts for {workflow_id}: {e}")
 
@@ -742,13 +640,18 @@ class WorkflowReconciliationWorker(BaseWorker):
                 }
             )
 
+            await mark_finished(self.redis, workflow_id)      # see mark_workflow_completed
             logger.info(f"Marked workflow {workflow_id} as failed: {reason}")
 
         except Exception as e:
             logger.error(f"Failed to mark workflow {workflow_id} as failed: {e}")
 
-    async def mark_workflow_completed(self, workflow_id: str, shard: int):
-        """Mark workflow as completed atomically"""
+    async def mark_workflow_completed(self, workflow_id: str, shard: int, status: str = "completed"):
+        """Mark workflow as finished with `status` (completed, completed_with_skips,
+        ...) atomically - it always wrote "completed"."""
+        if status == "failed":
+            await self.mark_workflow_failed(workflow_id, shard, reason="All tasks finished, some failed or blocked")
+            return
         # Bug #1: Use helper for workflow key
         workflow_key = default_sharding.get_workflow_key("state", workflow_id)
 
@@ -771,7 +674,7 @@ class WorkflowReconciliationWorker(BaseWorker):
         return 1
         """
 
-        completed_key = f"{{shard:{shard}}}:workflows:by_status:completed"
+        completed_key = f"{{shard:{shard}}}:workflows:by_status:{status}"
         running_key = f"{{shard:{shard}}}:workflows:by_status:running"
         waiting_key = f"{{shard:{shard}}}:workflows:by_status:waiting"
         scheduled_key = f"{{shard:{shard}}}:workflows:by_status:scheduled"
@@ -788,7 +691,7 @@ class WorkflowReconciliationWorker(BaseWorker):
                 waiting_key.encode(),
                 scheduled_key.encode(),
                 failed_key.encode(),
-                WorkflowStatus.COMPLETED.value.encode(),
+                status.encode(),
                 now.isoformat().encode(),
                 workflow_id.encode(),
                 str(now.timestamp()).encode()
@@ -800,13 +703,16 @@ class WorkflowReconciliationWorker(BaseWorker):
                 default_sharding.get_stream_key("workflow:completed", workflow_id).encode(),
                 {
                     b'workflow_id': workflow_id.encode(),
-                    b'status': b'completed',
+                    b'status': status.encode(),
                     b'reconciliation': b'true',
                     b'timestamp': now.isoformat().encode()
                 }
             )
+            # finished: into the index the ArchiveWorker reads (it was never
+            # added, so a run finished here was never archived)
+            await mark_finished(self.redis, workflow_id)
 
-            logger.info(f"Marked workflow {workflow_id} as completed")
+            logger.info(f"Marked workflow {workflow_id} as {status}")
 
         except Exception as e:
             logger.error(f"Failed to mark workflow {workflow_id} as completed: {e}")
