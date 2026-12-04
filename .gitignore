@@ -75,3 +75,6 @@ test_100k/
 # local credentials
 .env
 docker/.env
+
+# Local experiments (not versioned)
+playground/
