@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.0.12
+
+Join rules, cancelling single tasks, and groundwork: readiness, completion
+and a run's graph each have one implementation now - several bugs came from
+copies that had drifted apart.
+
+**Changed behaviour:** cancelling a task (`POST /tasks/{id}/cancel`,
+`client.cancel_task`) cancels that task only; the run continues. Use
+`POST /workflows/{id}/cancel` to stop a run.
 
 ### Added
 

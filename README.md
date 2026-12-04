@@ -2,7 +2,7 @@
 
 Distributed workflow orchestration system built on Redis Streams.
 
-**Version:** 0.0.11
+**Version:** 0.0.12
 **Python:** 3.11+
 **License:** MIT
 
@@ -15,6 +15,7 @@ Gleitzeit orchestrates multi-step workflows by breaking them into tasks and exec
 **Key capabilities:**
 - Execute tasks in parallel when dependencies allow
 - Coordinate task execution across dependencies
+- Join rules: quorums (`min_succeeded`), merges after a choice (`any_succeeded`), first answer wins (`first_succeeded` + `cancel_remaining`), tolerated failures (`all_done`, `optional`) - [docs/patterns/join_rules.md](docs/patterns/join_rules.md)
 - Retry transient failures (connection errors, timeouts, HTTP 5xx) with exponential backoff - errors in task code (e.g. a Python exception) fail the task immediately
 - Scale horizontally by adding more workers
 - Monitor execution in real-time via API or web UI
@@ -38,7 +39,7 @@ gleitzeit serve
 **With Docker only** - no Python needed; Gleitzeit, Redis and RustFS (archive)
 in containers, started and checked, prints the URLs and the API token:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.0.11/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.0.12/scripts/install-docker.sh | sh
 ```
 Or, with the package installed: `gleitzeit docker init --up` writes the same
 setup into `./gleitzeit-docker` and starts it.
@@ -323,4 +324,4 @@ MIT - see LICENSE file
 
 ---
 
-**Version 0.0.11**
+**Version 0.0.12**
