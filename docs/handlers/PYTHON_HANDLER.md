@@ -48,7 +48,7 @@ handlers:
     execution:
       mode: subprocess        # or: container
       container:
-        image: gleitzeit:0.0.10
+        image: gleitzeit:0.0.11
         network: none         # "none" = no network; e.g. "bridge" to allow it
         memory: 512m
         cpus: 1.0

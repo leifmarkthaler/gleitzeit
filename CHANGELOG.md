@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.0.11
+
+- **Fresh installs work again.** FastAPI 0.165.1 (released 3 Dec 2026)
+  together with opentelemetry-api 1.46 fails every request with HTTP 500
+  (FastAPI calls an OpenTelemetry function with arguments 1.46 made
+  keyword-only). `pip install gleitzeit` picks both, so 0.0.8-0.0.10 installed
+  today did not serve the API or UI. Gleitzeit now requires
+  `opentelemetry-api<1.46`.
+
 ## 0.0.10
 
 Bug fixes - cancelling, and waiting for runs with skipped tasks. No new

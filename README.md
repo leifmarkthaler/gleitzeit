@@ -2,7 +2,7 @@
 
 Distributed workflow orchestration system built on Redis Streams.
 
-**Version:** 0.0.10
+**Version:** 0.0.11
 **Python:** 3.11+
 **License:** MIT
 
@@ -38,7 +38,7 @@ gleitzeit serve
 **With Docker only** - no Python needed; Gleitzeit, Redis and RustFS (archive)
 in containers, started and checked, prints the URLs and the API token:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.0.10/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.0.11/scripts/install-docker.sh | sh
 ```
 Or, with the package installed: `gleitzeit docker init --up` writes the same
 setup into `./gleitzeit-docker` and starts it.
@@ -323,4 +323,4 @@ MIT - see LICENSE file
 
 ---
 
-**Version 0.0.10**
+**Version 0.0.11**

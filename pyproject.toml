@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gleitzeit"
-version = "0.0.10"
+version = "0.0.11"
 description = "Event-driven workflow orchestration system with distributed task execution"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -28,6 +28,9 @@ dependencies = [
     "aiohttp>=3.8.0",
     "psutil>=5.9.0",
     "fastapi>=0.115.0",          # TemplateResponse(request, name, ...) (Starlette >= 0.29)
+    # FastAPI 0.165.1 calls opentelemetry._logs.get_logger() positionally; opentelemetry-api
+    # 1.46 made those arguments keyword-only - every request fails (HTTP 500)
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.23.0",
     "python-multipart>=0.0.6",
     "pydantic>=2.0.0",
@@ -53,8 +56,8 @@ s3 = [
 
 [project.urls]
 Homepage = "https://github.com/leifmarkthaler/gleitzeit"
-Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.0.10"
-Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.0.10/CHANGELOG.md"
+Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.0.11"
+Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.0.11/CHANGELOG.md"
 Issues = "https://github.com/leifmarkthaler/gleitzeit/issues"
 
 [project.scripts]
