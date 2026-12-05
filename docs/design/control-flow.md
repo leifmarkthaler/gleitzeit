@@ -321,6 +321,13 @@ with `join: {min_succeeded: 3}`).
 
 ### 2a. Map: one task per item
 
+> **Implemented** - user documentation: [docs/patterns/map.md](../patterns/map.md).
+> Details: `map` may also be a literal list; the collector has status
+> `mapping` while its instances run; instances get the collector's
+> dependencies (so their `inputs` are the same), not its join; the expansion
+> commit also rewrites the collector's dependency-index entry (derived data);
+> `max_items` is 1-1000.
+
 ```yaml
 - id: find_documents
   type: python

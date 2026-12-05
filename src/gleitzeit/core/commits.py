@@ -101,7 +101,8 @@ class NotAddable(Exception):
 # KEYS: state, commits, objects, nodes, dependency index, task set, outbox
 # ARGV: parent, commit address, allowed statuses (csv, '' = any), count (1/0),
 #       n objects, backup (1/0), workflow id,
-#       (address, json) * n, m nodes, (task id, deps json, index json) * m
+#       (address, json) * n, m nodes, (task id, deps json, index json) * m,
+#       k index updates, (task id, deps json) * k   (a map collector -> its instances)
 _COMMIT_LUA = """
 local head = redis.call('HGET', KEYS[1], 'graph_head') or ''
 if head ~= ARGV[1] then return {0, head} end
@@ -132,6 +133,12 @@ if ARGV[4] == '1' and m > 0 then
   redis.call('HINCRBY', KEYS[1], 'total_tasks', m)
   redis.call('HINCRBY', KEYS[1], 'pending_tasks', m)
 end
+local k = tonumber(ARGV[i] or '0')
+i = i + 1
+for _ = 1, k do
+  redis.call('HSET', KEYS[5], ARGV[i], ARGV[i + 1])
+  i = i + 2
+end
 redis.call('HSET', KEYS[1], 'graph_head', ARGV[2], 'graph_version', seq)
 if ARGV[6] == '1' then
   redis.call('XADD', KEYS[7], '*', 'workflow_id', ARGV[7], 'commit', ARGV[2], 'version', seq)
@@ -151,7 +158,8 @@ def node_address(task: Dict[str, Any]) -> str:
 
 async def _apply(redis, workflow_id: str, parent: str, commit: Dict[str, Any],
                  extra_objects: List[Tuple[str, Any]], tasks: List[Dict[str, Any]],
-                 allowed: Iterable[str], count: bool) -> Tuple[str, int]:
+                 allowed: Iterable[str], count: bool,
+                 index_updates: Optional[Dict[str, List[str]]] = None) -> Tuple[str, int]:
     commit_addr = objects.address(commit)
     objs = list(extra_objects) + [(objects.address(_node(t)), _node(t)) for t in tasks] + [(commit_addr, commit)]
     args: List[Any] = [parent, commit_addr, ",".join(allowed), "1" if count else "0", len(objs),
@@ -163,6 +171,9 @@ async def _apply(redis, workflow_id: str, parent: str, commit: Dict[str, Any],
     for pos, t in enumerate(tasks):
         args += [t["id"], json.dumps(list(t.get("dependencies") or [])),
                  json.dumps({"v": version, "pos": pos, "task": _node(t)})]
+    args.append(len(index_updates or {}))
+    for task_id, deps in (index_updates or {}).items():
+        args += [task_id, json.dumps(deps)]
     keys = [_key("state", workflow_id), commits_key(workflow_id), objects_key(workflow_id),
             nodes_key(workflow_id), _key("dependency:graph", workflow_id), _key("tasks", workflow_id),
             outbox_key(workflow_id)]
@@ -214,9 +225,13 @@ async def ensure_definition_commit(redis, workflow_id: str) -> str:
 
 
 async def commit_nodes(redis, workflow_id: str, parent: str, tasks: List[Dict[str, Any]],
-                       cause: Dict[str, Any], allowed: Iterable[str] = ADDABLE_STATUSES) -> Tuple[str, int]:
+                       cause: Dict[str, Any], allowed: Iterable[str] = ADDABLE_STATUSES,
+                       index_updates: Optional[Dict[str, List[str]]] = None) -> Tuple[str, int]:
     """Add `tasks` (validated, internal ids, dependencies on existing tasks) as
     one commit on top of `parent`. Returns (commit address, version).
+    `index_updates`: dependency-index entries of existing tasks to rewrite in
+    the same step - only what run_graph derives anyway (a map collector waits
+    for its instances); node objects are never changed.
     Raises CommitConflict if HEAD moved, NotAddable if the run's status does not
     allow it."""
     if not tasks:
@@ -227,7 +242,8 @@ async def commit_nodes(redis, workflow_id: str, parent: str, tasks: List[Dict[st
     commit = {"version": version + 1, "parent": parent,
               "nodes": [objects.address(_node(t)) for t in tasks],
               "cause": cause, "time": datetime.utcnow().isoformat()}
-    return await _apply(redis, workflow_id, parent, commit, [], tasks, allowed=allowed, count=True)
+    return await _apply(redis, workflow_id, parent, commit, [], tasks, allowed=allowed, count=True,
+                        index_updates=index_updates)
 
 
 # ---------------------------------------------------------------- reading

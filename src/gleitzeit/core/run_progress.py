@@ -23,6 +23,7 @@ _CATEGORY = {
     "pending": "pending", "": "pending",
     "running": "running", "executing": "running", "queued": "running", "routed": "running",
     "validating": "running", "retry_pending": "running", "rewound": "running",
+    "mapping": "running",                                   # a map collector waiting for its instances
     "waiting": "waiting", "waiting_signal": "waiting",
     "scheduled": "scheduled", "sleeping": "scheduled",
     "completed": "completed", "failed": "failed", "skipped": "skipped",

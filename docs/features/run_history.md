@@ -106,7 +106,7 @@ be altered even with the store's credentials.
 
 ## Not yet
 
-- Map (one task per item) and loops with a limit - built on the same commits.
+- Loops with a limit - built on the same commits. (Map is: [patterns/map.md](../patterns/map.md) - each expansion is a commit with cause `map`.)
 - In the Python API (`@gleitzeit.workflow`) adding tasks to a running run is
   not available yet; use the client.
 - Replays start from v0; replaying from a later version comes later.

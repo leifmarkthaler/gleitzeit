@@ -570,6 +570,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             task['optional'] = raw_task['optional']
         if raw_task.get('cancel_remaining') is not None:
             task['cancel_remaining'] = raw_task['cancel_remaining']
+        # map (core/mapping.py): the task is the collector and template of one task per item
+        for field in ('map', 'max_items'):
+            if field in raw_task:
+                task[field] = raw_task[field]
 
         return task
 
@@ -724,9 +728,23 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         from ..core import joins
         from ..core.resolution import references
         errors, warnings = [], []
+        from ..core import mapping
         for task in tasks:
             me = names.get(task.get('id'), task.get('id'))
             deps = task.get('dependencies') or []
+            if mapping.is_map(task):
+                errors += [f"Task {me}: {e}" for e in mapping.check(task, [names.get(d, d) for d in deps])]
+                # a map's join rule applies to its instances (up to max_items of them)
+                if 'join' in task:
+                    limit = task.get('max_items') if isinstance(task.get('max_items'), int) else 1
+                    problem = joins.check(task['join'], limit, task.get('cancel_remaining'))
+                    if problem:
+                        errors.append(f"Task {me}: {problem}")
+                elif 'cancel_remaining' in task:
+                    problem = joins.check(None, 1, task['cancel_remaining'])
+                    if problem:
+                        errors.append(f"Task {me}: {problem}")
+                continue
             if 'join' in task:
                 if not deps:
                     errors.append(f"Task {me}: a join rule needs dependencies")
@@ -818,7 +836,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             if not tid:
                 continue
             upstream = None
+            is_map = 'map' in task
             for ref in references(task.get('params') or {}):
+                if is_map and (ref == 'item_index' or ref == 'item' or ref.startswith('item.')):
+                    continue                    # the map's element, filled in per instance
                 head = ref.split('.')[0]
                 target = by_key.get(head) or (head if head in deps else None)
                 me = names.get(tid, tid)

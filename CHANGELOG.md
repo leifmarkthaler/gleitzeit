@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Map**: `map: ${task}` (or a field, or a literal list) and `max_items`
+  run one task per item - `${item}`, `${item.field}`, `${item_index}` in
+  its parameters - and collect the results in item order. Each expansion is
+  a commit in the run's history (cause `map`); the map's join rule applies to
+  its items (`all_done`, quorums, `first_succeeded` with `cancel_remaining`).
+  See docs/patterns/map.md.
 - **A run's history** (core/commits.py): every run gets v0 - its definition
   and tasks as content-addressed objects (sha256 of canonical JSON); the same
   definition has the same address in every run. Commits on top add tasks

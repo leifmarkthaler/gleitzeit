@@ -32,6 +32,7 @@ class RunGraph:
     tasks: tuple = ()
     _by_id: Dict[str, Dict[str, Any]] = field(default_factory=dict, repr=False)
     _by_key: Dict[str, str] = field(default_factory=dict, repr=False)
+    _deps: Dict[str, List[str]] = field(default_factory=dict, repr=False)
 
     @property
     def task_ids(self) -> List[str]:
@@ -41,15 +42,22 @@ class RunGraph:
         return self._by_id.get(task_id)
 
     def deps(self, task_id: str) -> List[str]:
-        return list((self._by_id.get(task_id) or {}).get("dependencies") or [])
+        """What a task waits for at HEAD: its dependencies - for a map
+        collector whose instances exist, its instances (core/mapping.py)."""
+        return list(self._deps.get(task_id, []))
 
     @property
     def dependency_map(self) -> Dict[str, List[str]]:
-        """{task id: [dependency ids]} for every task."""
-        return {t["id"]: list(t.get("dependencies") or []) for t in self.tasks}
+        """{task id: [dependency ids]} for every task (at HEAD, see deps)."""
+        return {t["id"]: list(self._deps.get(t["id"], [])) for t in self.tasks}
 
     def dependents(self, task_id: str) -> List[str]:
-        return [t["id"] for t in self.tasks if task_id in (t.get("dependencies") or [])]
+        return [t["id"] for t in self.tasks if task_id in self._deps.get(t["id"], ())]
+
+    def instances(self, collector_id: str) -> List[str]:
+        """A map collector's instances, in item order ([] before it expanded)."""
+        made = [t for t in self.tasks if t.get("template") == collector_id]
+        return [t["id"] for t in sorted(made, key=lambda t: t.get("item_index", 0))]
 
     def key_of(self, task_id: str) -> str:
         """The id the author wrote; the internal id if there is none."""
@@ -72,12 +80,21 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
     and the tasks added after it (in commit order)."""
     definition = definition or {}
     tasks = tuple(t for t in list(definition.get("tasks", [])) + list(added or []) if t.get("id"))
+    deps = {t["id"]: list(t.get("dependencies") or []) for t in tasks}
+    made: Dict[str, List[Dict[str, Any]]] = {}
+    for t in tasks:
+        if t.get("template"):
+            made.setdefault(t["template"], []).append(t)
+    for collector, instances in made.items():          # a collector waits for its instances
+        if collector in deps:
+            deps[collector] = [t["id"] for t in sorted(instances, key=lambda t: t.get("item_index", 0))]
     return RunGraph(
         workflow_id=workflow_id,
         definition=definition,
         tasks=tasks,
         _by_id={t["id"]: t for t in tasks},
         _by_key={t["key"]: t["id"] for t in tasks if t.get("key")},
+        _deps=deps,
     )
 
 

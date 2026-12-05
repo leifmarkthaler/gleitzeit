@@ -14,11 +14,11 @@ from datetime import datetime
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.archive import mark_finished, unmark_finished
-from ..core.blobs import contains_ref, copy_blobs
+from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
 from ..core.replay import plan_key
-from ..core.resolution import resolve_task_parameters
+from ..core.resolution import _Missing, _NOT_A_REFERENCE, _resolve_reference, resolve_task_parameters
 from ..core.statuses import TASK_FINAL
-from ..core import joins, run_graph, run_progress
+from ..core import commits, joins, mapping, run_graph, run_progress
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_status,
                                    is_workflow_finished)
 from ..core.cache import LRUCache
@@ -197,6 +197,10 @@ class DependencyWorker(BaseWorker):
             initial_tasks = [await self.resolve_task_parameters(dict(t), workflow_id)
                              for t in self.find_initial_tasks(dependency_graph, workflow_data)]
         shard = default_sharding.get_shard(workflow_id)
+        # a map ready at the start (a literal list, or its dependencies reused)
+        # is expanded below - it never goes to a worker
+        initial_maps = [t['id'] for t in initial_tasks if mapping.is_map(t)]
+        initial_tasks = [t for t in initial_tasks if not mapping.is_map(t)]
 
         for task_data in initial_tasks:
             # Record it as dispatched, like tasks dispatched later on (a failure
@@ -306,7 +310,15 @@ class DependencyWorker(BaseWorker):
             {workflow_id.encode(): datetime.utcnow().timestamp()}
         )
 
-        if reused and not initial_tasks:
+        if initial_maps:
+            graph = await run_graph.load(self.redis, workflow_id)
+            for collector in initial_maps:
+                ready, resolved = await self._expand(workflow_id, graph, collector)
+                for task_id in resolved:
+                    ready += await self._evaluate_dependents(workflow_id, task_id)
+                await self._dispatch(workflow_id, ready, triggered_by=collector)
+            await self.check_workflow_completion(workflow_id)
+        elif reused and not initial_tasks:
             await self.check_workflow_completion(workflow_id)   # everything reused
 
     async def _apply_replay_plan(self, workflow_id: str, workflow_data: Dict):
@@ -732,9 +744,10 @@ class DependencyWorker(BaseWorker):
         return outcomes
 
     async def _mark_resolved(self, workflow_id: str, task_id: str, outcome: str,
-                             reason: Optional[str] = None) -> bool:
+                             reason: Optional[str] = None, dispatched: bool = False) -> bool:
         """Record that a task is skipped/blocked without running. False if it
-        already was. `reason` None: its status was recorded already (validation)."""
+        already was. `reason` None: its status was recorded already (validation).
+        `dispatched`: it counts as running (an expanded map collector), not pending."""
         state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
         if not await self.redis.sadd(default_sharding.get_workflow_key(f"tasks:{outcome}", workflow_id).encode(),
                                      task_id.encode()):
@@ -745,7 +758,7 @@ class DependencyWorker(BaseWorker):
                 mapping={b"status": outcome.encode(), f"{outcome}_reason".encode(): reason.encode(),
                          b"workflow_id": workflow_id.encode()})
         await self.redis.hincrby(state_key, f"{outcome}_tasks".encode(), 1)
-        await self.redis.hincrby(state_key, b"pending_tasks", -1)
+        await self.redis.hincrby(state_key, b"running_tasks" if dispatched else b"pending_tasks", -1)
         return True
 
     async def _decide(self, workflow_id: str, graph, candidates: List[str],
@@ -763,7 +776,28 @@ class DependencyWorker(BaseWorker):
                 continue                    # decided already, or dispatched
             deps = dependency_map.get(dependent, [])
             join = (graph.task(dependent) or {}).get("join")
-            decision = joins.evaluate(join, {d: outcomes.get(d, joins.OPEN) for d in deps})
+            expanded = mapping.is_map(graph.task(dependent)) and await self.redis.sismember(
+                default_sharding.get_workflow_key("tasks:expanded", workflow_id).encode(), dependent.encode())
+            if expanded:
+                # a map collector waits for its instances, under its join rule
+                decision = joins.evaluate(join, {d: outcomes.get(d, joins.OPEN) for d in graph.instances(dependent)})
+            else:
+                # (a collector's own join is for its instances; before them it needs its dependencies)
+                decision = joins.evaluate(None if mapping.is_map(graph.task(dependent)) else join,
+                                          {d: outcomes.get(d, joins.OPEN) for d in deps})
+            if decision == joins.READY and mapping.is_map(graph.task(dependent)):
+                if expanded:
+                    if (graph.task(dependent) or {}).get("cancel_remaining") is True:
+                        for d in graph.instances(dependent):          # enough instances: stop the rest
+                            if outcomes.get(d, joins.OPEN) == joins.OPEN:
+                                await self.request_cancel(
+                                    workflow_id, d, f"cancel_remaining: {graph.key_of(dependent)} has what it needs")
+                    await self._collect(workflow_id, graph, dependent, outcomes)
+                else:
+                    admitted, done = await self._expand(workflow_id, graph, dependent)
+                    ready += admitted
+                    resolved += done
+                continue
             if decision == joins.READY:
                 if await self._admit(workflow_id, dependent, deps, dependency_map):
                     await self.redis.hincrby(state_key, run_progress.dispatch_counter(graph.task(dependent)), 1)
@@ -784,7 +818,7 @@ class DependencyWorker(BaseWorker):
                                key=lambda d: rank[outcomes[d]], default=None)
                 reason = (f"Upstream task {graph.key_of(upstream)} was {outcomes[upstream]}{rule}"
                           if upstream else f"Its dependencies cannot be met{rule}")
-                if await self._mark_resolved(workflow_id, dependent, outcome, reason):
+                if await self._mark_resolved(workflow_id, dependent, outcome, reason, dispatched=expanded):
                     if outcome == "blocked":
                         # the failed tasks at the root - resume unblocks it when they run again
                         causes = set()
@@ -801,6 +835,92 @@ class DependencyWorker(BaseWorker):
                     resolved.append(dependent)
         return ready, resolved
 
+    # ---------------------------------------------------------------- map (core/mapping.py)
+
+    async def _expand(self, workflow_id: str, graph, collector_id: str) -> Tuple[List[str], List[str]]:
+        """A map collector's dependencies are met: resolve its list and commit
+        one instance per item (a new version of the graph). Returns the
+        instances (ready, resolved) - decided at once, their dependencies are
+        the collector's, which are met. Once per collector."""
+        key = lambda name: default_sharding.get_workflow_key(name, workflow_id).encode()
+        if not await self.redis.sadd(key("tasks:expanded"), collector_id.encode()):
+            return [], []
+        collector = graph.task(collector_id) or {}
+        state_key = key("state")
+        # it is in progress from now on (as if dispatched): running, status "mapping"
+        await self.redis.hincrby(state_key, b"running_tasks", 1)
+        await self.redis.hincrby(state_key, b"pending_tasks", -1)
+        await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
+            b"status": b"mapping", b"workflow_id": workflow_id.encode(),
+            b"started_at": datetime.utcnow().isoformat().encode()})
+        try:
+            spec = collector.get("map")
+            if isinstance(spec, list):
+                items = spec
+            else:
+                value = await _resolve_reference(self.redis, spec.strip()[2:-1], workflow_id)
+                if value is _NOT_A_REFERENCE or isinstance(value, _Missing):
+                    raise mapping.MapError(f"map {spec}: " + getattr(value, "reason", "not a task of this workflow"))
+                items = await materialize(self.redis, value)
+            made = mapping.instances(collector, items)
+        except mapping.MapError as e:
+            await self._fail_collector(workflow_id, collector_id, str(e))
+            return [], []
+        if not made:
+            await self._collect(workflow_id, graph, collector_id, {})        # zero items: []
+            return [], []
+        for _ in range(20):                                   # HEAD moved: commit on top of it
+            parent = await commits.ensure_definition_commit(self.redis, workflow_id)
+            try:
+                await commits.commit_nodes(
+                    self.redis, workflow_id, parent, made,
+                    {"kind": "map", "task": collector.get("key") or collector_id, "items": len(made)},
+                    index_updates={collector_id: [t["id"] for t in made]})
+                break
+            except commits.CommitConflict:
+                continue
+            except commits.NotAddable:
+                return [], []                                 # the run finished meanwhile
+        else:
+            await self._fail_collector(workflow_id, collector_id, "could not add the map's tasks (busy)")
+            return [], []
+        await run_graph.index_tasks(self.redis, workflow_id, [t["id"] for t in made])
+        logger.info(f"Workflow {workflow_id}: map {collector.get('key')} -> {len(made)} task(s)")
+        graph = await run_graph.load(self.redis, workflow_id)
+        return await self._decide(workflow_id, graph, [t["id"] for t in made], await self._task_outcomes(workflow_id))
+
+    async def _collect(self, workflow_id: str, graph, collector_id: str, outcomes: Dict[str, str]) -> None:
+        """Complete a map collector with its instances' results in item order
+        (None for one that did not complete) - reported like any completion."""
+        if not await self.redis.sadd(default_sharding.get_workflow_key("tasks:collected", workflow_id).encode(),
+                                     collector_id.encode()):
+            return
+        results = []
+        for instance in graph.instances(collector_id):
+            raw = (await self.redis.hget(default_sharding.get_task_key(instance, workflow_id).encode(), b"result")
+                   if outcomes.get(instance) == joins.COMPLETED else None)
+            results.append(json.loads(raw) if raw else None)
+        stored = await store_value(self.redis, workflow_id, results)
+        encoded = json.dumps(stored).encode()
+        await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
+            b"status": b"completed", b"result": encoded, b"workflow_id": workflow_id.encode(),
+            b"completed_at": datetime.utcnow().isoformat().encode()})
+        await self.redis.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
+            b"workflow_id": workflow_id.encode(), b"task_id": collector_id.encode(), b"result": encoded,
+            b"worker_id": self.config.worker_id.encode(), b"timestamp": datetime.utcnow().isoformat().encode()})
+
+    async def _fail_collector(self, workflow_id: str, collector_id: str, error: str) -> None:
+        """A map that cannot expand fails like a task that failed for good."""
+        logger.warning(f"Workflow {workflow_id}: map {collector_id} failed: {error}")
+        await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
+            b"status": b"failed", b"error": error.encode(), b"workflow_id": workflow_id.encode(),
+            b"failed_at": datetime.utcnow().isoformat().encode()})
+        await self.redis.sadd(default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
+                              collector_id.encode())
+        await self.redis.xadd(default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode(), {
+            b"workflow_id": workflow_id.encode(), b"task_id": collector_id.encode(), b"status": b"failed",
+            b"error": error.encode(), b"timestamp": datetime.utcnow().isoformat().encode()})
+
     async def _evaluate_dependents(self, workflow_id: str, task_id: str) -> List[str]:
         """`task_id` reached a final state: decide each dependent by its join
         rule (_decide); the dependents of those skipped/blocked/cancelled are
@@ -814,6 +934,7 @@ class DependencyWorker(BaseWorker):
         frontier = [task_id]
         while frontier:
             upstream = frontier.pop(0)
+            graph = await run_graph.load(self.redis, workflow_id) or graph   # a map may have expanded
             outcomes = await self._task_outcomes(workflow_id)
             admitted, resolved = await self._decide(workflow_id, graph, graph.dependents(upstream), outcomes)
             ready += admitted

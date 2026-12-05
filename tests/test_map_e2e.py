@@ -1,0 +1,116 @@
+"""Map: one task per item (core/mapping.py), end to end."""
+
+import asyncio
+
+import pytest
+
+from gleitzeit.client import GleitzeitClient
+from conftest import API_URL
+from test_e2e import finish, py, run
+
+pytestmark = pytest.mark.api
+
+
+def mapped(id_, code, deps=(), items=None, max_items=10, **extra):
+    """A python map task; the element arrives as inputs['item'], its position as inputs['index']."""
+    return {"id": id_, "type": "python", "depends_on": list(deps), "map": items, "max_items": max_items,
+            "params": {"code": code, "inputs": {"item": "${item}", "index": "${item_index}"}}, **extra}
+
+
+@pytest.mark.asyncio
+async def test_one_task_per_item_and_a_collector():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "map", "tasks": [
+            py("find", "result = [{'n': 1}, {'n': 2}, {'n': 3}]"),
+            mapped("square", "result = inputs['item']['n'] ** 2 + inputs['index'] / 10",
+                   deps=["find"], items="${find}"),
+            py("total", "result = sum(inputs['square'])", deps=["square"]),
+        ]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=40)
+        history = await c.get_workflow_history(wf, verify=True)
+    assert status == "completed"
+    assert tasks["square"]["result"] == [1.0, 4.1, 9.2]                  # item order
+    assert tasks["total"]["result"] == pytest.approx(14.3)
+    assert [tasks[f"square[{i}]"]["result"] for i in range(3)] == [1.0, 4.1, 9.2]
+    assert history["verified"] and [v["cause"]["kind"] for v in history["versions"]] == ["submitted", "map"]
+    assert history["versions"][1]["cause"] == {"kind": "map", "task": "square", "items": 3}
+    assert history["versions"][1]["tasks"] == ["square[0]", "square[1]", "square[2]"]
+
+
+@pytest.mark.asyncio
+async def test_a_field_of_a_result_and_text_in_a_shell_command():
+    status, tasks = await run([
+        py("find", "result = {'docs': ['alpha', 'beta']}"),
+        {"id": "shout", "type": "shell", "depends_on": ["find"], "map": "${find.docs}", "max_items": 5,
+         "params": {"command": "echo", "args": ["Summarise ${item} (#${item_index})"]}},
+    ], timeout=40)
+    assert status == "completed"
+    assert [r["stdout"].strip() for r in tasks["shout"]["result"]] == ["Summarise alpha (#0)", "Summarise beta (#1)"]
+
+
+@pytest.mark.asyncio
+async def test_a_literal_list_and_zero_items():
+    status, tasks = await run([
+        mapped("lit", "result = inputs['item'] * 2", items=[1, 2, 3]),
+        py("none", "result = []"),
+        mapped("empty", "result = 1", deps=["none"], items="${none}"),
+        py("after", "result = [inputs['lit'], inputs['empty']]", deps=["lit", "empty"]),
+    ], timeout=40)
+    assert status == "completed"
+    assert tasks["after"]["result"] == [[2, 4, 6], []]
+
+
+@pytest.mark.asyncio
+async def test_more_items_than_max_items_fails_the_map():
+    status, tasks = await run([
+        py("find", "result = list(range(5))"),
+        mapped("each", "result = 1", deps=["find"], items="${find}", max_items=3),
+    ], timeout=40)
+    assert status == "failed"
+    assert tasks["each"]["status"] == "failed" and "5 items, max_items is 3" in tasks["each"]["error"]
+    assert not any(k.startswith("each[") for k in tasks)
+
+
+@pytest.mark.asyncio
+async def test_a_tolerant_join_collects_none_for_a_failed_item():
+    status, tasks = await run([
+        mapped("each", "if inputs['item'] == 2: raise ValueError('bad item')\nresult = inputs['item']",
+               items=[1, 2, 3], join="all_done"),
+    ], timeout=40)
+    assert status == "completed_with_failures"
+    assert tasks["each"]["result"] == [1, None, 3] and tasks["each[1]"]["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_first_succeeded_map_stops_the_other_items():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "race", "tasks": [
+            mapped("ask", "import time; time.sleep(inputs['item']); result = inputs['item']",
+                   items=[0.5, 6, 6], join="first_succeeded", cancel_remaining=True),
+        ]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=30)
+    assert status == "completed_with_skips"
+    assert tasks["ask"]["result"] == [0.5, None, None]
+    assert tasks["ask[1]"]["status"] == tasks["ask[2]"]["status"] == "cancelled"
+
+
+@pytest.mark.parametrize("task,error", [
+    ({"id": "m", "type": "python", "map": [1], "params": {"code": "result = 1"}}, "needs max_items"),
+    ({"id": "m", "type": "python", "map": "${a}", "max_items": 3, "params": {"code": "result = 1"}}, "add depends_on: [a]"),
+    ({"id": "m", "type": "python", "map": "a", "max_items": 3, "params": {"code": "result = 1"}}, "map must be a reference"),
+    ({"id": "m", "type": "python", "map": [1, 2, 3], "max_items": 2, "params": {"code": "result = 1"}}, "3 items, max_items is 2"),
+    ({"id": "m[1]", "type": "python", "map": [1], "max_items": 2, "params": {"code": "result = 1"}}, "reserved"),
+])
+def test_invalid_maps_are_rejected(task, error):
+    from gleitzeit.api.routes.workflows import _check_workflow
+    _, errors, _ = asyncio.run(_check_workflow({"name": "bad-map", "tasks": [py("a", "result = [1]"), task]}))
+    assert any(error in e for e in errors), errors
+
+
+def test_item_references_in_a_map_are_not_flagged():
+    from gleitzeit.api.routes.workflows import _check_workflow
+    _, errors, warnings = asyncio.run(_check_workflow({"name": "ok-map", "tasks": [
+        py("a", "result = [1]"),
+        {"id": "m", "type": "shell", "depends_on": ["a"], "map": "${a}", "max_items": 3,
+         "params": {"command": "echo", "args": ["${item} ${item_index} ${item.x}"]}}]}))
+    assert not errors and not warnings, (errors, warnings)

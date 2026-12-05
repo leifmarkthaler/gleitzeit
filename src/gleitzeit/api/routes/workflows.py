@@ -661,6 +661,9 @@ async def get_workflow_graph(
     graph["tasks"] = [{"key": keys[t["id"]], "task_id": t["id"], "type": t.get("type"), "method": t.get("method"),
                        "depends_on": [keys.get(d, d) for d in t.get("dependencies") or []],
                        **({"join": t["join"]} if "join" in t else {}),
+                       **({"map": t["map"], "max_items": t.get("max_items")} if "map" in t else {}),
+                       **({"instance_of": keys.get(t["template"], t["template"]), "item_index": t.get("item_index")}
+                          if t.get("template") else {}),
                        "origin": t.get("origin", "definition"), "version": t["version"]}
                       for t in graph["tasks"]]
     return {"workflow_id": workflow_id, **graph}
