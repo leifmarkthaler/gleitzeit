@@ -11,6 +11,9 @@
   several rounds, a judge returns a structured verdict.
 - **examples/agentic/13_supervisor.py** - a supervisor agent delegates to
   specialist agents (its tools) until it can recommend.
+- **examples/agentic/14_rag.py** - agentic RAG over Gleitzeit's docs: search
+  terms, retrieval, evidence per passage in parallel, an answer with
+  citations and a grounding check.
 
 ### Fixed
 
