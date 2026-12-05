@@ -49,16 +49,19 @@ of improvement, all questions in parallel:
 ```python
 import gleitzeit as gz
 
-def ask(prompt):
-    return gz.ollama(prompt, "qwen3.5:4b", think=False)
+def ask(prompt, name):
+    return gz.ollama(prompt, "qwen3.5:4b", think=False, name=name)
+
+def improve(previous):
+    return ask("Make this answer clearer. Answer with the improved answer only: "
+               f"{previous.response}", name="improve")
+
+def answer(question):
+    draft = ask(f"Answer in two sentences: {question}", name="draft")
+    return gz.loop(improve, start=draft, max_iterations=2, name="polish")
 
 @gz.workflow
 def answers(questions):
-    def answer(question):
-        draft = ask(f"Answer in two sentences: {question}")
-        return gz.loop(lambda previous: ask("Make this answer clearer. Answer with the improved "
-                                            f"answer only: {previous.response}"),
-                       start=draft, max_iterations=2)
     return gz.map(answer, questions)
 
 run = answers.run(["What is a message queue?", "Why hash a history?"])
@@ -142,26 +145,33 @@ How this works, and everything else you can write in Python:
 [Ollama](https://ollama.com) and `ollama pull qwen3.5:4b`):
 
 ```python
+def fun_fact(city):
+    return gz.ollama(f"One fun fact about {city}, in one sentence.", "qwen3.5:4b",
+                     think=False, name="fun_fact")
+
 @gz.workflow
 def facts(cities):
-    return gz.map(lambda city: gz.ollama(f"One fun fact about {city}, in one sentence.",
-                                         "qwen3.5:4b", think=False),
-                  cities)
+    return gz.map(fun_fact, cities)
 
 for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
     print(fact.response)
 ```
 
+Give each step a name (`name=`): the names are what the run's history, the
+UI and `run.tasks` show - `fun_fact[0]`, `fun_fact[1]`, ... - which matters
+most for agents with several steps.
+
 With [Claude Code](https://docs.anthropic.com/en/docs/claude-code) instead
 (installed and logged in) - a `claude -p` call is a shell task:
 
 ```python
-def claude(prompt):
-    return gz.shell("claude", "-p", prompt, "--model", "haiku", "--tools", "", timeout=180)
+def fun_fact(city):
+    return gz.shell("claude", "-p", f"One fun fact about {city}, in one sentence.",
+                    "--model", "haiku", "--tools", "", timeout=180, name="fun_fact")
 
 @gz.workflow
 def facts(cities):
-    return gz.map(lambda city: claude(f"One fun fact about {city}, in one sentence."), cities)
+    return gz.map(fun_fact, cities)
 
 for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
     print(fact.stdout)
@@ -179,8 +189,9 @@ curl -H "X-API-Key: $(gleitzeit token)" \
 ```
 
 The history shows each version of the run's graph and why it was made - for
-`facts`: the submitted workflow, then the map adding `ollama[0]`, `ollama[1]`,
-`ollama[2]` - each with its content hash, and `"verified": true`.
+`facts`: the submitted workflow, then the map adding `fun_fact[0]`,
+`fun_fact[1]`, `fun_fact[2]` - each with its content hash, and
+`"verified": true`.
 
 More: [docs/getting-started.md](docs/getting-started.md); the agentic patterns
 with Claude, with a local model or with Gemma 4:

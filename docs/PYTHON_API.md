@@ -188,6 +188,10 @@ results, in order.
 - Each element's tasks are named with the position: `investigate[0]`,
   `investigate[1]`, ...; the map's own name holds the list. Tasks inside a
   map are not visible outside it - use the map's result.
+- A lambda is fine for one quick call. For agents - several steps per
+  element - write a named function and give each step a `name=`: the names
+  are what the history, the UI and `run.tasks` show (`draft[0]`, `check[0]`
+  rather than `ollama[0]`, `ollama[1]`).
 - `gz.item` is the element (a placeholder, filled in per element),
   `gz.item_index` its position. In a map nested inside `fn` they are the inner
   map's; to use the outer element there, make it a task's result first.
@@ -388,9 +392,13 @@ combine the summaries:
 import gleitzeit as gz
 
 
-def ask(prompt):
+def ask(prompt, name):
     """A helper that adds a task: one call to the local model."""
-    return gz.ollama(prompt, "qwen3.5:4b", think=False, timeout=180, retry=2)
+    return gz.ollama(prompt, "qwen3.5:4b", think=False, timeout=180, retry=2, name=name)
+
+
+def summarise(post):
+    return ask(f"Summarise this post in one sentence:\n\n{post}", name="summary")
 
 
 @gz.task
@@ -407,7 +415,7 @@ def report(summaries):
 def digest(count=3):
     """Fetch posts, summarise each in parallel, combine."""
     posts = pick(gz.http("https://jsonplaceholder.typicode.com/posts"), count)
-    summaries = gz.map(lambda post: ask(f"Summarise this post in one sentence:\n\n{post}"), posts)
+    summaries = gz.map(summarise, posts)
     return report(summaries)
 
 
@@ -417,8 +425,8 @@ print(run.result)
 
 What happens:
 
-- **The graph:** `http` -> `pick` -> `ollama[0]`, `ollama[1]`, `ollama[2]` (in
-  parallel) -> `report`. Nobody wrote `depends_on` - it follows from what is
+- **The graph:** `http` -> `pick` -> `summary[0]`, `summary[1]`, `summary[2]`
+  (in parallel) -> `report`. Nobody wrote `depends_on` - it follows from what is
   passed where. How many summaries there are is decided when `pick` has run.
 - **`ask()` is a plain helper function**, not a task: it only adds an
   `ollama` task, so it reads like a task type of its own. For another model,
