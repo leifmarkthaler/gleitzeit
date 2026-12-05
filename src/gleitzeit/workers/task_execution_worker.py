@@ -180,7 +180,7 @@ class TaskExecutionWorker(BaseWorker):
 
     def get_base_streams(self) -> List[str]:
         """Subscribe to sharded task:ready streams"""
-        return ["task:ready", "task:retry"]
+        return ["task:ready"]
 
     async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
         """Process a task execution request

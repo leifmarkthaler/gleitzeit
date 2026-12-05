@@ -8,14 +8,52 @@
   items)` takes any function adding tasks for one element (`research(q)` ->
   `write(notes)`), including a `gz.loop` or `gz.map` - a map with a body;
   `gz.loop` bodies may hold maps and loops (up to 3 levels).
-- Docs: map bodies and nesting in docs/patterns/map.md and loop.md.
+- `gz.item` (a map's element in Python; documented, but not exported).
+- `GLEITZEIT_NODE_ID`: this machine's name in worker ids (default: the host
+  name).
+
+### Changed
+
+- **Validation is strict about fields.** A field that is not part of a task
+  or workflow is an error, with a suggestion (`depend_on` -> did you mean
+  `depends_on`?) - it used to be dropped silently, so a typo removed a
+  dependency. Two tasks with the same name are an error (`depends_on` bound to
+  the last one). A `timeout` outside 1-3600 s is refused at submit (it failed
+  at dispatch).
+- **Worker ids name the machine:** `task_execution-0@<node>`. They are the
+  Redis consumer names; on two machines sharing a Redis the same names let
+  one machine re-run messages the other was still processing (a worker
+  re-reads its own pending messages). `gleitzeit worker stop timer-0` still
+  works while only one machine has a `timer-0`.
+- A task's timeout without `timeout:` is its handler's configured default
+  (`handlers.python.config.default_timeout`, `handlers.ollama.config.timeout`,
+  ...), else 300 s. The loader wrote 300 always, so configured defaults never
+  applied.
+- Removed: `gleitzeit worker start` (it failed at once, and its workers would
+  have used other consumer groups - use `gleitzeit serve --workers-only`), and
+  the readers of four streams nothing writes (`task:retry`, `workflow:reload`,
+  `retry:check`, `retry:configure`).
 
 ### Fixed
 
+- **`validation/gate` never skipped anything.** Its rules' `disable_tasks`
+  were checked only for an invalid result, and a gate is always valid - every
+  gated task ran. Tasks that depend on a gate and are disabled by it are now
+  skipped.
+- **Waiting for a run could hang:** `wait_for_workflow_async` (and the
+  "callback when done" pattern) never returned for a run that was cancelled,
+  or that had already ended `completed_with_skips` /
+  `completed_with_failures` before it subscribed.
+- **HTTP `rate_limit: N` allowed about N*N requests per second** (a semaphore
+  of N slots, each held 1/N s); requests now start 1/N s apart.
+- Archiving left a map's or loop's once-guards (`tasks:expanded`,
+  `tasks:loop_steps`, `tasks:collected`) in Redis.
 - `gz.loop(lambda prev: ...)` was named `<lambda>` - not a valid task name;
   such loops (and maps) are now named `loop` / `map`.
 - Names of tasks deep inside bodies were not reserved for auto-naming: a
   later task could get the same name (the loader refused the workflow).
+- The API put `workflow_id` into the submitted definition (unused).
+- examples/10_vllm_llm.py read `task['id']` (KeyError; it is `task['name']`).
 
 ## 0.1.3
 

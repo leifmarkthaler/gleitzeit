@@ -375,8 +375,10 @@ async def test_validation_gate_with_dependency():
             gate_result = gate_task.get('result', {})
             print(f"\n✅ Gate Result: {gate_result}")
 
-        # Verify gate worked
-        assert status.status in ['completed', 'completed_with_skips'], "Workflow should complete"
+        # Verify gate worked: the disabled task is skipped, the enabled one runs
+        assert status.status == 'completed_with_skips', status.status
+        by_name = {t['name']: t['status'] for t in tasks}
+        assert by_name['deploy_prod'] == 'completed' and by_name['deploy_dev'] == 'skipped', by_name
 
 
 if __name__ == "__main__":

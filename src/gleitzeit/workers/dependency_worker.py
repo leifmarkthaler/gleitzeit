@@ -1576,23 +1576,35 @@ class DependencyWorker(BaseWorker):
                             )
                             return "blocked"
 
-                        # Check for gate control directives
-                        control = result_data.get('control', {})
-                        if control:
-                            skip_tasks = control.get('skip_tasks', [])
-                            # Find current task to get its name
-                            current_task = graph.task(task_id) or {}
-                            names = {current_task.get('key'), current_task.get('name'), task_id}
-                            if names & set(skip_tasks):
-                                await self.redis.hset(
-                                    default_sharding.get_task_key(task_id, workflow_id).encode(),
-                                    mapping={
-                                        b"status": b"skipped",
-                                        b"skipped_reason": f"Skipped by validation gate '{dep_name}'".encode(),
-                                        b"skipped_at": datetime.utcnow().isoformat().encode()
-                                    }
-                                )
-                                return "skipped"
+                    # A gate (validation/gate) is valid and names the tasks to skip
+                    # (`control.skip_tasks`, by the names the author wrote) - it was
+                    # checked only for invalid results, so a gate never skipped anything
+                    control = result_data.get('control') or {}
+                    skip_tasks = set(control.get('skip_tasks') or [])
+                    current_task = graph.task(task_id) or {}
+                    names = {current_task.get('key'), current_task.get('name'), task_id}
+                    if result_data.get('valid', False) and names & skip_tasks:
+                        logger.info(f"Gate '{dep_name}' skips {current_task.get('key') or task_id}")
+                        await self.event_store.store_event(
+                            event_type=EventType.TASK_SKIPPED,
+                            workflow_id=workflow_id,
+                            task_id=task_id,
+                            level=EventLevel.IMPORTANT,
+                            data={'reason': f"Skipped by gate '{dep_name}'", 'validation_task': dep_id},
+                        )
+                        await self.redis.hset(
+                            default_sharding.get_task_key(task_id, workflow_id).encode(),
+                            mapping={
+                                b"status": b"skipped",
+                                b"skipped_reason": f"Skipped by gate '{dep_name}'".encode(),
+                                b"skipped_at": datetime.utcnow().isoformat().encode()
+                            }
+                        )
+                        await self.redis.sadd(
+                            default_sharding.get_workflow_key("tasks:skipped", workflow_id).encode(),
+                            task_id.encode()
+                        )
+                        return "skipped"
 
         return None
 

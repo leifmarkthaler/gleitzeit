@@ -127,7 +127,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
     def get_base_streams(self) -> List[str]:
         """Return streams this worker consumes from"""
-        return ["workflow:load", "workflow:reload"]
+        return ["workflow:load"]
 
     async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
         """Process workflow load request
@@ -502,6 +502,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         name_to_id_map = {}
         transformed_tasks = []
         self.naming_problems = ([], [])         # (errors, warnings) - reported by validate_workflow
+        from ..core import naming
+        self.naming_problems[0].extend(naming.unknown_fields(raw_workflow, naming.WORKFLOW_FIELDS, "The workflow"))
 
         for position, raw_task in enumerate(raw_tasks, start=1):
             task = await self.transform_task(raw_task, workflow_id)
@@ -510,6 +512,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 self.naming_problems[0].append(f"Task {position} needs a name (name: fetch, ...)")
             # the task's name (core/naming.py) -> its generated ID
             if task.get('key') and task['key'] != task['id']:
+                if task['key'] in name_to_id_map:
+                    self.naming_problems[0].append(
+                        f"Task name '{task['key']}' is used twice - names must be unique (depends_on and "
+                        f"${{{task['key']}}} refer to one task)")
                 name_to_id_map[task['key']] = task['id']
 
         def map_body_names(task, enclosing):
@@ -587,7 +593,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             'method': self._get_method_for_task(raw_task, task_type),
             'params': self._get_params_for_task(raw_task, task_type),
             'dependencies': raw_task.get('depends_on', raw_task.get('dependencies', [])),
-            'timeout': raw_task.get('timeout', 300),  # 5 minutes default
+            'timeout': self._timeout(raw_task, protocol),
             'retry': self._create_retry_config(raw_task.get('retry', {}))
         }
         # join rules (core/joins.py) - kept only when given, so existing
@@ -605,11 +611,42 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         return task
 
+    # handler settings that give a task's timeout when it sets none
+    HANDLER_TIMEOUT_KEYS = {"python/v1": "default_timeout", "shell/v1": "default_timeout",
+                            "ollama/v1": "timeout", "vllm/v1": "timeout"}
+    MAX_TASK_TIMEOUT = 3600
+
+    def _timeout(self, raw_task: Dict, protocol: str) -> int:
+        """The task's timeout in seconds: its own `timeout:`, else its handler's
+        configured default (handlers.python.config.default_timeout, ...), else
+        300. Resolved here so the handler and lost-task detection (the
+        ReconciliationWorker) use the same value - the loader used to write 300
+        always, so configured defaults never applied."""
+        given = raw_task.get('timeout')
+        if given is not None:
+            if isinstance(given, bool) or not isinstance(given, (int, float)) \
+                    or not 1 <= given <= self.MAX_TASK_TIMEOUT:
+                if getattr(self, 'naming_problems', None) is None:
+                    self.naming_problems = ([], [])
+                self.naming_problems[0].append(
+                    f"Task {raw_task.get('name')}: timeout must be a number of seconds from 1 to "
+                    f"{self.MAX_TASK_TIMEOUT} (a longer wait: a signal or timer task)")
+                return 300
+            return int(given)
+        key = self.HANDLER_TIMEOUT_KEYS.get(protocol)
+        configured = None
+        if key and hasattr(self, 'config') and hasattr(self.config, 'get_handler_config'):
+            configured = self.config.get_handler_config(protocol).get(key)
+        if isinstance(configured, (int, float)) and not isinstance(configured, bool) and configured >= 1:
+            return int(min(configured, self.MAX_TASK_TIMEOUT))
+        return 300
+
     def _task_name(self, raw_task: Dict) -> Optional[str]:
         """The task's name (core/naming.py); naming errors and warnings are
         collected for validate_workflow."""
         from ..core import naming
         name, errors, warnings = naming.resolve(raw_task)
+        errors = errors + naming.unknown_fields(raw_task)
         problems = getattr(self, 'naming_problems', None)
         if problems is None:
             problems = self.naming_problems = ([], [])

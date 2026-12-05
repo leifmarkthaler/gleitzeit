@@ -356,7 +356,9 @@ async def _graph_tasks(redis, workflow_id: str) -> List[Dict[str, Any]]:
 WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "signals", "replay", "replays",
                       "graph:objects", "graph:commits", "graph:nodes",
                       "blobs", "tasks:completed", "tasks:failed", "tasks:failure_counted", "tasks:absorbed", "tasks:running", "tasks:blocked",
-                      "tasks:skipped", "tasks:cancelled", "tasks:pending", "tasks:waiting")
+                      "tasks:skipped", "tasks:cancelled", "tasks:pending", "tasks:waiting",
+                      # map / loop once-guards (dependency_worker._once)
+                      "tasks:expanded", "tasks:loop_steps", "tasks:collected")
 
 
 async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]] = None) -> List[str]:

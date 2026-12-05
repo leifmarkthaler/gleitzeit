@@ -260,6 +260,11 @@ def test_gz_map_and_gz_loop_nest():
     assert "size" not in names and len(set(names)) == len(names)               # body names stay taken
 
 
+def test_placeholders_are_exported():
+    assert str(gleitzeit.item.title) == "${item.title}"
+    assert (str(gleitzeit.item_index), str(gleitzeit.iteration)) == ("${item_index}", "${iteration}")
+
+
 def test_gz_map_body_errors():
     def build(fn):
         @gleitzeit.workflow

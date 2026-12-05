@@ -551,13 +551,19 @@ class AsyncServiceManager:
         import psutil
         import redis.asyncio as aioredis
 
+        from .worker_registry import node_id
         this_host = socket.gethostname()
+        this_node = node_id()
         running: Dict[str, Dict[str, Any]] = {}
         client = aioredis.from_url(self.redis_url, decode_responses=True)
         try:
             for info in await list_registered(client):
                 key = info["key"]
                 if info.get('host') != this_host:
+                    continue
+                # another node on this host (GLEITZEIT_NODE_ID) is not "already running"
+                node = (info.get('worker_id') or '').partition('@')[2]
+                if node and node != this_node:
                     continue
                 try:
                     pid = int(info.get('pid', 0))
@@ -616,7 +622,8 @@ class AsyncServiceManager:
         """
         worker_type = worker_config.get('worker_type')
         worker_class = worker_config.get('worker_class')
-        worker_id = f"{worker_type}-{index}"
+        from .worker_registry import make_worker_id
+        worker_id = make_worker_id(worker_type, index)     # distinct per machine (consumer names)
         process_name = f"worker_{worker_type}-{index}"
 
         # Remember the effective config so monitor_loop restarts the worker identically

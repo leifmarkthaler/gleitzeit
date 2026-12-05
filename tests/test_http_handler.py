@@ -271,6 +271,18 @@ class TestHttpHandler:
             assert elapsed >= 0.4  # Allow some tolerance
 
     @pytest.mark.asyncio
+    async def test_rate_limit_is_requests_per_second(self, handler, mock_response):
+        """rate_limit: N starts at most N requests per second (it let N*N start)."""
+        tasks = [self.create_task(method='http/get', url='https://api.example.com/x', rate_limit=3,
+                                  rate_limit_key='per_second') for _ in range(6)]
+        with patch.object(handler, '_session') as mock_session:
+            mock_session.request.return_value.__aenter__.return_value = mock_response
+            start = asyncio.get_event_loop().time()
+            await asyncio.gather(*(handler.execute(t) for t in tasks))
+            elapsed = asyncio.get_event_loop().time() - start
+        assert elapsed >= 5 / 3 - 0.05            # starts at 0, 1/3, ..., 5/3 s
+
+    @pytest.mark.asyncio
     async def test_json_path_extraction(self, handler):
         """Test JSONPath extraction from response"""
         task = self.create_task(

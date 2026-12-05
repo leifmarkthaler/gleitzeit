@@ -11,6 +11,8 @@ import websockets
 from typing import Optional, Callable, Dict, Any, List
 from urllib.parse import urlparse
 
+from ...core.statuses import WORKFLOW_FINAL
+
 logger = logging.getLogger(__name__)
 
 
@@ -73,6 +75,32 @@ class WebSocketMixin:
         ws_scheme = "wss" if parsed.scheme == "https" else "ws"
         ws_url = f"{ws_scheme}://{parsed.netloc}/ws/events"
 
+        async def finished() -> bool:
+            """If the run is in a final status, report it (on_complete for
+            completed / completed_with_skips / completed_with_failures,
+            on_failure for failed / cancelled) and return True."""
+            try:
+                state = await self.get_workflow_status(workflow_id)
+            except Exception as e:
+                logger.warning(f"Could not check workflow state: {e}")
+                return False
+            status = state.status
+            if status not in WORKFLOW_FINAL:
+                return False
+            ok = status.startswith("completed")
+            event = {
+                "type": "workflow_event",
+                "workflow_id": workflow_id,
+                "event_type": "workflow:completed" if ok else f"workflow:{status}",
+                "timestamp": state.completed_at,
+                "data": {"status": status, "already_completed": True,
+                         **({} if ok else {"error": state.error})},
+            }
+            callback = on_complete if ok else on_failure
+            if callback:
+                callback(event)
+            return True
+
         async def event_listener():
             """Background task that listens to WebSocket events."""
             try:
@@ -91,47 +119,9 @@ class WebSocketMixin:
                     sub_msg = await websocket.recv()
                     logger.info(f"Subscribed: {sub_msg}")
 
-                    # Check if workflow already completed (before we subscribed)
-                    try:
-                        workflow_status = await self.get_workflow_status(workflow_id)
-                        status = workflow_status.status
-
-                        if status == 'completed':
-                            # Workflow already done - create synthetic event and fire callback
-                            synthetic_event = {
-                                "type": "workflow_event",
-                                "workflow_id": workflow_id,
-                                "event_type": "workflow:completed",
-                                "timestamp": workflow_status.completed_at,
-                                "data": {
-                                    "status": status,
-                                    "already_completed": True
-                                }
-                            }
-                            if on_complete:
-                                on_complete(synthetic_event)
-                            return
-
-                        elif status == 'failed':
-                            # Workflow already failed - create synthetic event and fire callback
-                            synthetic_event = {
-                                "type": "workflow_event",
-                                "workflow_id": workflow_id,
-                                "event_type": "workflow:failed",
-                                "timestamp": workflow_status.completed_at,
-                                "data": {
-                                    "error": workflow_status.error,
-                                    "status": status,
-                                    "already_completed": True
-                                }
-                            }
-                            if on_failure:
-                                on_failure(synthetic_event)
-                            return
-
-                    except Exception as e:
-                        logger.warning(f"Could not check workflow state: {e}")
-                        # Continue to WebSocket listening
+                    # Already finished (before we subscribed)? Report it and stop.
+                    if await finished():
+                        return
 
                     # Workflow not completed yet, listen for events
                     start_time = asyncio.get_event_loop().time()
@@ -184,13 +174,16 @@ class WebSocketMixin:
                                     on_complete(event)
                                 break  # Workflow done
 
-                            if "workflow:failed" in event_type:
+                            if "workflow:failed" in event_type or "workflow:cancelled" in event_type:
                                 if on_failure:
                                     on_failure(event)
                                 break  # Workflow done
 
                         except asyncio.TimeoutError:
-                            # No event received, keep listening
+                            # No event for a while: the run may have ended without
+                            # one reaching us (e.g. cancelled) - check its status
+                            if await finished():
+                                break
                             continue
 
             except Exception as e:

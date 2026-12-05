@@ -59,6 +59,8 @@ async def make_run(r, wf="workflow-arch-1", status="completed", finished_at=None
     await start_attempt(r, wf, f"{wf}-t1", "w", "e1")
     await finish_attempt(r, wf, f"{wf}-t1", "completed")
     await r.sadd(sh.get_workflow_key("tasks:completed", wf), f"{wf}-t1", f"{wf}-t2")
+    for guard in ("tasks:expanded", "tasks:loop_steps", "tasks:collected"):    # map / loop once-guards
+        await r.sadd(sh.get_workflow_key(guard, wf), f"{wf}-t1")
     await r.hset(sh.get_workflow_key("dependency:graph", wf), mapping={f"{wf}-t1": "[]"})
     await r.xadd(f"{{shard:{sh.get_shard(wf)}}}:events:{wf}", {"event_type": "workflow:completed"})
     await r.sadd(sh.get_signal_key("waiters", wf, "go"), f"{wf}-t2")

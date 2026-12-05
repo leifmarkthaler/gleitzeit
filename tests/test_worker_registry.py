@@ -56,3 +56,28 @@ async def test_no_keyspace_scan(client, monkeypatch):
     monkeypatch.setattr(client, "scan", scan)
     monkeypatch.setattr(client, "scan_iter", scan)
     assert len(await reg.list_workers(client)) == 1
+
+
+def test_worker_ids_differ_per_machine_and_stay_stable(monkeypatch):
+    """Worker ids are the Redis consumer names: the same on one machine across
+    restarts (its own pending messages), different between machines (else one
+    machine re-runs messages the other is still processing)."""
+    monkeypatch.setenv("GLEITZEIT_NODE_ID", "box-a")
+    a = reg.make_worker_id("task_execution", 0)
+    assert a == reg.make_worker_id("task_execution", 0) == "task_execution-0@box-a"
+    monkeypatch.setenv("GLEITZEIT_NODE_ID", "box-b")
+    assert reg.make_worker_id("task_execution", 0) != a
+    assert reg.worker_type_of("task_execution-0@my-mac-1") == "task_execution"
+    monkeypatch.setenv("GLEITZEIT_NODE_ID", "a b/c")
+    assert reg.node_id() == "a_b_c"
+
+
+async def test_a_worker_is_found_by_its_short_id_on_one_machine(client):
+    from gleitzeit.core.worker_commands import find_worker
+    await reg.register(client, "timer", "timer-0@a", {"worker_id": "timer-0@a", "worker_type": "timer"})
+    assert (await find_worker(client, "timer-0"))["worker_id"] == "timer-0@a"
+    assert (await find_worker(client, "timer-0@a"))["worker_id"] == "timer-0@a"
+    assert await find_worker(client, "timer-1") is None
+    await reg.register(client, "timer", "timer-0@b", {"worker_id": "timer-0@b", "worker_type": "timer"})
+    with pytest.raises(ValueError, match="several machines"):
+        await find_worker(client, "timer-0")

@@ -22,6 +22,7 @@ from fastapi.templating import Jinja2Templates
 from ...core.api_token import ensure_token
 from ...core.local_services import classify
 from ...core.worker_commands import NOT_STOPPABLE
+from ...core.worker_registry import worker_type_of
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +300,7 @@ async def handlers_list(request: Request):
                     for part in cmdline:
                         if 'worker:config:' in part:
                             worker_id = worker_id or part.split(':')[2]
-                            worker_type = part.split(':')[2].split('-')[0]
+                            worker_type = worker_type_of(part.split(':')[2])
                             process_type = f"worker_{worker_type}"
                             process_name = f"{worker_type.replace('_', ' ').title()} Worker"
                             break
@@ -316,7 +317,7 @@ async def handlers_list(request: Request):
                     'type': process_type,
                     'worker_id': worker_id,
                     # stopping the API/UI would cut off the page itself
-                    'stoppable': bool(worker_id) and worker_id.rsplit('-', 1)[0] not in NOT_STOPPABLE,
+                    'stoppable': bool(worker_id) and worker_type_of(worker_id) not in NOT_STOPPABLE,
                     'name': process_name,
                     'cpu_percent': proc.info.get('cpu_percent', 0),
                     'memory_mb': memory_mb,

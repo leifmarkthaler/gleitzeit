@@ -15,10 +15,35 @@ acts on "this worker is dead" checks the entry itself (`is_alive`).
 """
 
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 ALIVE_INDEX = "{shard:0}:workers:alive"
 HEARTBEAT_TTL = 60  # seconds; the registry entry expires this long after the last heartbeat
+
+
+def node_id() -> str:
+    """This machine's name in worker ids: GLEITZEIT_NODE_ID, else the host name.
+
+    Worker ids are the Redis consumer names; two machines sharing a Redis must
+    not use the same ones - a worker re-reads its own pending messages, and
+    would re-run those the other machine's worker is still processing."""
+    import os
+    import re
+    import socket
+    raw = os.environ.get("GLEITZEIT_NODE_ID") or (socket.gethostname() or "local").split(".")[0]
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", raw)
+
+
+def make_worker_id(worker_type: str, index: int, node: Optional[str] = None) -> str:
+    """`task_execution-0@<node>` - stable across restarts on one machine (a
+    restarted worker picks up its own pending messages), distinct between
+    machines."""
+    return f"{worker_type}-{index}@{node or node_id()}"
+
+
+def worker_type_of(worker_id: str) -> str:
+    """`task_execution-0@host-1` -> `task_execution` (host names may contain '-')."""
+    return worker_id.split("@", 1)[0].rsplit("-", 1)[0]
 
 
 def registry_key(worker_type: str, worker_id: str) -> str:

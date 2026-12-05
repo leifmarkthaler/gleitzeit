@@ -267,7 +267,7 @@ async def example_multi_step_conversation():
         for i, task in enumerate(tasks, 1):
             if task['status'] == 'completed' and task['result']:
                 message = task['result'].get('message', {})
-                print(f"\n💬 Response {i} ({task['id']}):")
+                print(f"\n💬 Response {i} ({task['name']}):")
                 print(f"   {message.get('content', 'No content')}")
 
 

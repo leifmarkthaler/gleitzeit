@@ -175,8 +175,6 @@ async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
     Raises DuplicateWorkflowId if the id is taken: a second submission with the
     same id used to be merged into the existing run (mixed tasks, wrong counts).
     """
-    if "workflow_id" not in workflow:
-        workflow["workflow_id"] = workflow_id
     now = datetime.utcnow().isoformat().encode()
     state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
     shard = default_sharding.get_shard(workflow_id)

@@ -5,7 +5,6 @@ Handles retry decisions and scheduling in a centralized, stateless manner.
 All retry logic is consolidated here instead of being spread across workers.
 """
 
-import asyncio
 import json
 import time
 import logging
@@ -88,11 +87,7 @@ class RetryWorker(BaseWorker):
         Returns:
             List of stream patterns (will be sharded)
         """
-        return [
-            "task:failed",        # Primary stream for failed tasks
-            "retry:check",        # Explicit retry check requests
-            "retry:configure"     # Configuration updates
-        ]
+        return ["task:failed"]
 
     async def process_message(
         self,
@@ -114,12 +109,6 @@ class RetryWorker(BaseWorker):
         try:
             if "task:failed" in stream:
                 return await self._handle_task_failure(data)
-
-            elif "retry:check" in stream:
-                return await self._handle_retry_check(data)
-
-            elif "retry:configure" in stream:
-                return await self._handle_configuration(data)
 
             else:
                 logger.warning(f"Unknown stream type: {stream}")
@@ -370,115 +359,6 @@ class RetryWorker(BaseWorker):
             f"Task {task_id} permanently failed: {decision.value} "
             f"({metadata})"
         )
-
-    async def _handle_retry_check(self, data: Dict[str, str]) -> bool:
-        """
-        Handle explicit retry check request.
-
-        Used for manual retry triggers or external systems.
-
-        Args:
-            data: Check request data
-
-        Returns:
-            True if handled successfully
-        """
-        task_id = data.get('task_id')
-        workflow_id = data.get('workflow_id')
-
-        if not task_id or not workflow_id:
-            return True  # ACK invalid message
-
-        # Get current task status
-        task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
-        task_data = await self.redis.hgetall(task_key)
-
-        status = task_data.get(b"status", b"").decode()
-        if status == TaskStatus.FAILED:
-            # Check if manual retry is allowed
-            last_error = task_data.get(b"last_error", b"Unknown").decode()
-
-            # Create minimal context for check
-            context = RetryContext(
-                task_id=task_id,
-                workflow_id=workflow_id,
-                error_type="ManualRetry",
-                error_msg=last_error,
-                current_attempt=0  # Reset for manual retry
-            )
-
-            decision, metadata = await self.retry_service.should_retry(context)
-
-            if decision == RetryDecision.RETRY:
-                await self._schedule_retry(
-                    task_id,
-                    workflow_id,
-                    metadata['delay'],
-                    1,
-                    "Manual retry requested"
-                )
-                logger.info(f"Manual retry scheduled for {task_id}")
-            else:
-                logger.warning(
-                    f"Manual retry denied for {task_id}: {decision.value}"
-                )
-
-        return True
-
-    async def _handle_configuration(self, data: Dict[str, str]) -> bool:
-        """
-        Handle retry configuration updates.
-
-        Args:
-            data: Configuration data
-
-        Returns:
-            True if handled successfully
-        """
-        config_type = data.get('type', 'global')
-        config_data = json.loads(data.get('config', '{}'))
-
-        if config_type == 'global':
-            await self.retry_service.set_retry_config(config_data)
-            logger.info(f"Updated global retry configuration: {config_data}")
-
-        elif config_type == 'workflow':
-            workflow_id = data.get('workflow_id')
-            if workflow_id:
-                await self.retry_service.set_retry_config(
-                    config_data,
-                    workflow_id=workflow_id
-                )
-                logger.info(
-                    f"Updated retry configuration for workflow {workflow_id}"
-                )
-
-        elif config_type == 'task':
-            workflow_id = data.get('workflow_id')
-            task_id = data.get('task_id')
-            if workflow_id and task_id:
-                await self.retry_service.set_retry_config(
-                    config_data,
-                    workflow_id=workflow_id,
-                    task_id=task_id
-                )
-                logger.info(
-                    f"Updated retry configuration for task {task_id}"
-                )
-
-        elif config_type == 'reset_budget':
-            # Emergency budget reset
-            workflow_id = data.get('workflow_id')
-            service_name = data.get('service_name')
-            await self.retry_service.reset_budget(
-                workflow_id=workflow_id,
-                service_name=service_name
-            )
-            logger.warning(
-                f"Emergency budget reset for {workflow_id or service_name or 'global'}"
-            )
-
-        return True
 
     async def get_retry_metrics(self, workflow_id: str) -> Dict[str, Any]:
         """

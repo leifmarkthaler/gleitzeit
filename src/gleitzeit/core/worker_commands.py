@@ -36,10 +36,20 @@ def _text(value) -> str:
 
 
 async def find_worker(redis, worker_id: str) -> Optional[Dict[str, str]]:
-    """The registry entry of the worker with exactly this id, or None."""
+    """The registry entry of the worker with this id, or None. Without the
+    machine part (`timer-0` for `timer-0@host`) it matches if only one
+    machine has such a worker; ValueError if several do."""
     if not worker_id:
         return None
-    return next((w for w in await list_workers(redis) if w.get("worker_id") == worker_id), None)
+    workers = await list_workers(redis)
+    exact = next((w for w in workers if w.get("worker_id") == worker_id), None)
+    if exact or "@" in worker_id:
+        return exact
+    matches = [w for w in workers if (w.get("worker_id") or "").split("@", 1)[0] == worker_id]
+    if len(matches) > 1:
+        raise ValueError(f"'{worker_id}' runs on several machines: "
+                         f"{', '.join(sorted(w['worker_id'] for w in matches))} - give the full id")
+    return matches[0] if matches else None
 
 
 async def send_worker_command(redis, worker_id: str, command: str,
@@ -60,6 +70,7 @@ async def send_worker_command(redis, worker_id: str, command: str,
 
     payload = {"command": command, "timestamp": time.time(),
                "reason": reason or f"{command} requested"}
+    worker_id = worker.get("worker_id") or worker_id          # the full id (with the machine)
     await redis.setex(command_key(worker_id).encode(), COMMAND_TTL, json.dumps(payload))
     return {"worker_id": worker_id, "worker_type": worker_type, "command": command,
             "status": "sent", "reason": payload["reason"], "timestamp": payload["timestamp"]}

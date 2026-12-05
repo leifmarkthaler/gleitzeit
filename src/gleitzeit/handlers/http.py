@@ -52,7 +52,7 @@ class HttpHandler(BaseHandler):
     def __init__(self, config: Dict[str, Any] = None):
         super().__init__(config)
         self._session: Optional[aiohttp.ClientSession] = None
-        self._rate_limiters: Dict[str, asyncio.Semaphore] = {}
+        self._rate_limiters: Dict[str, Dict[str, Any]] = {}       # key -> {lock, next start}
 
     @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
@@ -320,19 +320,23 @@ class HttpHandler(BaseHandler):
         if 'rate_limit' not in params:
             return
 
-        rate_limit = params['rate_limit']  # requests per second
+        rate_limit = params['rate_limit']  # requests per second (per worker process)
         rate_limit_key = params.get('rate_limit_key', params['url'])
+        if not isinstance(rate_limit, (int, float)) or isinstance(rate_limit, bool) or rate_limit <= 0:
+            raise GleitzeitError("rate_limit must be a number > 0 (requests per second)",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR, data={'rate_limit': rate_limit})
 
-        # Get or create semaphore for this endpoint
-        if rate_limit_key not in self._rate_limiters:
-            self._rate_limiters[rate_limit_key] = asyncio.Semaphore(rate_limit)
-
-        semaphore = self._rate_limiters[rate_limit_key]
-
-        # Acquire semaphore
-        async with semaphore:
-            # Hold for 1/rate_limit seconds
-            await asyncio.sleep(1.0 / rate_limit)
+        # Requests to one key start at least 1/rate_limit seconds apart: each
+        # reserves the next free start time. (A semaphore of rate_limit slots,
+        # each held 1/rate_limit s, let rate_limit**2 requests start per second.)
+        limiter = self._rate_limiters.setdefault(rate_limit_key, {"lock": asyncio.Lock(), "next": 0.0})
+        loop = asyncio.get_running_loop()
+        async with limiter["lock"]:
+            now = loop.time()
+            start = max(now, limiter["next"])
+            limiter["next"] = start + 1.0 / rate_limit
+        if start > now:
+            await asyncio.sleep(start - now)
 
     async def _validate_response(self, response: aiohttp.ClientResponse, task: Task):
         """Validate response against expected criteria"""
