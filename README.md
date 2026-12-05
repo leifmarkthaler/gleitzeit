@@ -65,6 +65,9 @@ run = answers.run(["What is a message queue?", "Why hash a history?"])
 print([r.response for r in run.result])
 ```
 
+All of it - tasks, map, loops, join rules, branching, agents, reading a run's
+history - in Python: [Workflows in Python](docs/PYTHON_API.md).
+
 ## Install
 
 With pip (Python 3.11+ and a running Redis):
@@ -132,6 +135,9 @@ def hello():
 print(hello.run().result)        # 45
 ```
 
+How this works, and everything else you can write in Python:
+[Workflows in Python](docs/PYTHON_API.md).
+
 **4. With a language model** - one call per city, in parallel (needs
 [Ollama](https://ollama.com) and `ollama pull qwen3.5:4b`):
 
@@ -170,7 +176,7 @@ with Claude, with a local model or with Gemma 4:
 | | |
 |---|---|
 | Workflow definitions: fields, `${task.field}` references, statuses | [docs/workflows.md](docs/workflows.md) |
-| Workflows as Python functions, `gz.map`, `gz.loop`, `gz.first`, `gz.quorum`, `gz.approval`, `gz.when`, `gz.agent` | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
+| Workflows in Python: `gz.map`, `gz.loop`, `gz.first`, `gz.quorum`, `gz.approval`, `gz.when`, `gz.agent`, auditing a run | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
 | Join rules: `all_done`, `any_succeeded`, `{min_succeeded: N}`, `first_succeeded`, `optional` | [docs/patterns/join_rules.md](docs/patterns/join_rules.md) |
 | Map: one task or a chain of tasks per item | [docs/patterns/map.md](docs/patterns/map.md) |
 | Loops with a limit | [docs/patterns/loop.md](docs/patterns/loop.md) |
