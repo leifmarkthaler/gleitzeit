@@ -93,7 +93,62 @@ take the first answer):
   whole documents.
 - Instance names end in `[n]`; `[` and `#` are reserved in task names.
 
-## Not yet
+## Several tasks per item
 
-- Loops with a limit (the same mechanism) come next.
-- In the Python API (`@gleitzeit.workflow`) maps are not available yet.
+With `tasks:` instead of parameters, every item runs a small chain (a body):
+
+```yaml
+  - name: per_question
+    depends_on: [questions]
+    map: ${questions}
+    tasks:
+      - name: research
+        type: python
+        params: {code: "...", inputs: {q: "${item}"}}
+      - name: write
+        depends_on: [research]
+        type: python
+        params: {code: "...", inputs: {notes: "${research.notes}", i: "${item_index}"}}
+```
+
+Each item gets `research[0]` -> `write[0]`, `research[1]` -> `write[1]`, ...
+The item's result is the body's final task's (the one no other body task
+depends on - there must be exactly one); the map waits for those. Inside the
+body, tasks refer to each other by the names written (`${research}`,
+`inputs["research"]`); tasks outside the body by their names as usual.
+Body task names must be unique in the whole run.
+
+With a tolerant join (`join: all_done`, `min_succeeded`, ...) a failure or
+cancel inside an item stays in that item: the item is `None`, what the
+failure blocks there is absorbed, other items go on, the run ends
+`completed_with_failures`.
+
+## Nesting
+
+A body may contain a loop or another map, up to 3 levels deep: a loop per
+item (`grow[0]#2`), a map per loop iteration (`fan#2[1]`), a loop in a loop
+(`inc#1#3`). Each level keeps its own placeholders - in a nested map
+`${item}` is the inner element, in a nested loop `${previous}` and
+`${iteration}` are the inner loop's. A nested loop's `until` uses the names as
+written. Every task's `scope` (in the run graph) lists the levels it sits in.
+
+## In Python
+
+```python
+import gleitzeit as gz
+
+@gz.workflow
+def research(topic, questions):
+    def investigate(q):                                  # several tasks per element
+        return write_up(notes_on(topic, q), gz.item_index)
+    answers = gz.map(investigate, questions, join="all_done")
+
+    def polish(doc):                                     # a loop per element
+        return gz.loop(lambda prev: improve(prev), start=doc, until="improve.ok == True",
+                       max_iterations=3)
+    return gz.map(polish, answers)
+```
+
+`fn` returns the element's result - its last task. In a map nested inside
+`fn`, `gz.item` is the inner map's element (to use the outer one there, pass
+it into a task of the outer body first). See [PYTHON_API.md](../PYTHON_API.md).

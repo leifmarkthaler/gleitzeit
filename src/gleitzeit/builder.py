@@ -291,16 +291,21 @@ def custom(task_type: str, *, name: Optional[str] = None,
 
 def map_(fn: Callable, items, *args, max_items: Optional[int] = None, name: Optional[str] = None,
          join=None, cancel_remaining=None, depends_on=None, **kwargs) -> Ref:
-    """`gz.map(fn, items)`: one task per element of `items` (a task's result, a
-    field of it, or a list), run in parallel; the result is the list of their
-    results, in order (docs/patterns/map.md). Further arguments are the same
-    for every element.
+    """`gz.map(fn, items)`: `fn` per element of `items` (a task's result, a
+    field of it, or a list), run in parallel; the result is the list of the
+    elements' results, in order (docs/patterns/map.md). Further arguments are
+    the same for every element.
 
     `fn` is a @gz.task function (the element goes to its first parameter not
-    given here) or any function that adds exactly one task, e.g.
-    `lambda doc: gz.shell("claude", "-p", f"Summarise {doc}")`.
-    `gz.item_index` is the element's position. At most `max_items` elements
-    (default 100, up to 1000); `join=` / `cancel_remaining=` apply to the items.
+    given here) or any function adding tasks for one element - one, e.g.
+    `lambda doc: gz.shell("claude", "-p", f"Summarise {doc}")`, or several
+    (a body: `research(q)` -> `write(notes)`), also a `gz.loop` / `gz.map`
+    (nesting, up to 3 levels). It returns the element's result: its last
+    task. `gz.item_index` is the element's position. At most `max_items`
+    elements (default 100, up to 1000); `join=` / `cancel_remaining=` apply
+    to the elements - with a tolerant join a failure stays in its element.
+
+    In a map nested in `fn`, `gz.item` is the inner map's element.
     """
     outer = _graph("gz.map()")
     options = {**_map_options(items, max_items), **_options(join, None, cancel_remaining)}
@@ -311,7 +316,7 @@ def map_(fn: Callable, items, *args, max_items: Optional[int] = None, name: Opti
             raise DefinitionError(f"gz.map({fn.fn.__name__}): no parameter left for the element")
         bound = fn.signature.bind_partial(*args, **kwargs).arguments
         return fn._task((), {**bound, free[0]: item}, name, depends_on, options, f"gz.map({fn.fn.__name__})")
-    # any function that adds one task: record it with the element as its argument
+    # any function adding tasks: record them with the element as its argument
     recorder = _Graph()
     recorder.ids = set(outer.ids)
     token = _current.set(recorder)
@@ -320,11 +325,15 @@ def map_(fn: Callable, items, *args, max_items: Optional[int] = None, name: Opti
     finally:
         _current.reset(token)
     where = f"gz.map({getattr(fn, '__name__', 'fn')})"
-    if len(recorder.tasks) != 1 or not isinstance(returned, Ref) or returned._path:
-        raise DefinitionError(f"{where}: the function must add exactly one task and return it - "
-                              f"several tasks per element are not supported yet "
-                              f"(added {len(recorder.tasks)})")
-    task = recorder.tasks[0]
+    local = {t["name"] for t in recorder.tasks}
+    if not recorder.tasks or not isinstance(returned, Ref) or isinstance(returned, _Placeholder) \
+            or returned._task not in local or returned._path:
+        raise DefinitionError(f"{where}: the function must add tasks and return the element's result - "
+                              f"its last task (not a field of it)")
+    single = recorder.tasks[0]
+    if len(recorder.tasks) > 1 or "loop" in single or "map" in single:
+        return _map_body(outer, recorder, returned, fn, where, name, options, depends_on)
+    task = single
     if name is not None:
         if name in outer.ids:
             raise DefinitionError(f"Task name '{name}' is used twice")
@@ -341,6 +350,47 @@ def map_(fn: Callable, items, *args, max_items: Optional[int] = None, name: Opti
         task["_explicit"] = list(task.get("_explicit", [])) + explicit
     params = task.pop("params")
     task["params"] = params                       # keep params last, as _add_task does
+    return outer.add(task)
+
+
+def _map_body(outer: _Graph, recorder: _Graph, returned: Ref, fn, where: str, name: Optional[str],
+              options: Dict[str, Any], depends_on) -> Ref:
+    """gz.map over a function adding several tasks (or a loop / map): a map
+    with a body - `map:` + `tasks:`; the returned task is each element's
+    result (docs/patterns/map.md, docs/design/control-flow.md 2d)."""
+    tasks = recorder.tasks
+    local = {t["name"] for t in tasks}
+    for t in tasks:
+        # the body's own tasks, the workflow's (and enclosing bodies') tasks, explicit ones;
+        # ${item} / ${previous} / text are no dependencies
+        deps = [d for d in t.get("depends_on", []) if d in local or d in outer.ids or d in t.get("_explicit", ())]
+        unknown = [d for d in t.pop("_explicit", ()) if d not in local and d not in outer.ids]
+        if unknown:
+            raise DefinitionError(f"{where}: task '{t['name']}' depends on unknown task(s): {', '.join(unknown)}")
+        if deps:
+            t["depends_on"] = deps
+        else:
+            t.pop("depends_on", None)
+    ends = [t["name"] for t in tasks if not any(t["name"] in o.get("depends_on", []) for o in tasks)]
+    if ends != [returned._task]:
+        others = [e for e in ends if e != returned._task]
+        raise DefinitionError(f"{where}: return the element's last task - every other task must lead to it "
+                              f"({', '.join(others) or returned._task} does not)")
+    base = getattr(fn, "__name__", "map")
+    base = "map" if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", base) else base
+    if name is None and base in local:
+        base = f"{base}_map"
+    map_name = outer.new_id(name, base, explicit=name is not None)
+    explicit = [d._task if isinstance(d, Ref) else str(d) for d in (depends_on or [])]
+    deps = [d for d in dict.fromkeys(explicit + _references(options["map"])) if d != map_name]
+    task: Dict[str, Any] = {"name": map_name}
+    if explicit:
+        task["_explicit"] = explicit
+    if deps:
+        task["depends_on"] = deps
+    task.update(options)
+    task["tasks"] = tasks
+    outer.ids |= recorder.ids                  # body names (at every depth) are unique in the run
     return outer.add(task)
 
 
@@ -564,10 +614,11 @@ def loop(body: Callable, *, max_iterations: int, start=None, until: Optional[str
     if on_limit is not None:
         spec["on_limit"] = on_limit
     base = getattr(body, "__name__", "loop")
+    base = "loop" if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", base) else base     # a lambda
     if name is None and base in local:             # gz.loop(review, ...): review is the body's task
         base = f"{base}_loop"
     loop_name = outer.new_id(name, base, explicit=name is not None)
-    outer.ids |= local                         # nor may later tasks repeat the body's names
+    outer.ids |= body_graph.ids                # nor may later tasks repeat the body's names (any depth)
     task: Dict[str, Any] = {"name": loop_name, "loop": spec}
     if outer_deps:
         task["depends_on"] = outer_deps
@@ -886,7 +937,12 @@ class Workflow:
                                   f"(it becomes run.result) or nothing")
         if not graph.tasks:
             raise DefinitionError(f"Workflow '{self.name}' has no tasks")
+        top = {t["name"] for t in graph.tasks}
         for t in graph.tasks:
+            inside = [d for d in t.get("depends_on", []) if d in graph.ids and d not in top]
+            if inside:
+                raise DefinitionError(f"Task '{t['name']}' uses {', '.join(inside)} - a task inside a map or "
+                                      f"loop body; use the map's / loop's result")
             # ${name} of no task is plain text (f-strings, shell variables), not a dependency
             t_deps = [d for d in t.get("depends_on", []) if d in graph.ids or d in t.get("_explicit", ())]
             unknown = [d for d in t.pop("_explicit", ()) if d not in graph.ids]

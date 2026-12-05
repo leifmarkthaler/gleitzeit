@@ -82,7 +82,13 @@ A body task that fails (after its retries) fails the run as any task does
 (join rules apply as usual inside the body). An `until` that cannot be
 evaluated fails the loop task.
 
+## Nesting
+
+A loop body may contain a map or another loop, and a loop may sit inside a
+map's body - up to 3 levels deep (see [map.md](map.md#nesting)). Iteration 2
+of a map inside the loop is `fan#2[0]`, `fan#2[1]`, ...; a loop per map item
+is `grow[0]#1`, `grow[0]#2`, ...
+
 ## Not yet
 
-- Loops or maps inside a loop, and join rules on the loop task.
-- Loops in the Python API (`@gleitzeit.workflow`).
+- Join rules on the loop task.

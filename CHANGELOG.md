@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Python API: several tasks per map element, and nesting.** `gz.map(fn,
+  items)` takes any function adding tasks for one element (`research(q)` ->
+  `write(notes)`), including a `gz.loop` or `gz.map` - a map with a body;
+  `gz.loop` bodies may hold maps and loops (up to 3 levels).
+- Docs: map bodies and nesting in docs/patterns/map.md and loop.md.
+
+### Fixed
+
+- `gz.loop(lambda prev: ...)` was named `<lambda>` - not a valid task name;
+  such loops (and maps) are now named `loop` / `map`.
+- Names of tasks deep inside bodies were not reserved for auto-naming: a
+  later task could get the same name (the loader refused the workflow).
+
 ## 0.1.3
 
 Several tasks per map item, maps and loops nested inside each other (up to 3

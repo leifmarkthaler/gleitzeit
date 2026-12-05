@@ -993,7 +993,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             if not tid:
                 continue
             upstream = None
-            is_map = 'map' in task or task.get('origin') == 'map'      # incl. a map body's tasks
+            # a map, a map body's task - or a task in a loop / map nested in a map item
+            is_map = 'map' in task or any(level.get('kind') == 'map' for level in task.get('scope') or [])
             for ref in references(task.get('params') or {}):
                 if is_map and (ref == 'item_index' or ref == 'item' or ref.startswith('item.')):
                     continue                    # the map's element, filled in per instance

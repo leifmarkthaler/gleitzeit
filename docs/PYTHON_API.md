@@ -142,7 +142,7 @@ print(run.result)                                      # what the workflow retur
 
 | | |
 |---|---|
-| `gz.map(fn, items, ...)` | one task per element of `items` (a result, a field of it, or a list), in parallel; the result is the list of results, in order. `fn` is a `@gz.task` (the element goes to its first parameter not given) or any function that adds exactly one task: `gz.map(lambda doc: gz.shell("claude", "-p", f"Summarise {doc}"), docs)`. Other arguments are the same for every element; `gz.item_index` is the position. `max_items=` (default 100, up to 1000), `join=`, `cancel_remaining=`, `name=` |
+| `gz.map(fn, items, ...)` | one task per element of `items` (a result, a field of it, or a list), in parallel; the result is the list of results, in order. `fn` is a `@gz.task` (the element goes to its first parameter not given) or any function adding tasks for one element and returning its last: `gz.map(lambda doc: gz.shell("claude", "-p", f"Summarise {doc}"), docs)`, several tasks, or a `gz.loop` / `gz.map` (nesting). Other arguments are the same for every element; `gz.item_index` is the position. `max_items=` (default 100, up to 1000), `join=`, `cancel_remaining=`, `name=` |
 | `gz.loop(body, start=, until=, max_iterations=, on_limit=, name=)` | `body` is a `@gz.task` (called with the previous result) or a function that adds the iteration's tasks and returns its last one; `previous` is its argument (iteration 1: `start`), `gz.iteration` the number. `until` is an expression over the iteration's result fields (`approved == True`) or its tasks by name (`critique.approved == True`); the loop's result is the last iteration's |
 | `join=`, `optional=`, `cancel_remaining=` | on every task. With a rule that lets a task run without all of its dependencies (`all_done`, `any_succeeded`, ...), an argument that is another task's result is `None` if that task did not complete |
 | `return` in the workflow function | `run.result` is that task's result |
@@ -157,8 +157,21 @@ def improve(previous):
 final = gz.loop(improve, start=draft(), until="critique.approved == True", max_iterations=3)
 ```
 
-`gz.map` maps one task per element - several tasks per element (research,
-then summarise, per question) are not supported yet.
+Several tasks per element, and maps and loops inside each other (up to 3
+levels):
+
+```python
+def investigate(q):
+    return write_up(notes_on(topic, q))     # the element's result: its last task
+answers = gz.map(investigate, questions, join="all_done")   # a failure stays in its element
+
+def rnd(previous):
+    return merge(gz.map(ask, models), previous)      # a map in every iteration
+final = gz.loop(rnd, start="", max_iterations=3)
+```
+
+In a map nested inside `fn`, `gz.item` is the inner map's element. Tasks
+inside a body are not visible outside it - use the map's / loop's result.
 
 ### Combinators
 

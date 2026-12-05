@@ -16,7 +16,7 @@ Gleitzeit orchestrates multi-step workflows by breaking them into tasks and exec
 - Execute tasks in parallel when dependencies allow
 - Coordinate task execution across dependencies
 - Loops with a limit: revise until approved, at most N times - [docs/patterns/loop.md](docs/patterns/loop.md)
-- Map: one task per item of a list (one agent per document), results collected in order - [docs/patterns/map.md](docs/patterns/map.md)
+- Map: one task - or a chain of tasks, or a loop - per item of a list (one agent per document), results collected in order - [docs/patterns/map.md](docs/patterns/map.md)
 - Add tasks to a running workflow (an agent planning the next steps, a person fixing a run) - recorded in a verifiable, append-only history - [docs/features/run_history.md](docs/features/run_history.md)
 - Join rules: quorums (`min_succeeded`), merges after a choice (`any_succeeded`), first answer wins (`first_succeeded` + `cancel_remaining`), tolerated failures (`all_done`, `optional`) - [docs/patterns/join_rules.md](docs/patterns/join_rules.md)
 - Retry transient failures (connection errors, timeouts, HTTP 5xx) with exponential backoff - errors in task code (e.g. a Python exception) fail the task immediately

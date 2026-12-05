@@ -223,14 +223,64 @@ def test_gz_map_over_a_task_function_and_a_one_task_function():
     assert "max_items" not in tasks["say"] and "depends_on" not in tasks["say"]     # default; item is no task
 
 
-def test_gz_map_takes_one_task_per_element():
+def test_gz_map_over_several_tasks_is_a_map_with_a_body():
     @gleitzeit.workflow
     def wf():
+        prefix = python("result = 'p'", name="prefix")
+
         def two(word):
-            return size(size(word))
-        gleitzeit.map(two, ["x"])
-    with pytest.raises(DefinitionError, match="exactly one task"):
-        wf.to_dict()
+            return size(size(word, factor=prefix), factor=gleitzeit.item_index)
+        return gleitzeit.map(two, ["x"])
+    tasks = wf.to_dict()["tasks"]
+    m = tasks[-1]
+    assert m["name"] == "two" and m["map"] == ["x"] and "params" not in m and "depends_on" not in m
+    first, second = m["tasks"]
+    assert (first["name"], second["name"]) == ("size", "size_2")
+    assert "depends_on" not in m and first["depends_on"] == ["prefix"]       # the workflow's task: kept
+    assert second["depends_on"] == ["size"]                                    # ${item_index}: no task
+
+
+def test_gz_map_and_gz_loop_nest():
+    @gleitzeit.workflow
+    def wf():
+        def polish(doc):
+            return gleitzeit.loop(lambda prev: size(prev), start=doc, until="size > 3", max_iterations=3)
+        per_doc = gleitzeit.map(polish, ["a"])
+
+        def rnd(prev):
+            return gleitzeit.map(lambda x: size(x), [prev, prev])
+        rounds = gleitzeit.loop(rnd, start="s", max_iterations=2)
+        return size(per_doc, factor=rounds)
+    tasks = {t["name"]: t for t in wf.to_dict()["tasks"]}
+    inner = tasks["polish"]["tasks"][0]
+    assert inner["name"] == "loop" and inner["loop"]["start"] == "${item}"
+    assert "depends_on" not in inner                                           # ${item}: no task
+    assert tasks["rnd"]["loop"]["tasks"][0]["map"] == ["${previous}", "${previous}"]
+    names = [t["name"] for t in tasks.values()]
+    assert "size" not in names and len(set(names)) == len(names)               # body names stay taken
+
+
+def test_gz_map_body_errors():
+    def build(fn):
+        @gleitzeit.workflow
+        def wf():
+            return gleitzeit.map(fn, ["x"])
+        return wf.to_dict
+
+    def two_ends(word):
+        size(word)
+        return size(word)
+    with pytest.raises(DefinitionError, match="every other task must lead to it"):
+        build(two_ends)()
+    with pytest.raises(DefinitionError, match="its last task"):
+        build(lambda w: size(w).field)()
+
+    @gleitzeit.workflow
+    def inside():
+        gleitzeit.map(lambda w: size(size(w, name="inner")), ["x"], name="m")
+        return size("y", factor="${inner}")
+    with pytest.raises(DefinitionError, match="inside a map or loop body"):
+        inside.to_dict()
 
 
 def test_the_returned_result_and_a_task_as_loop_body():

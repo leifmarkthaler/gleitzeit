@@ -171,6 +171,53 @@ def test_run_result_and_until_on_the_result_fields():
 
 
 @gleitzeit.task
+def notes_on(topic, question):
+    if question == "bad":
+        raise ValueError("no notes")
+    return {"notes": f"{topic}/{question}"}
+
+
+@gleitzeit.task
+def write_up(notes, i):
+    return notes["notes"].upper() + str(i)
+
+
+@gleitzeit.task
+def plus(text):
+    return text + "+"
+
+
+@gleitzeit.task
+def joined(parts, previous):
+    return previous + "".join(parts)
+
+
+def test_map_bodies_and_nesting_run():
+    @gleitzeit.workflow
+    def wf(topic):
+        def investigate(q):
+            return write_up(notes_on(topic, q), gleitzeit.item_index)
+        answers = gleitzeit.map(investigate, ["a", "bad", "b"], join="all_done")
+
+        def polish(doc):
+            return gleitzeit.loop(lambda prev: plus(prev), start=doc, until="len(plus) >= 3", max_iterations=3)
+        polished = gleitzeit.map(polish, ["x", "yy"])
+
+        def rnd(prev):
+            return joined(gleitzeit.map(lambda t: plus(t), ["a", "b"]), prev)
+        rounds = gleitzeit.loop(rnd, start="s", max_iterations=2)
+        return gleitzeit.all(answers, polished, rounds, name="together")
+
+    run = wf.run("spine", api_url=API_URL, timeout=120)
+    assert run.status == "completed_with_failures"            # "bad" failed inside its item - tolerated
+    answers, polished, rounds = run.result
+    assert answers == ["SPINE/A0", None, "SPINE/B2"]
+    assert polished == ["x++", "yy+"]
+    assert rounds == "sa+b+a+b+"                               # a map in each of two iterations
+    assert any(k.endswith("#2[1]") for k in run.tasks), sorted(run.tasks)
+
+
+@gleitzeit.task
 def nap(seconds):
     import time
     time.sleep(seconds)
