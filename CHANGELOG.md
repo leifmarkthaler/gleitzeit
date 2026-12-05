@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
+
+Workflows as Python functions that read like the patterns they implement -
+`gz.map`, `gz.loop`, `gz.first`, `gz.quorum`, `gz.all`, `gz.approval`,
+`gz.when` - and maps that scale (1000 items: 68 s -> 9 s).
+
+**Changed (Python API):** `task.map(...)` and `map=` on the task helpers are
+replaced by `gz.map(fn, items)`.
 
 ### Changed
 

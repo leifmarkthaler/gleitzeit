@@ -1,6 +1,6 @@
 # Gleitzeit Python Client Guide
 
-**Version:** 0.1.1
+**Version:** 0.1.2
 
 Complete guide for using the Gleitzeit Python Client SDK.
 
@@ -903,4 +903,4 @@ asyncio.run(stress_test(1000))
 
 ---
 
-**Version:** 0.1.1
+**Version:** 0.1.2
