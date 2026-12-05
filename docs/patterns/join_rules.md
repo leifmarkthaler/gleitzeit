@@ -52,6 +52,23 @@ The cancelled dependencies are absorbed by the join (the run ends
 `completed_with_skips`). If another task depends on one of them as well, it is
 cancelled with it - validation warns about that.
 
+## Quorum, consensus, voting
+
+Three things that are easy to confuse - in scientific and clinical work the
+difference matters:
+
+| | Means | In Gleitzeit |
+|---|---|---|
+| **Quorum** | wait until N tasks have *succeeded* - whatever they answered | `join: {min_succeeded: N}` (`gz.quorum`) |
+| **Consensus** | wait until N tasks have given the *same* answer | not a join rule: a join rule sees how tasks ended, not what they answered. Collect the answers (a map, `all_done`) and compare them in the next task |
+| **Voting** | collect every answer and decide by a rule (majority, threshold, ...) | `join: all_done` on the answers, then a task that counts them |
+
+A quorum is not a majority: with `{min_succeeded: 2}` over three judges, the
+first two answers may disagree - there is then no decision. A vote waits for
+all judges (`all_done`, a failed one counts as no answer) and decides by a
+strict majority of all of them, or reports that there is none:
+[examples/agentic/03_vote_local.yaml](../../examples/agentic/03_vote_local.yaml).
+
 ## Inputs
 
 `inputs` holds the results of the dependencies that **completed**. A task with

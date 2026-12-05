@@ -247,7 +247,7 @@ validation, signals, loops), so YAML can do the same:
 
 ```python
 answer   = gz.first(ask, ["first prompt", "second prompt"])   # a race: the first answer, the others stop
-verdicts = gz.quorum(2, judge, [draft, draft, draft])         # the first 2 of 3 judgements
+verdicts = gz.quorum(2, judge, [draft, draft, draft])         # the first 2 of 3 judgements (not a vote)
 results  = gz.all(a(), b(), c(), tolerate=True)               # all of them; a failed one is None
 decision = gz.approval("publish-post", after=draft)           # waits for: gleitzeit signal send <run> publish-post
 reply    = gz.when("category == 'bug'", ticket,               # decided at run time
@@ -257,7 +257,7 @@ reply    = gz.when("category == 'bug'", ticket,               # decided at run t
 | | result | built from |
 |---|---|---|
 | `gz.first(fn, items)` / `gz.first(*results)` | the first result that completes; the others are stopped | map or tasks + `first_succeeded` + `cancel_remaining` |
-| `gz.quorum(n, fn, items)` / `gz.quorum(n, *results)` | the first `n` results (a list); the others are stopped (`cancel_remaining=False` lets them finish) | `{min_succeeded: n}` |
+| `gz.quorum(n, fn, items)` / `gz.quorum(n, *results)` | the first `n` results that succeed (a list); the others are stopped (`cancel_remaining=False` lets them finish). A quorum, not a vote: the `n` answers may disagree - for a vote, collect all answers and count them ([quorum, consensus, voting](patterns/join_rules.md#quorum-consensus-voting)) | `{min_succeeded: n}` |
 | `gz.all(*results, tolerate=False)` | the results as a list, in order; with `tolerate=True` a failed one is `None` and the run continues (`completed_with_failures`) | `all_done` |
 | `gz.approval(signal, after=, timeout=86400)` | the signal's payload; the run is `waiting` until it arrives (`gleitzeit signal send`, `client.send_signal`) | `signal/wait` |
 | `gz.when(condition, value, then=, otherwise=)` | the result of the branch that ran; the condition is over the value's fields (`"score > 0.8"`) or `value` itself; without `otherwise` it is skipped when false | validation tasks (skip) + `any_succeeded` |

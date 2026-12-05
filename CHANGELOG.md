@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **The voting example was not a vote.** It waited for the first two of three
+  judgements (`{min_succeeded: 2}`) and called that a majority - if the two
+  disagreed there was no decision. It now waits for all judgements
+  (`all_done`) and decides by a strict majority of all judges, or reports
+  that there is none. docs/patterns/join_rules.md explains quorum, consensus
+  and voting.
+- README and Python doc examples use named functions with `name=` instead of
+  lambdas - the run's history then reads `fun_fact[0]`, `draft[0]`, ...
+
 ## 0.3.0
 
 Agents and models: an agent loop in Python (`gz.agent`) with native tool

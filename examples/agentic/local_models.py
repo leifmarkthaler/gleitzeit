@@ -132,12 +132,25 @@ def race():
                                             options={"temperature": temperature}), [0.1, 0.9])
 
 
+def judge(i):
+    return llm('Review: "Setup took two minutes and the docs answered everything." '
+               "Is it positive? Answer yes or no.", name="judge", options={"temperature": 0.8})
+
+
+@gz.task
+def majority(judgements):
+    """A strict majority of all judges (a failed one is None) - or no decision."""
+    votes = [j["response"].strip().lower().startswith("yes") for j in judgements if j]
+    yes, no = sum(votes), len(votes) - sum(votes)
+    need = len(judgements) // 2 + 1
+    return {"positive": yes >= need if (yes >= need or no >= need) else None, "yes": yes, "no": no}
+
+
 @gz.workflow
 def vote():
-    """Three independent judgements, two agreeing answers are enough."""
-    return gz.quorum(2, lambda i: llm('Review: "Setup took two minutes and the docs answered everything." '
-                                      "Is it positive? Answer yes or no.", options={"temperature": 0.8}),
-                     [1, 2, 3])
+    """Three independent judgements, all of them counted: majority wins.
+    (gz.quorum(2, ...) would only wait for two answers - not a majority.)"""
+    return majority(gz.map(judge, [1, 2, 3], join="all_done"))
 
 
 @gz.workflow

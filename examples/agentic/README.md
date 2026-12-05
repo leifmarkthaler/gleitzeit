@@ -10,7 +10,7 @@ CLI (shell handler) and a local model via Ollama.
 |---|---|---|---|
 | [01_fan_out.yaml](01_fan_out.yaml) | one agent per item, results in order | `map`, `join: all_done` | `gz.map` |
 | [02_race.yaml](02_race.yaml) | ask several models, first answer wins, stop the rest | `map`, `first_succeeded`, `cancel_remaining` | `gz.first` |
-| [03_vote_local.yaml](03_vote_local.yaml) | independent judgements, majority (local model) | `map`, `{min_succeeded: 2}` | `gz.quorum` |
+| [03_vote_local.yaml](03_vote_local.yaml) | independent judgements, all counted, strict majority (local model) | `map`, `all_done`, a counting task | `gz.map` + a counting task (`local_models.py`) |
 | [04_reflection_loop.yaml](04_reflection_loop.yaml) | critique and revise until approved, at most 3 times | `loop`, `until` | `gz.loop` |
 | [05_router.yaml](05_router.yaml) | classify, run only the matching branch, merge | validation `on_failure: skip`, `any_succeeded` | `gz.when` |
 | [06_human_approval.yaml](06_human_approval.yaml) | a person approves before it continues | `signal/wait`, `gleitzeit signal send` | `gz.approval` |

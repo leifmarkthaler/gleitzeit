@@ -70,6 +70,9 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   has no view in the UI yet: which endpoint and bucket are used, whether it is
   reachable, what has been archived (runs, blobs, sizes), browsing archived
   runs from there.
+- **A consensus join** - "wait until N tasks gave the same answer" (today a
+  join rule sees only how tasks ended; consensus is computed in a task after
+  `all_done`).
 - Run reports (docs/design/reports.md) - a design draft only.
 - The Claude reflection examples (agentic/04, 08) still let the model decide
   "keep the text if approved"; the local twins decide it in the workflow,
