@@ -128,7 +128,7 @@ class ShellHandler(BaseHandler):
                 process.communicate(stdin.encode() if stdin is not None else None), timeout=timeout)
         except asyncio.TimeoutError:
             await self._kill(process)
-            raise TaskTimeoutError(task_id=task.id, timeout=timeout)
+            raise TaskTimeoutError(task_id=task.id, timeout=timeout, task_name=task.name)
         except asyncio.CancelledError:
             await self._kill(process)
             raise

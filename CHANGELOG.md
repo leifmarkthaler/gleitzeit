@@ -30,6 +30,13 @@
 
 ### Fixed
 
+- Timeout messages named the task by its internal UUID ("Task 09b9... timed
+  out"); they name it as written ("Task research_1 timed out after 180s"),
+  the UUID stays in the error data.
+- `gleitzeit workflow status` always said "No status data available" (it read
+  a key nothing writes); `workflow list` scanned the keyspace (random order,
+  no archived runs). Both go through the API now: status, times and every
+  task with its error; the list newest first, `--status` to filter.
 - A key the author set in `inputs` was overwritten by the result of a
   dependency with the same name (`inputs: {plan: "${plan.stdout}"}` with a
   dependency `plan` got the whole result). The author's value is kept.

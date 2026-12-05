@@ -224,7 +224,7 @@ class PythonHandler(BaseHandler):
                 stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
             except asyncio.TimeoutError:
                 await self._kill(process, cleanup)
-                raise TaskTimeoutError(task_id=task.id, timeout=timeout)
+                raise TaskTimeoutError(task_id=task.id, timeout=timeout, task_name=task.name)
             except asyncio.CancelledError:
                 await self._kill(process, cleanup)
                 raise

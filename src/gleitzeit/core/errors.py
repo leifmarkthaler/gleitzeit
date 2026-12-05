@@ -389,11 +389,14 @@ class TaskValidationError(TaskError):
 class TaskTimeoutError(TaskError):
     """Task timeout error"""
     
-    def __init__(self, task_id: str, timeout: float, **kwargs):
+    def __init__(self, task_id: str, timeout: float, task_name: Optional[str] = None, **kwargs):
+        # the message names the task as the author did; the UUID is in data["task_id"]
         data = kwargs.pop("data", {})
         data["timeout_seconds"] = timeout
+        if task_name:
+            data["task_name"] = task_name
         super().__init__(
-            f"Task {task_id} timed out after {timeout}s",
+            f"Task {task_name or task_id} timed out after {timeout:g}s",
             ErrorCode.TASK_TIMEOUT,
             task_id=task_id,
             data=data,
@@ -404,9 +407,11 @@ class TaskTimeoutError(TaskError):
 class TaskExecutionError(TaskError):
     """Task execution error"""
     
-    def __init__(self, task_id: Optional[str] = None, message: Optional[str] = None, **kwargs):
+    def __init__(self, task_id: Optional[str] = None, message: Optional[str] = None,
+                 task_name: Optional[str] = None, **kwargs):
         if not message:
-            message = f"Task {task_id} execution failed" if task_id else "Task execution failed"
+            who = task_name or task_id
+            message = f"Task {who} execution failed" if who else "Task execution failed"
         super().__init__(
             message,
             ErrorCode.TASK_EXECUTION_FAILED,
@@ -418,11 +423,11 @@ class TaskExecutionError(TaskError):
 class TaskDependencyError(TaskError):
     """Task dependency error"""
     
-    def __init__(self, task_id: str, failed_dependencies: list, **kwargs):
+    def __init__(self, task_id: str, failed_dependencies: list, task_name: Optional[str] = None, **kwargs):
         data = kwargs.pop("data", {})
         data["failed_dependencies"] = failed_dependencies
         super().__init__(
-            f"Task {task_id} dependencies failed: {', '.join(failed_dependencies)}",
+            f"Task {task_name or task_id} dependencies failed: {', '.join(failed_dependencies)}",
             ErrorCode.TASK_DEPENDENCY_FAILED,
             task_id=task_id,
             data=data,

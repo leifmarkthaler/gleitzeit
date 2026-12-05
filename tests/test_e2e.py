@@ -555,3 +555,11 @@ async def test_explicit_inputs_are_not_overwritten_by_a_dependency_of_the_same_n
     ])
     assert status == "completed"
     assert tasks["use"]["result"] == ["a\nb", 2]     # the author's value; other dependencies still injected
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_names_the_task():
+    status, tasks = await run([{"name": "slow", "type": "shell", "timeout": 1,
+                                "params": {"command": "sleep", "args": ["5"]}}], timeout=60)
+    assert status == "failed"
+    assert "Task slow timed out after 1s" in tasks["slow"]["error"]

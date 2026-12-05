@@ -7,20 +7,15 @@ Main command-line interface for managing workers and workflows.
 
 import sys
 import os
-from pathlib import Path
 
 import click
 import asyncio
 import json
-import subprocess
 import logging
-import uuid
 from typing import Optional
-from datetime import datetime
 import redis.asyncio as aioredis
 import yaml
 from .. import __version__
-from ..core.sharding import default_sharding
 from .serve_unified import serve_unified
 from .process_commands import add_process_commands
 from .logs_command import logs
@@ -333,108 +328,73 @@ def signal_send(workflow_id, name, payload, sender, api_url):
     click.echo(f"✅ Signal '{name}' sent to {workflow_id}: {result.get('message')}")
 
 
+def _state_text(state: dict, key: str) -> str:
+    v = state.get(key)
+    return "" if v is None else str(v)
+
+
 @workflow.command('status')
 @click.argument('workflow_id')
-@click.pass_context
-def workflow_status(ctx, workflow_id):
-    """Check workflow status"""
-    async def check():
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def workflow_status(workflow_id, api_url):
+    """Show a workflow: status, times, and each task (live or archived)."""
+    from ..client import GleitzeitClient
 
-        # Get workflow data first to check if workflow exists
-        workflow_data = await redis.hget(
-            default_sharding.get_workflow_key("data", workflow_id).encode(),
-            b"workflow"
-        )
+    async def show():
+        async with GleitzeitClient(api_url) as client:
+            info = await client.get_workflow(workflow_id)
+            tasks = [t if isinstance(t, dict) else t.__dict__ for t in await client.get_workflow_tasks(workflow_id)]
+            try:
+                versions = await client.get_workflow_history(workflow_id)
+            except Exception:
+                versions = []
+        state = info.get("state") or {}
+        click.echo(f"\n📋 {state.get('name') or 'workflow'}  ({workflow_id})")
+        click.echo(f"   status:    {state.get('status', 'unknown')}" + ("  (archived)" if info.get("archived") else ""))
+        for label, key in (("submitted", "submitted_at"), ("finished", "completed_at")):
+            if _state_text(state, key):
+                click.echo(f"   {label + ':':10} {_state_text(state, key)[:19].replace('T', ' ')}")
+        click.echo(f"   tasks:     {state.get('completed_tasks', 0)}/{state.get('total_tasks', len(tasks))} completed"
+                   + "".join(f", {state[k]} {k.replace('_tasks', '')}" for k in
+                             ("failed_tasks", "skipped_tasks", "blocked_tasks", "cancelled_tasks")
+                             if str(state.get(k, "0")) not in ("0", "")))
+        if len(versions) > 1:
+            click.echo(f"   versions:  {len(versions)} (tasks added while it ran - see its History in the UI)")
+        for task in sorted(tasks, key=lambda t: str(t.get("name"))):
+            error = task.get("error") or task.get("blocked_reason") or task.get("skipped_reason") or ""
+            click.echo(f"   - {task.get('name')}: {task.get('status')}" + (f"  ({str(error)[:120]})" if error else ""))
 
-        if not workflow_data:
-            click.echo(f"❌ Workflow not found: {workflow_id}")
-            await redis.aclose()
-            return
-
-        # Parse workflow data
-        data = json.loads(workflow_data)
-
-        # Get workflow status
-        status_data = await redis.hgetall(default_sharding.get_workflow_key("status", workflow_id).encode())
-
-        # Display workflow info
-        click.echo(f"\n📋 Workflow: {workflow_id}")
-        click.echo("-" * 50)
-        click.echo(f"  Name: {data.get('name', 'N/A')}")
-        click.echo(f"  Tasks: {len(data.get('tasks', []))}")
-
-        # Display status if available
-        if status_data:
-            click.echo("\n  Status:")
-            for key, value in status_data.items():
-                k = key.decode()
-                v = value.decode()
-                click.echo(f"    {k}: {v}")
-        else:
-            click.echo("\n  Status: No status data available (workflow may be completed)")
-
-        await redis.aclose()
-
-    asyncio.run(check())
+    try:
+        asyncio.run(show())
+    except Exception as e:
+        raise click.ClickException(str(e))
 
 
 @workflow.command('list')
 @click.option('--limit', default=10, help='Number of workflows to show')
-@click.pass_context
-def workflow_list(ctx, limit):
-    """List recent workflows"""
-    async def list_workflows():
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
+@click.option('--status', 'status_filter', default=None, help='Only workflows with this status')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def workflow_list(limit, status_filter, api_url):
+    """List recent workflows, newest first (live and archived)."""
+    from ..client import GleitzeitClient
 
-        # Find workflow state keys (consolidated)
-        # For listing workflows, we need to scan all shards
-        pattern = b"*:workflow:state:*"
-        keys = []
-        cursor = b"0"
-        while cursor != b"0" or not keys:
-            cursor, batch = await redis.scan(cursor, match=pattern, count=limit)
-            keys.extend(batch)
-            if len(keys) >= limit or cursor == b"0":
-                break
+    async def show():
+        async with GleitzeitClient(api_url) as client:
+            return await client.list_workflows(limit=limit, status=status_filter, full_data=True)
+    try:
+        runs = asyncio.run(show())
+    except Exception as e:
+        raise click.ClickException(str(e))
+    if not runs:
+        click.echo("No workflows found")
+        return
+    for run in runs:
+        state = run.get("status") if isinstance(run.get("status"), dict) else run
+        status = state.get("status", "unknown")
+        when = _state_text(state, "submitted_at")[:19].replace("T", " ")
+        click.echo(f"{when:19}  {status:24} {state.get('completed_tasks', '?')}/{state.get('total_tasks', '?'):<4} "
+                   f"{state.get('name') or run.get('name') or '':30} {run.get('workflow_id')}")
 
-        if not keys:
-            click.echo("No workflows found")
-            return
-
-        click.echo("\n📚 Recent Workflows:")
-        click.echo("-" * 70)
-
-        for key in keys[:limit]:
-            workflow_id = key.decode().split(':')[-1]
-            status_data = await redis.hgetall(key)
-
-            if status_data:
-                status = status_data.get(b"status", b"unknown").decode()
-                total = status_data.get(b"total_tasks", b"0").decode()
-                completed = status_data.get(b"completed_tasks", b"0").decode()
-
-                # Get workflow name
-                workflow_data = await redis.hget(
-                    default_sharding.get_workflow_key("data", workflow_id).encode(),
-                    b"workflow"
-                )
-                name = "N/A"
-                if workflow_data:
-                    data = json.loads(workflow_data)
-                    name = data.get('name', 'N/A')
-
-                click.echo(f"\n  {workflow_id}")
-                click.echo(f"    Name: {name}")
-                click.echo(f"    Status: {status}")
-                click.echo(f"    Progress: {completed}/{total} tasks")
-
-        await redis.aclose()
-
-    asyncio.run(list_workflows())
-
-
-# ============= Admin Commands =============
 
 @cli.group()
 @click.pass_context
