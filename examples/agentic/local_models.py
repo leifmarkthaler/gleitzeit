@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""
+The agentic patterns with a local model (Ollama) - no API key, nothing leaves
+the machine. Each pattern is a workflow function; run all or some:
+
+    python examples/agentic/local_models.py                      # all patterns
+    python examples/agentic/local_models.py agent reflection     # some
+    python examples/agentic/local_models.py --model llama3.2     # another model
+    python examples/agentic/local_models.py approval --approve   # approve by itself
+
+Needs: Gleitzeit running (`gleitzeit serve`) and Ollama with the model
+(`ollama pull qwen3.5:4b`, or GLEITZEIT_OLLAMA_MODEL / --model).
+
+Small models follow instructions less reliably than large ones, so two
+patterns here leave less to the model: the reflection loops decide "approved?"
+in the workflow (a task reads the critique, gz.when keeps or revises), and the
+agent asks Ollama for JSON (format="json"). The runs record every step - with
+a small model, check the steps, not only the answer.
+"""
+
+import argparse
+import ast
+import asyncio
+import difflib
+import operator
+import os
+import time
+
+import gleitzeit as gz
+from gleitzeit.client import GleitzeitClient
+
+MODEL = os.environ.get("GLEITZEIT_OLLAMA_MODEL", "qwen3.5:4b")
+
+
+def llm(prompt, name=None, **params):
+    """One prompt to the local model; the result's text is .response."""
+    return gz.ollama(prompt, MODEL, name=name, think=False, timeout=300, **params)
+
+
+# ---------------------------------------------------------------- tasks
+
+@gz.task
+def lines(answer):
+    """The lines of a model's answer as a list (at most 4), without bullets or numbers."""
+    items = [line.strip(" -*0123456789.") for line in answer["response"].splitlines()]
+    return [item for item in items if item][:4]
+
+
+@gz.task
+def verdict(critique):
+    """Whether a critique approves: the workflow decides, not the model."""
+    return {"approved": critique["response"].strip().upper().startswith("APPROVED")}
+
+
+@gz.task
+def keep(text):
+    """The text unchanged (an approved round)."""
+    return text
+
+
+@gz.task
+def category(answer):
+    return {"category": "bug" if "bug" in answer["response"].lower() else "question"}
+
+
+@gz.task
+def file_bug(ticket):
+    return "filed as a bug"
+
+
+@gz.task
+def answer_from_faq(ticket):
+    return "answered from the FAQ"
+
+
+@gz.task
+def lookup(name):
+    """A fact from the knowledge base, e.g. "mount everest height"."""
+    facts = {"mount everest height": "8849 m", "mont blanc height": "4806 m",
+             "k2 height": "8611 m", "zugspitze height": "2962 m"}
+    match = difflib.get_close_matches(str(name).strip().lower(), facts, n=1, cutoff=0.6)
+    return facts[match[0]] if match else f"no fact for '{name}'"
+
+
+@gz.task
+def calc(expression):
+    """An arithmetic expression with numbers and + - * /, e.g. "(2 + 3) * 4"."""
+    ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+
+    def value(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            return ops[type(node.op)](value(node.left), value(node.right))
+        raise ValueError("only numbers and + - * /")
+
+    try:
+        return value(ast.parse(str(expression), mode="eval").body)
+    except Exception as e:
+        return f"error: {e}"
+
+
+def reflect(start, about="", rounds=3, name=None):
+    """Critique and revise until approved: the model critiques, the workflow
+    decides (verdict) whether to keep the text or have it revised."""
+    def round_(previous):
+        critique = llm(f"{about}If the text below is clear, correct and under 60 words, answer only "
+                       f"APPROVED. Otherwise list at most two fixes.\n\n{previous.response}", name="critique")
+        return gz.when("approved == True", verdict(critique),
+                       then=lambda v: keep(previous),
+                       otherwise=lambda v: llm(f"Apply these fixes: {critique.response}\n\nAnswer with the "
+                                               f"revised text only.\n\n{previous.response}", name="revise"),
+                       name="next")
+    return gz.loop(round_, start=start, until="verdict.approved == True", max_iterations=rounds, name=name)
+
+
+# ---------------------------------------------------------------- patterns
+
+@gz.workflow
+def fan_out():
+    """One agent per item, results in order."""
+    return gz.map(lambda topic: llm(f"Explain {topic} (software) in one short sentence."),
+                  ["Redis Streams", "consumer groups", "content addressing"], join="all_done")
+
+
+@gz.workflow
+def race():
+    """Two samples, the first answer wins, the other is stopped."""
+    return gz.first(lambda temperature: llm("Name one prime number above 50. Answer with the number only.",
+                                            options={"temperature": temperature}), [0.1, 0.9])
+
+
+@gz.workflow
+def vote():
+    """Three independent judgements, two agreeing answers are enough."""
+    return gz.quorum(2, lambda i: llm('Review: "Setup took two minutes and the docs answered everything." '
+                                      "Is it positive? Answer yes or no.", options={"temperature": 0.8}),
+                     [1, 2, 3])
+
+
+@gz.workflow
+def reflection():
+    """Critique and revise until approved, at most 3 rounds."""
+    return reflect(llm("Write two sentences explaining what a message queue is.", name="draft"))
+
+
+@gz.workflow
+def router():
+    """Classify, run only the matching branch."""
+    ticket = llm('Ticket: "The app crashes when I upload a PDF." Is this a bug or a question? '
+                 "Answer with one word.", name="classify")
+    return gz.when("category == 'bug'", category(ticket), then=file_bug, otherwise=answer_from_faq)
+
+
+@gz.workflow
+def approval():
+    """A person approves before it continues."""
+    draft = llm("Write a one-line announcement for a software release.", name="draft")
+    ok = gz.approval("publish", after=draft, timeout=3600)
+    return gz.python("result = {'text': inputs['text'], 'approved': inputs['ok'].get('approved')}",
+                     name="publish", text=draft.response, ok=ok)
+
+
+@gz.workflow
+def planner():
+    """An agent decides the subtasks, a worker per subtask, a summary."""
+    topics = lines(llm("List 3 subtopics of workflow orchestration. One per line, nothing else.", name="plan"))
+    notes = gz.map(lambda topic: llm(f"Explain '{topic}' in one sentence."), topics, join="all_done",
+                   name="research")
+    return llm(f"Combine these notes into one short paragraph:\n{notes}", name="summary")
+
+
+@gz.workflow
+def answer_and_review():
+    """Per question a draft, then critique and revise until approved."""
+    def answer(question):
+        draft = llm(f"Answer in two sentences for a beginner: {question}", name="draft")
+        return reflect(draft, about=f"Question: {question}\n", rounds=2, name="polish")
+    return gz.map(answer, ["What is a consumer group in Redis Streams?",
+                           "Why does content addressing make a history tamper-evident?"],
+                  join="all_done", name="per_question")
+
+
+@gz.workflow
+def agent():
+    """Each round the model picks a tool or answers, until it answers."""
+    def decide(state):
+        return llm("You answer a question with the tools listed in the state. Use only numbers that a "
+                   "tool returned in the steps - look up every fact first, one per step, then calculate. "
+                   'Reply with one JSON object: {"tool": "<tool name>" or "done", "input": "..."}. '
+                   'With "done", input is the final answer.'
+                   f"\n\nState:\n{state}", name="decide", format="json")
+    return gz.agent(decide, tools=[lookup, calc], max_rounds=8,
+                    question="How much higher is Mount Everest than Mont Blanc, in metres? Double that.")
+
+
+PATTERNS = {"fan_out": fan_out, "race": race, "vote": vote, "reflection": reflection, "router": router,
+            "approval": approval, "planner": planner, "answer_and_review": answer_and_review, "agent": agent}
+
+
+# ---------------------------------------------------------------- running
+
+def text(value):
+    """Model results as their text, for printing."""
+    if isinstance(value, dict) and "response" in value:
+        return value["response"].strip()
+    if isinstance(value, list):
+        return [text(v) for v in value]
+    return value
+
+
+async def run_approval(auto_approve):
+    workflow_id = approval.submit()
+    async with GleitzeitClient() as client:
+        while (await client.get_workflow_status(workflow_id)).status != "waiting":
+            await asyncio.sleep(1)
+        if auto_approve:
+            await client.send_signal(workflow_id, "publish", {"approved": True})
+        else:
+            print(f"   waiting - approve with:\n   gleitzeit signal send {workflow_id} publish "
+                  "--payload '{\"approved\": true}'")
+        status = await client.wait_for_workflow(workflow_id, timeout=3600)
+        tasks = {t["name"]: t for t in await client.get_workflow_tasks(workflow_id)}
+        return status.status, await client.get_task_result(tasks["publish"]["task_id"], workflow_id)
+
+
+def main():
+    global MODEL
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("patterns", nargs="*", metavar="pattern",
+                        help=f"default: all - {', '.join(PATTERNS)}")
+    parser.add_argument("--model", default=MODEL, help=f"Ollama model (default {MODEL})")
+    parser.add_argument("--approve", action="store_true", help="approve the approval pattern by itself")
+    args = parser.parse_args()
+    unknown = [p for p in args.patterns if p not in PATTERNS]
+    if unknown:
+        parser.error(f"unknown pattern(s) {', '.join(unknown)} - choose from {', '.join(PATTERNS)}")
+    MODEL = args.model
+    for name in args.patterns or PATTERNS:
+        started = time.time()
+        if name == "approval":
+            status, result = asyncio.run(run_approval(args.approve))
+        else:
+            run = PATTERNS[name].run(timeout=900)
+            status, result = run.status, run.result
+        print(f"{name:18} {status:22} {time.time() - started:4.0f}s  {str(text(result))[:200]}")
+        if name == "agent" and isinstance(result, dict):
+            for step in result["steps"]:
+                print(f"{'':20}{step['tool']}({step['input']!r}) -> {step['result']}")
+
+
+if __name__ == "__main__":
+    main()

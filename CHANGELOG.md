@@ -22,6 +22,9 @@
   model sees - the agent goes on. It builds the same graph as
   examples/agentic/10_agent_loop.yaml (YAML; 10_agent_loop.py with gz.agent).
 
+- examples/agentic/local_models.py: all agentic patterns against a local
+  Ollama model (`--model`, default `qwen3.5:4b`); reflection decides
+  "approved?" in the workflow, not in the model.
 - Ollama tasks take `format` (`json` or a JSON schema): the model answers
   valid JSON.
 - `gz.agent` reads the reply from any model task's result: `stdout` (CLI),

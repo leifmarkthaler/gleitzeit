@@ -22,6 +22,24 @@ CLI (shell handler) and a local model via Ollama.
 The Python column names the function that builds the same pattern
 ([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.
 
+## With a local model
+
+[local_models.py](local_models.py) has all the patterns above as Python
+workflows against an Ollama model - no API key, nothing leaves the machine:
+
+```bash
+python examples/agentic/local_models.py                      # all patterns
+python examples/agentic/local_models.py agent reflection     # some
+python examples/agentic/local_models.py --model llama3.2     # another model
+```
+
+Small models follow instructions less reliably, so its reflection loops decide
+"approved?" in the workflow (a task reads the critique, `gz.when` keeps or
+revises the text) instead of asking the model to return the text unchanged,
+and the agent asks Ollama for JSON (`format="json"`). With `qwen3.5:4b` every
+pattern runs in seconds; the agent sometimes guesses a fact instead of looking
+it up - the recorded steps show it.
+
 ## Run them
 
 Prerequisites: `gleitzeit serve` running; the Claude Code CLI installed and

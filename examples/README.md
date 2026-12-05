@@ -6,7 +6,7 @@ using workflows as functions or the client. Start Gleitzeit first
 repository root.
 
 Multi-agent patterns - fan-out, race, vote, reflection loop, router, human
-approval, planner, several steps and a loop per item, an agent loop with tools - are in [agentic/](agentic/README.md).
+approval, planner, several steps and a loop per item, an agent loop with tools; all of them with a local model too - are in [agentic/](agentic/README.md).
 
 ## YAML workflows
 
