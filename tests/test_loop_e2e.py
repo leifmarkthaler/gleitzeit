@@ -224,3 +224,23 @@ def test_nesting_is_validated_and_limited():
         {"name": "inner", "loop": {"max_iterations": 2, "tasks": [{"name": "t", "type": "teleport", "params": {}}]}}]}
     _, errors, _ = asyncio.run(_check_workflow({"name": "bad-inner", "tasks": [bad]}))
     assert any("teleport" in e for e in errors), errors
+
+
+@pytest.mark.asyncio
+async def test_routing_inside_a_loop_body():
+    """An agent loop: each iteration runs only the chosen tool. The skipped
+    tool used to skip the whole loop (it waited for every iteration task)."""
+    use = lambda name, tool: {"name": name, "type": "validation", "depends_on": ["pick"], "params": {
+        "conditions": [{"name": "tool", "expression": f"tool == '{tool}'"}], "context": "${pick}",
+        "on_failure": "skip"}}
+    status, tasks = await run([
+        {"name": "agent", "loop": {"start": {"log": []}, "max_iterations": 5, "until": "len(log) >= 3", "tasks": [
+            body_py("pick", "result = {'tool': 'a' if inputs['i'] % 2 else 'b'}", i="${iteration}"),
+            use("use_a", "a"), use("use_b", "b"),
+            body_py("tool_a", "result = 'A'", ["use_a"]),
+            body_py("tool_b", "result = 'B'", ["use_b"]),
+            {**body_py("observe", "result = {'log': inputs['s']['log'] + [inputs.get('tool_a') or inputs.get('tool_b')]}",
+                       ["pick", "tool_a", "tool_b"], s="${previous}"), "join": "any_succeeded"}]}},
+    ], timeout=60)
+    assert status == "completed_with_skips" and tasks["agent"]["result"] == {"log": ["A", "B", "A"]}
+    assert tasks["tool_b#1"]["status"] == "skipped" and tasks["tool_a#2"]["status"] == "skipped"

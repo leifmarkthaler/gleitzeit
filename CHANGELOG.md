@@ -14,8 +14,16 @@
   run time is now 09_dynamic_planner - for when the agent must change the
   graph itself.
 
+- examples/agentic/10_agent_loop: each round the model picks a tool (or
+  answers), the tool runs as its own task, until it answers - every decision
+  and tool call is recorded.
+
 ### Fixed
 
+- **A loop with branches in its body was skipped.** A loop waited for every
+  task of its iteration, so a branch not taken (a skipped tool in an agent
+  loop) skipped the whole loop. It now waits for the iteration's final task -
+  as a map waits for each item's - and `until` still sees all body tasks.
 - A validation task's `on_failure` was not checked: a typo (`skp`) let its
   dependents run, as `continue` does. Values other than `skip`, `block`,
   `fail` and `continue` are now an error at submit, with a suggestion.

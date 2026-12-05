@@ -17,6 +17,7 @@ CLI (shell handler) and a local model via Ollama.
 | [07_planner.yaml](07_planner.yaml) | an agent decides the subtasks, a worker agent per subtask, a summary | a plan task, `map` | `gz.map` - [07_planner.py](07_planner.py) |
 | [08_answer_and_review.yaml](08_answer_and_review.yaml) | per question a draft, then critique and revise until approved - several steps and a loop per item | `map` with `tasks:`, a `loop` in the body | `gz.map(fn)` with `gz.loop` inside - [08_answer_and_review.py](08_answer_and_review.py) |
 | [09_dynamic_planner.yaml](09_dynamic_planner.yaml) | the agent changes the graph itself; the run grows (the escape hatch) | `${workflow.id}`, `client.add_tasks` | - |
+| [10_agent_loop.yaml](10_agent_loop.yaml) | each round the model picks a tool or answers; the tool runs as its own task; until it answers | `loop` with a routed body (validations, `any_succeeded`) | - |
 
 The Python column names the function that builds the same pattern
 ([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.

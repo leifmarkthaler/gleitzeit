@@ -153,6 +153,9 @@ def iteration_tasks(collector: Dict[str, Any], iteration: int,
             "scope": list(collector.get("scope") or []) + [
                 {"kind": "loop", "task": collector.get("key") or collector["id"], "iteration": iteration}],
             "loop_key": t.get("base_key", t["key"]),       # the author's name: `until` uses it
+            # the loop waits for this one (every body task leads to it): a
+            # skipped branch in the body (routing) no longer skips the loop
+            "item_final": t["key"] == final,
         })
         made.append(task)
     return made

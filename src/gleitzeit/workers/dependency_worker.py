@@ -998,7 +998,9 @@ class DependencyWorker(BaseWorker):
         reached - the loop completes with the iteration's result (or fails,
         on_limit: fail); else the next iteration is committed. Once per
         iteration."""
-        tasks = [graph.task(t) for t in graph.instances(collector_id)]
+        # all tasks of the iterations (until uses the body tasks by name), not
+        # only the final ones the loop waits for
+        tasks = [graph.task(t) for t in graph.all_instances(collector_id)]
         n = max(t.get("iteration", 1) for t in tasks)
         done = await self._once(workflow_id, "tasks:loop_steps", f"{collector_id}#{n}",
                                 lambda: self._loop_step_now(workflow_id, graph, collector_id, tasks, n))

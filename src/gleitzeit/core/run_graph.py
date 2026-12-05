@@ -63,6 +63,11 @@ class RunGraph:
         made = [t for t in self.tasks if t.get("template") == collector_id and t.get("item_final", True)]
         return [t["id"] for t in sorted(made, key=lambda t: t.get("item_index", 0))]
 
+    def all_instances(self, collector_id: str) -> List[str]:
+        """Every task a map / loop collector made - also the non-final tasks of
+        map items and loop iterations (instances() has only the final ones)."""
+        return [t["id"] for t in self.tasks if t.get("template") == collector_id]
+
     def item_tasks(self, collector_id: str, item_index: int) -> List[str]:
         """Every task of one item of a map (with a body: all of its tasks)."""
         return [t["id"] for t in self.tasks
