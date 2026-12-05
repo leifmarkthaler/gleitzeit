@@ -117,3 +117,53 @@ async def test_commits_are_backed_up_within_seconds():
         lag = (await c._request("GET", "/system/metrics"))["history_backup"]
         assert lag["waiting"] == 0
         await finish(c, wf, timeout=20)
+
+
+PLANNER = """
+import asyncio
+from gleitzeit.client import GleitzeitClient
+
+steps = inputs['topics']                     # the plan: one task per topic, then a summary
+tasks = [{"id": f"research_{t}", "type": "python", "params": {"code": f"result = '{t}: done'"}} for t in steps]
+tasks.append({"id": "summary", "type": "python", "depends_on": [f"research_{t}" for t in steps],
+              "params": {"code": "result = sorted(v for k, v in inputs.items() if k.startswith('research_'))"}})
+
+async def add():
+    async with GleitzeitClient() as client:
+        return await client.add_tasks(inputs['run'], tasks, author="planner")
+
+added = asyncio.run(add())
+result = [t["key"] for t in added["tasks"]]
+"""
+
+
+@pytest.mark.asyncio
+async def test_a_planner_task_extends_its_own_run():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "planner", "tasks": [
+            {"id": "plan", "type": "python",
+             "params": {"code": PLANNER, "inputs": {"run": "${workflow.id}", "topics": ["a", "b"]}}},
+        ]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=40)
+        history = await c.get_workflow_history(wf)
+    assert status == "completed"
+    assert tasks["plan"]["result"] == ["research_a", "research_b", "summary"]
+    assert tasks["summary"]["result"] == ["a: done", "b: done"]
+    assert history[1]["cause"] == {"kind": "added", "author": "planner"}
+
+
+@pytest.mark.asyncio
+async def test_workflow_id_and_name_in_parameters():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "who-am-i", "tasks": [
+            {"id": "me", "type": "shell", "params": {"command": "echo", "args": ["${workflow.id} ${workflow.name}"]}}]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=20)
+    assert status == "completed" and tasks["me"]["result"]["stdout"].strip() == f"{wf} who-am-i"
+
+
+def test_unknown_workflow_fields_are_rejected():
+    from gleitzeit.api.routes.workflows import _check_workflow
+    _, errors, warnings = asyncio.run(_check_workflow({"name": "w", "tasks": [
+        {"id": "a", "type": "shell", "params": {"command": "echo", "args": ["${workflow.owner}"]}},
+        {"id": "b", "type": "shell", "params": {"command": "echo", "args": ["${workflow.id}"]}}]}))
+    assert any("${workflow.owner}" in e for e in errors) and not warnings, (errors, warnings)

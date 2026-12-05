@@ -913,6 +913,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 head = ref.split('.')[0]
                 target = by_key.get(head) or (head if head in deps else None)
                 me = names.get(tid, tid)
+                if target is None and head == 'workflow':
+                    if ref not in ('workflow.id', 'workflow.name'):
+                        errors.append(f"Task {me}: ${{{ref}}} - use ${{workflow.id}} or ${{workflow.name}}")
+                    continue
                 if target is None:
                     warnings.append(f"Task {me}: ${{{ref}}} is not a reference ('{head}' is no task "
                                     f"of this workflow) - it stays as text. A typo? (write $${{...}} "

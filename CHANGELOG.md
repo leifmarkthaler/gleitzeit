@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `${workflow.id}` and `${workflow.name}` in task parameters - e.g. for a
+  planner task that adds tasks to its own run (`client.add_tasks`).
+
 ## 0.1.0
 
 Workflows that change while they run - and keep a verifiable record of it.

@@ -38,6 +38,7 @@ _ESCAPED = '$${'
 
 
 _NOT_A_REFERENCE = object()
+RUN = "workflow"            # ${workflow.id}, ${workflow.name} - the run itself
 
 
 class _Missing:
@@ -179,6 +180,15 @@ async def _resolve_reference(redis, reference: str, workflow_id: str) -> Any:
     ref_task_id = keys.get(parts[0], parts[0])
     field_path = parts[1:]
 
+    if parts[0] == RUN and RUN not in keys:
+        # ${workflow.id} / ${workflow.name}: the run itself - e.g. for a task
+        # that adds tasks to its own run (a planner). A task named "workflow" wins.
+        if parts[1:] == ["id"]:
+            return workflow_id
+        if parts[1:] == ["name"]:
+            name = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"name")
+            return name.decode() if name else None
+        return _Missing(f"${{{reference}}}: use ${{workflow.id}} or ${{workflow.name}}")
     if parts[0] not in keys and parts[0] not in keys.values():
         return _NOT_A_REFERENCE    # not a task of this workflow: the text stays as it is
     task_status = await redis.hgetall(default_sharding.get_task_key(ref_task_id, workflow_id).encode())
