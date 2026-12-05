@@ -4,7 +4,7 @@ A workflow engine on Redis Streams. You write a workflow as data - tasks and
 what they depend on, in YAML or as Python functions - and Gleitzeit runs it on
 its workers and keeps a record of every run.
 
-**Version:** 0.1.3
+**Version:** 0.2.0
 **Python:** 3.11+
 **License:** MIT
 
@@ -43,7 +43,7 @@ archive) in containers, started and checked; it prints the URLs and the API
 token:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.1.3/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.2.0/scripts/install-docker.sh | sh
 ```
 
 With the package installed, `gleitzeit docker init --up` writes the same setup
@@ -159,4 +159,4 @@ MIT - see LICENSE.
 
 ---
 
-**Version 0.1.3**
+**Version 0.2.0**

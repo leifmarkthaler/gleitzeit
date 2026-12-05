@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+Consistent documentation, checked against the code (and by a test), and the
+bugs found on the way: the validation gate now skips what it disables, workers on several
+machines no longer share consumer names, workers use the whole Redis URL
+(password, database, TLS), waits end for every final status. Workflows as
+Python functions take several tasks per map element, and maps and loops nest.
+
+**Upgrading:** validation is strict now - an unknown field, a duplicate task
+name, a workflow without `name:`, unknown keys in `retry:` or a `timeout`
+outside 1-3600 s are errors at submit (they were ignored or failed later).
+Worker ids gained the machine (`timer-0@<host>`). Removed commands:
+`gleitzeit worker start`, `scale`, `admin`, `clean --volumes/--images`.
 
 ### Added
 
