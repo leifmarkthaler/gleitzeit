@@ -82,3 +82,7 @@ playground/
 # research reports and notes (local)
 reports/
 research_notes/
+
+# internal notes - kept locally, not published
+audit/
+docs/archive/

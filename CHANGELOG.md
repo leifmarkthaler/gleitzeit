@@ -98,8 +98,8 @@ Worker ids gained the machine (`timer-0@<host>`). Removed commands:
   (docs/README.md), a workflow definition reference (docs/workflows.md), the
   CLI, the HTTP API and configuration (docs/cli.md, api.md,
   configuration.md), branching (docs/patterns/branching.md), events, one page
-  per handler, and a new architecture overview. Outdated analyses moved to
-  docs/archive/0.1/. A test (tests/test_docs.py) keeps links, workflow
+  per handler, and a new architecture overview. Outdated analyses were
+  removed from the published docs. A test (tests/test_docs.py) keeps links, workflow
   snippets and examples valid.
 
 ### Changed
