@@ -1,0 +1,57 @@
+"""What validation refuses at submit (no Redis, no server): fields that are
+not part of a definition, duplicate names, retry settings, a validation's
+on_failure. Each used to be ignored - silently changing what ran."""
+
+import asyncio
+
+import pytest
+
+from gleitzeit.api.routes.workflows import _check_workflow
+
+
+def errors(workflow):
+    return asyncio.run(_check_workflow(workflow))[1]
+
+
+def py(name, **extra):
+    return {"name": name, "type": "python", "params": {"code": "result = 1"}, **extra}
+
+
+def test_unknown_fields_are_errors_with_a_suggestion():
+    found = errors({"name": "w", "tasks": [py("a"), py("b", depend_on=["a"])]})
+    assert found == ["Task b: 'depend_on' is not a field - did you mean depends_on?"]
+    assert any("'timeot' is not a field" in e for e in errors({"name": "w", "timeot": 3, "tasks": [py("a")]}))
+
+
+def test_a_name_twice_and_a_workflow_without_a_name_are_errors():
+    assert any("'a' is used twice" in e for e in errors({"name": "w", "tasks": [py("a"), py("a")]}))
+    assert "The workflow needs a name (name: ...)" in errors({"tasks": [py("a")]})
+
+
+@pytest.mark.parametrize("retry,message", [
+    ({"max_atempts": 2}, "did you mean max_attempts"),
+    ({"backoff": "exp"}, "backoff must be exponential, linear or fixed"),
+    ({"max_attempts": 0}, "max_attempts must be a whole number >= 1"),
+    (3, "retry must be a mapping"),
+])
+def test_retry_settings_are_checked(retry, message):
+    assert any(message in e for e in errors({"name": "w", "tasks": [py("a", retry=retry)]}))
+
+
+def validation(on_failure):
+    return {"name": "v", "tasks": [
+        {"name": "check", "type": "validation",
+         "params": {"conditions": [{"name": "c", "expression": "1 > 0"}], "context": {}, "on_failure": on_failure}},
+        py("after", depends_on=["check"])]}
+
+
+@pytest.mark.parametrize("value", ["skip", "block", "fail", "continue", "${settings.on_failure}"])
+def test_on_failure_values(value):
+    assert not [e for e in errors(validation(value)) if "on_failure" in e]
+
+
+def test_a_misspelt_on_failure_is_an_error():
+    """`skp` let the dependents run (like continue) instead of skipping them."""
+    assert errors(validation("skp")) == [
+        "Task check: on_failure must be one of skip, block, fail, continue, not 'skp' - did you mean skip?"]
+    assert "did you mean" not in errors(validation("stop"))[0]

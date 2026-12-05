@@ -100,14 +100,15 @@ Result:
 | `skip` (default) | is `skipped`; with default join rules, so is everything after it | `completed_with_skips` (if nothing else fails) |
 | `block` | is `blocked`; with default join rules, so is everything after it | `failed` - unless a join rule downstream absorbs it |
 | `fail` | is `failed`, not retried | `failed` - unless absorbed, like any failure |
-| any other value (`continue`) | runs as if the validation were true | as usual |
+| `continue` | runs as if the validation were true (the result is still recorded) | as usual |
 
 - `skip` is for branches and optional steps; `fail` for a precondition the
   run must not go on without; `block` when the tasks must not run and the run
   should end failed, but other branches may still finish.
 - `on_failure` is set on the validation and applies to all tasks that depend
-  on it directly. The value is not checked at submit: a typo (`skp`) lets the
-  dependents run.
+  on it directly. Another value is an error at submit, with a suggestion
+  (`skp` -> did you mean `skip`?); a `${...}` reference is resolved when the
+  validation runs.
 - Resuming a run (retrying failed tasks) does not undo a block by a
   validation.
 

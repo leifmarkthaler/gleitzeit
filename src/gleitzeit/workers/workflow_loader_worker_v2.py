@@ -827,6 +827,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 for param in sorted(set(params) - known):
                     errors.append(f"Task {names.get(task_id, task_id)}: "
                                   + self._unknown_param_hint(param, method, known))
+                problem = self._on_failure_problem(protocol, params)
+                if problem:
+                    errors.append(f"Task {names.get(task_id, task_id)}: {problem}")
 
         graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
         errors += graph_errors
@@ -981,6 +984,22 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
     # Parameters every task may have (`timeout` is read by several handlers)
     COMMON_PARAMS = frozenset({'timeout'})
+    # What a validation's dependents do when it is invalid (DependencyWorker)
+    ON_FAILURE = ("skip", "block", "fail", "continue")
+
+    @classmethod
+    def _on_failure_problem(cls, protocol: str, params: Dict) -> Optional[str]:
+        """A validation task's `on_failure` must be one the DependencyWorker
+        knows - any other value let the dependents run, as `continue` does, so
+        a typo (`skp`) silently turned a skip into a run. A reference is
+        resolved at run time and not checked here."""
+        import difflib
+        value = params.get('on_failure') if protocol == 'validation/v1' else None
+        if value is None or (isinstance(value, str) and '${' in value) or value in cls.ON_FAILURE:
+            return None
+        close = difflib.get_close_matches(str(value), cls.ON_FAILURE, n=1, cutoff=0.6)
+        hint = f" - did you mean {close[0]}?" if close else ""
+        return f"on_failure must be one of {', '.join(cls.ON_FAILURE)}, not '{value}'{hint}"
 
     @staticmethod
     def _unknown_param_hint(param: str, method: str, known: set) -> str:

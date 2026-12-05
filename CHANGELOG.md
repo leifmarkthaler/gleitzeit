@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A validation task's `on_failure` was not checked: a typo (`skp`) let its
+  dependents run, as `continue` does. Values other than `skip`, `block`,
+  `fail` and `continue` are now an error at submit, with a suggestion.
+
 ## 0.2.0
 
 Consistent documentation, checked against the code (and by a test), and the
