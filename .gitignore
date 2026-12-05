@@ -89,3 +89,6 @@ docs/archive/
 # outdated test folders - kept locally until updated (TODO.md)
 testapi/
 testlogging/
+
+# built by examples/agentic/14_rag.py index
+examples/agentic/docs-index.json

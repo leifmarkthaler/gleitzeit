@@ -16,9 +16,11 @@
   several rounds, a judge returns a structured verdict.
 - **examples/agentic/13_supervisor.py** - a supervisor agent delegates to
   specialist agents (its tools) until it can recommend.
-- **examples/agentic/14_rag.py** - agentic RAG over Gleitzeit's docs: search
-  terms, retrieval, evidence per passage in parallel, an answer with
-  citations and a grounding check.
+- **examples/agentic/14_rag.py** - agentic RAG over Gleitzeit's docs: an
+  `index` workflow embeds the passages in parallel batches and records the
+  index's hash; an `ask` workflow embeds the question, searches, quotes
+  evidence per passage in parallel, answers with citations and checks the
+  grounding. Each answer can be traced to the index it used.
 
 ### Fixed
 

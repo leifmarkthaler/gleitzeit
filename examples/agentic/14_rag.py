@@ -1,37 +1,43 @@
 #!/usr/bin/env python3
 """
-Agentic RAG: answer a question from documents - with citations, and a check
-that the answer is grounded in them.
+Agentic RAG: answer questions from documents - with embeddings, citations
+and a check that the answer is grounded in them.
 
-    python examples/agentic/14_rag.py
-    python examples/agentic/14_rag.py "How are failed tasks retried?"
-    python examples/agentic/14_rag.py --docs path/to/markdown/docs --model qwen3.5:9b
+    python examples/agentic/14_rag.py index                      # once: build the index
+    python examples/agentic/14_rag.py ask                        # an example question
+    python examples/agentic/14_rag.py ask "How are failed tasks retried?"
+    python examples/agentic/14_rag.py index --docs path/to/markdown --index my-index.json
 
-The documents are Gleitzeit's own docs (docs/**/*.md, one passage per
-section). The steps:
+Two workflows - index once, ask many times:
 
-1. search terms - the model turns the question into keywords;
-2. retrieve - the best passages by keyword score (BM25), a Python task;
-3. evidence - per passage, in parallel, the model quotes what answers the
-   question (or NONE);
-4. answer - from the evidence only, citing it as [1], [2], ...;
-5. grounding - a check, as JSON: is every statement supported by the cited
-   evidence? Which are not?
+index  1. passages - the markdown files, one passage per section;
+       2. embed    - in batches, in parallel (`gz.embed`, one Ollama call per
+                     batch, a failed batch is retried on its own);
+       3. save     - the index file; the run records its SHA-256.
 
-Every step is a task of the run: which passages were retrieved, what was
-quoted from each, the answer and the check are all in the history - an
-answer can be traced back to its sources afterwards.
+ask    1. embed the question;
+       2. search   - the nearest passages (cosine similarity), with the
+                     index's hash and embedding model;
+       3. evidence - per passage, in parallel, the model quotes what answers
+                     the question (or NONE);
+       4. answer   - from the evidence only, citing it as [1], [2], ...;
+       5. grounding - a check, as JSON: is every statement supported by the
+                     cited evidence? Which are not?
 
-The grounding check is itself a model: it catches statements without
-support, not every misreading. (In a test, a small model turned "these
-exceptions fail at once" into "these are retried", cited the right passage -
-and the check passed it.) A larger model, or a person reading the cited
-passages in the history, catches more. Retrieval is plain
-keyword search, to need nothing but the chat model; an embedding search
-(e.g. `ollama/embeddings` or a vector store) replaces `retrieve` alone.
+Every step is a task of a run, so an answer can be traced back afterwards:
+to the passages it cites, to the index those came from (its hash) and to
+the run that built that index. The grounding check is itself a model: it
+catches statements without support, not every misreading (in a test, a
+small model turned "these exceptions fail at once" into "these are retried"
+and the check passed it) - a person can follow the citations in the history.
 
-Needs: Gleitzeit running (`gleitzeit serve`, on this machine - the worker
-reads the docs) and Ollama with the model (`ollama pull qwen3.5:4b`).
+The search compares the question with every passage - fine for thousands of
+passages. For millions, replace `search` alone with a vector index (usearch,
+FAISS, a vector database).
+
+Needs: Gleitzeit running (`gleitzeit serve`, on this machine - its workers
+read the docs and write the index) and Ollama with a chat and an embedding
+model: `ollama pull qwen3.5:4b` and `ollama pull nomic-embed-text`.
 """
 
 import argparse
@@ -40,8 +46,11 @@ import os
 import gleitzeit as gz
 
 MODEL = "qwen3.5:4b"
+EMBEDDING_MODEL = "nomic-embed-text"     # wants "search_document: " / "search_query: " in front of texts
 QUESTION = "How can a workflow wait until a person approves before it continues?"
-DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "docs")
+HERE = os.path.dirname(os.path.abspath(__file__))
+DOCS = os.path.join(HERE, "..", "..", "docs")
+INDEX = os.path.join(HERE, "docs-index.json")
 GROUNDING = {"type": "object",
              "properties": {"grounded": {"type": "boolean"},
                             "unsupported": {"type": "array", "items": {"type": "string"}}},
@@ -52,40 +61,75 @@ def ask(prompt, name, **params):
     return gz.ollama(prompt, MODEL, think=False, name=name, timeout=300, retry=2, **params)
 
 
+# ---------------------------------------------------------------- index
+
 @gz.task
-def retrieve(docs, question, terms, k=4):
-    """The k best passages (sections of the markdown files) for the question and the
-    search terms - BM25 over word stems (a term the model repeats weighs more)."""
+def passages(docs, batch_size=32):
+    """The markdown files under `docs`, one passage per section, in batches for embedding."""
     import glob
-    import math
     import os
     import re
 
-    passages = []
+    found = []
     for path in sorted(glob.glob(os.path.join(docs, "**", "*.md"), recursive=True)):
         if "/archive/" in path or "/design/" in path:
             continue
-        text = open(path, encoding="utf-8").read()
-        for section in re.split(r"\n(?=## )", text):
-            heading = section.strip().splitlines()[0].lstrip("# ").strip() if section.strip() else ""
+        for section in re.split(r"\n(?=## )", open(path, encoding="utf-8").read()):
+            section = section.strip()
             if len(section.split()) >= 20:
-                passages.append({"source": f"{os.path.relpath(path, docs)} - {heading}", "text": section.strip()[:2500]})
+                heading = section.splitlines()[0].lstrip("# ").strip()
+                found.append({"source": f"{os.path.relpath(path, docs)} - {heading}", "text": section[:2500]})
+    return [{"passages": found[i:i + batch_size],
+             "texts": ["search_document: " + p["text"] for p in found[i:i + batch_size]]}
+            for i in range(0, len(found), batch_size)]
 
-    def words(s):                                 # stems: approve, approval, approved -> approv
-        return [w[:6] for w in re.findall(r"[a-z0-9_]+", s.lower()) if len(w) > 2]
 
-    query = words(question + " " + terms["response"])
-    docs_words = [words(p["text"]) for p in passages]
-    avg = sum(map(len, docs_words)) / max(len(docs_words), 1)
-    df = {w: sum(w in set(d) for d in docs_words) for w in set(query)}
+def embed_batch(batch):
+    return gz.embed(batch["texts"], EMBEDDING_MODEL, name="embed", timeout=300, retry=2)
 
-    def score(d):
-        return sum(query.count(w) * math.log(1 + (len(docs_words) - df[w] + 0.5) / (df[w] + 0.5))
-                   * d.count(w) * 2.2 / (d.count(w) + 1.2 * (0.25 + 0.75 * len(d) / avg))
-                   for w in set(query) if df[w])
 
-    ranked = sorted(zip(passages, docs_words), key=lambda pd: score(pd[1]), reverse=True)
-    return [p for p, _ in ranked[:k]]
+@gz.task
+def save(batches, vectors, path):
+    """Write the index (passages and their vectors) to `path`; its SHA-256 identifies it."""
+    import hashlib
+    import json
+
+    index = {"model": vectors[0]["model"], "passages": [], "vectors": []}
+    for batch, embedded in zip(batches, vectors):
+        index["passages"] += batch["passages"]
+        index["vectors"] += embedded["embeddings"]
+    data = json.dumps(index).encode()
+    with open(path, "wb") as f:
+        f.write(data)
+    return {"path": path, "passages": len(index["passages"]), "model": index["model"],
+            "dimensions": len(index["vectors"][0]), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+@gz.workflow
+def index(docs, path):
+    """Split the documents into passages, embed them in parallel batches, save the index."""
+    batches = passages(docs)
+    vectors = gz.map(embed_batch, batches, name="embeddings")
+    return save(batches, vectors, path)
+
+
+# ---------------------------------------------------------------- ask
+
+@gz.task
+def search(path, query, k=4):
+    """The k passages nearest to the query vector (cosine; the vectors are normalised)."""
+    import hashlib
+    import json
+
+    data = open(path, "rb").read()
+    index = json.loads(data)
+    if index["model"] != query["model"]:
+        raise ValueError(f"The index was built with {index['model']}, the question embedded with {query['model']}")
+    q = query["embeddings"][0]
+    scores = [sum(a * b for a, b in zip(q, v)) for v in index["vectors"]]
+    best = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:k]
+    return {"passages": [dict(index["passages"][i], score=round(scores[i], 3)) for i in best],
+            "index_sha256": hashlib.sha256(data).hexdigest(), "model": index["model"]}
 
 
 @gz.task
@@ -98,48 +142,64 @@ def numbered(passages, quotes):
 
 
 @gz.task
-def result(answer, check, evidence):
+def result(answer, check, evidence, found):
     import json
-    return {"answer": answer["response"].strip(), "sources": evidence["sources"], **json.loads(check["response"])}
+    return {"answer": answer["response"].strip(), "sources": evidence["sources"],
+            "index_sha256": found["index_sha256"], **json.loads(check["response"])}
 
 
 @gz.workflow
-def rag(question, docs):
-    """Retrieve, extract evidence in parallel, answer with citations, check the grounding."""
-    terms = ask(f"Give 6 to 10 search keywords for this question, space separated, nothing else: {question}",
-                name="search_terms")
-    passages = retrieve(docs, question, terms)
+def rag(question, path):
+    """Embed the question, search the index, extract evidence in parallel, answer with citations, check."""
+    query = gz.embed("search_query: " + question, EMBEDDING_MODEL, name="embed_question", retry=2)
+    found = search(path, query)
 
     def evidence(passage):
         return ask(f"Question: {question}\n\nPassage ({passage['source']}):\n{passage['text']}\n\n"
                    "Quote the sentences of the passage that help answer the question, word for word. "
                    "If none do, answer NONE.", name="evidence")
 
-    quotes = gz.map(evidence, passages, join="all_done")
-    found = numbered(passages, quotes)
-    answer = ask(f"Question: {question}\n\nEvidence:\n{found['text']}\n\nAnswer the question in at most four "
+    quotes = gz.map(evidence, found["passages"], join="all_done")
+    cited = numbered(found["passages"], quotes)
+    answer = ask(f"Question: {question}\n\nEvidence:\n{cited['text']}\n\nAnswer the question in at most four "
                  "sentences, using only the evidence. Cite it after each statement as [1], [2], ... If the "
                  "evidence does not answer the question, say so.", name="answer")
-    check = ask(f"Evidence:\n{found['text']}\n\nAnswer:\n{answer.response}\n\nIs every statement of the answer "
+    check = ask(f"Evidence:\n{cited['text']}\n\nAnswer:\n{answer.response}\n\nIs every statement of the answer "
                 "supported by the evidence it cites? List the statements that are not. Answer as JSON.",
                 name="grounding", format=GROUNDING)
-    return result(answer, check, found)
+    return result(answer, check, cited, found)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Agentic RAG with citations and a grounding check")
+    parser = argparse.ArgumentParser(description="Agentic RAG: index once, ask with citations and a grounding check")
+    parser.add_argument("command", choices=["index", "ask"])
     parser.add_argument("question", nargs="?", default=QUESTION)
     parser.add_argument("--docs", default=DOCS, help="a folder of markdown files (default: Gleitzeit's docs)")
+    parser.add_argument("--index", default=INDEX, help="the index file (default: docs-index.json next to this file)")
     parser.add_argument("--model", default=MODEL)
     args = parser.parse_args()
     MODEL = args.model
+    path = os.path.abspath(args.index)
 
-    run = rag.run(args.question, os.path.abspath(args.docs), timeout=900)
+    if args.command == "index":
+        run = index.run(os.path.abspath(args.docs), path, timeout=1800)
+        print(run.status, run.workflow_id)
+        if not run.ok:
+            raise SystemExit(run.errors)
+        r = run.result
+        print(f"{r['passages']} passages, {r['dimensions']} dimensions ({r['model']}) -> {r['path']}\n"
+              f"sha256 {r['sha256']}")
+        raise SystemExit(0)
+
+    if not os.path.exists(path):
+        raise SystemExit(f"No index at {path} - build it first: python {os.path.basename(__file__)} index")
+    run = rag.run(args.question, path, timeout=900)
     print(run.status, run.workflow_id)
     if not run.ok:
         raise SystemExit(run.errors)
-    print("\nRetrieved:", *[f"  {p['source']}" for p in run["retrieve"]], sep="\n")
+    print("\nFound:", *[f"  {p['score']}  {p['source']}" for p in run["search"]["passages"]], sep="\n")
     print(f"\nAnswer:\n  {run.result['answer']}")
     print("\nCited:", *[f"  [{i}] {s}" for i, s in enumerate(run.result["sources"], 1)], sep="\n")
     print(f"\nGrounded: {run.result['grounded']}"
           + "".join(f"\n  not supported: {s}" for s in run.result["unsupported"]))
+    print(f"Index: sha256 {run.result['index_sha256'][:16]}...")
