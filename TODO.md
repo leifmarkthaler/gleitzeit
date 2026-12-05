@@ -21,6 +21,14 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
+- **Transient errors inside Python tasks are not retried.** An exception in a
+  Python task counts as a code error (`TASK_EXECUTION_FAILED`, never retried) -
+  also an API's "overloaded" (503) or rate limit (429) when a task calls an
+  API itself. (LLM calls should go through a handler - ollama, openai - whose
+  errors carry their HTTP status and are retried.) Design how a task marks an
+  error as transient (an exception type or attribute, or ConnectionError /
+  TimeoutError by default), so Gleitzeit retries it - visibly, as attempts.
+- Fold the vLLM handler into the OpenAI-compatible one (a `vllm` endpoint).
 - Automatic scaling of worker processes (discussed, not built; `count` in
   gleitzeit.yaml is fixed).
 - Per-completion reads that grow with the run's size (outcome sets).

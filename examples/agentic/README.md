@@ -22,6 +22,20 @@ CLI (shell handler) and a local model via Ollama.
 The Python column names the function that builds the same pattern
 ([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.
 
+## With Gemma 4 (Google AI Studio)
+
+[gemma.py](gemma.py) runs the same patterns as `local_models.py` with Gemma 4
+through the [OpenAI-compatible handler](../../docs/handlers/openai.md)
+(`gemma-4-31b-it` by default), once a `gemini` endpoint is configured (see the
+file's header):
+
+```bash
+umask 077; printf '%s' 'YOUR-KEY' > ~/.gleitzeit/gemini_api_key    # once
+python examples/agentic/gemma.py agent reflection
+```
+
+The worker reads the key; it never appears in tasks or the run history.
+
 ## With a local model
 
 Every example has a twin for a local Ollama model (`qwen3.5:4b`) in

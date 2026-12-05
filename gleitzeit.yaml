@@ -60,6 +60,26 @@ handlers:
         success_threshold: 2
         reset_timeout: 60
 
+  # OpenAI-compatible services (type: openai) - a task picks an endpoint by name.
+  # Keys: api_key_env (the worker's environment) or api_key_file - never in a task.
+  openai:
+    execution:
+      mode: native
+    config:
+      timeout: 300
+      endpoints: {}                   # none configured - add the services you use, e.g.:
+      # default: vllm                 # the endpoint of a task that names none (else the first)
+      # endpoints:
+      #   vllm:
+      #     base_url: http://localhost:8001/v1
+      #   openai:
+      #     base_url: https://api.openai.com/v1
+      #     api_key_env: OPENAI_API_KEY
+      #   gemini:                     # Gemini / Gemma 4 via Google AI Studio
+      #     base_url: https://generativelanguage.googleapis.com/v1beta/openai
+      #     api_key_env: GEMINI_API_KEY
+      #     api_key_file: ~/.gleitzeit/gemini_api_key
+
   # HTTP handler configuration
   http:
     execution:

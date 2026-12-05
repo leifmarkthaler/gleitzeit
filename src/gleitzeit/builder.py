@@ -276,6 +276,26 @@ def ollama(prompt, model: str, *, name: Optional[str] = None,
                      depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining))
 
 
+def openai(prompt, model: str, *, endpoint: Optional[str] = None, name: Optional[str] = None,
+           timeout=None, retry=None, tools=None, system=None,
+           depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:
+    """A prompt to an OpenAI-compatible service (`type: openai`): Gemini /
+    Gemma, OpenAI, vLLM, ... - `endpoint` names one configured in
+    gleitzeit.yaml (handlers.openai.config.endpoints; default: the configured
+    default). Result: .response (the text), .message (with .tool_calls when
+    `tools` - task functions, see tool_specs - are given). Other keyword
+    arguments: temperature, max_tokens, top_p, stop, seed, response_format."""
+    graph = _graph("openai()")
+    payload: Dict[str, Any] = {"prompt": prompt, "model": model, **params}
+    for key, value in (("endpoint", endpoint), ("system", system),
+                       ("tools", tool_specs(tools) if tools else None)):
+        if value is not None:
+            payload[key] = value
+    return _add_task(graph, _common(graph, name, "openai"), "openai", payload, method="openai/chat",
+                     depends_on=depends_on, timeout=timeout, retry=retry,
+                     options=_options(join, optional, cancel_remaining))
+
+
 def python(code: str, *, name: Optional[str] = None, timeout=None,
            retry=None, depends_on=None,
            env=None, join=None, optional=None, cancel_remaining=None, **inputs) -> Ref:

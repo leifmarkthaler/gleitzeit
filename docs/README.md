@@ -53,6 +53,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [handlers/shell.md](handlers/shell.md) - `type: shell`: command-line programs (e.g. the Claude Code CLI)
 - [handlers/http.md](handlers/http.md) - `type: http`: HTTP requests
 - [handlers/ollama.md](handlers/ollama.md) - `type: ollama`: local LLMs
+- [handlers/openai.md](handlers/openai.md) - `type: openai`: any OpenAI-compatible service (Gemini / Gemma 4, OpenAI, vLLM, ...), named endpoints
 - [handlers/vllm.md](handlers/vllm.md) - `type: vllm`: models served by vLLM
 - [handlers/validation.md](handlers/validation.md) - `type: validation`: checks, skip, assert, gate
 

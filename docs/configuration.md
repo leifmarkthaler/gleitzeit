@@ -89,6 +89,7 @@ handlers:
 | `ollama.config.base_url`, `default_options` | | where Ollama runs, options for every request (a task always names its `model`) - see [handlers/ollama.md](handlers/ollama.md) |
 | `ollama.config.timeout` | 300 | timeout of an Ollama task without `timeout:` |
 | `ollama.config.circuit_breaker.*` | 5 / 2 / 60 / 3 | `failure_threshold`, `success_threshold`, `reset_timeout`, `half_open_max_calls` - see [features/circuit_breaker.md](features/circuit_breaker.md) |
+| `openai.config.endpoints`, `default`, `timeout` | | OpenAI-compatible services by name: `base_url`, `api_key_env` / `api_key_file` / `api_key` - see [handlers/openai.md](handlers/openai.md) |
 | `vllm.config.*` | | `base_url`, `timeout`, `default_max_tokens`, `default_temperature`, `api_key`, `circuit_breaker` - see [handlers/vllm.md](handlers/vllm.md) |
 | `timer.config.max_duration` | 86400 | longest `timer/sleep` in seconds |
 | `signal.config.signal_registry_ttl` | 3600 | how long a sent signal waits for a task to wait for it (seconds) |

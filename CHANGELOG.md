@@ -26,6 +26,16 @@
   example for Ollama (`qwen3.5:4b`); examples/agentic/local_models.py - all
   patterns in Python, dynamic planner included (`--model`). Their reflection
   loops decide "approved?" in the workflow, not in the model.
+- **OpenAI-compatible handler (`type: openai`)** for any service that speaks
+  the OpenAI chat API - Gemini / Gemma 4 (Google AI Studio), OpenAI, vLLM, LM
+  Studio, ... Services are named endpoints in gleitzeit.yaml
+  (`handlers.openai.config.endpoints` - none is preconfigured);
+  keys come from the worker's environment or a key file, never from a task,
+  so they stay out of the run history. Results have `.response` and
+  `.message` (with `tool_calls`), Gemma's `<thought>` blocks removed; 429 and
+  5xx are retried. In Python `gz.openai(prompt, model, endpoint=, tools=)`.
+  examples/agentic/gemma.py runs the agentic patterns with Gemma 4 (with a
+  `gemini` endpoint configured).
 - **Native tool calling for agents.** Ollama chat tasks take `tools`;
   `gz.ollama(prompt, model, tools=[...])` sends task functions as tools
   (`gz.tool_specs`: name, docstring, first parameter) and `gz.agent` reads the

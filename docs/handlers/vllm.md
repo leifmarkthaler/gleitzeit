@@ -2,7 +2,9 @@
 
 Sends prompts to a model served by [vLLM](https://docs.vllm.ai) through its
 OpenAI-compatible API (`type: vllm`). `type: llm` selects the
-[Ollama handler](ollama.md), not this one. The task fields are in
+[Ollama handler](ollama.md), not this one. The
+[OpenAI-compatible handler](openai.md) (`type: openai`) talks to vLLM as well -
+and to other services, by named endpoints; prefer it for new workflows. The task fields are in
 [workflows.md](../workflows.md).
 
 ```bash

@@ -616,7 +616,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
     # handler settings that give a task's timeout when it sets none
     HANDLER_TIMEOUT_KEYS = {"python/v1": "default_timeout", "shell/v1": "default_timeout",
-                            "ollama/v1": "timeout", "vllm/v1": "timeout"}
+                            "ollama/v1": "timeout", "vllm/v1": "timeout",
+                            "openai/v1": "timeout"}
     MAX_TASK_TIMEOUT = 3600
 
     def _timeout(self, raw_task: Dict, protocol: str) -> int:

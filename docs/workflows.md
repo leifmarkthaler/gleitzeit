@@ -98,6 +98,7 @@ other tasks' results through validation tasks - see
 | `http` (`rest`, `api`) | An HTTP request - [http](handlers/http.md) | `http/get` | `http/post`, `http/put`, `http/patch`, `http/delete` |
 | `ollama` (`llm`) | A model served by Ollama - [ollama](handlers/ollama.md) | `ollama/generate` | `ollama/chat`, `ollama/embeddings`, `ollama/list_models`, `ollama/pull_model` |
 | `vllm` | A model served by vLLM - [vllm](handlers/vllm.md) | `vllm/completions` | `vllm/chat`, `vllm/models` |
+| `openai` | Any OpenAI-compatible service: Gemini / Gemma 4, OpenAI, vLLM, ... - [openai](handlers/openai.md) | `openai/chat` | `openai/models` |
 | `validation` (`condition`, `gate`, `assert`) | Checks conditions; decides whether dependents run - [validation](handlers/validation.md) | `validation/evaluate` | `validation/assert`, `validation/gate` |
 | `signal` (`event`, `sync`) | Waits for or sends a signal - [signals](features/signals.md) | `signal/wait` | `signal/wait_any`, `signal/wait_all`, `signal/send`, `signal/broadcast` |
 | `timer` (`sleep`, `delay`, `schedule`) | Waits for a time - [timers](features/timers.md) | `timer/sleep` | `timer/wait_until`, `timer/schedule` |

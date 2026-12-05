@@ -100,6 +100,7 @@ with `@gleitzeit.task(name=...)`. Two tasks with the same explicit name are a
 | `shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
 | `http(url, method="get", headers=, json=, ...)` | an HTTP request ([http](handlers/http.md)) | the response |
 | `ollama(prompt, model, ...)` | a local LLM ([ollama](handlers/ollama.md)); with `tools=[...]` (task functions) the chat API with tool calling | `.response`; with tools `.message` (`.tool_calls` or `.content`) |
+| `openai(prompt, model, endpoint=, tools=, system=, ...)` | an OpenAI-compatible service: Gemini / Gemma 4, OpenAI, vLLM, ... ([openai](handlers/openai.md)) | `.response`, `.message` (`.tool_calls`) |
 | `python(code, env=, **inputs)` | Python code as text ([python](handlers/python.md)); keyword arguments arrive in `inputs` | `result` |
 | `custom(type, method=, **params)` | any task type, e.g. `custom("timer", method="timer/sleep", duration=5)` or `custom("vllm", ...)` | |
 

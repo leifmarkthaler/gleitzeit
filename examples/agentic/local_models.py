@@ -273,8 +273,11 @@ def main():
             status, result = asyncio.run(run_approval(args.approve))
         else:
             run = PATTERNS[name].run(timeout=900)
-            # the dynamic planner's summary is a task the run added to itself
-            status, result = run.status, run["summary"] if name == "dynamic_planner" else run.result
+            try:
+                # the dynamic planner's summary is a task the run added to itself
+                status, result = run.status, run["summary"] if name == "dynamic_planner" else run.result
+            except gz.TaskFailed as e:
+                status, result = run.status, f"(no result: {e}) {run.errors}"
         print(f"{name:18} {status:22} {time.time() - started:4.0f}s  {str(text(result))[:200]}")
         if name.startswith("agent") and isinstance(result, dict):
             for step in result["steps"]:

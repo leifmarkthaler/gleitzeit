@@ -1,0 +1,209 @@
+"""
+OpenAI-compatible handler: chat completions against any service that speaks
+the OpenAI API - Gemini / Gemma (Google AI Studio), OpenAI, vLLM, LM Studio,
+Groq, Together, Ollama's /v1, ...
+
+Endpoints are named in gleitzeit.yaml; a task picks one with `endpoint`:
+
+    handlers:
+      openai:
+        config:
+          default: gemini
+          endpoints:
+            gemini: {base_url: https://generativelanguage.googleapis.com/v1beta/openai,
+                     api_key_env: GEMINI_API_KEY}
+            vllm:   {base_url: http://localhost:8001/v1}
+
+API keys come from the worker's environment (`api_key_env`), a file
+(`api_key_file`) or the config (`api_key`) - never from a task, so they do not
+end up in the run history. The result has the text as `response` (without
+<thought> blocks) and the whole `message` (with `tool_calls`, their arguments
+as dicts) - the shape gz.agent reads.
+"""
+
+import asyncio
+import json
+import logging
+import os
+import re
+from typing import Any, Dict, List, Optional
+
+import aiohttp
+
+from .base import BaseHandler
+from .registry import HandlerRegistry
+from ..core.models import Task, TaskResult, TaskStatus
+from ..core.errors import GleitzeitError, ErrorCode
+from ..core.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
+
+logger = logging.getLogger(__name__)
+
+_THOUGHT = re.compile(r"<thought>.*?</thought>\s*", re.S)
+_PASSED_ON = ("temperature", "max_tokens", "top_p", "stop", "seed", "tools", "tool_choice", "response_format")
+
+
+@HandlerRegistry.register
+class OpenAICompatibleHandler(BaseHandler):
+    """Chat completions against OpenAI-compatible services (named endpoints)."""
+
+    @classmethod
+    def get_capabilities(cls) -> Dict[str, Any]:
+        return {
+            'protocol': 'openai/v1',
+            'task_types': ['openai'],
+            'methods': {
+                'openai/chat': {
+                    'description': 'A chat completion: a prompt or messages, optionally with tools',
+                    'required': ['model'],
+                    'optional': ['prompt', 'messages', 'system', 'endpoint', 'keep_thoughts'] + list(_PASSED_ON),
+                },
+                'openai/models': {
+                    'description': 'The models an endpoint offers',
+                    'required': [],
+                    'optional': ['endpoint'],
+                },
+            },
+        }
+
+    def __init__(self, config: Dict[str, Any] = None):
+        super().__init__(config)
+        endpoints = dict(self.config.get('endpoints') or {})
+        if not endpoints and self.config.get('base_url'):      # one endpoint, configured flat
+            endpoints['default'] = {k: self.config[k] for k in ('base_url', 'api_key', 'api_key_env', 'api_key_file')
+                                    if k in self.config}
+        self.endpoints: Dict[str, Dict[str, Any]] = endpoints
+        self.default_endpoint = self.config.get('default') or next(iter(endpoints), None)
+        self.timeout = self.config.get('timeout', 300)
+        self._breakers: Dict[str, CircuitBreaker] = {}
+
+    # ------------------------------------------------------------------ endpoints
+
+    def _endpoint(self, task: Task) -> tuple:
+        name = task.params.get('endpoint') or self.default_endpoint
+        if not self.endpoints:
+            raise GleitzeitError("No OpenAI-compatible endpoint is configured - add one under "
+                                 "handlers.openai.config.endpoints in gleitzeit.yaml",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR)
+        if not name or name not in self.endpoints:
+            known = ", ".join(self.endpoints) or "none - configure handlers.openai.config.endpoints"
+            raise GleitzeitError(f"Unknown endpoint '{name}' for openai tasks (configured: {known})",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR, data={'endpoint': name})
+        endpoint = self.endpoints[name]
+        if not endpoint.get('base_url'):
+            raise GleitzeitError(f"Endpoint '{name}' has no base_url", code=ErrorCode.CONFIG_VALIDATION_FAILED)
+        return name, endpoint
+
+    @staticmethod
+    def _api_key(endpoint: Dict[str, Any]) -> Optional[str]:
+        """The endpoint's key: its environment variable, its key file, or the config."""
+        if endpoint.get('api_key_env') and os.environ.get(endpoint['api_key_env']):
+            return os.environ[endpoint['api_key_env']]
+        path = endpoint.get('api_key_file')
+        if path and os.path.exists(os.path.expanduser(path)):
+            with open(os.path.expanduser(path)) as f:
+                return f.read().strip()
+        return endpoint.get('api_key')
+
+    def _breaker(self, name: str) -> CircuitBreaker:
+        if name not in self._breakers:
+            settings = self.config.get('circuit_breaker') or {}
+            self._breakers[name] = CircuitBreaker(name=f"openai_{name}", config=CircuitBreakerConfig(
+                failure_threshold=settings.get('failure_threshold', 5),
+                success_threshold=settings.get('success_threshold', 2),
+                reset_timeout=settings.get('reset_timeout', 60),
+                half_open_max_calls=settings.get('half_open_max_calls', 3),
+                failure_exceptions=(aiohttp.ClientError, asyncio.TimeoutError, GleitzeitError)))
+        return self._breakers[name]
+
+    # ------------------------------------------------------------------ tasks
+
+    async def execute(self, task: Task) -> TaskResult:
+        start = asyncio.get_event_loop().time()
+        try:
+            name, endpoint = self._endpoint(task)
+            breaker = self._breaker(name)
+            if breaker.is_open():
+                return self.create_result(
+                    task=task, status=TaskStatus.FAILED,
+                    error=f"[PROVIDER_NOT_AVAILABLE] endpoint '{name}' is unavailable (circuit breaker open)")
+            if task.method == 'openai/models':
+                result = await breaker.call(self._models, task, name, endpoint)
+            elif task.method == 'openai/chat':
+                result = await breaker.call(self._chat, task, name, endpoint)
+            else:
+                raise GleitzeitError(f"Unknown method: {task.method}", code=ErrorCode.METHOD_NOT_SUPPORTED)
+            return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result,
+                                      duration_seconds=asyncio.get_event_loop().time() - start)
+        except GleitzeitError as e:
+            return self.create_result(task=task, status=TaskStatus.FAILED, error=str(e),
+                                      duration_seconds=asyncio.get_event_loop().time() - start)
+        except Exception as e:                                       # the circuit breaker's own error, ...
+            return self.create_result(task=task, status=TaskStatus.FAILED,
+                                      error=f"[PROVIDER_NOT_AVAILABLE] {type(e).__name__}: {e}",
+                                      duration_seconds=asyncio.get_event_loop().time() - start)
+
+    def _headers(self, endpoint: Dict[str, Any]) -> Dict[str, str]:
+        headers = {'Content-Type': 'application/json'}
+        key = self._api_key(endpoint)
+        if key:
+            headers['Authorization'] = f'Bearer {key}'
+        return headers
+
+    async def _request(self, method: str, name: str, endpoint: Dict[str, Any], path: str,
+                       task: Task, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        url = endpoint['base_url'].rstrip('/') + path
+        timeout = aiohttp.ClientTimeout(total=task.timeout or self.timeout)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.request(method, url, json=body, headers=self._headers(endpoint)) as response:
+                    if response.status != 200:
+                        text = (await response.text())[:500]
+                        # "(status N)": the retry rules decide by it - 429 and 5xx are retried
+                        raise GleitzeitError(f"Endpoint '{name}' answered with an error (status {response.status}): {text}",
+                                             code=ErrorCode.PROVIDER_ERROR, data={'status': response.status})
+                    return await response.json()
+        except asyncio.TimeoutError:
+            raise GleitzeitError(f"Endpoint '{name}' did not answer within {timeout.total}s",
+                                 code=ErrorCode.PROVIDER_TIMEOUT, data={'endpoint': name})
+        except aiohttp.ClientError as e:
+            raise GleitzeitError(f"Endpoint '{name}' ({endpoint['base_url']}) is not reachable: {e}",
+                                 code=ErrorCode.CONNECTION_REFUSED, data={'endpoint': name})
+
+    async def _chat(self, task: Task, name: str, endpoint: Dict[str, Any]) -> Dict[str, Any]:
+        params = task.params
+        messages = params.get('messages')
+        if messages is None:
+            if params.get('prompt') is None:
+                raise GleitzeitError("openai/chat needs a prompt or messages", code=ErrorCode.TASK_PARAMETER_ERROR)
+            messages = ([{'role': 'system', 'content': params['system']}] if params.get('system') else []) \
+                + [{'role': 'user', 'content': str(params['prompt'])}]
+        body = {'model': params['model'], 'messages': messages}
+        body.update({key: params[key] for key in _PASSED_ON if params.get(key) is not None})
+        reply = await self._request('POST', name, endpoint, '/chat/completions', task, body)
+
+        choice = (reply.get('choices') or [{}])[0]
+        message = dict(choice.get('message') or {})
+        content = message.get('content') or ''
+        if not params.get('keep_thoughts'):
+            content = _THOUGHT.sub('', content).strip()          # Gemma's reasoning, written into the text
+        message['content'] = content
+        calls = []
+        for call in message.get('tool_calls') or []:
+            function = dict(call.get('function') or {})
+            if isinstance(function.get('arguments'), str):          # OpenAI sends them as JSON text
+                try:
+                    function['arguments'] = json.loads(function['arguments'] or '{}')
+                except ValueError:
+                    pass
+            calls.append({'id': call.get('id'), 'type': call.get('type', 'function'), 'function': function})
+        if calls:
+            message['tool_calls'] = calls
+        else:
+            message.pop('tool_calls', None)
+        return {'response': content, 'message': message, 'model': reply.get('model', params['model']),
+                'finish_reason': choice.get('finish_reason'), 'usage': reply.get('usage') or {},
+                'endpoint': name}
+
+    async def _models(self, task: Task, name: str, endpoint: Dict[str, Any]) -> List[str]:
+        reply = await self._request('GET', name, endpoint, '/models', task)
+        return [m.get('id') for m in reply.get('data') or []]
