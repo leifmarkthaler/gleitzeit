@@ -114,3 +114,24 @@ def test_item_references_in_a_map_are_not_flagged():
         {"id": "m", "type": "shell", "depends_on": ["a"], "map": "${a}", "max_items": 3,
          "params": {"command": "echo", "args": ["${item} ${item_index} ${item.x}"]}}]}))
     assert not errors and not warnings, (errors, warnings)
+
+
+@pytest.mark.asyncio
+async def test_resume_retries_a_failed_item_and_collects(tmp_path):
+    from test_e2e import _resumed, _wait_status
+    marker = tmp_path / "ready"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "map-resume", "tasks": [
+            mapped("each", f"import pathlib\nif inputs['item'] == 2 and not pathlib.Path({str(marker)!r}).exists():"
+                           f"\n    raise ValueError('not yet')\nresult = inputs['item'] * 10", items=[1, 2, 3]),
+            py("after", "result = sum(inputs['each'])", deps=["each"]),
+        ]})).workflow_id
+        await _wait_status(c, wf, "failed")
+        _, tasks = await finish(c, wf)
+        assert tasks["each[1]"]["status"] == "failed" and tasks["after"]["status"] == "blocked"
+        marker.write_text("x")
+        await c.retry_task(tasks["each[1]"]["task_id"])
+        await _resumed(c, wf)
+        status, tasks = await finish(c, wf, timeout=30)
+    assert status == "completed"
+    assert tasks["each"]["result"] == [10, 20, 30] and tasks["after"]["result"] == 60

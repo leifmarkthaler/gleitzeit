@@ -113,3 +113,26 @@ def test_a_valid_loop_has_no_findings():
     _, errors, warnings = asyncio.run(_check_workflow({"name": "ok-loop", "tasks": [
         py("draft", "result = 'a'"), improve_loop(), py("after", "result = 1", deps=["improve"])]}))
     assert not errors and not warnings, (errors, warnings)
+
+
+@pytest.mark.asyncio
+async def test_resume_retries_a_failed_iteration_and_continues(tmp_path):
+    from test_e2e import _resumed, _wait_status
+    marker = tmp_path / "ready"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "loop-resume", "tasks": [
+            {"id": "l", "loop": {"start": 0, "max_iterations": 3, "tasks": [
+                body_py("step", f"import pathlib\nif inputs['i'] == 2 and not pathlib.Path({str(marker)!r}).exists():"
+                                f"\n    raise ValueError('not yet')\nresult = inputs['v'] + 1",
+                        v="${previous}", i="${iteration}")]}},
+            py("after", "result = inputs['l']", deps=["l"]),
+        ]})).workflow_id
+        await _wait_status(c, wf, "failed")
+        _, tasks = await finish(c, wf)
+        assert tasks["step#2"]["status"] == "failed" and "step#3" not in tasks
+        marker.write_text("x")
+        await c.retry_task(tasks["step#2"]["task_id"])
+        await _resumed(c, wf)
+        status, tasks = await finish(c, wf, timeout=30)
+    assert status == "completed"
+    assert tasks["l"]["result"] == 3 and tasks["after"]["result"] == 3
