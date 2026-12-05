@@ -44,9 +44,10 @@ python examples/agentic/local_models.py --model <model>      # another model
 Small models follow instructions less reliably, so the reflection loops decide
 "approved?" in the workflow (a task reads the critique, `gz.when` keeps or
 revises the text) instead of asking the model to return the text unchanged,
-and the agent asks Ollama for JSON (`format: json`). With `qwen3.5:4b` every
-pattern runs in seconds; the agent sometimes guesses a fact instead of looking
-it up, or gives up - the recorded steps show it.
+and the agent uses the model's native tool calling (`tools`). With
+`qwen3.5:4b` every pattern runs in seconds, and the agent answered 5 of 5
+times correctly - against 1 of 5 when it wrote its actions as JSON text, where
+it guessed facts instead of looking them up.
 
 ## Run them
 

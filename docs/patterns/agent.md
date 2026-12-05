@@ -69,6 +69,31 @@ in the next round. A tool that fails becomes a step with the result
 The tools not chosen in a round are skipped, so a finished agent run is
 `completed_with_skips`.
 
+## Native tool calling (recommended for local models)
+
+Models trained for tool calling (qwen3.5, llama3.1+, mistral, ...) can return
+a structured tool call instead of text. Give the decide task the tools - with
+Ollama, `gz.ollama(..., tools=[...])` sends them to the chat API, described by
+`gz.tool_specs` (name, docstring, the first parameter):
+
+```python
+def decide(state):
+    return gz.ollama("Answer the question in the state. Use the tools for every fact and every "
+                     "calculation - never your own knowledge. When you know the answer, reply with "
+                     f"it in one sentence.\n\nState:\n{state}",
+                     "qwen3.5:4b", tools=[lookup, calc], think=False, name="decide")
+
+answer = gz.agent(decide, tools=[lookup, calc], question="...", max_rounds=8)
+```
+
+The reply is then `message.tool_calls` - gz.agent runs the first call (the
+model sees it and asks again for the others) - or `message.content`, which is
+the answer. With `qwen3.5:4b` and the question above, this answered 5 of 5
+times correctly (look up both heights, calculate, answer); writing the action
+as JSON text (`format="json"`) answered 1 of 5 correctly - the model guessed a
+height or doubled twice. In YAML: an `ollama/chat` task with `tools:` -
+[examples/agentic/local/10_agent_loop.yaml](../../examples/agentic/local/10_agent_loop.yaml).
+
 ## What it builds
 
 `gz.agent` builds a [loop](loop.md) whose body routes to the chosen tool
@@ -91,8 +116,9 @@ in Python: [10_agent_loop.py](../../examples/agentic/10_agent_loop.py).
 
 - Put the whole state into the prompt: it carries the tools and what has
   happened so far - the model needs nothing else.
-- Ask for the JSON object and nothing else; a model that adds text around it
-  still works, but one that answers in prose loses a round. With Ollama,
+- With a model that supports tool calling, use it (above). Otherwise ask for
+  the JSON object and nothing else; a model that adds text around it still
+  works, but one that answers in prose loses a round. With Ollama,
   `format="json"` on the decide task makes the reply valid JSON.
 - Small local models use tools less reliably: in a trial a 4B model looked up
   one fact, guessed the other and doubled twice. The run records exactly

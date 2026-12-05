@@ -14,7 +14,9 @@ Needs: Gleitzeit running (`gleitzeit serve`) and Ollama with the model
 Small models follow instructions less reliably than large ones, so two
 patterns here leave less to the model: the reflection loops decide "approved?"
 in the workflow (a task reads the critique, gz.when keeps or revises), and the
-agent asks Ollama for JSON (format="json"). The runs record every step - with
+agent uses the model's native tool calling (gz.ollama(..., tools=[...])) - with
+qwen3.5:4b it answered 5 of 5 times correctly, against 1 of 5 when it wrote
+its actions as JSON text. The runs record every step - with
 a small model, check the steps, not only the answer.
 """
 
@@ -212,13 +214,12 @@ def answer_and_review():
 
 @gz.workflow
 def agent():
-    """Each round the model picks a tool or answers, until it answers."""
+    """Each round the model calls a tool (native tool calling) or answers, until it answers."""
     def decide(state):
-        return llm("You answer a question with the tools listed in the state. Use only numbers that a "
-                   "tool returned in the steps - look up every fact first, one per step, then calculate. "
-                   'Reply with one JSON object: {"tool": "<tool name>" or "done", "input": "..."}. '
-                   'With "done", input is the final answer.'
-                   f"\n\nState:\n{state}", name="decide", format="json")
+        return llm("Answer the question in the state. Use the tools for every fact and every calculation - "
+                   "never your own knowledge. The steps so far show what the tools returned. When you know "
+                   f"the answer, reply with it in one sentence.\n\nState:\n{state}",
+                   name="decide", tools=[lookup, calc])
     return gz.agent(decide, tools=[lookup, calc], max_rounds=8,
                     question="How much higher is Mount Everest than Mont Blanc, in metres? Double that.")
 
@@ -275,7 +276,7 @@ def main():
             # the dynamic planner's summary is a task the run added to itself
             status, result = run.status, run["summary"] if name == "dynamic_planner" else run.result
         print(f"{name:18} {status:22} {time.time() - started:4.0f}s  {str(text(result))[:200]}")
-        if name == "agent" and isinstance(result, dict):
+        if name.startswith("agent") and isinstance(result, dict):
             for step in result["steps"]:
                 print(f"{'':20}{step['tool']}({step['input']!r}) -> {step['result']}")
 

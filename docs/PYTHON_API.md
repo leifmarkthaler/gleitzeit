@@ -99,7 +99,7 @@ with `@gleitzeit.task(name=...)`. Two tasks with the same explicit name are a
 |---|---|---|
 | `shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
 | `http(url, method="get", headers=, json=, ...)` | an HTTP request ([http](handlers/http.md)) | the response |
-| `ollama(prompt, model, ...)` | a local LLM ([ollama](handlers/ollama.md)) | `.response` |
+| `ollama(prompt, model, ...)` | a local LLM ([ollama](handlers/ollama.md)); with `tools=[...]` (task functions) the chat API with tool calling | `.response`; with tools `.message` (`.tool_calls` or `.content`) |
 | `python(code, env=, **inputs)` | Python code as text ([python](handlers/python.md)); keyword arguments arrive in `inputs` | `result` |
 | `custom(type, method=, **params)` | any task type, e.g. `custom("timer", method="timer/sleep", duration=5)` or `custom("vllm", ...)` | |
 
@@ -232,6 +232,7 @@ reply    = gz.when("category == 'bug'", ticket,        # decided at run time
 | `gz.approval(signal, after=, timeout=86400)` | the signal's payload; the run is `waiting` until it arrives (`gleitzeit signal send`, `client.send_signal`) | `signal/wait` |
 | `gz.when(condition, value, then=, otherwise=)` | the result of the branch that ran; the condition is over the value's fields (`"score > 0.8"`) or `value` itself; without `otherwise` it is skipped when false | validation tasks (skip) + `any_succeeded` |
 | `gz.agent(decide, tools=[...], question=, max_rounds=)` | an agent loop: each round `decide(state)` asks the model for `{"tool", "input"}` or `done`; the chosen tool runs as its own task; the result is the last state (`answer`, `steps`) - [agent loop](patterns/agent.md) | a loop with a routed body |
+| `gz.tool_specs(tools)` | tool definitions for a model's tool calling (name, docstring, first parameter) - what `ollama(..., tools=...)` sends | |
 
 `then` / `otherwise` are a `@gz.task` (called with the value) or a function
 that adds tasks and returns the branch's result.

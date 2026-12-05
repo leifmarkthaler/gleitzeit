@@ -312,6 +312,27 @@ def test_a_failing_tool_is_a_step_and_the_agent_goes_on():
     assert run.status == "completed_with_failures"          # absorbed, not hidden
 
 
+@gleitzeit.task
+def tool_caller(state):
+    """Fake tool-calling model: answers like Ollama's chat API (message.tool_calls)."""
+    calls = [{"function": {"name": "facts", "arguments": {"name": "everest"}}},
+             {"function": {"name": "double", "arguments": {"number": 8849}}}]
+    step = len(state["steps"])
+    return {"message": {"content": "", "tool_calls": [calls[step]]} if step < 2 else
+            {"content": "Twice the height of Everest is 17698."}}
+
+
+def test_agent_with_native_tool_calls():
+    @gleitzeit.workflow
+    def wf():
+        return gleitzeit.agent(tool_caller, tools=[facts, double], question="Everest, doubled?")
+
+    state = wf.run(api_url=API_URL, timeout=120).result
+    assert [(s["tool"], s["result"]) for s in state["steps"]] == [
+        ("facts", 8849), ("double", 17698.0), ("done", None)]
+    assert state["answer"] == "Twice the height of Everest is 17698."
+
+
 def test_agent_limit():
     @gleitzeit.workflow
     def wf():

@@ -417,3 +417,59 @@ def test_combinators_over_a_lambda_get_valid_names():
         gleitzeit.quorum(2, lambda x: python("result = 1", v=x), [1, 2, 3])
     names = [t["name"] for t in wf.to_dict()["tasks"]]
     assert names == ["first_candidates", "first", "quorum_candidates", "quorum"], names
+
+
+def test_tool_specs_come_from_the_task_functions():
+    @gleitzeit.task
+    def lookup(name):
+        """A fact by name, e.g. "everest"."""
+        return name
+
+    @gleitzeit.task
+    def double(number: float):
+        """Twice a number."""
+        return 2 * number
+
+    assert gleitzeit.tool_specs([lookup, double]) == [
+        {"type": "function", "function": {"name": "lookup", "description": 'A fact by name, e.g. "everest".',
+         "parameters": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}},
+        {"type": "function", "function": {"name": "double", "description": "Twice a number.",
+         "parameters": {"type": "object", "properties": {"number": {"type": "number"}},
+                        "required": ["number"]}}}]
+
+
+def test_ollama_with_tools_is_a_chat_task():
+    import asyncio
+    from gleitzeit.api.routes.workflows import _check_workflow
+
+    @gleitzeit.task
+    def lookup(name):
+        """A fact by name."""
+        return name
+
+    @gleitzeit.workflow
+    def wf():
+        gleitzeit.ollama("Which fact?", "qwen3.5:4b", tools=[lookup], system="Be brief.", think=False)
+    task = wf.to_dict()["tasks"][0]
+    assert task["method"] == "ollama/chat"
+    assert task["params"]["messages"] == [{"role": "system", "content": "Be brief."},
+                                          {"role": "user", "content": "Which fact?"}]
+    assert task["params"]["tools"][0]["function"]["name"] == "lookup" and task["params"]["think"] is False
+    assert asyncio.run(_check_workflow(wf.to_dict()))[1] == []
+
+
+@pytest.mark.parametrize("reply,action", [
+    ({"message": {"content": "", "tool_calls": [{"function": {"name": "calc", "arguments": {"expression": "1+1"}}}]}},
+     {"tool": "calc", "input": "1+1"}),
+    ({"message": {"tool_calls": [{"function": {"name": "calc", "arguments": '{"expression": "2"}'}}]}},
+     {"tool": "calc", "input": "2"}),                                  # arguments as a JSON string
+    ({"message": {"content": "It is 4."}}, {"tool": "done", "input": "It is 4."}),   # a chat answer
+    ({"message": {"content": '{"tool": "calc", "input": "3"}'}}, {"tool": "calc", "input": "3"}),
+    ({"response": 'ok {"tool": "calc", "input": "4"}'}, {"tool": "calc", "input": "4"}),
+    ({"stdout": '{"tool": "done", "input": "5"}'}, {"tool": "done", "input": "5"}),
+])
+def test_the_agent_reads_every_kind_of_model_reply(reply, action):
+    from gleitzeit.builder import _PARSE_ACTION
+    scope = {"inputs": {"reply": reply}, "TOOLS": ["calc"]}
+    exec(_PARSE_ACTION, scope)
+    assert scope["result"] == action

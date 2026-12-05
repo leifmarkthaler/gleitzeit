@@ -47,7 +47,7 @@ class OllamaHandler(BaseHandler):
                 'ollama/chat': {
                     'description': 'Chat completion with conversation history',
                     'required': ['messages', 'model'],
-                    'optional': ['options', 'template', 'stream', 'think', 'format']
+                    'optional': ['options', 'template', 'stream', 'think', 'format', 'tools']
                 },
                 'ollama/embeddings': {
                     'description': 'Generate embeddings for text',
@@ -349,6 +349,9 @@ class OllamaHandler(BaseHandler):
         # "json" (or a JSON schema): the model's answer is valid JSON
         if 'format' in task.params:
             request_data['format'] = task.params['format']
+        # tool calling: the model may answer with message.tool_calls instead of text
+        if task.params.get('tools'):
+            request_data['tools'] = task.params['tools']
 
         # Make request
         async with aiohttp.ClientSession() as session:

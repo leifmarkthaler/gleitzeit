@@ -473,3 +473,21 @@ async def test_format_is_passed_to_ollama(method, extra):
         result = await handler.execute(task)
     assert result.status == TaskStatus.COMPLETED, result.error
     assert session.post.call_args.kwargs["json"]["format"] == "json"
+
+
+@pytest.mark.asyncio
+async def test_tools_are_passed_to_ollama_chat():
+    handler = OllamaHandler({'base_url': 'http://localhost:11434'})
+    tools = [{"type": "function", "function": {"name": "calc", "parameters": {"type": "object"}}}]
+    task = Task(id='t-tools', workflow_id='wf', name='ask', protocol='ollama/v1', method='ollama/chat',
+                params={'model': 'm', 'messages': [{'role': 'user', 'content': 'hi'}], 'tools': tools})
+    message = {'role': 'assistant', 'content': '', 'tool_calls': [{'function': {'name': 'calc', 'arguments': {}}}]}
+    resp = AsyncMock(status=200, json=AsyncMock(return_value={'message': message}))
+    post = AsyncMock(__aenter__=AsyncMock(return_value=resp), __aexit__=AsyncMock(return_value=None))
+    session = AsyncMock(post=Mock(return_value=post))
+    with patch('aiohttp.ClientSession') as session_class:
+        session_class.return_value = AsyncMock(__aenter__=AsyncMock(return_value=session),
+                                               __aexit__=AsyncMock(return_value=None))
+        result = await handler.execute(task)
+    assert session.post.call_args.kwargs["json"]["tools"] == tools
+    assert result.result["message"]["tool_calls"][0]["function"]["name"] == "calc"     # passed back as is

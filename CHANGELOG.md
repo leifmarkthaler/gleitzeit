@@ -26,6 +26,12 @@
   example for Ollama (`qwen3.5:4b`); examples/agentic/local_models.py - all
   patterns in Python, dynamic planner included (`--model`). Their reflection
   loops decide "approved?" in the workflow, not in the model.
+- **Native tool calling for agents.** Ollama chat tasks take `tools`;
+  `gz.ollama(prompt, model, tools=[...])` sends task functions as tools
+  (`gz.tool_specs`: name, docstring, first parameter) and `gz.agent` reads the
+  model's `tool_calls` - a chat reply without one is the answer. With
+  qwen3.5:4b the agent example answered 5 of 5 times correctly this way,
+  against 1 of 5 with JSON written as text. The local agent examples use it.
 - Ollama tasks take `format` (`json` or a JSON schema): the model answers
   valid JSON.
 - `gz.agent` reads the reply from any model task's result: `stdout` (CLI),

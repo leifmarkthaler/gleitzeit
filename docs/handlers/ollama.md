@@ -37,7 +37,7 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 | Method | Required | Optional | Result |
 |---|---|---|---|
 | `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
-| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format` | `{message: {role, content}, model, created_at, ...durations and counts}` |
+| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format`, `tools` | `{message: {role, content}, model, created_at, ...durations and counts}` |
 | `ollama/embeddings` | `model`, `prompt` | `options` | `{embedding: [...], model}` |
 | `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
 | `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
@@ -51,6 +51,12 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
   directly, which is much faster; without it the model's default applies.
 - `format: json` (or a JSON schema) makes the model answer valid JSON - e.g.
   the actions of an [agent loop](../patterns/agent.md).
+- `tools` (chat): tool definitions (`{type: function, function: {name,
+  description, parameters}}`) - a model trained for tool calling then answers
+  with `message.tool_calls` instead of text; the result keeps them as Ollama
+  returns them. Leave `stream` off with tools (a stream is collected as text).
+  In Python `gz.ollama(prompt, model, tools=[...])` builds them from task
+  functions - see [native tool calling](../patterns/agent.md#native-tool-calling-recommended-for-local-models).
 - `stream: true` changes nothing for the workflow: the handler collects the
   chunks into one result.
 - `context` is passed to Ollama, but the `generate` result does not include

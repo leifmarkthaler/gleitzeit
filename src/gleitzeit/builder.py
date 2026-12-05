@@ -255,10 +255,22 @@ def http(url: str, method: str = "get", *, name: Optional[str] = None,
 
 
 def ollama(prompt, model: str, *, name: Optional[str] = None,
-           timeout=None, retry=None,
+           timeout=None, retry=None, tools=None,
            depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:
-    """A prompt to a local Ollama model (`type: ollama`). Result: .response."""
+    """A prompt to a local Ollama model (`type: ollama`). Result: .response.
+
+    With `tools` (task functions, see tool_specs) the prompt goes to the chat
+    API, which lets the model call them: the result is .message, with
+    .message.tool_calls when it asks for a tool, .message.content when it
+    answers - what gz.agent reads. `system` becomes the system message."""
     graph = _graph("ollama()")
+    if tools:
+        system = params.pop("system", None)
+        messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
+        return _add_task(graph, _common(graph, name, "ollama"), "ollama",
+                         {"messages": messages, "model": model, "tools": tool_specs(tools), **params},
+                         method="ollama/chat", depends_on=depends_on, timeout=timeout, retry=retry,
+                         options=_options(join, optional, cancel_remaining))
     return _add_task(graph, _common(graph, name, "ollama"), "ollama",
                      {"prompt": prompt, "model": model, **params},
                      depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining))
@@ -631,6 +643,19 @@ def loop(body: Callable, *, max_iterations: int, start=None, until: Optional[str
 
 _PARSE_ACTION = '''import json, re
 reply = inputs["reply"]
+message = reply.get("message") if isinstance(reply, dict) and isinstance(reply.get("message"), dict) else None
+calls = (message or {}).get("tool_calls") or []
+chat_answer = message is not None and not calls
+if calls:
+    # native tool calling: the first call (the model sees it and asks again for the others)
+    call = calls[0].get("function") or {}
+    args = call.get("arguments") or {}
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except ValueError:
+            args = {"input": args}
+    reply = {"tool": call.get("name"), "input": next(iter(args.values())) if len(args) == 1 else args}
 if isinstance(reply, dict) and "tool" not in reply:
     # the text of a model's result: shell (stdout), ollama (response), chat (message.content), ...
     message = reply.get("message") if isinstance(reply.get("message"), dict) else {}
@@ -646,7 +671,10 @@ if data is None:
         data = json.loads(found.group(0)) if found else None
     except ValueError:
         data = None
-if not isinstance(data, dict) or "tool" not in data:
+if (not isinstance(data, dict) or "tool" not in data) and chat_answer and str(reply).strip():
+    # a chat reply without a tool call is the model's answer (tool-calling models end that way)
+    result = {"tool": "done", "input": str(reply).strip()}
+elif not isinstance(data, dict) or "tool" not in data:
     result = {"tool": "invalid", "input": str(reply)[:300],
               "error": 'the reply was not one JSON object {"tool": ..., "input": ...}'}
 elif data["tool"] != "done" and data["tool"] not in TOOLS:
@@ -671,6 +699,27 @@ done = tool == "done"
 result = dict(state, steps=list(state.get("steps") or []) + [{"tool": tool, "input": action["input"], "result": seen}],
               done=done, answer=action["input"] if done else None)
 '''
+
+
+def tool_specs(tools) -> List[Dict[str, Any]]:
+    """Task functions as tool definitions for a model's tool calling (the
+    OpenAI / Ollama "function" format): the function's name, its docstring,
+    its first parameter (a number if annotated int / float, else a string).
+    gz.agent tools take one input - that parameter."""
+    specs = []
+    for tool in (list(tools.values()) if isinstance(tools, dict) else list(tools)):
+        tool_name, description = _tool_info(tool)
+        fn = getattr(tool, "fn", tool)
+        params = list(inspect.signature(fn).parameters.values())
+        if not params:
+            raise DefinitionError(f"tool {tool_name}: it must take the input as its parameter")
+        param = params[0]
+        kind = "number" if param.annotation in (int, float) else "string"
+        doc = (fn.__doc__ or "").strip()
+        specs.append({"type": "function", "function": {
+            "name": tool_name, "description": doc or description,
+            "parameters": {"type": "object", "properties": {param.name: {"type": kind}}, "required": [param.name]}}})
+    return specs
 
 
 def _tool_info(tool) -> Tuple[str, str]:

@@ -1,7 +1,8 @@
-# Agent loop with a local model: each round the model picks a tool (or answers),
+# Agent loop with a local model: each round the model calls a tool (or answers),
 # the tool runs as its own task, until it answers - at most 6 rounds. Twin of
-# ../10_agent_loop.yaml; Ollama answers JSON here (format: json). Small models
-# sometimes guess a fact instead of looking it up - the steps show it.
+# ../10_agent_loop.yaml, with the model's native tool calling (ollama/chat with
+# `tools`): with qwen3.5:4b it answered 5 of 5 times correctly, against 1 of 5
+# when it wrote its actions as JSON text.
 #
 #   gleitzeit submit --show-result examples/agentic/local/10_agent_loop.yaml
 #
@@ -15,37 +16,49 @@ tasks:
         question: How much higher is Mount Everest than Mont Blanc, in metres? Give the difference doubled.
         steps: []
       tasks:
-        - name: decide                # the model chooses the next action
+        - name: decide                # the model calls a tool - or answers
           type: ollama
+          method: ollama/chat
           timeout: 300
           params:
             model: qwen3.5:4b
             think: false
-            format: json
-            prompt: |
-              You answer a question with tools. Tools:
-                lookup: a fact from a knowledge base, e.g. "mount everest height"
-                calc: an arithmetic expression, e.g. "(2 + 3) * 4"
-              Use only numbers that a tool returned in the steps - look up every fact first,
-              one per step, then calculate. Reply with one JSON object:
-                {"tool": "lookup" | "calc" | "done", "input": "..."}
-              With "done", "input" is the final answer.
+            messages:
+              - role: user
+                content: |
+                  Answer the question below. Use the tools for every fact and every calculation -
+                  never your own knowledge. The steps show what the tools returned so far. When
+                  you know the answer, reply with it in one sentence.
 
-              Question and steps so far (tool, input, result):
-              ${previous}
+                  Question and steps so far (tool, input, result):
+                  ${previous}
+            tools:                    # native tool calling: the reply has message.tool_calls
+              - type: function
+                function:
+                  name: lookup
+                  description: A fact from a knowledge base, e.g. "mount everest height"
+                  parameters: {type: object, properties: {name: {type: string}}, required: [name]}
+              - type: function
+                function:
+                  name: calc
+                  description: An arithmetic expression with numbers and + - * /, e.g. "(2 + 3) * 4"
+                  parameters: {type: object, properties: {expression: {type: string}}, required: [expression]}
 
-        - name: action                # the reply as {tool, input}
+        - name: action                # the reply as {tool, input}: a tool call, or the answer
           depends_on: [decide]
           type: python
           params:
             code: |
-              import json, re
-              found = re.search(r"\{.*\}", inputs["decide"]["response"], re.S)
-              try:
-                  reply = json.loads(found.group(0))
-                  result = {"tool": str(reply["tool"]), "input": str(reply["input"])}
-              except Exception:
-                  result = {"tool": "invalid", "input": inputs["decide"]["response"][:200]}
+              message = inputs["decide"]["message"]
+              calls = message.get("tool_calls") or []
+              if calls:                       # the first call; the model asks again for the others
+                  call = calls[0]["function"]
+                  args = call.get("arguments") or {}
+                  result = {"tool": call["name"], "input": next(iter(args.values()), "")}
+              elif message.get("content", "").strip():
+                  result = {"tool": "done", "input": message["content"].strip()}
+              else:
+                  result = {"tool": "invalid", "input": ""}
 
         # route: only the chosen tool runs (the others are skipped)
         - name: use_lookup
@@ -108,7 +121,7 @@ tasks:
               state, action = inputs["state"], inputs["action"]
               done = action["tool"] == "done"
               if action["tool"] == "invalid":
-                  seen = "the reply was not one JSON object - answer with JSON only"
+                  seen = "the reply had neither a tool call nor an answer"
               else:
                   seen = inputs.get("lookup", inputs.get("calc"))
               step = {"tool": action["tool"], "input": action["input"], "result": seen}
