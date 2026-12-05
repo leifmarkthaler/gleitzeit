@@ -195,6 +195,18 @@ result = await client.cancel_workflow(workflow_id)
 print(f"Cancelled: {result}")
 ```
 
+### Add Tasks to a Running Workflow
+
+```python
+added = await client.add_tasks(workflow_id, [
+    {"id": "report", "type": "python", "depends_on": ["fetch"],
+     "params": {"code": "result = len(inputs['fetch'])"}},
+], author="planner")
+history = await client.get_workflow_history(workflow_id)    # v0, v1 (added by planner)
+```
+
+See [features/run_history.md](features/run_history.md).
+
 ### List Workflows
 
 ```python
@@ -820,6 +832,9 @@ asyncio.run(stress_test(1000))
 - `get_workflow(workflow_id) -> dict`
 - `get_workflow_status(workflow_id) -> WorkflowStatus`
 - `get_workflow_tasks(workflow_id) -> List[dict]`
+- `add_tasks(workflow_id, tasks, author=None) -> dict` - add tasks to a running workflow ([docs/features/run_history.md](features/run_history.md))
+- `get_workflow_history(workflow_id, verify=False) -> List[dict] | dict` - its versions
+- `get_workflow_graph(workflow_id, version=None) -> dict` - its tasks at a version
 - `cancel_workflow(workflow_id) -> dict`
 - `cancel_workflows_batch(workflow_ids, max_concurrent=5) -> List[dict]`
 - `retry_workflow(workflow_id) -> dict` - resume a failed run in place

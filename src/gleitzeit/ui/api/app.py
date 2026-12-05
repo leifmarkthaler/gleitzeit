@@ -844,6 +844,12 @@ async def api_workflow_lineage(workflow_id: str):
     return await _forward_get(f"/workflows/{workflow_id}/lineage")
 
 
+@app.get("/api/workflows/{workflow_id}/history")
+async def api_workflow_history(workflow_id: str):
+    """The run's versions, verified (re-hashed, compared with the backup)"""
+    return await _forward_get(f"/workflows/{workflow_id}/history?verify=true")
+
+
 @app.get("/api/workers")
 async def api_workers_list():
     """Registered workers (for the System page)"""

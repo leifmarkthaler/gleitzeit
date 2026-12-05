@@ -101,6 +101,15 @@ failing agent is retried as configured; only its final failure counts.
 
 ## 2. A versioned run graph
 
+> **Implemented: commits, history, backup, adding tasks (2c)** - user
+> documentation: [docs/features/run_history.md](../features/run_history.md).
+> As designed, with these details: tasks keep internal UUIDs plus the
+> author's key (node ids like `summarise[3]` come with map); added tasks carry
+> `origin: added`; the definition object leaves out the run id; the
+> DependencyWorker finishes a run only if `total_tasks` is unchanged (atomic,
+> so adding and finishing exclude each other). Not yet: map (2a), loops (2b),
+> `run.add` in the Python API, replay from a version, definition refs/tags.
+
 ### The idea
 
 A run's graph is versioned like a git history, append-only:

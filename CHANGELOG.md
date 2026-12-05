@@ -26,6 +26,8 @@
   copy of the chain head: `in_sync`, `behind`, or `differs` - altered);
   `/system/metrics` shows commits waiting for backup. Archive clean-up keeps
   objects of live runs.
+- The workflow page shows the history (when tasks were added) and whether
+  it verified. Docs: docs/features/run_history.md.
 
 ### Fixed
 

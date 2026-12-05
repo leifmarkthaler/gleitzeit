@@ -131,6 +131,12 @@
         </div>
     </div>
 
+    <!-- History: versions of the run's graph (tasks added while it ran) -->
+    <div class="section" id="history-section" hidden>
+        <h2 class="section-title">🧾 History</h2>
+        <div id="history"></div>
+    </div>
+
     <!-- Lineage: replay of / replays -->
     <div class="section" id="lineage-section" hidden>
         <h2 class="section-title">🔁 Replays</h2>
@@ -465,6 +471,40 @@ async function loadLineage() {
     }
 }
 document.addEventListener('DOMContentLoaded', loadLineage);
+
+async function loadHistory() {
+    try {
+        const response = await fetch(`/api/workflows/${encodeURIComponent(workflowId)}/history`);
+        if (!response.ok) return;
+        const data = await response.json();
+        const versions = data.versions || [];
+        if (versions.length < 2) return;                 // only the definition: nothing to show
+        const cause = c => {
+            c = c || {};
+            if (c.kind === 'submitted') return 'submitted';
+            if (c.kind === 'added') return `tasks added by <strong>${esc(c.author || 'api')}</strong>`;
+            return esc(c.kind || '?');
+        };
+        const rows = versions.map(v => `<tr>
+                <td>v${esc(v.version)}</td><td>${cause(v.cause)}</td>
+                <td>${esc((v.tasks || []).join(', '))}</td>
+                <td>${esc((v.time || '').replace('T', ' ').slice(0, 19))}</td>
+                <td><code title="${esc(v.commit)}">${esc((v.commit || '').slice(7, 19))}</code></td></tr>`).join('');
+        const backup = data.backup || {};
+        const backupText = {in_sync: 'backup in sync', behind: `backup ${esc(backup.behind)} version(s) behind`,
+                            differs: 'backup differs', 'not backed up yet': 'not backed up yet'}[backup.state] || '';
+        const check = data.verified
+            ? `<p>✓ History verified (every version re-hashed)${backupText ? ' - ' + backupText : ''}.</p>`
+            : `<p>⚠️ History check failed: ${esc((data.problems || []).join('; '))}</p>`;
+        document.getElementById('history').innerHTML = check +
+            `<div class="table-container" style="overflow-x: auto"><table class="table log-table"><thead><tr><th>Version</th><th>Cause</th>
+             <th>Tasks</th><th>Time (UTC)</th><th>Commit</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+        document.getElementById('history-section').hidden = false;
+    } catch (error) {
+        console.error('History not loaded', error);
+    }
+}
+document.addEventListener('DOMContentLoaded', loadHistory);
 let currentLogTab = 'errors';
 
 function switchLogTab(tab) {
