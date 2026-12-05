@@ -57,7 +57,10 @@ def empty_counts() -> Dict[str, int]:
 
 
 async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
-    """The run's tasks by category, from their statuses."""
+    """The run's tasks by category, from their statuses. A task dispatched but
+    without a status yet (its worker has not picked it up) counts by its type -
+    running, waiting (signal waits) or scheduled (timers); one not dispatched
+    yet is pending."""
     counts = empty_counts()
     ids = await run_graph.task_ids(redis, workflow_id)
     if not ids:
@@ -66,8 +69,18 @@ async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
         for task_id in ids:
             pipe.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
         statuses = await pipe.execute()
-    for status in statuses:
-        counts[category(status)] += 1
+    dispatched = None
+    graph = None
+    for task_id, status in zip(ids, statuses):
+        kind = category(status)
+        if kind == "pending":
+            if dispatched is None:
+                dispatched = {m.decode() if isinstance(m, bytes) else m for m in await redis.smembers(
+                    default_sharding.get_workflow_key("tasks:running", workflow_id).encode())}
+            if task_id in dispatched:
+                graph = graph or await run_graph.load(redis, workflow_id)
+                kind = dispatch_counter(graph.task(task_id) if graph else None).decode().replace("_tasks", "")
+        counts[kind] += 1
     return counts
 
 
@@ -116,12 +129,18 @@ def final_status(counts: Dict[str, int], absorbed_failed: int = 0, absorbed_canc
 
 
 def progress_status(counts: Dict[str, int]) -> str:
-    """The status of a run that is not finished: running, else waiting (only
-    signal waits open), else scheduled (only timers open)."""
-    if counts.get("running", 0) or counts.get("pending", 0) or counts.get("paused", 0):
+    """The status of a run that is not finished, from what is in flight:
+    running if any task runs; else waiting (signal waits), else scheduled
+    (timers), else paused. Tasks not started yet do not count - they wait for
+    the others (a task after a signal/wait kept the run "running" while it
+    waited for a person); with only those left, they are about to start:
+    running."""
+    if counts.get("running", 0):
         return "running"
     if counts.get("waiting", 0):
         return "waiting"
     if counts.get("scheduled", 0):
         return "scheduled"
+    if counts.get("paused", 0):
+        return "paused"
     return "running"

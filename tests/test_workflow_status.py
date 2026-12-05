@@ -32,10 +32,15 @@ async def env():
     async def setup(tasks, statuses=None, state=None):
         """tasks: {id: protocol}; statuses: {id: {field: value}}"""
         key = sh.get_workflow_key("data", wf).encode()
+        methods = {"signal/v1": "signal/wait", "timer/v1": "timer/sleep"}     # as the loader sets them
         await client.hset(key, b"workflow", json.dumps(
-            {"tasks": [{"id": t, "protocol": p} for t, p in tasks.items()]}))
+            {"tasks": [{"id": t, "protocol": p, "method": methods.get(p, p.split("/")[0] + "/execute")}
+                       for t, p in tasks.items()]}))
         created.append(key)
-        for tid, fields in (statuses or {}).items():
+        statuses = dict(statuses or {})
+        for tid in statuses.pop("_dispatched", []):
+            await client.sadd(sh.get_workflow_key("tasks:running", wf).encode(), tid.encode())
+        for tid, fields in statuses.items():
             tkey = sh.get_task_key(tid, wf).encode()
             await client.hset(tkey, mapping=fields)
             created.append(tkey)
@@ -61,9 +66,13 @@ async def env():
 @pytest.mark.parametrize("tasks,statuses,expected", [
     ({"a": "python/v1", "b": "python/v1"}, {"a": {"status": "completed"}}, "running"),
     ({"a": "python/v1", "b": "python/v1"}, {"a": {"status": "completed"}, "b": {"execution_id": "x"}}, "running"),
-    ({"a": "python/v1", "b": "timer/v1"}, {"a": {"status": "completed"}}, "scheduled"),
+    # b dispatched, its worker has not set a status yet: counted by its type
+    ({"a": "python/v1", "b": "timer/v1"}, {"a": {"status": "completed"}, "_dispatched": ["b"]}, "scheduled"),
+    ({"a": "python/v1", "b": "signal/v1"}, {"a": {"status": "completed"}, "_dispatched": ["b"]}, "waiting"),
+    # c not dispatched: it waits for the others and does not keep the run "running"
+    ({"a": "signal/v1", "c": "python/v1"}, {"a": {"status": "waiting"}}, "waiting"),
+    ({"a": "timer/v1", "c": "python/v1"}, {"a": {"status": "scheduled"}}, "scheduled"),
     ({"a": "http/v1"}, {"a": {"status": "scheduled", "timer_type": "retry"}}, "scheduled"),
-    ({"a": "python/v1", "b": "signal/v1"}, {"a": {"status": "completed"}}, "waiting"),
     ({"a": "python/v1", "b": "python/v1"}, {"a": {"status": "completed"}, "b": {"status": "skipped"}}, None),
 ])
 async def test_compute_status(env, tasks, statuses, expected):
@@ -88,7 +97,7 @@ async def test_running_workflow_stays_running_after_a_completion(env):
 
 async def test_transition_to_scheduled_moves_index(env):
     worker, client, wf, setup, _ = env
-    await setup({"a": "python/v1", "b": "timer/v1"}, {"a": {"status": "completed"}},
+    await setup({"a": "python/v1", "b": "timer/v1"}, {"a": {"status": "completed"}, "_dispatched": ["b"]},
                 state={"status": "running"})
     shard = sh.get_shard(wf)
     await client.zadd(f"{{shard:{shard}}}:workflows:by_status:running", {wf: 1})

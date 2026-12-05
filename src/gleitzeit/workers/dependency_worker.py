@@ -1100,52 +1100,12 @@ class DependencyWorker(BaseWorker):
         workflow definition can't be read, or every task is done (finishing a
         workflow is check_workflow_completion's job, not this one's).
         """
-        counts = {"active": 0, "waiting": 0, "scheduled": 0, "paused": 0, "done": 0}
-
-        graph = await run_graph.load(self.redis, workflow_id)
-        tasks = list(graph.tasks) if graph else []
-        if not tasks:
-            # Don't invent a status from missing data (this used to return "pending"
-            # for every workflow because it read a key that is never written).
+        # the shared rule (core/run_progress.py - the reconciliation uses it too)
+        counts = await run_progress.count_tasks(self.redis, workflow_id)
+        if sum(counts.values()) == 0 or run_progress.open_tasks(counts) == 0:
+            # nothing to read, or all done - finishing is check_workflow_completion's job
             return None, counts
-
-        for task in tasks:
-            task_id = task.get("id")
-            if not task_id:
-                continue
-            raw = await self.redis.hget(
-                default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
-            status = raw.decode() if raw else None
-
-            if status is None:
-                # Not started yet - timers/signals will wait, everything else will run
-                protocol = task.get("protocol", "")
-                if protocol.startswith("timer/"):
-                    counts["scheduled"] += 1
-                elif protocol.startswith("signal/"):
-                    counts["waiting"] += 1
-                else:
-                    counts["active"] += 1
-            elif status in self._DONE_TASK_STATUSES:
-                counts["done"] += 1
-            elif status in ("waiting", "waiting_signal"):
-                counts["waiting"] += 1
-            elif status in ("scheduled", "sleeping"):
-                counts["scheduled"] += 1
-            elif status == "paused":
-                counts["paused"] += 1
-            else:  # pending, queued, executing, running, ... and anything unknown
-                counts["active"] += 1
-
-        if counts["active"]:
-            return "running", counts
-        if counts["waiting"]:
-            return "waiting", counts      # waiting for a signal (possibly timers too)
-        if counts["scheduled"]:
-            return "scheduled", counts    # only timers / retry delays left
-        if counts["paused"]:
-            return "paused", counts
-        return None, counts               # all done - check_workflow_completion decides
+        return run_progress.progress_status(counts), counts
 
     async def check_workflow_status_transition(self, workflow_id: str):
         """Check if workflow status should transition based on actual task states (stateless)"""
