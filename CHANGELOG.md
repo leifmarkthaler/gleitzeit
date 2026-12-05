@@ -36,6 +36,8 @@
   5xx are retried. In Python `gz.openai(prompt, model, endpoint=, tools=)`.
   examples/agentic/gemma.py runs the agentic patterns with Gemma 4 (with a
   `gemini` endpoint configured).
+- Every LLM result has its text in `.response`: Ollama and vLLM chat results
+  (and vLLM completions) had only `.message` / `.text`.
 - **Native tool calling for agents.** Ollama chat tasks take `tools`;
   `gz.ollama(prompt, model, tools=[...])` sends task functions as tools
   (`gz.tool_specs`: name, docstring, first parameter) and `gz.agent` reads the

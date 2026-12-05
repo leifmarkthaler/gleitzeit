@@ -491,3 +491,34 @@ async def test_tools_are_passed_to_ollama_chat():
         result = await handler.execute(task)
     assert session.post.call_args.kwargs["json"]["tools"] == tools
     assert result.result["message"]["tool_calls"][0]["function"]["name"] == "calc"     # passed back as is
+
+
+def _post_returning(payload):
+    resp = AsyncMock(status=200, json=AsyncMock(return_value=payload))
+    post = AsyncMock(__aenter__=AsyncMock(return_value=resp), __aexit__=AsyncMock(return_value=None))
+    session = AsyncMock(post=Mock(return_value=post))
+    return AsyncMock(__aenter__=AsyncMock(return_value=session), __aexit__=AsyncMock(return_value=None))
+
+
+@pytest.mark.asyncio
+async def test_every_llm_result_has_the_text_in_response():
+    """generate had .response, chat only .message - now every LLM handler's
+    result has the text in .response (ollama, vllm, openai)."""
+    from gleitzeit.handlers.vllm import VllmHandler
+    cases = [
+        (OllamaHandler({'base_url': 'http://o'}), 'ollama/v1', 'ollama/chat',
+         {'messages': [{'role': 'user', 'content': 'hi'}]}, {'message': {'role': 'assistant', 'content': 'Hello!'}}),
+        (VllmHandler({'base_url': 'http://v'}), 'vllm/v1', 'vllm/chat',
+         {'messages': [{'role': 'user', 'content': 'hi'}]},
+         {'choices': [{'message': {'role': 'assistant', 'content': 'Hello!'}}]}),
+        (VllmHandler({'base_url': 'http://v'}), 'vllm/v1', 'vllm/completions', {'prompt': 'hi'},
+         {'choices': [{'text': 'Hello!'}]}),
+    ]
+    for handler, protocol, method, params, payload in cases:
+        task = Task(id='t', workflow_id='wf', name='ask', protocol=protocol, method=method,
+                    params={'model': 'm', **params})
+        with patch('aiohttp.ClientSession') as session_class:
+            session_class.return_value = _post_returning(payload)
+            result = await handler.execute(task)
+        assert result.status == TaskStatus.COMPLETED, (method, result.error)
+        assert result.result['response'] == 'Hello!', method

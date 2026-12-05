@@ -130,8 +130,10 @@ class VllmHandler(BaseHandler):
             # Execute based on method
             if task.method == 'vllm/completions':
                 result = await self._completions(task)
+                result.setdefault('response', result.get('text') or '')       # the text in .response, as everywhere
             elif task.method == 'vllm/chat':
                 result = await self._chat(task)
+                result.setdefault('response', (result.get('message') or {}).get('content') or '')
             elif task.method == 'vllm/models':
                 result = await self._list_models(task)
             else:

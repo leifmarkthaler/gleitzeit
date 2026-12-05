@@ -41,8 +41,8 @@ tasks:
 
 | Method | Required | Optional | Result |
 |---|---|---|---|
-| `vllm/completions` (default) | `model`, `prompt` | `max_tokens`, `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `stop`, `stream`, `logprobs`, `n`, `echo`, `best_of` | `{text, model, finish_reason, usage, id, created}` |
-| `vllm/chat` | `model`, `messages` | the same, without `echo` and `best_of` | `{message: {role, content}, model, finish_reason, usage, id, created}` |
+| `vllm/completions` (default) | `model`, `prompt` | `max_tokens`, `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `stop`, `stream`, `logprobs`, `n`, `echo`, `best_of` | `{response, text, model, finish_reason, usage, id, created}` |
+| `vllm/chat` | `model`, `messages` | the same, without `echo` and `best_of` | `{response, message: {role, content}, model, finish_reason, usage, id, created}` - `response` is the message's text |
 | `vllm/models` | - | - | the served models (a list, as `/v1/models` returns them) |
 
 - `model` must be the name vLLM serves (`vllm/models` lists it).

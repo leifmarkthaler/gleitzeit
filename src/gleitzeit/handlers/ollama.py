@@ -131,6 +131,8 @@ class OllamaHandler(BaseHandler):
                 result = await self._generate(task)
             elif task.method == 'ollama/chat':
                 result = await self._chat(task)
+                # the text in .response, as for generate and every other LLM handler
+                result.setdefault('response', (result.get('message') or {}).get('content') or '')
             elif task.method == 'ollama/embeddings':
                 result = await self._embeddings(task)
             elif task.method == 'ollama/list_models':
