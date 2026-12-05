@@ -68,12 +68,12 @@ def source_task(spec: Any) -> Optional[str]:
     return None
 
 
-def substitute(value: Any, item: Any, index: int) -> Any:
+def substitute(value: Any, item: Any, index: int, raw: bool = False) -> Any:
     """`value` with ${item...} / ${item_index} filled in: a whole-string
     reference keeps the element's type; embedded ones become text (JSON for
     lists and dicts) - core/scopes.py."""
     try:
-        return scopes.rewrite(value, values={ITEM: item, ITEM_INDEX: index}, fields=[ITEM])
+        return scopes.rewrite(value, values={ITEM: item, ITEM_INDEX: index}, fields=[ITEM], raw=[ITEM] if raw else [])
     except scopes.ScopeError as e:
         raise MapError(f"${{{e.reference}}}: item {index} has no '{e.field}'")
 
@@ -93,7 +93,8 @@ def body_final(collector: Dict[str, Any]) -> str:
         raise MapError(str(e).replace("loop body", "map body"))
 
 
-def item_tasks(collector: Dict[str, Any], item: Any, index: int, validating: bool = False) -> List[Dict[str, Any]]:
+def item_tasks(collector: Dict[str, Any], item: Any, index: int, validating: bool = False,
+               raw: bool = False) -> List[Dict[str, Any]]:
     """The tasks of one item of a map with a body: each body task as
     `<name>[i]`; ${name} in the body means this item's task, ${item} /
     ${item_index} the element and its position. The first tasks (no body
@@ -113,7 +114,8 @@ def item_tasks(collector: Dict[str, Any], item: Any, index: int, validating: boo
         own = [d for d in t.get("dependencies") or [] if d in local]
         try:
             # params, dependencies and - for a map / loop in the body - its spec
-            task = scopes.instance(t, ids=ids, suffix=suffix, values=values, fields=[ITEM])
+            task = scopes.instance(t, ids=ids, suffix=suffix, values=values, fields=[ITEM],
+                                   raw=[ITEM] if raw else [])
         except scopes.ScopeError as e:
             raise MapError(f"${{{e.reference}}}: item {index} has no '{e.field}'")
         deps = task["dependencies"]
@@ -136,11 +138,14 @@ def item_tasks(collector: Dict[str, Any], item: Any, index: int, validating: boo
     return made
 
 
-def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any]]:
+def instances(collector: Dict[str, Any], items: List[Any], raw: bool = False) -> List[Dict[str, Any]]:
     """One task per item, from the collector (its template) - or, for a map
     with a body, the body's tasks per item (item_tasks). Instances have the
     collector's dependencies, its type, method, retry and timeout; not its map,
-    join or cancel_remaining (those are the collector's)."""
+    join or cancel_remaining (those are the collector's).
+
+    `raw`: the items are the author's literal list - put in as written (their
+    references resolve); items from a result are data (core/scopes.py)."""
     if not isinstance(items, list):
         raise MapError(f"map needs a list, got {type(items).__name__}")
     limit = collector.get("max_items") or DEFAULT_MAX_ITEMS
@@ -148,7 +153,7 @@ def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any
         hint = "" if collector.get("max_items") else f" (the default - set max_items, up to {MAX_ITEMS_LIMIT})"
         raise MapError(f"map gave {len(items)} items, max_items is {limit}{hint}")
     if has_body(collector):
-        return [t for index, item in enumerate(items) for t in item_tasks(collector, item, index)]
+        return [t for index, item in enumerate(items) for t in item_tasks(collector, item, index, raw=raw)]
     key = collector.get("key") or collector["id"]
     made = []
     for index, item in enumerate(items):
@@ -163,7 +168,7 @@ def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any
             "id": str(uuid.uuid4()),
             "key": instance_key(key, index),
             "name": instance_key(key, index),
-            "params": substitute(collector.get("params") or {}, item, index),
+            "params": substitute(collector.get("params") or {}, item, index, raw=raw),
             "dependencies": list(collector.get("dependencies") or []),
             "origin": "map",
             "template": collector["id"],

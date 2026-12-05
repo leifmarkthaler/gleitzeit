@@ -927,14 +927,15 @@ class DependencyWorker(BaseWorker):
                 graph, collector, "loop", trigger, iteration=1))
         try:
             spec = collector.get("map")
-            if isinstance(spec, list):
+            literal = isinstance(spec, list)              # the author's list: as written (core/scopes.py)
+            if literal:
                 items = spec
             else:
                 value = await _resolve_reference(self.redis, spec.strip()[2:-1], workflow_id)
                 if value is _NOT_A_REFERENCE or isinstance(value, _Missing):
                     raise mapping.MapError(f"map {spec}: " + getattr(value, "reason", "not a task of this workflow"))
                 items = await materialize(self.redis, value)
-            made = mapping.instances(collector, items)
+            made = mapping.instances(collector, items, raw=literal)
         except mapping.MapError as e:
             await self._fail_collector(workflow_id, collector_id, str(e))
             return [], []

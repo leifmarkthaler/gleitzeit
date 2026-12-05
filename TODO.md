@@ -42,6 +42,10 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   gleitzeit.yaml is fixed).
 - Per-completion reads that grow with the run's size (outcome sets).
 - Log noise when a WebSocket closes.
+- **A nested map over the outer item** (`map: ${item}` in a map body, the
+  item being a list) is refused at submit with a misleading message ("map
+  takes its items from 'item' - add depends_on: [item]"). Support it, or say
+  that it is not supported (a literal list `["${item}", ...]` works).
 - **Check the Claude Code review's findings** (examples/agentic/
   claude_code_review.py on src/gleitzeit/core): `restart_process` restarts a
   worker without its original env / cwd; the API token file is created before

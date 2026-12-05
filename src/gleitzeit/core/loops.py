@@ -130,12 +130,14 @@ def iteration_tasks(collector: Dict[str, Any], iteration: int,
         previous = "${" + instance_key(final, iteration - 1) + "}"
         entry_dep = previous_final_id
     values, references = _bindings(iteration, previous)
+    # a literal start is the author's - put in as written (core/scopes.py)
+    raw = [PREVIOUS] if PREVIOUS in values else []
     made = []
     for t in body:
         try:
             # params, dependencies and - for a map / loop in the body - its spec
             task = scopes.instance(t, ids=ids, suffix=f"#{iteration}", values=values, fields=[PREVIOUS],
-                                   references=references)
+                                   references=references, raw=raw)
         except scopes.ScopeError as e:
             raise LoopError(str(e))
         deps = task["dependencies"]

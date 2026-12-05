@@ -131,6 +131,10 @@ A task runs when the tasks in its `depends_on` have completed (or as its
   refer to itself.
 - `${name}` where `name` is no task of the workflow is left as it is (shell
   variables, Python f-strings); validation warns, in case it is a typo.
+- **What a reference puts in is data, never a reference.** A result, a map
+  item or a loop's `${previous}` that contains `${...}` text - a document
+  about Gleitzeit, a model's answer - is passed on as that text; it is not
+  resolved. Only what you write in the workflow is.
 - A reference that cannot be resolved when the task starts - no such field, or
   the task has no result - fails the task with `[TASK_PARAMETER_ERROR]`
   instead of running it with the `${...}` text. Not retried.

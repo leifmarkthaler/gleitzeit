@@ -22,6 +22,14 @@
 
 ### Fixed
 
+- **Text in data was resolved as a reference.** A map item, a loop's
+  `${previous}` or a result put into longer text that contained `${...}` (a
+  document mentioning `${workflow.id}`, a model's answer) was resolved like a
+  reference the author wrote: a map over such documents failed ("Cannot
+  resolve ${workflow.x}"), and `${some_task}` in a model's answer could pull
+  another task's result into a prompt. What a reference puts in is now data,
+  passed on as text. The author's own references - also in a literal map list
+  or a loop's literal `start` - work as before.
 - **The voting example was not a vote.** It waited for the first two of three
   judgements (`{min_succeeded: 2}`) and called that a majority - if the two
   disagreed there was no decision. It now waits for all judgements

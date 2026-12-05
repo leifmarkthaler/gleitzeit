@@ -35,6 +35,9 @@ async def task_keys(redis, workflow_id: str) -> Dict[str, str]:
 # `$${...}` is always a literal `${...}`.
 REFERENCE = re.compile(r'(?<!\$)\$\{([^}]+)\}')
 _ESCAPED = '$${'
+# one pass over the author's text: an escaped `$${` or a reference - what a
+# reference puts in is not scanned again (a result's text is data)
+_TOKEN = re.compile(r'\$\$\{|\$\{([^}]+)\}')
 
 
 _NOT_A_REFERENCE = object()
@@ -167,7 +170,8 @@ async def _substitute_string_parameters(redis, text: str, workflow_id: str, unre
     if not matches:
         return text.replace(_ESCAPED, '${') if _ESCAPED in text else text
 
-    for match in matches:
+    replacements: Dict[str, str] = {}
+    for match in dict.fromkeys(matches):
         ref_value = await _resolve_reference(redis, match, workflow_id)
         if ref_value is _NOT_A_REFERENCE:
             continue            # ${name} where name is no task: plain text (f-strings, shells)
@@ -181,11 +185,14 @@ async def _substitute_string_parameters(redis, text: str, workflow_id: str, unre
         # Otherwise, do string replacement (needs the text of a large value)
         if is_ref(ref_value):
             ref_value = await load(redis, ref_value)
-        replacement = ref_value if isinstance(ref_value, str) else json.dumps(ref_value)
-        logger.debug(f"Parameter substitution in string: ${{{match}}} -> {_short(replacement)}")
-        text = re.sub(r'(?<!\$)' + re.escape(f"${{{match}}}"), lambda _: replacement, text)
+        replacements[match] = ref_value if isinstance(ref_value, str) else json.dumps(ref_value)
+        logger.debug(f"Parameter substitution in string: ${{{match}}} -> {_short(replacements[match])}")
 
-    return text.replace(_ESCAPED, '${') if _ESCAPED in text else text
+    def put_in(m):
+        if m.group(1) is None:
+            return '${'                                   # $${ - a literal ${
+        return replacements.get(m.group(1), m.group(0))   # not a task / unresolved: the text stays
+    return _TOKEN.sub(put_in, text)
 
 
 async def _resolve_reference(redis, reference: str, workflow_id: str) -> Any:

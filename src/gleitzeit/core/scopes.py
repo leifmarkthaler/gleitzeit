@@ -14,6 +14,13 @@ A body's parameters are written once; each instance gets its own copy:
 
 Everything else (references to tasks outside the body, `$${...}`) stays.
 
+A value put in is data, never a placeholder: a `${...}` inside it (a document
+that mentions `${workflow.id}`, a model's answer) is escaped to `$${...}`,
+which resolution turns back into the literal text - it is not resolved.
+Except `raw` values: what the author wrote as a literal map list or a loop's
+literal `start` is in parameter form already - its own references resolve,
+and what an outer level escaped stays escaped.
+
 Pure - no Redis here.
 """
 
@@ -34,6 +41,19 @@ class ScopeError(Exception):
 
 
 _KEEP = object()
+_ESCAPED = "$${"
+
+
+def escape(value: Any) -> Any:
+    """`${` in every string of a value -> `$${` (literal text, not a reference)."""
+    if isinstance(value, str):
+        return value.replace("${", _ESCAPED)
+    if isinstance(value, dict):
+        return {k: escape(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [escape(v) for v in value]
+    return value
+
 
 
 def lookup(value: Any, path: List[str], reference: str) -> Any:
@@ -49,9 +69,11 @@ def lookup(value: Any, path: List[str], reference: str) -> Any:
 
 
 def rewrite(value: Any, *, values: Optional[Dict[str, Any]] = None, fields: Iterable[str] = (),
-            references: Optional[Dict[str, str]] = None, local: Iterable[str] = (), suffix: str = "") -> Any:
+            references: Optional[Dict[str, str]] = None, local: Iterable[str] = (), suffix: str = "",
+            raw: Iterable[str] = ()) -> Any:
     """`value` (a body task's parameters) for one instance - see the module doc."""
     values = values or {}
+    raw = set(raw)
     references = references or {}
     fields = set(fields)
     local = set(local)
@@ -60,7 +82,8 @@ def rewrite(value: Any, *, values: Optional[Dict[str, Any]] = None, fields: Iter
         """(replacement text, literal value or _KEEP)"""
         head, *path = ref.split(".")
         if head in values and (not path or head in fields):
-            return None, lookup(values[head], path, ref)
+            found = lookup(values[head], path, ref)
+            return None, found if head in raw else escape(found)
         if head in references:
             return "${" + ".".join([references[head]] + path) + "}", _KEEP
         if head in local:
@@ -78,6 +101,7 @@ def rewrite(value: Any, *, values: Optional[Dict[str, Any]] = None, fields: Iter
                 text, literal = one(m.group(1))
                 if literal is _KEEP:
                     return text or ""
+                # escaped already (one()); as JSON, its strings' `$${` stay as they are
                 return literal if isinstance(literal, str) else json.dumps(literal, ensure_ascii=False)
             return REFERENCE.sub(sub, v)
         if isinstance(v, dict):
@@ -102,7 +126,7 @@ def _without(mapping: Dict[str, Any], names: Iterable[str]) -> Dict[str, Any]:
 
 def instance(task: Dict[str, Any], *, ids: Dict[str, str], suffix: str, values: Optional[Dict[str, Any]] = None,
              fields: Iterable[str] = (), references: Optional[Dict[str, str]] = None,
-             renamed: frozenset = frozenset()) -> Dict[str, Any]:
+             renamed: frozenset = frozenset(), raw: Iterable[str] = ()) -> Dict[str, Any]:
     """A body task rewritten for one map item / loop iteration (docs/design
     2d): its parameters (as `rewrite`), its dependencies (the level's own tasks
     -> this instance's ids, `ids`), and - for a map or loop nested in the body -
@@ -120,7 +144,7 @@ def instance(task: Dict[str, Any], *, ids: Dict[str, str], suffix: str, values: 
 
     def rw(value, shield=()):
         return rewrite(value, values=_without(values, shield), fields=fields,
-                       references=_without(references, shield), local=names, suffix=suffix)
+                       references=_without(references, shield), local=names, suffix=suffix, raw=raw)
 
     def deps_of(t):
         return [ids[d] if d in ids else (d + suffix if d in renamed else d) for d in t.get("dependencies") or []]
@@ -131,7 +155,7 @@ def instance(task: Dict[str, Any], *, ids: Dict[str, str], suffix: str, values: 
         out = []
         for b in body:
             nb = instance(b, ids=ids, suffix=suffix, values=_without(values, shield), fields=fields,
-                          references=_without(references, shield), renamed=frozenset(set(renamed) | own))
+                          references=_without(references, shield), renamed=frozenset(set(renamed) | own), raw=raw)
             nb["key"] = nb["name"] = b["key"] + suffix
             nb["base_key"] = b.get("base_key", b["key"])
             out.append(nb)
