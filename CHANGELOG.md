@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Batch embeddings.** `ollama/embeddings` takes `input` - a text or a list
+  of texts - and embeds them all in one call (Ollama's `/api/embed`; result
+  `embeddings`, one normalised vector per text). `prompt` keeps the older
+  one-text call. In Python: `gz.embed(texts, model)`.
+
 - **examples/agentic/11_audit_and_replay.py** - a run, its verified history,
   one prompt changed and replayed (only that step runs again, the rest is
   reused), and both runs compared task by task.

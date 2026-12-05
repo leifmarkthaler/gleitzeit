@@ -50,9 +50,10 @@ class OllamaHandler(BaseHandler):
                     'optional': ['options', 'template', 'stream', 'think', 'format', 'tools']
                 },
                 'ollama/embeddings': {
-                    'description': 'Generate embeddings for text',
-                    'required': ['prompt', 'model'],
-                    'optional': ['options']
+                    'description': 'Embeddings: `input` - one text or a list, one call (/api/embed); '
+                                   'or `prompt` - one text (/api/embeddings, not normalised)',
+                    'required': ['model'],
+                    'optional': ['prompt', 'input', 'options', 'truncate', 'keep_alive']
                 },
                 'ollama/list_models': {
                     'description': 'List available models',
@@ -415,10 +416,19 @@ class OllamaHandler(BaseHandler):
                 )
 
     async def _embeddings(self, task: Task) -> Dict[str, Any]:
-        """Generate embeddings for text"""
-        prompt = task.params['prompt']
-        model = task.params['model']
-        options = task.params.get('options', {})
+        """Embeddings. `input` (a text or a list of texts): one call to /api/embed,
+        {embeddings: [[...], ...]} - one vector per text, in order, normalised.
+        `prompt` (one text): /api/embeddings, {embedding: [...]} - as before."""
+        params = task.params
+        if ('input' in params) == ('prompt' in params):
+            raise GleitzeitError("ollama/embeddings needs either `input` (a text or a list of texts) "
+                                 "or `prompt` (one text)", code=ErrorCode.TASK_PARAMETER_ERROR,
+                                 data={'task_id': task.id})
+        if 'input' in params:
+            return await self._embed(task)
+        prompt = params['prompt']
+        model = params['model']
+        options = params.get('options', {})
 
         timeout = task.timeout or self.timeout
 
@@ -457,6 +467,40 @@ class OllamaHandler(BaseHandler):
                     code=ErrorCode.CONNECTION_REFUSED,
                     data={'task_id': task.id, 'base_url': self.base_url}
                 )
+
+    async def _embed(self, task: Task) -> Dict[str, Any]:
+        """Several texts in one call (/api/embed)."""
+        params = task.params
+        texts = params['input']
+        if not (isinstance(texts, str) or (isinstance(texts, list) and texts
+                                           and all(isinstance(t, str) for t in texts))):
+            raise GleitzeitError("ollama/embeddings: `input` must be a text or a non-empty list of texts",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR, data={'task_id': task.id})
+        body = {'model': params['model'], 'input': texts}
+        for key in ('options', 'truncate', 'keep_alive'):
+            if params.get(key) is not None:
+                body[key] = params[key]
+        timeout = task.timeout or self.timeout
+        async with aiohttp.ClientSession() as session:
+            try:
+                async with session.post(f"{self.base_url}/api/embed", json=body,
+                                        timeout=aiohttp.ClientTimeout(total=timeout)) as response:
+                    if response.status != 200:
+                        error_text = await response.text()
+                        raise GleitzeitError(f"Ollama API error (status {response.status}): {error_text}",
+                                             code=ErrorCode.PROVIDER_ERROR,
+                                             data={'task_id': task.id, 'status': response.status})
+                    result = await response.json()
+            except aiohttp.ClientError as e:
+                raise GleitzeitError(f"Failed to connect to Ollama server: {e}", code=ErrorCode.CONNECTION_REFUSED,
+                                     data={'task_id': task.id, 'base_url': self.base_url})
+        embeddings = result.get('embeddings') or []
+        expected = 1 if isinstance(texts, str) else len(texts)
+        if len(embeddings) != expected:
+            raise GleitzeitError(f"Ollama returned {len(embeddings)} embeddings for {expected} texts",
+                                 code=ErrorCode.PROVIDER_ERROR, data={'task_id': task.id})
+        return {'embeddings': embeddings, 'model': result.get('model', params['model']),
+                'dimensions': len(embeddings[0]) if embeddings else 0}
 
     async def _list_models(self, task: Task) -> List[Dict[str, Any]]:
         """List available models"""

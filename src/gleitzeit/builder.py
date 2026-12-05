@@ -276,6 +276,21 @@ def ollama(prompt, model: str, *, name: Optional[str] = None,
                      depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining))
 
 
+def embed(texts, model: str, *, name: Optional[str] = None, timeout=None, retry=None,
+          depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:
+    """Embeddings from a local Ollama model (`ollama/embeddings`, one call):
+    `texts` is a text, a list of texts or a task's result (a list). Result:
+    .embeddings - one vector per text, in order (normalised) - .model,
+    .dimensions. Other keyword arguments: truncate, keep_alive, options."""
+    graph = _graph("embed()")
+    if isinstance(texts, (list, tuple)) and not texts:
+        raise DefinitionError("gz.embed: give at least one text")
+    return _add_task(graph, _common(graph, name, "embed"), "ollama",
+                     {"input": list(texts) if isinstance(texts, tuple) else texts, "model": model, **params},
+                     method="ollama/embeddings", depends_on=depends_on, timeout=timeout, retry=retry,
+                     options=_options(join, optional, cancel_remaining))
+
+
 def openai(prompt, model: str, *, endpoint: Optional[str] = None, name: Optional[str] = None,
            timeout=None, retry=None, tools=None, system=None,
            depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:

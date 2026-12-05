@@ -38,12 +38,16 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 |---|---|---|---|
 | `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
 | `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format`, `tools` | `{response, message: {role, content}, model, created_at, ...durations and counts}` - `response` is the message's text |
-| `ollama/embeddings` | `model`, `prompt` | `options` | `{embedding: [...], model}` |
+| `ollama/embeddings` | `model`, and `input` or `prompt` | `options`, `truncate`, `keep_alive` | `input` - a text or a list of texts, one call: `{embeddings: [[...], ...], model, dimensions}` (one vector per text, in order, normalised). `prompt` - one text: `{embedding: [...], model}` |
 | `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
 | `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
 
 - `messages`: a list of `{role, content}` (`system`, `user`, `assistant`);
   anything else fails the task with `[INVALID_PARAMS]`.
+- Embeddings need an embedding model (`ollama pull nomic-embed-text`). Embed
+  many texts with `input` - one call for all of them (Ollama's `/api/embed`);
+  `prompt` is the older one-text call, its vectors are not normalised. In
+  Python: `gz.embed(texts, "nomic-embed-text")`.
 - `options`: Ollama's model options - `temperature`, `num_predict`, `top_p`,
   `num_ctx`, ... Sampling settings go here: `temperature` directly under
   `params` is an unknown parameter (an error at submit).
