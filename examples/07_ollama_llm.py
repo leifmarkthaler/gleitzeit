@@ -6,10 +6,10 @@ Generates a haiku with a local Ollama model.
 
 Prerequisites:
 - Ollama running (https://ollama.com), with at least one model pulled,
-  e.g. `ollama pull llama3.2`
+  e.g. `ollama pull qwen3.5:4b`
 - Gleitzeit running: `gleitzeit serve`
 
-The model: $OLLAMA_MODEL, else llama3.2 if it is installed, else the first
+The model: $OLLAMA_MODEL, else qwen3.5:4b if it is installed, else the first
 installed model. Reasoning models (qwen3, deepseek-r1, ...) answer much faster
 with `think: false`, which this example sets.
 """
@@ -32,13 +32,13 @@ def pick_model() -> str:
     except Exception as e:
         sys.exit(f"✗ Ollama is not reachable at {OLLAMA_URL} ({e}) - start it, or set OLLAMA_URL")
     if not installed:
-        sys.exit("✗ No Ollama model installed - e.g. `ollama pull llama3.2`")
+        sys.exit("✗ No Ollama model installed - e.g. `ollama pull qwen3.5:4b`")
     wanted = os.environ.get("OLLAMA_MODEL")
     if wanted:
         if wanted not in installed and f"{wanted}:latest" not in installed:
             sys.exit(f"✗ OLLAMA_MODEL={wanted} is not installed. Installed: {', '.join(installed)}")
         return wanted
-    return next((m for m in installed if m.startswith("llama3.2")), installed[0])
+    return next((m for m in installed if m.startswith("qwen3.5")), installed[0])
 
 
 async def main():

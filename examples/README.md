@@ -21,7 +21,7 @@ gleitzeit submit --show-result examples/claude_text_workflow.yaml   # also print
 | [validation_workflow.yaml](validation_workflow.yaml) | Validation tasks: `evaluate` with `on_failure: skip`, `assert`, and a `gate` that picks which of the tasks after it run (ends `completed_with_skips`) | - |
 | [simple_validation_test.yaml](simple_validation_test.yaml) | One check that skips a task when a value is too small | - |
 | [signal_workflow.yaml](signal_workflow.yaml) + [signal_consumer_workflow.yaml](signal_consumer_workflow.yaml) | Signals within a workflow and between workflows (broadcast and reply) | Submit the consumer first, see the file header |
-| [circuit_breaker_workflow.yaml](circuit_breaker_workflow.yaml) | The circuit breaker around Ollama calls | Ollama + `ollama pull llama3.2` |
+| [circuit_breaker_workflow.yaml](circuit_breaker_workflow.yaml) | The circuit breaker around Ollama calls | Ollama + `ollama pull qwen3.5:4b` |
 | [claude_text_workflow.yaml](claude_text_workflow.yaml) | `shell` tasks: write and edit a text with the Claude Code CLI | Claude Code installed and logged in |
 
 ## Python
@@ -39,11 +39,11 @@ python examples/11_python_workflows.py
 | [04_websocket_monitoring.py](04_websocket_monitoring.py) | Live progress over the WebSocket, with callbacks | - |
 | [05_batch_submission.py](05_batch_submission.py) | Submitting many workflows at once | - |
 | [06_etl_pipeline.py](06_etl_pipeline.py) | Extract, transform (with a checking step in Python), load | - |
-| [07_ollama_llm.py](07_ollama_llm.py) | An LLM task with Ollama (uses `$OLLAMA_MODEL`, else llama3.2, else the first installed model) | Ollama with a model |
+| [07_ollama_llm.py](07_ollama_llm.py) | An LLM task with Ollama (uses `$OLLAMA_MODEL`, else qwen3.5:4b, else the first installed model) | Ollama with a model |
 | [08_timer_tasks.py](08_timer_tasks.py) | Delays with timer tasks | - |
 | [09_signal_communication.py](09_signal_communication.py) | `signal/send` and `signal/broadcast` tasks (nothing in this run waits for them - see the signal YAML files for that) | - |
 | [10_vllm_llm.py](10_vllm_llm.py) | LLM tasks with vLLM | vLLM server on port 8001 |
-| [ollama_example.py](ollama_example.py) | Calls the Ollama handler class directly, without a workflow - uses internals (`OllamaHandler`, `core.models.Task`), not a user API; workflows use `type: ollama` as in 07 | Ollama + `ollama pull llama3.2` |
+| [ollama_example.py](ollama_example.py) | Calls the Ollama handler class directly, without a workflow - uses internals (`OllamaHandler`, `core.models.Task`), not a user API; workflows use `type: ollama` as in 07 | Ollama + `ollama pull qwen3.5:4b` |
 
 Maps, loops and the combinators (`gz.map`, `gz.loop`, `gz.first`, ...) in
 Python: [docs/PYTHON_API.md](../docs/PYTHON_API.md).

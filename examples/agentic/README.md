@@ -30,7 +30,7 @@ workflows against an Ollama model - no API key, nothing leaves the machine:
 ```bash
 python examples/agentic/local_models.py                      # all patterns
 python examples/agentic/local_models.py agent reflection     # some
-python examples/agentic/local_models.py --model llama3.2     # another model
+python examples/agentic/local_models.py --model <model>      # another model
 ```
 
 Small models follow instructions less reliably, so its reflection loops decide

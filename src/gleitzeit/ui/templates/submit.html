@@ -448,7 +448,8 @@ tasks:
   - name: generate_story
     type: ollama
     params:
-      model: llama3.2:latest
+      model: qwen3.5:4b
+      think: false
       prompt: "Write a short story about a robot learning to paint in exactly 3 sentences."
       options:
         temperature: 0.7
@@ -680,7 +681,8 @@ tasks:
       "id": "generate_story",
       "type": "ollama",
       "params": {
-        "model": "llama3.2:latest",
+        "model": "qwen3.5:4b",
+        "think": false,
         "prompt": "Write a short story about a robot learning to paint in exactly 3 sentences.",
         "options": {
           "temperature": 0.7,

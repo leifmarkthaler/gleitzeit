@@ -5,7 +5,7 @@ the machine. Each pattern is a workflow function; run all or some:
 
     python examples/agentic/local_models.py                      # all patterns
     python examples/agentic/local_models.py agent reflection     # some
-    python examples/agentic/local_models.py --model llama3.2     # another model
+    python examples/agentic/local_models.py --model <model>      # another model
     python examples/agentic/local_models.py approval --approve   # approve by itself
 
 Needs: Gleitzeit running (`gleitzeit serve`) and Ollama with the model

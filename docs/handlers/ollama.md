@@ -2,7 +2,7 @@
 
 Sends prompts to a model served by [Ollama](https://github.com/ollama/ollama)
 (`type: ollama`; also `llm`). Ollama must be running (`ollama serve`) with the
-model pulled (`ollama pull llama3.2`). The task fields are in
+model pulled (`ollama pull qwen3.5:4b`). The task fields are in
 [workflows.md](../workflows.md).
 
 ```yaml
@@ -12,7 +12,8 @@ tasks:
     type: ollama
     timeout: 180
     params:
-      model: llama3.2:latest
+      model: qwen3.5:4b
+      think: false
       prompt: "Summarise in two sentences: Redis Streams are append-only logs ..."
       system: You are a concise technical writer.
       options: {temperature: 0.2, num_predict: 200}
@@ -22,7 +23,7 @@ tasks:
     method: ollama/chat
     depends_on: [summary]
     params:
-      model: llama3.2:latest
+      model: qwen3.5:4b
       messages:
         - {role: system, content: Answer with a title only.}
         - {role: user, content: "A title for: ${summary.response}"}

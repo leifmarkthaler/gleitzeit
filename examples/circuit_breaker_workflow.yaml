@@ -1,7 +1,7 @@
 name: circuit-breaker-demo
 description: Demonstrates the circuit breaker protecting calls to Ollama
 
-# Requires Ollama with the model below: ollama pull llama3.2
+# Requires Ollama with the model below: ollama pull qwen3.5:4b
 #
 # The circuit breaker is configured for the Ollama handler in gleitzeit.yaml
 # (handlers.ollama.config.circuit_breaker), not per workflow:
@@ -21,7 +21,8 @@ tasks:
     type: ollama
     method: ollama/generate
     params:
-      model: llama3.2
+      model: qwen3.5:4b
+      think: false
       prompt: "Write a haiku about circuit breakers in software"
       options:
         temperature: 0.7
@@ -32,7 +33,8 @@ tasks:
     method: ollama/generate
     depends_on: [generate_text_1]
     params:
-      model: llama3.2
+      model: qwen3.5:4b
+      think: false
       prompt: "Explain what a circuit breaker pattern is, in two sentences"
 
   - name: generate_text_3
@@ -40,7 +42,8 @@ tasks:
     method: ollama/generate
     depends_on: [generate_text_2]
     params:
-      model: llama3.2
+      model: qwen3.5:4b
+      think: false
       prompt: "Why use circuit breakers? One sentence."
 
   # Collect the results
