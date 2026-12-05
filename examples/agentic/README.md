@@ -24,7 +24,8 @@ CLI (shell handler) and a local model via Ollama.
 | [claude_code_review.py](claude_code_review.py) | a code review: one Claude Code session per file, in parallel, allowed only to read; then a summary | `map` over files, `shell` (`claude -p --tools Read,Grep,Glob`) | it is Python |
 
 The Python column names the function that builds the same pattern
-([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.
+([PYTHON_API.md](../../docs/PYTHON_API.md)); 01-10 are YAML, 11-13 and the
+Claude Code review are Python.
 
 ## With Gemma 4 (Google AI Studio)
 
