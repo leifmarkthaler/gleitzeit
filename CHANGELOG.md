@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Several tasks per map item:** `map:` with `tasks:` (a body) instead of
+  one task - `research[0]` -> `write[0]`, ... per item; the item's result is
+  the body's final task's; the map waits for the items' final tasks. With a
+  tolerant join a failure or cancel inside an item stays in the item (what it
+  blocks or cancels there is absorbed too): the item is `None`, the run
+  continues. Body task names are unique across the run (validated), item 0
+  is validated as the graph it will be; replay converts map bodies.
 - **The audit trail records where every node belongs:** map and loop
   instances carry a `scope` (outermost first: `[{"kind": "loop", "task":
   "improve", "iteration": 2}]`) as part of their content-addressed node, and

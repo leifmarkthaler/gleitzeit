@@ -478,13 +478,13 @@ class WorkflowReconciliationWorker(BaseWorker):
                 + f" but {run_progress.open_tasks(counts)} open tasks")
 
         # The hard-fail policy: a failure nothing absorbed (join rules) ends the run
-        absorbed_failed, absorbed_cancelled = await run_progress.absorbed(self.redis, workflow_id)
+        absorbed_failed, absorbed_cancelled, absorbed_blocked = await run_progress.absorbed(self.redis, workflow_id)
         if get_int(b'failed_tasks') - absorbed_failed > 0:
             inconsistencies.append(
                 f"hard_fail_policy: workflow has {get_int(b'failed_tasks') - absorbed_failed} failed tasks "
                 f"but status is still 'running'")
 
-        final = run_progress.final_status(counts, absorbed_failed, absorbed_cancelled)
+        final = run_progress.final_status(counts, absorbed_failed, absorbed_cancelled, absorbed_blocked)
         if final:
             # every task is final but the run was not finished (it used to look
             # for completed == total only: a run with skipped tasks never matched)

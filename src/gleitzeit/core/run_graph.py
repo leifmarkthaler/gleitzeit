@@ -57,9 +57,16 @@ class RunGraph:
         return list(self._dependents.get(task_id, ()))
 
     def instances(self, collector_id: str) -> List[str]:
-        """A map collector's instances, in item order ([] before it expanded)."""
-        made = [t for t in self.tasks if t.get("template") == collector_id]
+        """What a map / loop collector waits for, in item order ([] before it
+        expanded): a map's items (for a map with a body: each item's final
+        task), a loop's iteration tasks."""
+        made = [t for t in self.tasks if t.get("template") == collector_id and t.get("item_final", True)]
         return [t["id"] for t in sorted(made, key=lambda t: t.get("item_index", 0))]
+
+    def item_tasks(self, collector_id: str, item_index: int) -> List[str]:
+        """Every task of one item of a map (with a body: all of its tasks)."""
+        return [t["id"] for t in self.tasks
+                if t.get("template") == collector_id and t.get("item_index") == item_index]
 
     def key_of(self, task_id: str) -> str:
         """The id the author wrote; the internal id if there is none."""
@@ -85,7 +92,7 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
     deps = {t["id"]: list(t.get("dependencies") or []) for t in tasks}
     made: Dict[str, List[Dict[str, Any]]] = {}
     for t in tasks:
-        if t.get("template"):
+        if t.get("template") and t.get("item_final", True):      # a map item's final task
             made.setdefault(t["template"], []).append(t)
     for collector, instances in made.items():          # a collector waits for its instances
         if collector in deps:

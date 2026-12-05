@@ -514,12 +514,16 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         # Second pass: update dependencies to use IDs instead of names
         for task in transformed_tasks:
-            if isinstance(task.get('loop'), dict):
+            body_tasks = (task['loop'].get('tasks', []) if isinstance(task.get('loop'), dict)
+                          else task['tasks'] if task.get('type') == 'map' and isinstance(task.get('tasks'), list)
+                          else None)
+            if body_tasks is not None:
                 # body tasks: outer dependencies by id, the body's own stay local keys
-                local = {t.get('key') for t in task['loop'].get('tasks', [])}
-                for body_task in task['loop'].get('tasks', []):
+                local = {t.get('key') for t in body_tasks}
+                for body_task in body_tasks:
                     body_task['dependencies'] = [d if d in local else name_to_id_map.get(d, d)
                                                  for d in body_task.get('dependencies') or []]
+            if isinstance(task.get('loop'), dict):
                 start = task['loop'].get('start')
                 if isinstance(start, str) and start.startswith('${') and start.endswith('}'):
                     source = start[2:-1].split('.')[0]
@@ -542,6 +546,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         task_id = str(uuid.uuid4())
         if isinstance(raw_task.get('loop'), dict):
             return await self._transform_loop(raw_task, task_id, workflow_id)
+        if 'map' in raw_task and isinstance(raw_task.get('tasks'), list):
+            return await self._transform_map_body(raw_task, task_id, workflow_id)
         task_type = raw_task.get('type', 'python')
 
         # Get protocol for task type
@@ -623,6 +629,24 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         }
         for field in ('join', 'map', 'cancel_remaining', 'optional'):   # refused by validation
             if field in raw_task:
+                task[field] = raw_task[field]
+        return task
+
+    async def _transform_map_body(self, raw_task: Dict, task_id: str, workflow_id: str) -> Dict:
+        """A map whose items are a small graph (`tasks:` - core/mapping.py): the
+        collector, with its body transformed like tasks (dependencies on other
+        body tasks stay local names; on outer tasks they are mapped to ids in
+        transform_workflow)."""
+        key = self._task_name(raw_task) or task_id
+        body = [await self.transform_task(raw, workflow_id) for raw in raw_task['tasks'] if isinstance(raw, dict)]
+        task = {
+            'id': task_id, 'key': key, 'workflow_id': workflow_id, 'name': key,
+            'description': raw_task.get('description', ''), 'type': 'map',
+            'dependencies': raw_task.get('depends_on', raw_task.get('dependencies', [])),
+            'tasks': body,
+        }
+        for field in ('map', 'max_items', 'join', 'cancel_remaining', 'optional', 'method', 'params'):
+            if field in raw_task:                     # method / params are refused by validation
                 task[field] = raw_task[field]
         return task
 
@@ -708,8 +732,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 errors.append(f"Duplicate task ID: {names.get(task_id, task_id)}")
             else:
                 task_ids.add(task_id)
-            if task.get('type') == 'loop':
-                continue                    # a loop collector does no work itself (checked below)
+            if task.get('type') in ('loop', 'map'):
+                continue                    # a loop / map-with-body collector does no work itself (checked below)
 
             # Validate task type/protocol
             task_type = task.get('type')
@@ -785,10 +809,40 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         """(errors, warnings) for loop tasks (core/loops.py): the loop's own rules,
         then iteration 1 validated as the graph it will be (the body's types,
         parameters, references and dependencies)."""
-        from ..core import loops
+        from ..core import loops, mapping
         errors, warnings = [], []
         outer_keys = [t.get('key') or t.get('id') for t in tasks]
+        # body names (loops and maps with a body) become instance names
+        # (critique#2, research[0]): unique across the run
+        seen = {k: "the workflow" for k in outer_keys}
         for task in tasks:
+            body = (task.get('loop') or {}).get('tasks') if task.get('type') == 'loop' else (
+                task.get('tasks') if task.get('type') == 'map' else None)
+            owner = names.get(task.get('id'), task.get('id'))
+            for b in body or []:
+                k = b.get('key')
+                if k in seen and seen[k] != owner:
+                    errors.append(f"Task {owner}: body task '{k}' - the name is used by {seen[k]} already "
+                                  f"(body task names are local, but unique in the run)")
+                seen.setdefault(k, owner)
+        for task in tasks:
+            if task.get('type') == 'map' and isinstance(task.get('tasks'), list):
+                me = names.get(task.get('id'), task.get('id'))
+                dep_keys = [names.get(d, d) for d in task.get('dependencies') or []]
+                readable = {**task, 'tasks': [
+                    {**t, 'dependencies': [names.get(d, d) for d in t.get('dependencies') or []]}
+                    for t in task['tasks']]}
+                problems = mapping.check_body(readable, dep_keys)
+                errors += [f"Task {me}: {p}" for p in problems]
+                if problems:
+                    continue
+                first = mapping.item_tasks(task, None, 0, validating=True)
+                saved = self.last_warnings
+                nested = self.validate_workflow({**workflow, 'tasks': list(tasks) + first}, _nested=True)
+                errors += [f"Task {me} (map item): {e}" for e in nested if '[0]' in e]
+                warnings += [f"Task {me} (map item): {w}" for w in self.last_warnings if '[0]' in w]
+                self.last_warnings = saved
+                continue
             if task.get('type') != 'loop':
                 continue
             me = names.get(task.get('id'), task.get('id'))
@@ -924,7 +978,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             if not tid:
                 continue
             upstream = None
-            is_map = 'map' in task
+            is_map = 'map' in task or task.get('origin') == 'map'      # incl. a map body's tasks
             for ref in references(task.get('params') or {}):
                 if is_map and (ref == 'item_index' or ref == 'item' or ref.startswith('item.')):
                     continue                    # the map's element, filled in per instance

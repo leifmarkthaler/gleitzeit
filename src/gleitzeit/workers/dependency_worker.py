@@ -731,10 +731,22 @@ class DependencyWorker(BaseWorker):
         graph = await run_graph.load(self.redis, workflow_id)
         if not graph:
             return False
+        if self._inside_tolerant_item(graph, task_id):
+            return True                     # the map tolerates a failed item: it stays in the item
         dependents = graph.dependents(task_id)
         if dependents:
             return all(joins.tolerates_failure((graph.task(d) or {}).get("join")) for d in dependents)
         return (graph.task(task_id) or {}).get("optional") is True
+
+    @staticmethod
+    def _inside_tolerant_item(graph, task_id: str) -> bool:
+        """A task of a map item (a map with a body) whose map tolerates failed
+        items (its join rule) - a failure or cancel inside the item, and what
+        it blocks or cancels there, belongs to the item (docs/design 2d)."""
+        task = graph.task(task_id) or {}
+        if task.get("origin") != "map" or "body_key" not in task:
+            return False
+        return joins.tolerates_failure((graph.task(task.get("template")) or {}).get("join"))
 
     async def _task_outcomes(self, workflow_id: str) -> Dict[str, str]:
         """{task id: completed | failed | skipped | blocked | cancelled} for the
@@ -802,10 +814,14 @@ class DependencyWorker(BaseWorker):
             if decision == joins.READY and collector:
                 if expanded:
                     if (graph.task(dependent) or {}).get("cancel_remaining") is True:
-                        for d in graph.instances(dependent):          # enough instances: stop the rest
-                            if outcomes.get(d, joins.OPEN) == joins.OPEN:
-                                await self.request_cancel(
-                                    workflow_id, d, f"cancel_remaining: {graph.key_of(dependent)} has what it needs")
+                        for d in graph.instances(dependent):          # enough items: stop the rest
+                            if outcomes.get(d, joins.OPEN) != joins.OPEN:
+                                continue
+                            index = (graph.task(d) or {}).get("item_index")
+                            for t in graph.item_tasks(dependent, index) if index is not None else [d]:
+                                if outcomes.get(t, joins.OPEN) == joins.OPEN:   # every open task of the item
+                                    await self.request_cancel(
+                                        workflow_id, t, f"cancel_remaining: {graph.key_of(dependent)} has what it needs")
                     await self._collect(workflow_id, graph, dependent, outcomes)
                 else:
                     admitted, done = await self._expand(workflow_id, graph, dependent, trigger)
@@ -833,6 +849,9 @@ class DependencyWorker(BaseWorker):
                 reason = (f"Upstream task {graph.key_of(upstream)} was {outcomes[upstream]}{rule}"
                           if upstream else f"Its dependencies cannot be met{rule}")
                 if await self._mark_resolved(workflow_id, dependent, outcome, reason, dispatched=expanded):
+                    if outcome in ("blocked", "cancelled") and self._inside_tolerant_item(graph, dependent):
+                        await self.redis.sadd(default_sharding.get_workflow_key(
+                            run_progress.ABSORBED, workflow_id).encode(), dependent.encode())
                     if outcome == "blocked":
                         # the failed tasks at the root - resume unblocks it when they run again
                         causes = set()
@@ -892,6 +911,11 @@ class DependencyWorker(BaseWorker):
             return [], []
         if not made:
             await self._collect(workflow_id, graph, collector_id, {})        # zero items: []
+            return [], []
+        if len(graph.tasks) + len(made) > mapping.MAX_RUN_TASKS:
+            await self._fail_collector(workflow_id, collector_id,
+                                       f"the map would add {len(made)} tasks - the run would have "
+                                       f"{len(graph.tasks) + len(made)}, at most {mapping.MAX_RUN_TASKS}")
             return [], []
         return await self._commit_instances(workflow_id, collector_id, made, self._cause(
             graph, collector, "map", trigger, items=len(made)))
@@ -1221,8 +1245,8 @@ class DependencyWorker(BaseWorker):
             counts.update(completed=completed, skipped=skipped_count, blocked=blocked_count,
                           failed=failed_count, cancelled=cancelled_count,
                           pending=max(0, total - accounted_tasks))
-            absorbed_failed, absorbed_cancelled = await run_progress.absorbed(self.redis, workflow_id)
-            final = run_progress.final_status(counts, absorbed_failed, absorbed_cancelled) if total > 0 else None
+            absorbed_failed, absorbed_cancelled, absorbed_blocked = await run_progress.absorbed(self.redis, workflow_id)
+            final = run_progress.final_status(counts, absorbed_failed, absorbed_cancelled, absorbed_blocked) if total > 0 else None
 
             if final:
                 workflow_status = final.encode()

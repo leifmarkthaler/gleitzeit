@@ -25,6 +25,7 @@ More than `max_items`, or no list: the collector fails.
 Pure - no Redis here.
 """
 
+import os
 import re
 import uuid
 from typing import Any, Dict, List, Optional
@@ -34,6 +35,8 @@ from . import scopes
 MAP_FIELDS = ("map", "max_items")
 MAX_ITEMS_LIMIT = 1000          # per map (design: limits)
 DEFAULT_MAX_ITEMS = 100         # without max_items: a map stays bounded anyway
+# all tasks of a run, also those maps add (as the loader's limit for a definition)
+MAX_RUN_TASKS = int(os.environ.get("GLEITZEIT_MAX_TASKS_PER_WORKFLOW", "10000"))
 ITEM = "item"
 ITEM_INDEX = "item_index"
 
@@ -75,8 +78,67 @@ def substitute(value: Any, item: Any, index: int) -> Any:
         raise MapError(f"${{{e.reference}}}: item {index} has no '{e.field}'")
 
 
+def has_body(task: Optional[Dict[str, Any]]) -> bool:
+    """A map whose items are a small graph (`tasks:`), not one task."""
+    return is_map(task) and isinstance(task.get("tasks"), list)
+
+
+def body_final(collector: Dict[str, Any]) -> str:
+    """The body's final task (no other body task depends on it): its result is
+    the item's result."""
+    from .loops import LoopError, final_key
+    try:
+        return final_key({"tasks": collector.get("tasks") or []})
+    except LoopError as e:
+        raise MapError(str(e).replace("loop body", "map body"))
+
+
+def item_tasks(collector: Dict[str, Any], item: Any, index: int, validating: bool = False) -> List[Dict[str, Any]]:
+    """The tasks of one item of a map with a body: each body task as
+    `<name>[i]`; ${name} in the body means this item's task, ${item} /
+    ${item_index} the element and its position. The first tasks (no body
+    dependencies) wait for the map's dependencies, so they get the same inputs
+    as the map. `validating`: keep ${item...} as written (item 0 is checked as
+    the graph it will be, before there are items)."""
+    body = list(collector.get("tasks") or [])
+    key = collector.get("key") or collector["id"]
+    local = {t["key"] for t in body}
+    ids = {t["key"]: str(uuid.uuid4()) for t in body}
+    final = body_final(collector)
+    suffix = f"[{index}]"
+    scope = list(collector.get("scope") or []) + [{"kind": "map", "task": key, "item_index": index}]
+    values = {} if validating else {ITEM: item, ITEM_INDEX: index}
+    made = []
+    for t in body:
+        own = [d for d in t.get("dependencies") or [] if d in local]
+        deps = [ids[d] if d in local else d for d in t.get("dependencies") or []]
+        if not own:
+            deps = list(dict.fromkeys(list(collector.get("dependencies") or []) + deps))
+        try:
+            params = scopes.rewrite(t.get("params") or {}, values=values, fields=[ITEM], local=local, suffix=suffix)
+        except scopes.ScopeError as e:
+            raise MapError(f"${{{e.reference}}}: item {index} has no '{e.field}'")
+        task = {k: v for k, v in t.items() if k not in ("id", "key", "name", "dependencies", "depends_on", "params")}
+        task.update({
+            "id": ids[t["key"]],
+            "key": t["key"] + suffix,
+            "name": t["key"] + suffix,
+            "dependencies": deps,
+            "params": params,
+            "origin": "map",
+            "template": collector["id"],
+            "item_index": index,
+            "item_final": t["key"] == final,
+            "body_key": t["key"],
+            "scope": scope,
+        })
+        made.append(task)
+    return made
+
+
 def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any]]:
-    """One task per item, from the collector (its template). Instances have the
+    """One task per item, from the collector (its template) - or, for a map
+    with a body, the body's tasks per item (item_tasks). Instances have the
     collector's dependencies, its type, method, retry and timeout; not its map,
     join or cancel_remaining (those are the collector's)."""
     if not isinstance(items, list):
@@ -85,6 +147,8 @@ def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any
     if len(items) > limit:
         hint = "" if collector.get("max_items") else f" (the default - set max_items, up to {MAX_ITEMS_LIMIT})"
         raise MapError(f"map gave {len(items)} items, max_items is {limit}{hint}")
+    if has_body(collector):
+        return [t for index, item in enumerate(items) for t in item_tasks(collector, item, index)]
     key = collector.get("key") or collector["id"]
     made = []
     for index, item in enumerate(items):
@@ -124,4 +188,31 @@ def check(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
     key = task.get("key") or ""
     if "[" in key or "#" in key:
         errors.append("'[' and '#' are reserved in task names (map and loop instances)")
+    return errors
+
+
+def check_body(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
+    """Validation errors for a map's body (author's keys; uniqueness of the
+    body's names across the run is checked by the loader)."""
+    body = task.get("tasks")
+    if not isinstance(body, list) or not body or not all(isinstance(t, dict) for t in body):
+        return ["a map's tasks: is the body - a list of tasks"]
+    errors = []
+    keys = [t.get("key") or t.get("name") for t in body]
+    if len(set(keys)) != len(keys) or not all(keys):
+        errors.append("the map's body tasks need unique names")
+    for t in body:
+        me = t.get("key") or t.get("name")
+        if "loop" in t or "map" in t:
+            errors.append(f"map body task {me}: maps and loops inside a map are not supported yet")
+        for d in t.get("dependencies") or t.get("depends_on") or []:
+            if d not in keys and d not in dependency_keys:
+                errors.append(f"map body task {me}: depends on '{d}' - a task of the body or one the map depends on")
+    try:
+        body_final({**task, "tasks": [{**t, "key": t.get("key") or t.get("name")} for t in body]})
+    except MapError as e:
+        errors.append(str(e))
+    for field in ("type", "method", "params"):
+        if field in task and field != "type":
+            errors.append(f"a map with a body (tasks:) has no {field} of its own - put it on its tasks")
     return errors

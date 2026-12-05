@@ -151,3 +151,101 @@ async def test_max_items_defaults_to_100():
     assert status == "completed" and len(tasks["each"]["result"]) == 100
     status, tasks = await run(wf(101), timeout=120)
     assert status == "failed" and "101 items, max_items is 100 (the default" in tasks["each"]["error"]
+
+
+# ---------------------------------------------------------------- several tasks per item (a body)
+
+def body_map(name, items, body, deps=(), **extra):
+    return {"name": name, "depends_on": list(deps), "map": items, "tasks": body, **extra}
+
+
+def step(name, code, deps=(), **inputs):
+    return {"name": name, "type": "python", "depends_on": list(deps),
+            "params": {"code": code, "inputs": inputs}}
+
+
+@pytest.mark.asyncio
+async def test_a_body_per_item():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "body", "tasks": [
+            py("topic", "result = 'spine'"),
+            py("questions", "result = ['causes', 'treatment']"),
+            body_map("per_question", "${questions}", [
+                step("research", "result = {'notes': inputs['t'] + '/' + inputs['q']}", t="${topic}", q="${item}"),
+                step("write", "result = inputs['n'].upper() + str(inputs['i'])", ["research"],
+                     n="${research.notes}", i="${item_index}"),
+            ], deps=["questions", "topic"]),
+            py("report", "result = inputs['per_question']", deps=["per_question"]),
+        ]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=40)
+        history = await c.get_workflow_history(wf, verify=True)
+        graph = await c.get_workflow_graph(wf)
+    assert status == "completed"
+    assert tasks["report"]["result"] == ["SPINE/CAUSES0", "SPINE/TREATMENT1"]     # the final tasks, in item order
+    assert history["verified"] and history["versions"][1]["tasks"] == ["research[0]", "write[0]", "research[1]", "write[1]"]
+    nodes = {t["name"]: t for t in graph["tasks"]}
+    assert nodes["write[1]"]["depends_on"] == ["research[1]"]
+    assert nodes["research[0]"]["depends_on"] == ["questions", "topic"]       # the map's inputs
+    assert nodes["write[0]"]["scope"] == [{"kind": "map", "task": "per_question", "item_index": 0}]
+
+
+@pytest.mark.asyncio
+async def test_a_body_with_zero_items_and_a_replay():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "body-replay", "tasks": [
+            body_map("each", [1, 2], [step("double", "result = inputs['v'] * 2", v="${item}"),
+                                      step("plus", "result = inputs['d'] + 1", ["double"], d="${double}")]),
+            py("none", "result = []"),
+            body_map("empty", "${none}", [step("never", "result = 1")], deps=["none"]),
+        ]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=40)
+        assert status == "completed" and tasks["each"]["result"] == [3, 5] and tasks["empty"]["result"] == []
+        new = (await c.replay_workflow(wf))["workflow_id"]
+        status, tasks = await finish(c, new, timeout=40)
+    assert status == "completed" and tasks["each"]["result"] == [3, 5]
+
+
+@pytest.mark.asyncio
+async def test_cancel_remaining_stops_every_task_of_the_other_items():
+    # two items: with two execution workers one stays free for finish[0] - the
+    # race is decided by an item's last task
+    status, tasks = await run([
+        body_map("race", [0.2, 5], [
+            step("work", "import time; time.sleep(inputs['s']); result = inputs['s']", s="${item}"),
+            step("finish", "result = inputs['w']", ["work"], w="${work}"),
+        ], join="first_succeeded", cancel_remaining=True),
+    ], timeout=30)
+    assert tasks["race"]["result"] == [0.2, None]
+    assert tasks["work[1]"]["status"] == tasks["finish[1]"]["status"] == "cancelled"
+    assert status == "completed_with_skips"               # the cancels belong to the item
+
+
+@pytest.mark.asyncio
+async def test_a_failure_inside_an_item_stays_in_the_item():
+    body = [step("work", "if inputs['v'] == 2: raise ValueError('no')\nresult = inputs['v']", v="${item}"),
+            step("finish", "result = inputs['w'] * 10", ["work"], w="${work}")]
+    status, tasks = await run([body_map("each", [1, 2, 3], body, join="all_done")], timeout=30)
+    assert status == "completed_with_failures"
+    assert tasks["each"]["result"] == [10, None, 30]
+    assert tasks["work[1]"]["status"] == "failed" and tasks["finish[1]"]["status"] == "blocked"
+    status, tasks = await run([body_map("each", [1, 2, 3], body)], timeout=30)        # not tolerated
+    assert status == "failed"
+
+
+@pytest.mark.parametrize("tasks,error", [
+    ([body_map("a", [1], [step("x", "result = 1")]), body_map("b", [1], [step("x", "result = 1")])],
+     "the name is used by a already"),
+    ([body_map("a", [1], [step("x", "result = 1"), step("y", "result = 1")])], "exactly one final task"),
+    ([py("z", "result = 1"), body_map("a", [1], [step("x", "result = 1", ["z"])])], "depends on 'z'"),
+    ([body_map("a", [1], [{"name": "inner", "map": [1], "tasks": [step("x", "result = 1")]}])],
+     "not supported yet"),
+    ([body_map("a", [1], [step("x", "result = 1")], method="python/execute")], "no method of its own"),
+    ([body_map("a", [1], [step("x", "result = ${nope}")])], None),
+])
+def test_invalid_bodies_are_rejected(tasks, error):
+    from gleitzeit.api.routes.workflows import _check_workflow
+    _, errors, warnings = asyncio.run(_check_workflow({"name": "bad-body", "tasks": tasks}))
+    if error is None:                       # ${nope} is no task: a warning, as anywhere
+        assert not errors and any("nope" in w for w in warnings), (errors, warnings)
+    else:
+        assert any(error in e for e in errors), errors

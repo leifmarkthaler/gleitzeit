@@ -35,6 +35,10 @@ def submittable(stored: Dict[str, Any]) -> Dict[str, Any]:
         task = {k: v for k, v in t.items() if k not in ("id", "key", "workflow_id", "dependencies", "name")}
         task["name"] = t.get("key") or t.get("name") or t["id"]
         task["depends_on"] = [key_of.get(d, d) for d in t.get("dependencies", [])]
+        if isinstance(task.get("tasks"), list) and "map" in task:
+            # a map's body, stored in loaded form too
+            task["tasks"] = [author_form(b) for b in task["tasks"]]
+            task.pop("type", None)
         if isinstance(task.get("loop"), dict):
             # the loop body is stored transformed too (its own dependencies stay
             # local names; those on outer tasks are ids)

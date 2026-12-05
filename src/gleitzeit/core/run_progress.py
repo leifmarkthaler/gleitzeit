@@ -87,16 +87,18 @@ async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
 ABSORBED = "tasks:absorbed"     # failed/cancelled tasks whose outcome a join rule (or optional) absorbed
 
 
-async def absorbed(redis, workflow_id: str) -> Tuple[int, int]:
-    """(failed, cancelled) tasks whose outcome join rules absorbed - the
-    DependencyWorker records them in the run's tasks:absorbed set."""
+async def absorbed(redis, workflow_id: str) -> Tuple[int, int, int]:
+    """(failed, cancelled, blocked) tasks whose outcome join rules absorbed -
+    the DependencyWorker records them in the run's tasks:absorbed set (blocked
+    ones: inside a map item the map tolerates, docs/design 2d)."""
     key = lambda name: default_sharding.get_workflow_key(name, workflow_id).encode()
-    members = await redis.smembers(key(ABSORBED))
+    members = set(await redis.smembers(key(ABSORBED)))
     if not members:
-        return 0, 0
-    failed = await redis.smembers(key("tasks:failed"))
-    cancelled = await redis.smembers(key("tasks:cancelled"))
-    return len(set(members) & set(failed)), len(set(members) & set(cancelled))
+        return 0, 0, 0
+    counts = []
+    for name in ("tasks:failed", "tasks:cancelled", "tasks:blocked"):
+        counts.append(len(members & set(await redis.smembers(key(name)))))
+    return counts[0], counts[1], counts[2]
 
 
 def open_tasks(counts: Dict[str, int]) -> int:
@@ -109,7 +111,8 @@ def failure_ends_run(counts: Dict[str, int], absorbed_failed: int = 0) -> bool:
     return counts.get("failed", 0) - absorbed_failed > 0
 
 
-def final_status(counts: Dict[str, int], absorbed_failed: int = 0, absorbed_cancelled: int = 0) -> Optional[str]:
+def final_status(counts: Dict[str, int], absorbed_failed: int = 0, absorbed_cancelled: int = 0,
+                 absorbed_blocked: int = 0) -> Optional[str]:
     """None while tasks are open; else the run's final status. absorbed_*: how
     many failed / cancelled tasks a join rule (or optional: true) absorbed. A
     cancel nothing absorbed (a task cancelled on its own, its dependents
@@ -117,7 +120,7 @@ def final_status(counts: Dict[str, int], absorbed_failed: int = 0, absorbed_canc
     an absorbed cancel counts like a skip (cancel_remaining after a quorum)."""
     if sum(counts.values()) == 0 or open_tasks(counts) > 0:
         return None
-    if counts.get("failed", 0) - absorbed_failed > 0 or counts.get("blocked", 0):
+    if counts.get("failed", 0) - absorbed_failed > 0 or counts.get("blocked", 0) - absorbed_blocked > 0:
         return "failed"
     if counts.get("cancelled", 0) - absorbed_cancelled > 0:
         return "cancelled"
