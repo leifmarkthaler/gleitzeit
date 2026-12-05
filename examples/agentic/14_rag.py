@@ -16,8 +16,9 @@ index  1. passages - the markdown files, one passage per section;
        3. save     - the index file; the run records its SHA-256.
 
 ask    1. embed the question;
-       2. search   - the nearest passages (cosine similarity), with the
-                     index's hash and embedding model;
+       2. search   - hybrid: by meaning (cosine of the embeddings) and by
+                     words (BM25), the rankings fused - each finds what the
+                     other misses; with the index's hash and model;
        3. evidence - per passage, in parallel, the model quotes what answers
                      the question (or NONE);
        4. answer   - from the evidence only, citing it as [1], [2], ...;
@@ -31,9 +32,14 @@ catches statements without support, not every misreading (in a test, a
 small model turned "these exceptions fail at once" into "these are retried"
 and the check passed it) - a person can follow the citations in the history.
 
+Why hybrid: on questions about these docs, embeddings found the right
+passage when the question used other words than the docs ("API keys" ->
+"Endpoints and keys"), keyword search when it used the same ones ("approves"
+-> signals); together they found both.
+
 The search compares the question with every passage - fine for thousands of
 passages. For millions, replace `search` alone with a vector index (usearch,
-FAISS, a vector database).
+FAISS, a vector database) and a search engine for the words.
 
 Needs: Gleitzeit running (`gleitzeit serve`, on this machine - its workers
 read the docs and write the index) and Ollama with a chat and an embedding
@@ -116,19 +122,44 @@ def index(docs, path):
 # ---------------------------------------------------------------- ask
 
 @gz.task
-def search(path, query, k=4):
-    """The k passages nearest to the query vector (cosine; the vectors are normalised)."""
+def search(path, question, query, k=4):
+    """The k best passages - hybrid: by meaning (cosine of the embeddings) and by
+    words (BM25), the two rankings combined by reciprocal rank fusion."""
     import hashlib
     import json
+    import math
+    import re
 
     data = open(path, "rb").read()
     index = json.loads(data)
     if index["model"] != query["model"]:
         raise ValueError(f"The index was built with {index['model']}, the question embedded with {query['model']}")
+    passages = index["passages"]
+
+    # by meaning: the vectors are normalised, so the dot product is the cosine
     q = query["embeddings"][0]
-    scores = [sum(a * b for a, b in zip(q, v)) for v in index["vectors"]]
-    best = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:k]
-    return {"passages": [dict(index["passages"][i], score=round(scores[i], 3)) for i in best],
+    semantic = [sum(a * b for a, b in zip(q, v)) for v in index["vectors"]]
+
+    # by words: BM25 over word stems (approve, approval -> approv)
+    def words(s):
+        return [w[:6] for w in re.findall(r"[a-z0-9_]+", s.lower()) if len(w) > 2]
+    terms = set(words(question))
+    docs = [words(p["text"]) for p in passages]
+    avg = sum(map(len, docs)) / len(docs)
+    df = {t: sum(t in set(d) for d in docs) for t in terms}
+    keyword = [sum(math.log(1 + (len(docs) - df[t] + 0.5) / (df[t] + 0.5))
+                   * d.count(t) * 2.2 / (d.count(t) + 1.2 * (0.25 + 0.75 * len(d) / avg))
+                   for t in terms if df[t]) for d in docs]
+
+    # reciprocal rank fusion: 1 / (60 + rank) in each ranking, summed
+    def ranks(scores):
+        order = sorted(range(len(scores)), key=scores.__getitem__, reverse=True)
+        return {i: r for r, i in enumerate(order, 1)}
+    by_meaning, by_words = ranks(semantic), ranks(keyword)
+    fused = [1 / (60 + by_meaning[i]) + 1 / (60 + by_words[i]) for i in range(len(passages))]
+    best = sorted(range(len(passages)), key=fused.__getitem__, reverse=True)[:k]
+    return {"passages": [dict(passages[i], score=round(fused[i] * 60 / 2, 3), meaning=by_meaning[i],
+                              words=by_words[i]) for i in best],
             "index_sha256": hashlib.sha256(data).hexdigest(), "model": index["model"]}
 
 
@@ -152,7 +183,7 @@ def result(answer, check, evidence, found):
 def rag(question, path):
     """Embed the question, search the index, extract evidence in parallel, answer with citations, check."""
     query = gz.embed("search_query: " + question, EMBEDDING_MODEL, name="embed_question", retry=2)
-    found = search(path, query)
+    found = search(path, question, query)
 
     def evidence(passage):
         return ask(f"Question: {question}\n\nPassage ({passage['source']}):\n{passage['text']}\n\n"
@@ -197,7 +228,8 @@ if __name__ == "__main__":
     print(run.status, run.workflow_id)
     if not run.ok:
         raise SystemExit(run.errors)
-    print("\nFound:", *[f"  {p['score']}  {p['source']}" for p in run["search"]["passages"]], sep="\n")
+    print("\nFound (rank by meaning / by words):",
+          *[f"  {p['meaning']:>3} / {p['words']:<3}  {p['source']}" for p in run["search"]["passages"]], sep="\n")
     print(f"\nAnswer:\n  {run.result['answer']}")
     print("\nCited:", *[f"  [{i}] {s}" for i, s in enumerate(run.result["sources"], 1)], sep="\n")
     print(f"\nGrounded: {run.result['grounded']}"

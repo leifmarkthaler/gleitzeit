@@ -18,7 +18,8 @@
   specialist agents (its tools) until it can recommend.
 - **examples/agentic/14_rag.py** - agentic RAG over Gleitzeit's docs: an
   `index` workflow embeds the passages in parallel batches and records the
-  index's hash; an `ask` workflow embeds the question, searches, quotes
+  index's hash; an `ask` workflow embeds the question, searches (hybrid: embeddings and BM25,
+  fused by rank), quotes
   evidence per passage in parallel, answers with citations and checks the
   grounding. Each answer can be traced to the index it used.
 
