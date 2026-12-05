@@ -18,6 +18,9 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
     reads timed out for minutes and submits failed.)
 - **Several machines for real** - so far tested as two nodes on one host
   sharing a Redis (`GLEITZEIT_NODE_ID`), not on two machines.
+- **Update the UI tests** - the web UI's tests have not kept up with the
+  recent changes (run history, map / loop instances, worker ids with the
+  machine, new task types such as `openai`).
 
 ## Engine
 
@@ -49,6 +52,10 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - **Several tool calls per round.** A model may ask for several tools at once
   (e.g. both lookups); the agent runs the first and the model asks again.
   Running them all in one round would save rounds.
+- **A visual layer for the S3 endpoints** - the archive (S3 / RustFS / MinIO)
+  has no view in the UI yet: which endpoint and bucket are used, whether it is
+  reachable, what has been archived (runs, blobs, sizes), browsing archived
+  runs from there.
 - Run reports (docs/design/reports.md) - a design draft only.
 - The Claude reflection examples (agentic/04, 08) still let the model decide
   "keep the text if approved"; the local twins decide it in the workflow,
