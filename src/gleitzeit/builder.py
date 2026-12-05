@@ -433,7 +433,9 @@ def _refs(values, where: str) -> List[Ref]:
 
 
 def _fn_name(fn) -> str:
-    return getattr(getattr(fn, "fn", fn), "__name__", "task")
+    """A function's name for task names - "" for a lambda (`<lambda>` is no valid name)."""
+    fn_name = getattr(getattr(fn, "fn", fn), "__name__", "")
+    return fn_name if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", fn_name or "") else ""
 
 
 def first(fn_or_result, *rest, name: Optional[str] = None, max_items: Optional[int] = None, **kwargs) -> Ref:
@@ -446,7 +448,7 @@ def first(fn_or_result, *rest, name: Optional[str] = None, max_items: Optional[i
     if callable(fn_or_result) and not isinstance(fn_or_result, Ref):
         if len(rest) < 1:
             raise DefinitionError("gz.first(fn, items): give the items")
-        base = name or f"first_{_fn_name(fn_or_result)}"
+        base = name or "_".join(filter(None, ("first", _fn_name(fn_or_result))))
         candidates = map_(fn_or_result, rest[0], *rest[1:], max_items=max_items, name=f"{base}_candidates",
                           join="first_succeeded", cancel_remaining=True, **kwargs)
         return _collect([candidates], "result = next((v for v in values[0] or [] if v is not None), None)",
@@ -468,7 +470,7 @@ def quorum(n: int, fn_or_result, *rest, name: Optional[str] = None, cancel_remai
     if callable(fn_or_result) and not isinstance(fn_or_result, Ref):
         if len(rest) < 1:
             raise DefinitionError("gz.quorum(n, fn, items): give the items")
-        base = name or f"quorum_{_fn_name(fn_or_result)}"
+        base = name or "_".join(filter(None, ("quorum", _fn_name(fn_or_result))))
         candidates = map_(fn_or_result, rest[0], *rest[1:], max_items=max_items, name=f"{base}_candidates",
                           join={"min_succeeded": n}, cancel_remaining=cancel_remaining or None, **kwargs)
         return _collect([candidates], f"result = [v for v in values[0] or [] if v is not None][:{n}]",
@@ -629,8 +631,14 @@ def loop(body: Callable, *, max_iterations: int, start=None, until: Optional[str
 
 _PARSE_ACTION = '''import json, re
 reply = inputs["reply"]
-if isinstance(reply, dict) and "stdout" in reply:
-    reply = reply["stdout"]
+if isinstance(reply, dict) and "tool" not in reply:
+    # the text of a model's result: shell (stdout), ollama (response), chat (message.content), ...
+    message = reply.get("message") if isinstance(reply.get("message"), dict) else {}
+    for text in (reply.get("stdout"), reply.get("response"), message.get("content"),
+                 reply.get("text"), reply.get("content")):
+        if isinstance(text, str):
+            reply = text
+            break
 data = reply if isinstance(reply, dict) else None
 if data is None:
     found = re.search(r"\\{.*\\}", str(reply), re.S)
@@ -952,6 +960,9 @@ class Run:
         if task_id in self._results:
             return self._results[task_id]
         task = self.tasks.get(task_id)
+        if task is None and "(workflow)" in self.tasks:
+            # the run failed before any task ran - e.g. its definition was refused
+            raise TaskFailed(f"The run {self.status} before any task ran: {self.tasks['(workflow)'].get('error')}")
         if task is None:
             raise KeyError(f"No task '{task_id}' in this run ({', '.join(self.tasks)})")
         raise TaskFailed(f"Task '{task_id}' is {task.get('status')}"

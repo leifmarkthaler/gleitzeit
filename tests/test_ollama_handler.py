@@ -454,3 +454,22 @@ async def test_an_open_circuit_fails_the_task_with_a_retryable_code(protocol):
         result = await handler.execute(task)
     assert result.status == TaskStatus.FAILED and result.task_id == 't-open'
     assert result.error.startswith("[PROVIDER_NOT_AVAILABLE]") and "circuit breaker open" in result.error
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,extra", [("ollama/generate", {"prompt": "hi"}),
+                                          ("ollama/chat", {"messages": [{"role": "user", "content": "hi"}]})])
+async def test_format_is_passed_to_ollama(method, extra):
+    """format: "json" (or a schema) makes the model answer valid JSON - e.g. an agent's actions."""
+    handler = OllamaHandler({'base_url': 'http://localhost:11434'})
+    task = Task(id='t-json', workflow_id='wf', name='ask', protocol='ollama/v1', method=method,
+                params={'model': 'm', 'format': 'json', **extra})
+    resp = AsyncMock(status=200, json=AsyncMock(return_value={'response': '{}', 'message': {'content': '{}'}}))
+    post = AsyncMock(__aenter__=AsyncMock(return_value=resp), __aexit__=AsyncMock(return_value=None))
+    session = AsyncMock(post=Mock(return_value=post))
+    with patch('aiohttp.ClientSession') as session_class:
+        session_class.return_value = AsyncMock(__aenter__=AsyncMock(return_value=session),
+                                               __aexit__=AsyncMock(return_value=None))
+        result = await handler.execute(task)
+    assert result.status == TaskStatus.COMPLETED, result.error
+    assert session.post.call_args.kwargs["json"]["format"] == "json"

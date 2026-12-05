@@ -22,8 +22,17 @@
   model sees - the agent goes on. It builds the same graph as
   examples/agentic/10_agent_loop.yaml (YAML; 10_agent_loop.py with gz.agent).
 
+- Ollama tasks take `format` (`json` or a JSON schema): the model answers
+  valid JSON.
+- `gz.agent` reads the reply from any model task's result: `stdout` (CLI),
+  `response` (Ollama), `message.content` (chat), `text`, `content`.
+
 ### Fixed
 
+- `gz.first` / `gz.quorum` over a lambda named their tasks `first_<lambda>` -
+  not a valid name, the workflow was refused; they are named `first` /
+  `quorum` now. `run["task"]` / `run.result` of a run refused before any
+  task ran raised a KeyError; it raises TaskFailed with the run's error.
 - **A loop with branches in its body was skipped.** A loop waited for every
   task of its iteration, so a branch not taken (a skipped tool in an agent
   loop) skipped the whole loop. It now waits for the iteration's final task -

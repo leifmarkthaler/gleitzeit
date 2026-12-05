@@ -56,7 +56,9 @@ print(state["answer"])
 ```
 
 **The reply** must contain one JSON object `{"tool": ..., "input": ...}`
-(text around it is fine, as is a `stdout` holding it); `"done"` as tool means
+- as text (text around it is fine) or inside a model task's result: a shell
+command's `stdout`, Ollama's `response`, a chat `message.content`; `"done"` as
+tool means
 the input is the answer. A reply without such an object, or with an unknown
 tool, is not an error: it becomes a step with a message as its result
 (`unknown tool 'search' - the tools are: lookup, calc`), and the model sees it
@@ -90,7 +92,11 @@ in Python: [10_agent_loop.py](../../examples/agentic/10_agent_loop.py).
 - Put the whole state into the prompt: it carries the tools and what has
   happened so far - the model needs nothing else.
 - Ask for the JSON object and nothing else; a model that adds text around it
-  still works, but one that answers in prose loses a round.
+  still works, but one that answers in prose loses a round. With Ollama,
+  `format="json"` on the decide task makes the reply valid JSON.
+- Small local models use tools less reliably: in a trial a 4B model looked up
+  one fact, guessed the other and doubled twice. The run records exactly
+  that - check the steps, not only the answer.
 - Keep `max_rounds` small; each round is at least one model call.
 - An agent is one task of a workflow like any other: run several in a
   [map](map.md), put one after a [planner](planner.md), or wait for a person

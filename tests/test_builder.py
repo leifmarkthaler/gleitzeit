@@ -407,3 +407,13 @@ def test_gz_agent_refuses_reserved_tool_names():
         gleitzeit.agent(lambda s: python("result = 1", s=s), tools=[done])
     with pytest.raises(DefinitionError, match="unique and not 'done'"):
         bad.to_dict()
+
+
+def test_combinators_over_a_lambda_get_valid_names():
+    """`first_<lambda>` was the task name - the whole workflow was refused."""
+    @gleitzeit.workflow
+    def wf():
+        gleitzeit.first(lambda x: python("result = 1", v=x), [1, 2])
+        gleitzeit.quorum(2, lambda x: python("result = 1", v=x), [1, 2, 3])
+    names = [t["name"] for t in wf.to_dict()["tasks"]]
+    assert names == ["first_candidates", "first", "quorum_candidates", "quorum"], names

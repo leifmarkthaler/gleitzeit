@@ -42,12 +42,12 @@ class OllamaHandler(BaseHandler):
                 'ollama/generate': {
                     'description': 'Generate text from a prompt',
                     'required': ['prompt', 'model'],
-                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw', 'think']
+                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw', 'think', 'format']
                 },
                 'ollama/chat': {
                     'description': 'Chat completion with conversation history',
                     'required': ['messages', 'model'],
-                    'optional': ['options', 'template', 'stream', 'think']
+                    'optional': ['options', 'template', 'stream', 'think', 'format']
                 },
                 'ollama/embeddings': {
                     'description': 'Generate embeddings for text',
@@ -227,6 +227,9 @@ class OllamaHandler(BaseHandler):
         # which is much faster; unset leaves the model's default
         if 'think' in task.params:
             request_data['think'] = task.params['think']
+        # "json" (or a JSON schema): the model's answer is valid JSON
+        if 'format' in task.params:
+            request_data['format'] = task.params['format']
 
         # Execute request through circuit breaker
         try:
@@ -343,6 +346,9 @@ class OllamaHandler(BaseHandler):
             request_data['template'] = template
         if 'think' in task.params:
             request_data['think'] = task.params['think']
+        # "json" (or a JSON schema): the model's answer is valid JSON
+        if 'format' in task.params:
+            request_data['format'] = task.params['format']
 
         # Make request
         async with aiohttp.ClientSession() as session:

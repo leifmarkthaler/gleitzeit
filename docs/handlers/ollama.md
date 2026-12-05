@@ -35,8 +35,8 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 
 | Method | Required | Optional | Result |
 |---|---|---|---|
-| `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
-| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think` | `{message: {role, content}, model, created_at, ...durations and counts}` |
+| `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
+| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format` | `{message: {role, content}, model, created_at, ...durations and counts}` |
 | `ollama/embeddings` | `model`, `prompt` | `options` | `{embedding: [...], model}` |
 | `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
 | `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
@@ -48,6 +48,8 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
   `params` is an unknown parameter (an error at submit).
 - `think: false` makes reasoning models (qwen3, deepseek-r1, ...) answer
   directly, which is much faster; without it the model's default applies.
+- `format: json` (or a JSON schema) makes the model answer valid JSON - e.g.
+  the actions of an [agent loop](../patterns/agent.md).
 - `stream: true` changes nothing for the workflow: the handler collects the
   chunks into one result.
 - `context` is passed to Ollama, but the `generate` result does not include
