@@ -93,3 +93,27 @@ async def test_invalid_additions_are_refused_and_change_nothing():
         assert status == "completed"
         with pytest.raises(Exception, match="completed"):
             await c.add_tasks(wf, [py("late", "result = 1")])
+
+
+@pytest.mark.asyncio
+async def test_commits_are_backed_up_within_seconds():
+    async with GleitzeitClient(API_URL) as c:
+        metrics = await c._request("GET", "/system/metrics")
+        if not metrics.get("history_backup", {}).get("enabled"):
+            pytest.skip("archive disabled - no backup")
+        wf = (await c.submit_workflow({"name": "backup", "tasks": [
+            py("slow", "import time; time.sleep(3); result = 1")]})).workflow_id
+        await asyncio.sleep(1)
+        await c.add_tasks(wf, [py("more", "result = 2")], author="backup-test")
+        backup = {}
+        for _ in range(40):
+            history = await c.get_workflow_history(wf, verify=True)
+            backup = history["backup"]
+            if backup.get("state") == "in_sync":
+                break
+            await asyncio.sleep(0.25)
+        assert backup["state"] == "in_sync" and history["verified"]
+        assert backup["backed_up_head"] == history["versions"][-1]["commit"]
+        lag = (await c._request("GET", "/system/metrics"))["history_backup"]
+        assert lag["waiting"] == 0
+        await finish(c, wf, timeout=20)

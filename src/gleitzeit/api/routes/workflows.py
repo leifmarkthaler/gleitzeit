@@ -633,9 +633,14 @@ async def get_workflow_history(
                 for c in await commits.history(reader, workflow_id)]
     result = {"workflow_id": workflow_id, "versions": versions}
     if verify:
+        from ...core.archive import backup_status
         problems = await commits.verify_chain(reader, workflow_id)
+        backup = await backup_status(reader, get_archive(), workflow_id)
+        if backup.get("state") == "differs":
+            problems.append(f"the backed-up head {backup['backed_up_head']} is not in this history")
         result["verified"] = not problems
         result["problems"] = problems
+        result["backup"] = backup
     return result
 
 

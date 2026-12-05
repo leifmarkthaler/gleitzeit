@@ -180,6 +180,17 @@ def blob_object(digest: str) -> str:
     return f"blobs/{algo}/{hexdigest[:2]}/{hexdigest[2:]}"
 
 
+def graph_object(address: str) -> str:
+    """A run-graph object (definition, node, commit - core/commits.py)."""
+    algo, hexdigest = address.split(":", 1)
+    return f"objects/{algo}/{hexdigest[:2]}/{hexdigest[2:]}"
+
+
+def ref_object(workflow_id: str) -> str:
+    """A run's ref: its HEAD commit - an external copy of the chain head."""
+    return f"refs/runs/{workflow_id}.json"
+
+
 class Archive:
     def __init__(self, store: ObjectStore, settings: Optional[Dict[str, Any]] = None):
         self.store = store
@@ -200,6 +211,27 @@ class Archive:
     async def put_run(self, manifest: Dict[str, Any]) -> None:
         await self.store.put(run_object(manifest["workflow_id"]),
                              json.dumps(manifest, default=str).encode())
+
+    async def put_object(self, address: str, data: bytes) -> None:
+        key = graph_object(address)
+        if not await self.store.exists(key):        # content-addressed: write once
+            await self.store.put(key, data)
+
+    async def get_object(self, address: str) -> Optional[bytes]:
+        return await self.store.get(graph_object(address))
+
+    async def get_ref(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+        data = await self.store.get(ref_object(workflow_id))
+        return json.loads(data) if data else None
+
+    async def put_ref(self, workflow_id: str, head: str, version: int) -> None:
+        """Move the ref forward (never back: backups may arrive out of order)."""
+        current = await self.get_ref(workflow_id)
+        if current and int(current.get("version", -1)) >= version:
+            return
+        await self.store.put(ref_object(workflow_id), json.dumps(
+            {"workflow_id": workflow_id, "head": head, "version": version,
+             "updated_at": datetime.utcnow().isoformat()}).encode())
 
     async def put_task_index(self, task_id: str, workflow_id: str) -> None:
         await self.store.put(f"tasks/{task_id}", workflow_id.encode())
@@ -462,11 +494,18 @@ async def archive_run(redis, archive: Archive, workflow_id: str) -> Dict[str, An
     """Write a run (blobs, then manifest) to the archive, verify, remove it from
     Redis. Safe to repeat: if it fails halfway, the run is still in Redis."""
     from .blobs import blob_key
+    from . import objects
     manifest = await build_manifest(redis, workflow_id)
     for digest in manifest["blobs"]:
         data = await redis.get(blob_key(workflow_id, digest))
         if data is not None:
             await archive.put_blob(digest, data)
+    # the history's objects and ref - also those the backup had not copied yet
+    graph = manifest.get("graph") or {}
+    for address, value in (graph.get("objects") or {}).items():
+        await archive.put_object(address, objects.canonical(value))
+    if graph.get("commits"):
+        await archive.put_ref(workflow_id, graph["commits"][-1], len(graph["commits"]) - 1)
     for task in manifest["tasks"]:
         await archive.put_task_index(task["task_id"], workflow_id)
     await archive.put_run(manifest)
@@ -503,7 +542,7 @@ async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=N
     if not days:
         return {"runs": 0, "blobs": 0}
     cutoff = (now or time.time()) - days * 86400
-    removed_runs, referenced = 0, set()
+    removed_runs, referenced, archived_runs = 0, set(), set()
     for key in await archive.store.list("runs/"):
         manifest = json.loads(await archive.store.get(key) or b"{}")
         archived = _timestamp(manifest.get("archived_at")) or 0
@@ -512,14 +551,34 @@ async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=N
                 await archive.store.delete(f"tasks/{task['task_id']}")
             for marker in await archive.store.list(f"lineage/{manifest.get('workflow_id')}/"):
                 await archive.store.delete(marker)
+            await archive.store.delete(ref_object(manifest.get("workflow_id", "")))
             await archive.store.delete(key)
             if redis is not None:
                 await unindex_archived(redis, manifest.get("workflow_id", ""))
             removed_runs += 1
             continue
         referenced.update(manifest.get("blobs", []))
+        referenced.update((manifest.get("graph") or {}).get("objects", {}).keys())
+        archived_runs.add(manifest.get("workflow_id"))
+    # live runs (not archived yet): everything reachable from their backed-up ref
+    for key in await archive.store.list("refs/runs/"):
+        workflow_id = key[len("refs/runs/"):-len(".json")]
+        if workflow_id in archived_runs:
+            continue
+        ref = await archive.get_ref(workflow_id) or {}
+        address = ref.get("head")
+        while address and address not in referenced:
+            referenced.add(address)
+            data = await archive.get_object(address)
+            if not data:
+                break
+            commit = json.loads(data)
+            referenced.update(commit.get("nodes", []))
+            if commit.get("definition"):
+                referenced.add(commit["definition"])
+            address = commit.get("parent")
     removed_blobs = 0
-    for key in await archive.store.list("blobs/"):
+    for key in await archive.store.list("blobs/") + await archive.store.list("objects/"):
         _, algo, ab, rest = key.split("/", 3)
         if f"{algo}:{ab}{rest}" not in referenced:
             await archive.store.delete(key)
@@ -599,3 +658,41 @@ class ManifestRedis:
 
     async def sadd(self, *args, **kwargs):
         return 0
+
+
+# --------------------------------------------------------------------------- history backup
+
+async def backup_commit(redis, archive: Archive, workflow_id: str, address: str, version: int) -> bool:
+    """Copy a commit and its objects to the archive store, then move the run's
+    ref. False if the run is no longer in Redis (archive_run wrote it all)."""
+    from . import commits
+    data = await redis.hget(commits.objects_key(workflow_id), address.encode())
+    if data is None:
+        return False
+    commit = json.loads(data)
+    refs = list(commit.get("nodes", [])) + ([commit["definition"]] if commit.get("definition") else [])
+    if refs:
+        for ref, value in zip(refs, await redis.hmget(commits.objects_key(workflow_id), [r.encode() for r in refs])):
+            if value is not None:
+                await archive.put_object(ref, value)
+    await archive.put_object(address, data)              # the commit last: what it names is there
+    await archive.put_ref(workflow_id, address, version)
+    return True
+
+
+async def backup_status(reader, archive: Optional[Archive], workflow_id: str) -> Dict[str, Any]:
+    """The run's HEAD compared with its backed-up ref (an external copy of the
+    chain head): in_sync, behind (backup not done yet), or differs (the
+    history in Redis does not contain the backed-up head - altered)."""
+    from . import commits
+    if archive is None:
+        return {"state": "no archive"}
+    ref = await archive.get_ref(workflow_id)
+    history = await commits.history(reader, workflow_id)
+    if not ref:
+        return {"state": "not backed up yet" if history else "no history"}
+    chain = [c["address"] for c in history]
+    if ref.get("head") not in chain:
+        return {"state": "differs", "backed_up_head": ref.get("head")}
+    behind = len(chain) - 1 - chain.index(ref["head"])
+    return {"state": "in_sync" if behind == 0 else "behind", "behind": behind, "backed_up_head": ref["head"]}

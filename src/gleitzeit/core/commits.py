@@ -61,6 +61,29 @@ def nodes_key(workflow_id: str) -> bytes:
 
 KEY_KINDS = ("graph:objects", "graph:commits", "graph:nodes")
 
+# The backup outbox: the commit script adds an entry in the same step (a
+# commit cannot exist without it); the ArchiveWorker copies the commit's
+# objects and the run's ref to the archive store and acknowledges after.
+OUTBOX = "objects:outbox"
+OUTBOX_GROUP = "archive-backup"
+
+
+def outbox_key(workflow_id: str) -> bytes:
+    return f"{{shard:{default_sharding.get_shard(workflow_id)}}}:{OUTBOX}".encode()
+
+
+_backup: Optional[bool] = None
+
+
+def backup_enabled() -> bool:
+    """Commits are backed up when there is an archive to back them up to
+    (otherwise the outbox would only grow)."""
+    global _backup
+    if _backup is None:
+        from .archive import archive_settings
+        _backup = bool(archive_settings().get("enabled"))
+    return _backup
+
 
 class CommitConflict(Exception):
     """HEAD moved (another commit came first): re-read and try again."""
@@ -75,9 +98,10 @@ class NotAddable(Exception):
                          f"{' / '.join(ADDABLE_STATUSES)} workflow")
 
 
-# KEYS: state, commits, objects, nodes, dependency index, task set
+# KEYS: state, commits, objects, nodes, dependency index, task set, outbox
 # ARGV: parent, commit address, allowed statuses (csv, '' = any), count (1/0),
-#       n objects, (address, json) * n, m nodes, (task id, deps json, index json) * m
+#       n objects, backup (1/0), workflow id,
+#       (address, json) * n, m nodes, (task id, deps json, index json) * m
 _COMMIT_LUA = """
 local head = redis.call('HGET', KEYS[1], 'graph_head') or ''
 if head ~= ARGV[1] then return {0, head} end
@@ -88,7 +112,7 @@ if ARGV[3] ~= '' then
   if not ok then return {-1, status} end
 end
 local n = tonumber(ARGV[5])
-local i = 6
+local i = 8
 for _ = 1, n do
   redis.call('HSETNX', KEYS[3], ARGV[i], ARGV[i + 1])
   i = i + 2
@@ -109,6 +133,9 @@ if ARGV[4] == '1' and m > 0 then
   redis.call('HINCRBY', KEYS[1], 'pending_tasks', m)
 end
 redis.call('HSET', KEYS[1], 'graph_head', ARGV[2], 'graph_version', seq)
+if ARGV[6] == '1' then
+  redis.call('XADD', KEYS[7], '*', 'workflow_id', ARGV[7], 'commit', ARGV[2], 'version', seq)
+end
 return {1, seq}
 """
 
@@ -127,7 +154,8 @@ async def _apply(redis, workflow_id: str, parent: str, commit: Dict[str, Any],
                  allowed: Iterable[str], count: bool) -> Tuple[str, int]:
     commit_addr = objects.address(commit)
     objs = list(extra_objects) + [(objects.address(_node(t)), _node(t)) for t in tasks] + [(commit_addr, commit)]
-    args: List[Any] = [parent, commit_addr, ",".join(allowed), "1" if count else "0", len(objs)]
+    args: List[Any] = [parent, commit_addr, ",".join(allowed), "1" if count else "0", len(objs),
+                       "1" if backup_enabled() else "0", workflow_id]
     for addr, value in objs:
         args += [addr, objects.canonical(value)]
     args.append(len(tasks))
@@ -136,7 +164,8 @@ async def _apply(redis, workflow_id: str, parent: str, commit: Dict[str, Any],
         args += [t["id"], json.dumps(list(t.get("dependencies") or [])),
                  json.dumps({"v": version, "pos": pos, "task": _node(t)})]
     keys = [_key("state", workflow_id), commits_key(workflow_id), objects_key(workflow_id),
-            nodes_key(workflow_id), _key("dependency:graph", workflow_id), _key("tasks", workflow_id)]
+            nodes_key(workflow_id), _key("dependency:graph", workflow_id), _key("tasks", workflow_id),
+            outbox_key(workflow_id)]
     ok, value = await redis.eval(_COMMIT_LUA, len(keys), *keys, *args)
     value = value.decode() if isinstance(value, bytes) else value
     if ok == 0:
@@ -279,3 +308,35 @@ async def verify_chain(redis, workflow_id: str) -> List[str]:
     if addrs and head_addr != addrs[-1]:
         problems.append(f"HEAD {head_addr} is not the last commit {addrs[-1]}")
     return problems
+
+
+async def backup_lag(redis) -> Dict[str, Any]:
+    """Commits not backed up yet (all shards) and the age of the oldest - a
+    stuck backup shows here (/system/metrics)."""
+    import time
+    waiting, oldest_ms = 0, None
+    for shard in range(default_sharding.num_shards):
+        key = f"{{shard:{shard}}}:{OUTBOX}".encode()
+        if not await redis.exists(key):
+            continue
+        groups = {(g["name"].decode() if isinstance(g["name"], bytes) else g["name"]): g
+                  for g in await redis.xinfo_groups(key)}
+        group = groups.get(OUTBOX_GROUP)
+        if group is None:                                  # no backup consumer yet: everything waits
+            entries = await redis.xrange(key, count=1)
+            waiting += await redis.xlen(key)
+            first = entries[0][0] if entries else None
+        else:
+            waiting += int(group.get("pending") or 0) + int(group.get("lag") or 0)
+            pending = await redis.xpending(key, OUTBOX_GROUP)
+            first = pending.get("min") if pending and pending.get("pending") else None
+            if first is None and group.get("lag"):
+                last = group.get("last-delivered-id") or b"0-0"
+                last = last.decode() if isinstance(last, bytes) else last
+                entries = await redis.xrange(key, min=f"({last}", count=1)
+                first = entries[0][0] if entries else None
+        if first:
+            ms = int((first.decode() if isinstance(first, bytes) else first).split("-")[0])
+            oldest_ms = ms if oldest_ms is None else min(oldest_ms, ms)
+    age = round(time.time() - oldest_ms / 1000, 1) if oldest_ms else 0
+    return {"enabled": backup_enabled(), "waiting": waiting, "oldest_seconds": age}

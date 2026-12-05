@@ -19,6 +19,13 @@
   running, waiting or scheduled workflow.
 - `GET /workflows/{id}/history` (`?verify=true` re-hashes it) and
   `GET /workflows/{id}/graph?version=N` - live and archived runs.
+- **History backup**: every commit is copied to the archive store
+  (filesystem or S3: `objects/sha256/...`, `refs/runs/<id>.json`) within
+  seconds, through an outbox written in the same step as the commit.
+  `?verify=true` compares the run's HEAD with the backed-up ref (an external
+  copy of the chain head: `in_sync`, `behind`, or `differs` - altered);
+  `/system/metrics` shows commits waiting for backup. Archive clean-up keeps
+  objects of live runs.
 
 ### Fixed
 

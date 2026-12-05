@@ -158,3 +158,62 @@ async def test_a_run_does_not_finish_when_tasks_were_added_meanwhile(r):
     assert await r.hget(state, "status") == b"running"
     assert await r.eval(_FINISH_LUA, 1, state, "completed", "2", final) == 1
     assert await r.eval(_FINISH_LUA, 1, state, "failed", "2", final) == 0       # finished already
+
+
+# ---------------------------------------------------------------- backup to the archive store
+
+@pytest.fixture
+def archive(tmp_path, monkeypatch):
+    from gleitzeit.core.archive import Archive, FileSystemStore
+    monkeypatch.setattr(commits, "_backup", True)
+    return Archive(FileSystemStore(str(tmp_path)), {"keep_in_archive_days": 1})
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_each_commit_is_backed_up_through_the_outbox(r, archive):
+    from gleitzeit.core.archive import backup_commit, backup_status
+    wf, v0 = await _run(r)
+    v1, _ = await commits.commit_nodes(r, wf, v0, [task("id-b", "b")], {"kind": "added"})
+    entries = await r.xrange(commits.outbox_key(wf))
+    assert [(e[1][b"commit"].decode(), e[1][b"version"]) for e in entries] == [(v0, b"0"), (v1, b"1")]
+    assert (await backup_status(r, archive, wf))["state"] == "not backed up yet"
+
+    await backup_commit(r, archive, wf, v0, 0)
+    assert await backup_status(r, archive, wf) == {"state": "behind", "behind": 1, "backed_up_head": v0}
+    await backup_commit(r, archive, wf, v1, 1)
+    await backup_commit(r, archive, wf, v0, 0)                       # late redelivery: the ref stays
+    assert (await backup_status(r, archive, wf))["state"] == "in_sync"
+    for c in await commits.history(r, wf):                           # every object is in the store, intact
+        for ref in [c["address"]] + c["nodes"] + ([c["definition"]] if c.get("definition") else []):
+            assert objects.verify(ref, await archive.get_object(ref))
+
+    # the history in Redis rewritten (a different v1): the external head exposes it
+    await r.delete(commits.commits_key(wf))
+    await r.rpush(commits.commits_key(wf), v0)
+    assert (await backup_status(r, archive, wf))["state"] == "differs"
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_garbage_collection_keeps_live_histories(r, archive):
+    import time
+    from gleitzeit.core.archive import backup_commit, collect_garbage
+    wf, v0 = await _run(r)
+    await backup_commit(r, archive, wf, v0, 0)
+    await archive.store.put("objects/sha256/00/orphan", b"{}")
+    await collect_garbage(archive, time.time(), None)
+    assert await archive.get_object(v0) is not None                   # reachable from the live run's ref
+    assert not await archive.store.exists("objects/sha256/00/orphan")
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_archiving_writes_the_history_and_the_ref(r, archive):
+    from gleitzeit.core.archive import archive_run
+    wf, v0 = await _run(r)
+    v1, _ = await commits.commit_nodes(r, wf, v0, [task("id-b", "b")], {"kind": "added"})
+    await r.hset(sh.get_workflow_key("state", wf), "status", "completed")
+    await archive_run(r, archive, wf)
+    assert (await archive.get_ref(wf))["head"] == v1 and await archive.get_object(v1) is not None
+    assert await r.exists(commits.objects_key(wf)) == 0               # gone from Redis

@@ -11,6 +11,10 @@ Every `archive.interval_seconds`:
   yet delivered), so no message is lost;
 - once a day, archived runs older than `archive.keep_in_archive_days` are
   dropped (0 = keep forever) and unreferenced blobs swept.
+
+Continuously (within seconds of a commit): each run-graph commit is backed up
+from the outbox to the archive store - its objects and the run's ref
+(core/commits.py, core/archive.backup_commit); acknowledged after the write.
 """
 
 import asyncio
@@ -19,7 +23,8 @@ import time
 from typing import Dict, List
 
 from .base import BaseWorker, WorkerConfig
-from ..core.archive import (archive_run, archive_settings, collect_garbage, get_archive,
+from ..core import commits
+from ..core.archive import (archive_run, archive_settings, backup_commit, collect_garbage, get_archive,
                             index_finished_runs, runs_due)
 from ..core.run_index import backfill_archived, backfill_live
 from ..core.sharding import default_sharding
@@ -31,7 +36,7 @@ TRIMMED_STREAMS = ("workflow:load", "workflow:submitted", "workflow:completed", 
                    "workflow:cancelled", "workflow:resume", "workflow:tasks_added", "task:ready", "task:retry",
                    "task:completed",
                    "task:failed", "task:permanently_failed", "task:cancelled", "task:blocked",
-                   "signal:waiting")
+                   "signal:waiting", "objects:outbox")
 
 
 def _id_tuple(entry_id: bytes) -> tuple:
@@ -85,6 +90,7 @@ class ArchiveWorker(BaseWorker):
         archive = get_archive()
         if archive is None:
             logger.info("Archive disabled (archive.enabled: false) - only trimming streams")
+        backup = asyncio.create_task(self._backup_loop(archive)) if archive is not None else None
         try:
             indexed = await index_finished_runs(self.redis)
             if indexed:
@@ -104,7 +110,47 @@ class ArchiveWorker(BaseWorker):
         finally:
             self._running = False
             heartbeat.cancel()
+            if backup is not None:
+                backup.cancel()
             await self._cleanup()
+
+    async def _backup_loop(self, archive) -> None:
+        """Back up run-graph commits from the outbox (at least once; objects are
+        content-addressed, so a repeated write is harmless)."""
+        keys = [f"{{shard:{s}}}:{commits.OUTBOX}".encode() for s in range(default_sharding.num_shards)]
+        for key in keys:
+            try:
+                await self.redis.xgroup_create(key, commits.OUTBOX_GROUP, id="0", mkstream=True)
+            except Exception as e:
+                if "BUSYGROUP" not in str(e):
+                    raise
+        consumer = self.config.worker_id
+        while self._running:
+            try:
+                batches = []
+                # taken but never acknowledged (a worker stopped halfway)
+                for key in keys:
+                    claimed = await self.redis.xautoclaim(key, commits.OUTBOX_GROUP, consumer,
+                                                          min_idle_time=60_000, start_id="0-0", count=100)
+                    if claimed and claimed[1]:
+                        batches.append((key, claimed[1]))
+                fresh = await self.redis.xreadgroup(commits.OUTBOX_GROUP, consumer, {k: ">" for k in keys},
+                                                    count=100, block=2000)
+                batches += [(key, entries) for key, entries in fresh or []]
+                for key, entries in batches:
+                    for entry_id, fields in entries:
+                        await self._backup_entry(archive, key, entry_id, fields)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.error(f"History backup failed (retried): {e}", exc_info=True)
+                await self.sleep_unless_stopped(5)
+
+    async def _backup_entry(self, archive, key, entry_id, fields) -> None:
+        text = lambda v: v.decode() if isinstance(v, bytes) else str(v)
+        workflow_id, address = text(fields.get(b"workflow_id")), text(fields.get(b"commit"))
+        await backup_commit(self.redis, archive, workflow_id, address, int(text(fields.get(b"version", b"0"))))
+        await self.redis.xack(key, commits.OUTBOX_GROUP, entry_id)
 
     async def run_once(self, archive=None, now=None) -> Dict[str, int]:
         now = now or time.time()

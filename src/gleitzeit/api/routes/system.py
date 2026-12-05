@@ -101,6 +101,9 @@ async def get_metrics(
         metrics["tasks"]["total"] = sum(c["tasks"].values())
         for key in ("pending", "running", "completed", "failed"):
             metrics["tasks"][key] = c["tasks"].get(key, 0)
+        # run-graph commits waiting for their backup to the archive store
+        from ...core.commits import backup_lag
+        metrics["history_backup"] = await backup_lag(redis)
         return metrics
 
     except Exception as e:
