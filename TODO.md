@@ -33,6 +33,14 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **Agent tools with several arguments.** `gz.agent` tools take one input
+  (the function's first parameter; `gz.tool_specs` describes only that one).
+  A tool call with several arguments (`search(query, limit)`) should pass them
+  all: specs from the whole signature, the call's arguments as keyword
+  arguments to the task.
+- **Several tool calls per round.** A model may ask for several tools at once
+  (e.g. both lookups); the agent runs the first and the model asks again.
+  Running them all in one round would save rounds.
 - Run reports (docs/design/reports.md) - a design draft only.
 - The Claude reflection examples (agentic/04, 08) still let the model decide
   "keep the text if approved"; the local twins decide it in the workflow,
