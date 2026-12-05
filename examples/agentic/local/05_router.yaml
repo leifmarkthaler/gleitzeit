@@ -1,0 +1,65 @@
+# Router with a local model: classify, run only the matching branch, merge.
+# Twin of ../05_router.yaml.
+#
+#   gleitzeit submit --show-result examples/agentic/local/05_router.yaml
+#
+# Needs: Ollama with qwen3.5:4b.
+
+name: local-router
+tasks:
+  - name: message
+    type: python
+    params:
+      code: result = "The export button does nothing when I click it."
+
+  - name: classify
+    depends_on: [message]
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: "Classify this message as bug or question. Answer with one word.\n\n${message}"
+
+  - name: is_bug
+    depends_on: [classify]
+    type: validation
+    params:
+      conditions: [{name: bug, expression: '"bug" in category.lower()'}]
+      on_failure: skip
+      context: {category: "${classify.response}"}
+
+  - name: is_question
+    depends_on: [classify]
+    type: validation
+    params:
+      conditions: [{name: question, expression: '"bug" not in category.lower()'}]
+      on_failure: skip
+      context: {category: "${classify.response}"}
+
+  - name: bug_report
+    depends_on: [is_bug, message]
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: "Write a one-line bug report title for: ${message}"
+
+  - name: answer_question
+    depends_on: [is_question, message]
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: "Answer this question in one sentence: ${message}"
+
+  - name: reply                       # runs after whichever branch ran
+    depends_on: [bug_report, answer_question]
+    join: any_succeeded
+    type: python
+    params:
+      code: |
+        branch = inputs["_join"]["completed"][0]
+        result = {"branch": branch, "text": inputs[branch]["response"].strip()}

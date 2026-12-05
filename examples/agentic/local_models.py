@@ -170,6 +170,35 @@ def planner():
     return llm(f"Combine these notes into one short paragraph:\n{notes}", name="summary")
 
 
+_DISPATCH = """
+import asyncio
+from gleitzeit.client import GleitzeitClient
+
+topics = [line.strip(" -*0123456789.") for line in inputs["plan"].splitlines() if line.strip(" -*0123456789.")][:4]
+ask = lambda prompt: {"model": inputs["model"], "think": False, "prompt": prompt}
+tasks = [{"name": f"research_{i}", "type": "ollama", "timeout": 300,
+          "params": ask(f"Explain '{t}' in one sentence.")} for i, t in enumerate(topics)]
+tasks.append({"name": "summary", "type": "ollama", "timeout": 300,
+              "depends_on": [t["name"] for t in tasks],
+              "params": ask("Combine these notes into one short paragraph:\\n"
+                            + "\\n".join("$${%s.response}" % t["name"] for t in tasks))})
+
+async def add():
+    async with GleitzeitClient() as client:
+        return await client.add_tasks(inputs["run"], tasks, author="planner")
+
+added = asyncio.run(add())
+result = {"topics": topics, "added": [t["name"] for t in added["tasks"]]}
+"""
+
+
+@gz.workflow
+def dynamic_planner():
+    """The agent changes the graph itself: a task adds tasks to its own run."""
+    plan = llm("List 3 subtopics of workflow orchestration. One per line, nothing else.", name="plan")
+    gz.python(_DISPATCH, name="dispatch", run="${workflow.id}", plan=plan.response, model=MODEL)
+
+
 @gz.workflow
 def answer_and_review():
     """Per question a draft, then critique and revise until approved."""
@@ -195,7 +224,8 @@ def agent():
 
 
 PATTERNS = {"fan_out": fan_out, "race": race, "vote": vote, "reflection": reflection, "router": router,
-            "approval": approval, "planner": planner, "answer_and_review": answer_and_review, "agent": agent}
+            "approval": approval, "planner": planner, "dynamic_planner": dynamic_planner,
+            "answer_and_review": answer_and_review, "agent": agent}
 
 
 # ---------------------------------------------------------------- running
@@ -242,7 +272,8 @@ def main():
             status, result = asyncio.run(run_approval(args.approve))
         else:
             run = PATTERNS[name].run(timeout=900)
-            status, result = run.status, run.result
+            # the dynamic planner's summary is a task the run added to itself
+            status, result = run.status, run["summary"] if name == "dynamic_planner" else run.result
         print(f"{name:18} {status:22} {time.time() - started:4.0f}s  {str(text(result))[:200]}")
         if name == "agent" and isinstance(result, dict):
             for step in result["steps"]:

@@ -24,7 +24,15 @@ The Python column names the function that builds the same pattern
 
 ## With a local model
 
-[local_models.py](local_models.py) has all the patterns above as Python
+Every example has a twin for a local Ollama model (`qwen3.5:4b`) in
+[local/](local/) - same file names, Ollama instead of the Claude CLI
+(`03_vote_local.yaml` is local already):
+
+```bash
+gleitzeit submit --show-result examples/agentic/local/04_reflection_loop.yaml
+```
+
+And [local_models.py](local_models.py) has all the patterns as Python
 workflows against an Ollama model - no API key, nothing leaves the machine:
 
 ```bash
@@ -33,12 +41,12 @@ python examples/agentic/local_models.py agent reflection     # some
 python examples/agentic/local_models.py --model <model>      # another model
 ```
 
-Small models follow instructions less reliably, so its reflection loops decide
+Small models follow instructions less reliably, so the reflection loops decide
 "approved?" in the workflow (a task reads the critique, `gz.when` keeps or
 revises the text) instead of asking the model to return the text unchanged,
-and the agent asks Ollama for JSON (`format="json"`). With `qwen3.5:4b` every
+and the agent asks Ollama for JSON (`format: json`). With `qwen3.5:4b` every
 pattern runs in seconds; the agent sometimes guesses a fact instead of looking
-it up - the recorded steps show it.
+it up, or gives up - the recorded steps show it.
 
 ## Run them
 

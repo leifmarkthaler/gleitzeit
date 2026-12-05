@@ -1,0 +1,35 @@
+# Human approval with a local model: a person approves before it continues.
+# Twin of ../06_human_approval.yaml.
+#
+#   gleitzeit submit examples/agentic/local/06_human_approval.yaml
+#   gleitzeit workflow status <run id>        # status: waiting
+#   gleitzeit signal send <run id> approve-post --payload '{"approved": true, "note": "ok"}'
+#
+# Needs: Ollama with qwen3.5:4b.
+
+name: local-human-approval
+tasks:
+  - name: draft
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: "Write a one-sentence release note for a workflow engine that added loops."
+
+  - name: approval
+    depends_on: [draft]
+    type: signal
+    method: signal/wait
+    params:
+      signal_name: approve-post
+      timeout: 86400                  # a day; then the task fails
+
+  - name: publish
+    depends_on: [draft, approval]
+    type: python
+    params:
+      code: |
+        decision = inputs["approval"]["payload"]
+        result = ({"published": inputs["draft"]["response"].strip(), "note": decision.get("note")}
+                  if decision.get("approved") else {"published": None, "reason": "rejected"})
