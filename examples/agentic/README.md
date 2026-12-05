@@ -15,6 +15,7 @@ CLI (shell handler) and a local model via Ollama.
 | [05_router.yaml](05_router.yaml) | classify, run only the matching branch, merge | validation `on_failure: skip`, `any_succeeded` | `gz.when` |
 | [06_human_approval.yaml](06_human_approval.yaml) | a person approves before it continues | `signal/wait`, `gleitzeit signal send` | `gz.approval` |
 | [07_planner.yaml](07_planner.yaml) | an agent decides the steps; the run grows | `${workflow.id}`, `client.add_tasks` | - |
+| [claude_code_review.py](claude_code_review.py) | a code review: one Claude Code session per file, in parallel, allowed only to read; then a summary | `map` over files, `shell` (`claude -p --tools Read,Grep,Glob`) | it is Python |
 
 The Python column names the function that builds the same pattern
 ([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.

@@ -152,6 +152,24 @@ for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
     print(fact.response)
 ```
 
+With [Claude Code](https://docs.anthropic.com/en/docs/claude-code) instead
+(installed and logged in) - a `claude -p` call is a shell task:
+
+```python
+def claude(prompt):
+    return gz.shell("claude", "-p", prompt, "--model", "haiku", "--tools", "", timeout=180)
+
+@gz.workflow
+def facts(cities):
+    return gz.map(lambda city: claude(f"One fun fact about {city}, in one sentence."), cities)
+
+for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
+    print(fact.stdout)
+```
+
+A bigger one - Claude Code reviews files in parallel, allowed only to read
+them, then summarises: [claude_code_review.py](examples/agentic/claude_code_review.py).
+
 **5. See what was recorded** - every run is in the web UI
 (http://localhost:8004, log in with the token `gleitzeit token` prints), and
 on the command line:
