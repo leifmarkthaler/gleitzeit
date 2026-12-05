@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.3
+
+Several tasks per map item, maps and loops nested inside each other (up to 3
+levels), and an audit trail that says where every node sits and what
+triggered it. Fixes a race that could complete a map early with `[]`, and
+workers no longer hold fast tasks behind a slow one.
 
 ### Fixed
 
