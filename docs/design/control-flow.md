@@ -393,6 +393,111 @@ with `join: {min_succeeded: 3}`).
 - A structured loop (pattern 21): entered once, left once; outside, the
   graph stays a DAG.
 
+### 2d. Several tasks per item, and nesting (draft)
+
+> **Status: design, not built.** Today a map runs exactly one task per item,
+> and a loop body may not contain a map or a loop.
+
+**What it is for:** "for every question: research, then write up" - and
+combinations: a review loop for every document (loop in a map), a fan-out in
+every iteration (map in a loop).
+
+```yaml
+- name: per_question
+  depends_on: [decompose]
+  map: ${decompose}
+  tasks:                           # the body: a small graph, run once per item
+    - name: research
+      type: shell
+      params: {command: claude, args: [-p, "Research ${item}"]}
+    - name: write
+      depends_on: [research]
+      type: shell
+      params: {command: claude, args: [-p, "Write up ${research.stdout}"]}
+```
+
+```python
+def per_question(question):
+    notes = research(question)
+    return write(notes)                     # the item's result: the body's last task
+
+answers = gz.map(per_question, decompose(topic))
+```
+
+#### Semantics
+
+- **The body is a graph like a loop body:** its tasks, their dependencies
+  among each other and on tasks the map depends on, exactly **one final task**
+  (no other body task depends on it). The item's result is the final task's
+  result; the map's result is the list of the items' results, in order.
+- **Expansion:** when the map's dependencies are met, *all* items' bodies are
+  committed at once (one commit, cause `map`, N x body size nodes). Within an
+  item `${research}` is that item's `research`; `${item}` / `${item_index}` as
+  today.
+- **Instance names: the body name plus the item's index** - `research[0]`,
+  `write[0]`, `research[1]` ... (not `per_question[0].research`: a dot
+  separates fields in `${task.field}`). Body names are local to the body but
+  unique in the run - as for loops.
+- **The map waits for the items' final tasks** (membership: the nodes made
+  from it that are an item's final task). Its join rule applies per item: an
+  item counts as completed if its final task completed, else as failed /
+  skipped / cancelled like its final task.
+- **Failures inside an item:** with a tolerant join (`all_done`, quorum,
+  `first_succeeded`) a failure in an item is contained in the item: the
+  failure and everything it blocks *in that item* are absorbed, the item's
+  result is `None`, the run continues (`completed_with_failures`). Without, a
+  failure fails the run as today.
+- **cancel_remaining** cancels every open task of the remaining items.
+- **The one-task form stays:** a map task with its own `type`/`params` is a
+  body of one task, named `<map>[i]` as today.
+
+#### Nesting
+
+A body (of a map or a loop) may contain maps and loops; their bodies are
+expanded when they run, each as its own commit.
+
+- **Names compose from the outside in:** a loop in a map item:
+  `critique[0]#2` (item 0, iteration 2); a map in a loop iteration:
+  `research#2[0]`. Each level rewrites the names of its own body - also inside
+  nested bodies - and leaves the rest.
+- **`${item}` is the innermost map's element**, `${previous}` / `${iteration}`
+  the innermost loop's. An outer element is passed in explicitly (e.g. as
+  part of the inner map's items, or through a task's parameters).
+- **Depth:** at most 3 levels of nesting; every expansion counts against the
+  run's task limit (`MAX_TASKS_PER_WORKFLOW`, 10 000) - an expansion that would
+  exceed it fails its map / loop task with a clear error, it is not committed.
+
+#### What it takes - and where it might break
+
+| Place | Today | With bodies |
+|---|---|---|
+| Instances of a map (`run_graph.instances`) | every node made from it | the items' **final** nodes (marked `item_final`) |
+| Run status (`run_progress.final_status`) | every `blocked` task fails the run | blocked tasks inside an absorbed item are absorbed too (`tasks:absorbed` covers them) |
+| Absorption (`_absorbed`) | a failure is absorbed if all its dependents tolerate it | ... or if it is inside a map item and the map tolerates failures |
+| Name / reference rewriting | `mapping.substitute` (item) and `loops.rewrite` (previous, iteration, local names), separately | one function for both (`core/scopes.py`), aware of nested bodies (an outer level must not replace an inner map's `${item}`) |
+| Loop body validation | refuses maps and loops | allows them up to the depth limit |
+| Validation of a map body | - | as a loop body: item 0 validated as the graph it will be |
+| Replay (`replay.submittable`) | converts loop bodies | map bodies too, recursively |
+| Python API | `gz.map` requires one task | a function adding several tasks becomes the body |
+| Scaling | measured for one task per item | N x body size nodes per commit; the collector waits for N final nodes - the 0.1.2 numbers should hold per node; to be measured |
+
+#### Open questions - with suggested answers
+
+1. **Instance names:** `research[0]` (body name + index) or
+   `per_question[0]/research` (map name + index + body name)? *Suggestion:
+   `research[0]`* - short, works in `${...}` unchanged, mirrors `critique#2`;
+   the map a node belongs to is in its node (`template`) and shown in the UI.
+2. **Item results of a body:** the final task's result only, or a dict of
+   all body results per item? *Suggestion: the final task's* - the same rule
+   as loops; whoever needs more returns it from the final task.
+3. **Outer `${item}` in a nested map:** allow `${item.outer}`-style access?
+   *Suggestion: no, pass it in explicitly* - keeps the rewriting simple and
+   the dependencies visible.
+4. **Order of work:** *Suggestion:* (1) one rewrite function for both levels
+   (refactoring, no behaviour change); (2) map bodies; (3) absorption of
+   failures inside items; (4) nesting (maps/loops in bodies); (5) Python API;
+   each with its own tests, the scaling benchmark again after (2).
+
 ### 2c. Adding tasks to a running run
 
 ```
