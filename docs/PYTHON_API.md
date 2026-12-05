@@ -465,4 +465,7 @@ What happens:
   sequential and parallel tasks, dynamic workflows, shell tasks, failures, YAML.
 - [examples/agentic/](../examples/agentic/README.md): the agentic patterns -
   with Claude, with a local model (`local_models.py`) or with Gemma 4
-  (`gemma.py`).
+  (`gemma.py`); and, in Python with a local model, audit and replay
+  (`11_audit_and_replay.py`), a debate (`12_debate.py`), a supervisor with
+  specialist agents (`13_supervisor.py`) and RAG with embeddings, citations
+  and a grounding check (`14_rag.py`).

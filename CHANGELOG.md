@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+Examples and fixes: audit and replay end to end, a debate, a supervisor with
+specialist agents and RAG with embeddings and citations (examples/agentic/
+11-14, all with a local model); batch embeddings (`gz.embed`). Fixed: text
+such as `${...}` inside data - a document, a model's answer - was resolved as
+a reference; the voting example was not a vote. docs/design/search.md is a
+proposal for 0.4.0 (search as a task), not part of this release.
+
+**Upgrading:** what a reference puts in - a result, a map item, a loop's
+`${previous}` - is now always passed on as text: `${...}` inside it is no
+longer resolved. A workflow that relied on that (references hidden in data)
+writes them in the workflow instead. The author's own references, also in a
+literal map list or a loop's literal `start`, work as before.
+
 ### Added
 
 - **Batch embeddings.** `ollama/embeddings` takes `input` - a text or a list

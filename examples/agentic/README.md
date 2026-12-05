@@ -86,6 +86,17 @@ gleitzeit workflow status <run id>        # status: waiting
 gleitzeit signal send <run id> approve-post --payload '{"approved": true, "note": "ok"}'
 ```
 
+11-14 are Python and use a local model - Ollama with `qwen3.5:4b` (`--model`
+for another); 14 also an embedding model (`ollama pull nomic-embed-text`) and
+builds its index first:
+
+```bash
+python examples/agentic/11_audit_and_replay.py
+python examples/agentic/12_debate.py "Is cron enough for a small team's nightly jobs?"
+python examples/agentic/13_supervisor.py
+python examples/agentic/14_rag.py index && python examples/agentic/14_rag.py ask "How are failed tasks retried?"
+```
+
 Every run is in the UI (`gleitzeit serve` prints the address): tasks, results,
 and for 04, 08 and 09 the **History** section - each loop iteration and the
 tasks the dynamic planner added, with author and time, verified.
