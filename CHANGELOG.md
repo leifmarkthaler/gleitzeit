@@ -13,6 +13,16 @@
 - README and Python doc examples use named functions with `name=` instead of
   lambdas - the run's history then reads `fun_fact[0]`, `draft[0]`, ...
 
+### Docs
+
+- Install: how to get a Redis (macOS, Debian / Ubuntu, Docker) in the README
+  and getting-started.
+- Python tasks: packages a task imports must be installed where the workers
+  run (an example, and the error when they are not).
+- Larger systems than three nesting levels: several workflows run by a short
+  script (docs/patterns/map.md).
+- README: the `openai` task type in the overview.
+
 ## 0.3.0
 
 Agents and models: an agent loop in Python (`gz.agent`) with native tool

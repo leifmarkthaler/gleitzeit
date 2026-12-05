@@ -73,10 +73,15 @@ history - in Python: [Workflows in Python](docs/PYTHON_API.md).
 
 ## Install
 
-With pip (Python 3.11+ and a running Redis):
+With pip (Python 3.11+) and a Redis:
 
 ```bash
 pip install gleitzeit
+
+# Redis, if none is running (check: redis-cli ping -> PONG)
+brew install redis && brew services start redis          # macOS
+sudo apt install redis-server                             # Debian / Ubuntu (starts it)
+docker run -d --name redis -p 6379:6379 redis:7-alpine    # anywhere with Docker
 ```
 
 With Docker only (no Python needed) - Gleitzeit, Redis and RustFS (the
@@ -216,7 +221,7 @@ with Claude, with a local model or with Gemma 4:
 | Replay, resume, attempts, lineage | [docs/features/replay.md](docs/features/replay.md) |
 | Archive of finished runs | [docs/features/archive.md](docs/features/archive.md) |
 | Live events | [docs/features/events.md](docs/features/events.md) |
-| Task types: `python`, `shell`, `http`, `ollama`, `vllm`, `validation` | [docs/handlers/](docs/README.md#handlers) |
+| Task types: `python`, `shell`, `http`, `ollama`, `openai` (any OpenAI-compatible service), `vllm`, `validation` | [docs/handlers/](docs/README.md#handlers) |
 | Multi-agent examples: fan-out, race, vote, reflection, router, approval, planner | [examples/agentic/](examples/agentic/README.md) |
 
 ## Command line

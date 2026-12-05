@@ -152,6 +152,31 @@ item (`grow[0]#2`), a map per loop iteration (`fan#2[1]`), a loop in a loop
 `${iteration}` are the inner loop's. A nested loop's `until` uses the names as
 written. Every task's `scope` (in the run graph) lists the levels it sits in.
 
+### Larger systems
+
+Three levels hold most designs: per item, a loop, and inside it a map. When
+a system needs more, a deeper part is usually a unit of its own - make it a
+workflow of its own, and let a short Python script run the workflows one
+after another (or side by side), passing results on:
+
+```python
+import asyncio
+import gleitzeit as gz
+
+async def main(topic):
+    plan = await outline.run_async(topic)                     # one run
+    chapters = await asyncio.gather(*(write_chapter.run_async(c)
+                                      for c in plan.result))  # one run per chapter, in parallel
+    return await edit.run_async([c.result for c in chapters])
+
+asyncio.run(main("message queues"))
+```
+
+Each run has its own history, can be replayed on its own and stays small;
+the script is the outer level. Within one workflow, a planner
+([planner.md](planner.md)) or an agent ([agent.md](agent.md)) adds the work
+it decides on at run time - without adding levels.
+
 ## In Python
 
 ```python

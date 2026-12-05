@@ -9,7 +9,11 @@ Gleitzeit needs Python 3.11+ and a Redis server.
 
 ```bash
 pip install gleitzeit
-redis-server                 # if Redis is not running yet
+
+# Redis, if none is running (check: redis-cli ping -> PONG)
+brew install redis && brew services start redis          # macOS
+sudo apt install redis-server                             # Debian / Ubuntu (starts it)
+docker run -d --name redis -p 6379:6379 redis:7-alpine    # anywhere with Docker
 ```
 
 No Python at hand? The Docker setup runs Gleitzeit, Redis and RustFS (the

@@ -82,6 +82,20 @@ modules imported at the top of your file** (sent as `import` lines) - not other
 variables, functions or classes of your script. Using one is refused when the
 task is defined, with the name. Import other things inside the function.
 
+Only the source is sent, not your environment: **packages the function
+imports must be installed where the workers run** - in the Python that runs
+`gleitzeit serve` (or in the container image, with container mode).
+
+```python
+@gz.task
+def word_count(url):
+    import requests                      # installed next to gleitzeit: pip install requests
+    return len(requests.get(url, timeout=30).text.split())
+```
+
+Not installed there, the task fails with `ModuleNotFoundError` - a code
+error, not retried. With several machines, install the same packages on each.
+
 Arguments are JSON values or references. `total.fn(...)` calls the plain
 function - for tests, no Gleitzeit needed.
 
@@ -162,7 +176,7 @@ Python code stays Python, `${HOME}` in a shell script stays a shell variable.
 The same patterns as in YAML ([map](patterns/map.md), [loops](patterns/loop.md),
 [join rules](patterns/join_rules.md), [branching](patterns/branching.md),
 [planner](patterns/planner.md), [agent loop](patterns/agent.md)), as functions.
-They nest, up to 3 levels.
+They nest, up to 3 levels ([larger systems](patterns/map.md#larger-systems)).
 
 ```python
 @gz.workflow
