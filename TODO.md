@@ -1,0 +1,39 @@
+# To do
+
+Open work, roughly in order. Done items move to CHANGELOG.md.
+
+## Tests
+
+- **Crash recovery end to end** - against a running `gleitzeit serve`, kill
+  the right worker at the right moment and check the run still completes
+  correctly (each task's attempts recorded):
+  - `SIGKILL` a task execution worker while it runs a task: the supervisor
+    restarts it, the task runs again, the run completes.
+  - `SIGKILL` the DependencyWorker while it handles a completion: the message
+    is redelivered, the run completes, no map is expanded twice.
+  - The once-guards (expand / loop step / collect) are released when that
+    work fails - a crash in between must not leave a map or loop waiting.
+  - Redis stalls or restarts (e.g. `DEBUG SLEEP`): workers ride through the
+    timeouts and the run completes. (Seen for real: with Redis swapped out,
+    reads timed out for minutes and submits failed.)
+- **Several machines for real** - so far tested as two nodes on one host
+  sharing a Redis (`GLEITZEIT_NODE_ID`), not on two machines.
+
+## Engine
+
+- Automatic scaling of worker processes (discussed, not built; `count` in
+  gleitzeit.yaml is fixed).
+- Per-completion reads that grow with the run's size (outcome sets).
+- Log noise when a WebSocket closes.
+
+## Configuration and docs
+
+- The shipped gleitzeit.yaml still has keys nothing reads (listed under "Not
+  read" in docs/configuration.md) - remove them or make them work.
+
+## Features
+
+- Run reports (docs/design/reports.md) - a design draft only.
+- The Claude reflection examples (agentic/04, 08) still let the model decide
+  "keep the text if approved"; the local twins decide it in the workflow,
+  which is more robust.
