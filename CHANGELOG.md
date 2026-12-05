@@ -4,14 +4,15 @@
 
 ### Changed
 
-- **A task has one name: `name:`.** It is what `depends_on`, `${name.field}`,
-  `inputs["name"]`, the UI and the API use (letters, digits, `_`, `-`).
-  `id:` was accepted as well - and with both, `id` named the task and `name`
-  was a label. `id:` still works for now, with a warning; both on one task is
-  an error (put a label in `description`); a task without a name is an
-  error. Python API: `name=` (`id=` still works, with a DeprecationWarning).
-  API: the graph and add-tasks answers say `name` (was `key`). Examples and
-  docs use `name:`.
+- **A task has one name: `name:`** (breaking). It is what `depends_on`,
+  `${name.field}`, `inputs["name"]`, the UI and the API use (letters, digits,
+  `_`, `-`). `id:` was accepted as well - and with both, `id` named the task
+  and `name` was a label. `id:` is now an error with a hint (`write name:
+  ...`; a label goes in `description`); a task without a name is an error.
+  Python API: `name=` (no `id=`). API: the graph and add-tasks answers say
+  `name` (was `key`). Examples, docs, the UI's sample workflows and the tests
+  use `name:`; replay (also of a single task, and of workflows with loops)
+  submits names.
 
 ### Added
 

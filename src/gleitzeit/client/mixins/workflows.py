@@ -65,9 +65,9 @@ class WorkflowMixin:
                 workflow = {
                     "name": "example",
                     "tasks": [
-                        {"id": "generate", "type": "python",
+                        {"name": "generate", "type": "python",
                          "params": {"code": "result = {'number': 42}"}},
-                        {"id": "process", "type": "python", "depends_on": ["generate"],
+                        {"name": "process", "type": "python", "depends_on": ["generate"],
                          "params": {"code": "result = inputs['generate']['number'] * 2"}},
                     ],
                 }

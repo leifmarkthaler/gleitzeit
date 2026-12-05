@@ -64,8 +64,7 @@ def _final_task_names(workflow: dict) -> set:
     """Names of the tasks no other task depends on (as the API lists them)."""
     tasks = workflow.get('tasks') or []
     needed = {dep for t in tasks for dep in (t.get('depends_on') or t.get('dependencies') or [])}
-    named = [(t.get('name') or t.get('id')) for t in tasks]           # id: is the old spelling
-    return {n for n in named if n not in needed}
+    return {t.get('name') for t in tasks if t.get('name') not in needed}
 
 
 def _final_task_names_at_head(graph: dict) -> set:

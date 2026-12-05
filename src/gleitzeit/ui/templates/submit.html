@@ -297,7 +297,7 @@
 description: "Write and edit a paragraph with the Claude Code CLI"
 
 tasks:
-  - id: draft
+  - name: draft
     type: shell
     timeout: 180
     params:
@@ -312,7 +312,7 @@ tasks:
         - --tools
         - ""
 
-  - id: edit
+  - name: edit
     type: shell
     depends_on: [draft]
     timeout: 180
@@ -333,7 +333,7 @@ tasks:
 
             simple: `name: Simple Python Task
 tasks:
-  - id: hello
+  - name: hello
     type: python
     params:
       code: |
@@ -342,14 +342,14 @@ tasks:
 
             sequential: `name: Sequential Tasks
 tasks:
-  - id: task1
+  - name: task1
     type: python
     params:
       code: |
         print("Task 1 starting")
         result = {"data": "from task 1"}
 
-  - id: task2
+  - name: task2
     type: python
     depends_on: [task1]
     params:
@@ -357,7 +357,7 @@ tasks:
         print("Task 2 starting")
         result = {"data": "from task 2"}
 
-  - id: task3
+  - name: task3
     type: python
     depends_on: [task2]
     params:
@@ -367,7 +367,7 @@ tasks:
 
             parallel: `name: Parallel Execution
 tasks:
-  - id: parallel1
+  - name: parallel1
     type: python
     params:
       code: |
@@ -376,7 +376,7 @@ tasks:
         print("Parallel task 1")
         result = {"result": "Task 1 done"}
 
-  - id: parallel2
+  - name: parallel2
     type: python
     params:
       code: |
@@ -385,7 +385,7 @@ tasks:
         print("Parallel task 2")
         result = {"result": "Task 2 done"}
 
-  - id: parallel3
+  - name: parallel3
     type: python
     params:
       code: |
@@ -394,7 +394,7 @@ tasks:
         print("Parallel task 3")
         result = {"result": "Task 3 done"}
 
-  - id: final
+  - name: final
     type: python
     depends_on: [parallel1, parallel2, parallel3]
     params:
@@ -404,7 +404,7 @@ tasks:
 
             http: `name: HTTP Request Example
 tasks:
-  - id: fetch_data
+  - name: fetch_data
     type: http
     method: http/get
     params:
@@ -412,7 +412,7 @@ tasks:
       headers:
         Accept: application/json
 
-  - id: process
+  - name: process
     type: python
     depends_on: [fetch_data]
     params:
@@ -422,20 +422,20 @@ tasks:
 
             timer: `name: Timer Example
 tasks:
-  - id: start
+  - name: start
     type: python
     params:
       code: |
         print("Starting workflow")
         result = {"started": True}
 
-  - id: wait
+  - name: wait
     type: timer
     depends_on: [start]
     params:
       duration: 5
 
-  - id: finish
+  - name: finish
     type: python
     depends_on: [wait]
     params:
@@ -445,7 +445,7 @@ tasks:
 
             ollama: `name: Ollama LLM Example
 tasks:
-  - id: generate_story
+  - name: generate_story
     type: ollama
     params:
       model: llama3.2:latest
@@ -454,7 +454,7 @@ tasks:
         temperature: 0.7
         num_predict: 150
 
-  - id: analyze_story
+  - name: analyze_story
     type: python
     depends_on: [generate_story]
     params:
@@ -465,14 +465,14 @@ tasks:
 
             signal: `name: Signal Communication Example
 tasks:
-  - id: initialize
+  - name: initialize
     type: python
     params:
       code: |
         print("Starting workflow")
         result = {"ready": True}
 
-  - id: send_signal
+  - name: send_signal
     type: signal
     method: signal/send
     depends_on: [initialize]
@@ -482,7 +482,7 @@ tasks:
         message: "Data is ready for processing"
         priority: high
 
-  - id: wait_for_signal
+  - name: wait_for_signal
     type: signal
     method: signal/wait
     depends_on: [send_signal]
@@ -490,7 +490,7 @@ tasks:
       signal_name: data-ready
       timeout: 30
 
-  - id: process
+  - name: process
     type: python
     depends_on: [wait_for_signal]
     params:

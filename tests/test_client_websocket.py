@@ -22,13 +22,13 @@ TEST_WORKFLOW = {
     "name": "test-ws-workflow",
     "tasks": [
         {
-            "id": "task1",
+            "name": "task1",
             "protocol": "python/v1",
             "method": "python/execute",
             "params": {"code": "result = {'value': 42}"}
         },
         {
-            "id": "task2",
+            "name": "task2",
             "protocol": "python/v1",
             "method": "python/execute",
             "params": {"code": "result = {'value': 100}"},
@@ -146,7 +146,7 @@ async def test_wait_for_task():
         slow_workflow = {
             "name": "test-ws-task-slow",
             "tasks": [{
-                "id": "slow_task",
+                "name": "slow_task",
                 "protocol": "python/v1",
                 "method": "python/execute",
                 "params": {"code": "import time; time.sleep(0.5); result = 42"}
@@ -291,7 +291,7 @@ async def test_already_completed_task():
         fast_workflow = {
             "name": "test-already-completed-task",
             "tasks": [{
-                "id": "fast_task",
+                "name": "fast_task",
                 "protocol": "python/v1",
                 "method": "python/execute",
                 "params": {"code": "result = 123"}
@@ -347,7 +347,7 @@ async def test_already_completed_workflow():
         fast_workflow = {
             "name": "test-already-completed-workflow",
             "tasks": [{
-                "id": "fast_task",
+                "name": "fast_task",
                 "protocol": "python/v1",
                 "method": "python/execute",
                 "params": {"code": "result = 456"}
@@ -397,7 +397,7 @@ async def test_validation_error_reporting():
         invalid_workflow = {
             "name": "test-validation-error",
             "tasks": [{
-                "id": "invalid_task",
+                "name": "invalid_task",
                 "protocol": "python/v1",
                 "method": "python/execute"
                 # Missing required 'params' field with 'code'
@@ -449,13 +449,13 @@ async def test_signal_events_websocket():
             "name": "test-signal-events",
             "tasks": [
                 {
-                    "id": "producer",
+                    "name": "producer",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'data': 'produced'}"}
                 },
                 {
-                    "id": "send_signal",
+                    "name": "send_signal",
                     "protocol": "signal/v1",
                     "method": "signal/send",
                     "params": {
@@ -465,7 +465,7 @@ async def test_signal_events_websocket():
                     "dependencies": ["producer"]
                 },
                 {
-                    "id": "consumer",
+                    "name": "consumer",
                     "protocol": "signal/v1",
                     "method": "signal/wait",
                     "params": {
@@ -474,7 +474,7 @@ async def test_signal_events_websocket():
                     }
                 },
                 {
-                    "id": "process",
+                    "name": "process",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'processed': True}"},

@@ -3,9 +3,9 @@
 `name` is what `depends_on`, `${name.field}`, `inputs["name"]`, the UI and the
 API use; internally a task also has a UUID (never written by authors).
 
-`id:` was accepted as well (and with both, `id` identified the task and
-`name` was a label). It still works for now, with a warning; both on one task
-is an error - a task has one name. A label belongs in `description`.
+`id:` is not a task field (it was accepted until 0.1.0, with both `id`
+named the task and `name` was a label) - it is an error now, with a hint. A
+label belongs in `description`.
 """
 
 import re
@@ -22,13 +22,12 @@ def resolve(raw: Dict[str, Any], where: str = "") -> Tuple[Optional[str], List[s
     name, legacy = raw.get("name"), raw.get("id")
     errors: List[str] = []
     warnings: List[str] = []
-    if name is not None and legacy is not None and name != legacy:
-        errors.append(f"Task {legacy}: has id '{legacy}' and name '{name}' - a task has one name: "
-                      f"write name: {legacy} (and put a label in description)")
-        return str(legacy), errors, warnings
-    if name is None and legacy is not None:
-        name = legacy
-        warnings.append(f"Task {legacy}: write name: instead of id: (id: still works for now)")
+    if legacy is not None:
+        if name is None:
+            errors.append(f"Task {legacy}: write name: {legacy} - a task is named with name:, not id:")
+            return str(legacy), errors, warnings
+        errors.append(f"Task {name}: id: is not a task field - the task's name is name: "
+                      f"(a label belongs in description)")
     if name is None:
         return None, errors, warnings
     name = str(name)

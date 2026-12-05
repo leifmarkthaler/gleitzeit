@@ -1,7 +1,6 @@
 """A task has one name (core/naming.py)."""
 
 import asyncio
-import warnings
 
 import pytest
 
@@ -22,14 +21,11 @@ def test_name_is_the_identifier():
     assert not errors and not warns
 
 
-def test_id_still_works_with_a_warning():
-    errors, warns = check(py(id="a"), py(name="b", depends_on=["a"]))
-    assert not errors and any("write name: instead of id:" in w for w in warns)
-
-
-def test_one_task_two_names_is_an_error():
+def test_id_is_not_a_task_field():
+    errors, _ = check(py(id="a"), py(name="b", depends_on=["a"]))
+    assert any("write name: a" in e for e in errors)
     errors, _ = check(py(id="fetch", name="Fetch Data"))
-    assert any("a task has one name" in e for e in errors)
+    assert any("id: is not a task field" in e for e in errors)
 
 
 @pytest.mark.parametrize("bad", ["Fetch Data", "a.b", "x[1]", "${x}"])
@@ -43,17 +39,15 @@ def test_a_task_needs_a_name():
     assert any("Task 2 needs a name" in e for e in errors)
 
 
-def test_python_api_id_is_the_old_spelling():
+def test_python_api_names_tasks_with_name():
     import gleitzeit
     from gleitzeit.builder import shell
 
     @gleitzeit.workflow
     def wf():
         shell("echo", "hi", name="greet")
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            shell("echo", "old", id="old_style")
-        assert any("name= instead of id=" in str(w.message) for w in caught)
+        shell("echo", "auto")
 
-    names = [t["name"] for t in wf.to_dict()["tasks"]]
-    assert names == ["greet", "old_style"]
+    assert [t["name"] for t in wf.to_dict()["tasks"]] == ["greet", "echo"]
+    with pytest.raises(TypeError):
+        shell("echo", id="old")

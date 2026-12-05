@@ -139,17 +139,17 @@ async def test_task_transformation():
     """Tasks keep their params; type -> protocol + default method; id -> key"""
     loader = _loader()
 
-    t = await loader.transform_task({'id': 'calc', 'type': 'python', 'params': {'code': 'result = 2 + 2'}}, 'wf-1')
+    t = await loader.transform_task({'name': 'calc', 'type': 'python', 'params': {'code': 'result = 2 + 2'}}, 'wf-1')
     assert (t['protocol'], t['method']) == ('python/v1', 'python/execute')
     assert t['params'] == {'code': 'result = 2 + 2'}
     assert t['key'] == 'calc' and t['name'] == 'calc'      # user id kept; internal id is a UUID
     assert t['id'] != 'calc'
 
-    t = await loader.transform_task({'id': 'pause', 'type': 'timer', 'params': {'duration': 5}}, 'wf-1')
+    t = await loader.transform_task({'name': 'pause', 'type': 'timer', 'params': {'duration': 5}}, 'wf-1')
     assert (t['protocol'], t['method']) == ('timer/v1', 'timer/sleep')
     assert t['params'] == {'duration': 5}
 
-    t = await loader.transform_task({'id': 'sigs', 'type': 'signal', 'method': 'signal/wait_any',
+    t = await loader.transform_task({'name': 'sigs', 'type': 'signal', 'method': 'signal/wait_any',
                                      'params': {'signal_names': ['a', 'b']}}, 'wf-1')
     assert (t['protocol'], t['method']) == ('signal/v1', 'signal/wait_any')
     assert t['params']['signal_names'] == ['a', 'b']
@@ -171,17 +171,16 @@ async def test_complete_workflow_transformation():
     raw = {
         'name': 'multi-handler-workflow',
         'tasks': [
-            {'id': 'compute', 'type': 'python', 'params': {'code': 'result = sum([1, 2, 3])'}},
-            {'id': 'wait_a_bit', 'type': 'timer', 'depends_on': ['compute'], 'params': {'duration': 2}},
-            {'id': 'wait_signal', 'type': 'signal', 'depends_on': ['wait_a_bit'],
+            {'name': 'compute', 'type': 'python', 'params': {'code': 'result = sum([1, 2, 3])'}},
+            {'name': 'wait_a_bit', 'type': 'timer', 'depends_on': ['compute'], 'params': {'duration': 2}},
+            {'name': 'wait_signal', 'type': 'signal', 'depends_on': ['wait_a_bit'],
              'params': {'signal_name': 'proceed', 'timeout': 60}},
-            {'id': 'eval_result', 'type': 'python', 'method': 'python/eval', 'depends_on': ['wait_signal'],
+            {'name': 'eval_result', 'type': 'python', 'method': 'python/eval', 'depends_on': ['wait_signal'],
              'params': {'expression': '6 * 7'}},
         ]
     }
-    assert loader.validate_workflow(raw) == []
-
     wf = await loader.transform_workflow(raw, 'test-workflow-123')
+    assert loader.validate_workflow(wf) == []                 # as the loader does: transform, then validate
     assert wf['name'] == 'multi-handler-workflow'
     by_key = {t['key']: t for t in wf['tasks']}
     assert set(by_key) == {'compute', 'wait_a_bit', 'wait_signal', 'eval_result'}

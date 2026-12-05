@@ -20,7 +20,7 @@ async def test_validation_can_access_dependency_inputs():
             "name": "test-validation-inputs",
             "tasks": [
                 {
-                    "id": "compute_value",
+                    "name": "compute_value",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {
@@ -28,7 +28,7 @@ async def test_validation_can_access_dependency_inputs():
                     }
                 },
                 {
-                    "id": "validate_value",
+                    "name": "validate_value",
                     "protocol": "validation/v1",
                     "method": "validation/evaluate",
                     "params": {
@@ -47,7 +47,7 @@ async def test_validation_can_access_dependency_inputs():
                     "dependencies": ["compute_value"]
                 },
                 {
-                    "id": "process_data",
+                    "name": "process_data",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {
@@ -132,7 +132,7 @@ async def test_validation_inputs_dynamic_access():
             "name": "test-validation-dynamic-inputs",
             "tasks": [
                 {
-                    "id": "compute",
+                    "name": "compute",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {
@@ -147,7 +147,7 @@ result = {
                     }
                 },
                 {
-                    "id": "validate",
+                    "name": "validate",
                     "protocol": "validation/v1",
                     "method": "validation/evaluate",
                     "params": {
@@ -205,7 +205,7 @@ async def test_validation_check_inputs_availability():
             "name": "test-inspect-inputs",
             "tasks": [
                 {
-                    "id": "producer",
+                    "name": "producer",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {
@@ -213,7 +213,7 @@ async def test_validation_check_inputs_availability():
                     }
                 },
                 {
-                    "id": "inspector",
+                    "name": "inspector",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {
@@ -308,7 +308,7 @@ async def test_validation_gate_with_dependency():
             "name": "test-validation-gate",
             "tasks": [
                 {
-                    "id": "detect_env",
+                    "name": "detect_env",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {
@@ -316,7 +316,7 @@ async def test_validation_gate_with_dependency():
                     }
                 },
                 {
-                    "id": "gate",
+                    "name": "gate",
                     "protocol": "validation/v1",
                     "method": "validation/gate",
                     "params": {
@@ -335,7 +335,7 @@ async def test_validation_gate_with_dependency():
                     "dependencies": ["detect_env"]
                 },
                 {
-                    "id": "deploy_prod",
+                    "name": "deploy_prod",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {
@@ -344,7 +344,7 @@ async def test_validation_gate_with_dependency():
                     "dependencies": ["gate"]
                 },
                 {
-                    "id": "deploy_dev",
+                    "name": "deploy_dev",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {

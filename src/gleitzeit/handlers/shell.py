@@ -1,7 +1,7 @@
 """
 Shell handler: runs a command-line program as a task.
 
-    - id: hello
+    - name: hello
       type: shell
       params:
         command: echo

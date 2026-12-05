@@ -13,7 +13,13 @@ def loader():
 
 
 def workflow(task):
-    return {"name": "w", "tasks": [{"id": "t1", **task}]}
+    """As written by an author (transform_workflow's input)."""
+    return {"name": "w", "tasks": [{"name": "t1", **task}]}
+
+
+def loaded(task):
+    """As the loader stores it (validate_workflow's input): internal id, the name as key."""
+    return {"name": "w", "tasks": [{"id": "t1", "key": "t1", **task}]}
 
 
 @pytest.mark.parametrize("task,expected", [
@@ -24,7 +30,7 @@ def workflow(task):
     ({"type": "python", "params": {}}, "missing required parameter 'code'"),
 ])
 def test_validation_rejects(loader, task, expected):
-    errors = loader.validate_workflow(workflow(task))
+    errors = loader.validate_workflow(loaded(task))
     assert any(expected in e for e in errors), errors
 
 

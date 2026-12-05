@@ -59,8 +59,8 @@ async def test_reading_through_redis(r):
 async def test_the_loader_fills_the_per_run_task_index():
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "graph-index", "tasks": [
-            {"id": "a", "type": "python", "params": {"code": "result = 1"}},
-            {"id": "b", "type": "python", "depends_on": ["a"], "params": {"code": "result = 2"}}]})).workflow_id
+            {"name": "a", "type": "python", "params": {"code": "result = 1"}},
+            {"name": "b", "type": "python", "depends_on": ["a"], "params": {"code": "result = 2"}}]})).workflow_id
         await c.wait_for_workflow(wf, timeout=30)
         dependents = await c.get_task_dependents("a", wf)        # by name
         dependencies = await c.get_task_dependencies("b", wf)

@@ -436,7 +436,7 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
     key = definition.get("key", task_id)
     new_id = f"workflow-{uuid.uuid4()}"
     workflow = {"name": f"replay of {key}", "tasks": [{
-        "id": key,
+        "name": key,
         "protocol": definition["protocol"],
         "method": definition["method"],
         "params": {**recorded, **(request.params or {})},

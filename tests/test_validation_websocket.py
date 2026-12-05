@@ -24,13 +24,13 @@ async def test_validation_success_websocket():
             "name": "test-validation-ws-success",
             "tasks": [
                 {
-                    "id": "compute",
+                    "name": "compute",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'score': 95, 'status': 'ok'}"}
                 },
                 {
-                    "id": "validate",
+                    "name": "validate",
                     "protocol": "validation/v1",
                     "method": "validation/evaluate",
                     "params": {
@@ -48,7 +48,7 @@ async def test_validation_success_websocket():
                     "dependencies": ["compute"]
                 },
                 {
-                    "id": "process",
+                    "name": "process",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'processed': True}"},
@@ -114,13 +114,13 @@ async def test_validation_failure_websocket():
             "name": "test-validation-ws-failure",
             "tasks": [
                 {
-                    "id": "compute",
+                    "name": "compute",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'score': 50}"}
                 },
                 {
-                    "id": "validate",
+                    "name": "validate",
                     "protocol": "validation/v1",
                     "method": "validation/evaluate",
                     "params": {
@@ -132,7 +132,7 @@ async def test_validation_failure_websocket():
                     "dependencies": ["compute"]
                 },
                 {
-                    "id": "fallback",
+                    "name": "fallback",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'fallback': True}"}
@@ -183,13 +183,13 @@ async def test_validation_assertion_failure_websocket():
             "name": "test-assertion-ws-failure",
             "tasks": [
                 {
-                    "id": "setup",
+                    "name": "setup",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'ready': True}"}
                 },
                 {
-                    "id": "assert_check",
+                    "name": "assert_check",
                     "protocol": "validation/v1",
                     "method": "validation/assert",
                     "params": {
@@ -268,13 +268,13 @@ async def test_validation_gate_websocket():
             "name": "test-gate-ws",
             "tasks": [
                 {
-                    "id": "detect_env",
+                    "name": "detect_env",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'env': 'production', 'region': 'us-east'}"}
                 },
                 {
-                    "id": "gate_check",
+                    "name": "gate_check",
                     "protocol": "validation/v1",
                     "method": "validation/gate",
                     "params": {
@@ -291,14 +291,14 @@ async def test_validation_gate_websocket():
                     "dependencies": ["detect_env"]
                 },
                 {
-                    "id": "deploy_prod",
+                    "name": "deploy_prod",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'deployed': 'production'}"},
                     "dependencies": ["gate_check"]
                 },
                 {
-                    "id": "deploy_dev",
+                    "name": "deploy_dev",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'deployed': 'development'}"},
@@ -354,13 +354,13 @@ async def test_validation_streaming_events():
             "name": "test-validation-streaming",
             "tasks": [
                 {
-                    "id": "task1",
+                    "name": "task1",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'value': 42}"}
                 },
                 {
-                    "id": "validate1",
+                    "name": "validate1",
                     "protocol": "validation/v1",
                     "method": "validation/evaluate",
                     "params": {
@@ -370,14 +370,14 @@ async def test_validation_streaming_events():
                     "dependencies": ["task1"]
                 },
                 {
-                    "id": "task2",
+                    "name": "task2",
                     "protocol": "python/v1",
                     "method": "python/execute",
                     "params": {"code": "result = {'count': 100}"},
                     "dependencies": ["validate1"]
                 },
                 {
-                    "id": "validate2",
+                    "name": "validate2",
                     "protocol": "validation/v1",
                     "method": "validation/evaluate",
                     "params": {

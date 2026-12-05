@@ -29,12 +29,22 @@ from .statuses import WORKFLOW_FINAL as FINISHED  # noqa: E402 (the one list)
 def submittable(stored: Dict[str, Any]) -> Dict[str, Any]:
     """The stored (loaded) definition in submittable form: the author's task ids."""
     key_of = {t["id"]: t.get("key") or t["id"] for t in stored.get("tasks", [])}
-    tasks = []
-    for t in stored.get("tasks", []):
+
+    def author_form(t: Dict[str, Any]) -> Dict[str, Any]:
+        """A stored task as written: its name, depends_on by name - no internal ids."""
         task = {k: v for k, v in t.items() if k not in ("id", "key", "workflow_id", "dependencies", "name")}
-        task["id"] = key_of[t["id"]]
+        task["name"] = t.get("key") or t.get("name") or t["id"]
         task["depends_on"] = [key_of.get(d, d) for d in t.get("dependencies", [])]
-        tasks.append(task)
+        if isinstance(task.get("loop"), dict):
+            # the loop body is stored transformed too (its own dependencies stay
+            # local names; those on outer tasks are ids)
+            spec = {k: v for k, v in task["loop"].items() if k != "start_task"}
+            spec["tasks"] = [author_form(b) for b in spec.get("tasks") or []]
+            task["loop"] = spec
+            task.pop("type", None)                    # the loader marks loop tasks itself
+        return task
+
+    tasks = [author_form(t) for t in stored.get("tasks", [])]
     return {k: v for k, v in stored.items() if k not in ("id", "tasks", "created_at")} | {"tasks": tasks}
 
 

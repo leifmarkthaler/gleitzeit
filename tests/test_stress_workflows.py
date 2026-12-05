@@ -29,7 +29,7 @@ DEFAULT_WORKFLOW_DEF = {
     "name": "Stress Test Workflow",
     "tasks": [
         {
-            "id": "task1",
+            "name": "task1",
             "type": "python",
             "params": {
                 "code": """

@@ -1,15 +1,15 @@
 """Loops with a limit (docs/design/control-flow.md, 2b; docs/patterns/loop.md).
 
 ```yaml
-- id: improve
+- name: improve
   depends_on: [draft]
   loop:
     start: ${draft}                 # ${previous} in iteration 1 (optional)
     tasks:                          # the body - ids are local to the loop
-      - id: critique
+      - name: critique
         type: python
         params: {inputs: {text: "${previous}"}, code: "result = judge(inputs['text'])"}
-      - id: revise
+      - name: revise
         depends_on: [critique]
         type: python
         params: {inputs: {text: "${previous}", notes: "${critique}"}, code: "..."}

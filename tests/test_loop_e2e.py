@@ -136,3 +136,16 @@ async def test_resume_retries_a_failed_iteration_and_continues(tmp_path):
         status, tasks = await finish(c, wf, timeout=30)
     assert status == "completed"
     assert tasks["l"]["result"] == 3 and tasks["after"]["result"] == 3
+
+
+
+@pytest.mark.asyncio
+async def test_a_workflow_with_a_loop_can_be_replayed():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "loop-replay", "tasks": [
+            py("draft", "result = 'a'"), improve_loop(approve_at=2)]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=60)
+        assert status == "completed" and tasks["improve"]["result"] == "a++"
+        new = (await c.replay_workflow(wf))["workflow_id"]
+        status, tasks = await finish(c, new, timeout=60)
+    assert status == "completed" and tasks["improve"]["result"] == "a++"

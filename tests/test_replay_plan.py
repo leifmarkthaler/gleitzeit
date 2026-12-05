@@ -65,8 +65,8 @@ def test_unknown_from_task():
         plan(loaded(A), loaded(A), {"a"}, from_task="nope")
 
 
-def test_submittable_uses_author_ids():
+def test_submittable_uses_task_names():
     s = submittable(loaded(A, B))
-    assert [t["id"] for t in s["tasks"]] == ["a", "b"]
+    assert [t["name"] for t in s["tasks"]] == ["a", "b"] and not any("id" in t for t in s["tasks"])
     assert s["tasks"][1]["depends_on"] == ["a"] and "dependencies" not in s["tasks"][1]
     assert s["name"] == "wf" and "id" not in s

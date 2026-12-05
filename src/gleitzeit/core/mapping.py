@@ -1,7 +1,7 @@
 """Map: one task per item of a list (docs/design/control-flow.md, 2a).
 
 ```yaml
-- id: summarise
+- name: summarise
   depends_on: [find_documents]
   map: ${find_documents}        # a list from an upstream result (or a literal list)
   max_items: 50                 # required: a run stays bounded
