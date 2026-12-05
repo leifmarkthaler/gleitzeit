@@ -708,6 +708,7 @@ async def get_workflow_graph(
                        **({"map": t["map"], "max_items": t.get("max_items")} if "map" in t else {}),
                        **({"instance_of": keys.get(t["template"], t["template"]), "item_index": t.get("item_index")}
                           if t.get("template") else {}),
+                       **({"scope": t["scope"]} if t.get("scope") else {}),
                        "origin": t.get("origin", "definition"), "version": t["version"]}
                       for t in graph["tasks"]]
     return {"workflow_id": workflow_id, **graph}

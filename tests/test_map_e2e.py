@@ -28,12 +28,15 @@ async def test_one_task_per_item_and_a_collector():
         ]})).workflow_id
         status, tasks = await finish(c, wf, timeout=40)
         history = await c.get_workflow_history(wf, verify=True)
+        graph = await c.get_workflow_graph(wf)
+    nodes = {t["name"]: t for t in graph["tasks"]}
+    assert nodes["square[1]"]["scope"] == [{"kind": "map", "task": "square", "item_index": 1}]
     assert status == "completed"
     assert tasks["square"]["result"] == [1.0, 4.1, 9.2]                  # item order
     assert tasks["total"]["result"] == pytest.approx(14.3)
     assert [tasks[f"square[{i}]"]["result"] for i in range(3)] == [1.0, 4.1, 9.2]
     assert history["verified"] and [v["cause"]["kind"] for v in history["versions"]] == ["submitted", "map"]
-    assert history["versions"][1]["cause"] == {"kind": "map", "task": "square", "items": 3}
+    assert history["versions"][1]["cause"] == {"kind": "map", "task": "square", "items": 3, "after": "find"}
     assert history["versions"][1]["tasks"] == ["square[0]", "square[1]", "square[2]"]
 
 

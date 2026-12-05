@@ -767,7 +767,7 @@ class DependencyWorker(BaseWorker):
         return True
 
     async def _decide(self, workflow_id: str, graph, candidates: List[str],
-                      outcomes: Dict[str, str]) -> Tuple[List[str], List[str]]:
+                      outcomes: Dict[str, str], trigger: Optional[str] = None) -> Tuple[List[str], List[str]]:
         """Decide open `candidates` by their join rules, given the outcomes of
         the tasks that are final. Returns (ready: admitted - claimed and counted
         - for dispatch, resolved: recorded as skipped/blocked/cancelled)."""
@@ -795,7 +795,7 @@ class DependencyWorker(BaseWorker):
                 if expanded:                  # an iteration is done: until, the limit - or the next one
                     admitted, done = await self._loop_step(workflow_id, graph, dependent, outcomes)
                 else:
-                    admitted, done = await self._expand(workflow_id, graph, dependent)
+                    admitted, done = await self._expand(workflow_id, graph, dependent, trigger)
                 ready += admitted
                 resolved += done
                 continue
@@ -808,7 +808,7 @@ class DependencyWorker(BaseWorker):
                                     workflow_id, d, f"cancel_remaining: {graph.key_of(dependent)} has what it needs")
                     await self._collect(workflow_id, graph, dependent, outcomes)
                 else:
-                    admitted, done = await self._expand(workflow_id, graph, dependent)
+                    admitted, done = await self._expand(workflow_id, graph, dependent, trigger)
                     ready += admitted
                     resolved += done
                 continue
@@ -851,7 +851,8 @@ class DependencyWorker(BaseWorker):
 
     # ---------------------------------------------------------------- map (core/mapping.py)
 
-    async def _expand(self, workflow_id: str, graph, collector_id: str) -> Tuple[List[str], List[str]]:
+    async def _expand(self, workflow_id: str, graph, collector_id: str,
+                      trigger: Optional[str] = None) -> Tuple[List[str], List[str]]:
         """A map collector's dependencies are met: resolve its list and commit
         one instance per item (a new version of the graph). Returns the
         instances (ready, resolved) - decided at once, their dependencies are
@@ -874,8 +875,8 @@ class DependencyWorker(BaseWorker):
             except loops.LoopError as e:
                 await self._fail_collector(workflow_id, collector_id, str(e))
                 return [], []
-            return await self._commit_instances(workflow_id, collector_id, made, {
-                "kind": "loop", "task": collector.get("key") or collector_id, "iteration": 1})
+            return await self._commit_instances(workflow_id, collector_id, made, self._cause(
+                graph, collector, "loop", trigger, iteration=1))
         try:
             spec = collector.get("map")
             if isinstance(spec, list):
@@ -892,8 +893,20 @@ class DependencyWorker(BaseWorker):
         if not made:
             await self._collect(workflow_id, graph, collector_id, {})        # zero items: []
             return [], []
-        return await self._commit_instances(workflow_id, collector_id, made, {
-            "kind": "map", "task": collector.get("key") or collector_id, "items": len(made)})
+        return await self._commit_instances(workflow_id, collector_id, made, self._cause(
+            graph, collector, "map", trigger, items=len(made)))
+
+    @staticmethod
+    def _cause(graph, collector: Dict, kind: str, trigger: Optional[str], **detail) -> Dict:
+        """A commit's cause: what expanded, where it is (scope), and the task
+        whose completion triggered it (`after`) - "why does this node exist"
+        answered by the history alone."""
+        cause = {"kind": kind, "task": collector.get("key") or collector.get("id"), **detail}
+        if collector.get("scope"):
+            cause["scope"] = collector["scope"]
+        if trigger:
+            cause["after"] = graph.key_of(trigger)
+        return cause
 
     async def _commit_instances(self, workflow_id: str, collector_id: str, made: List[Dict],
                                 cause: Dict) -> Tuple[List[str], List[str]]:
@@ -947,8 +960,8 @@ class DependencyWorker(BaseWorker):
         limit = spec.get("max_iterations")
         if not finished and n < limit:
             made = loops.iteration_tasks(collector, n + 1, previous_final_id=final_id)
-            return await self._commit_instances(workflow_id, collector_id, made, {
-                "kind": "loop", "task": collector.get("key") or collector_id, "iteration": n + 1})
+            return await self._commit_instances(workflow_id, collector_id, made, self._cause(
+                graph, collector, "loop", final_id, iteration=n + 1))
         task_key = default_sharding.get_task_key(collector_id, workflow_id).encode()
         await self.redis.hset(task_key, mapping={b"iterations": str(n).encode(),
                                                  b"until_met": b"1" if finished else b"0"})
@@ -1010,7 +1023,8 @@ class DependencyWorker(BaseWorker):
             upstream = frontier.pop(0)
             graph = await run_graph.load(self.redis, workflow_id) or graph   # a map may have expanded
             outcomes = await self._task_outcomes(workflow_id)
-            admitted, resolved = await self._decide(workflow_id, graph, graph.dependents(upstream), outcomes)
+            admitted, resolved = await self._decide(workflow_id, graph, graph.dependents(upstream), outcomes,
+                                                    trigger=upstream)
             ready += admitted
             frontier += resolved
         return ready

@@ -136,6 +136,8 @@ def iteration_tasks(collector: Dict[str, Any], iteration: int,
             "origin": "loop",
             "template": collector["id"],
             "iteration": iteration,
+            "scope": list(collector.get("scope") or []) + [
+                {"kind": "loop", "task": collector.get("key") or collector["id"], "iteration": iteration}],
             "loop_key": t["key"],
         })
         made.append(task)

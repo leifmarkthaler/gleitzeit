@@ -36,6 +36,7 @@ async def test_revise_until_approved():
         ]})).workflow_id
         status, tasks = await finish(c, wf, timeout=60)
         history = await c.get_workflow_history(wf, verify=True)
+        graph = await c.get_workflow_graph(wf)
     # 'a' -> critique#1 (len 1, no) -> revise#1 'a+' -> critique#2 (no) -> revise#2 'a++'
     #     -> critique#3 (len 3, approved) -> revise#3 'a+++' -> until met
     assert status == "completed"
@@ -46,6 +47,10 @@ async def test_revise_until_approved():
     assert [(v["cause"]["kind"], v["cause"].get("iteration")) for v in history["versions"]] == \
         [("submitted", None), ("loop", 1), ("loop", 2), ("loop", 3)]
     assert history["versions"][2]["tasks"] == ["critique#2", "revise#2"]
+    # the audit trail: why each iteration exists, and where each node belongs
+    assert [v["cause"].get("after") for v in history["versions"][1:]] == ["draft", "revise#1", "revise#2"]
+    nodes = {t["name"]: t for t in graph["tasks"]}
+    assert nodes["critique#2"]["scope"] == [{"kind": "loop", "task": "improve", "iteration": 2}]
 
 
 @pytest.mark.asyncio

@@ -99,6 +99,8 @@ def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any
             "origin": "map",
             "template": collector["id"],
             "item_index": index,
+            # where it belongs, outermost first - part of the node (the audit trail)
+            "scope": list(collector.get("scope") or []) + [{"kind": "map", "task": key, "item_index": index}],
         })
         made.append(task)
     return made

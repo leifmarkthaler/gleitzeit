@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **The audit trail records where every node belongs:** map and loop
+  instances carry a `scope` (outermost first: `[{"kind": "loop", "task":
+  "improve", "iteration": 2}]`) as part of their content-addressed node, and
+  every map/loop commit's cause names the task whose completion triggered it
+  (`"after": "revise#1"`) - why a node exists is answered by the history
+  alone. Shown in `GET /workflows/{id}/graph`.
+
 ## 0.1.2
 
 Workflows as Python functions that read like the patterns they implement -
