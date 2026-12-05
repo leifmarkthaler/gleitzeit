@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
+
+Agentic patterns: a planner can extend its own run, people approve steps from
+outside, seven tested multi-agent examples - and map, loops and join rules in
+the Python API.
+
+**Breaking:** a task is named with `name:` only. `id:` is an error now
+(`write name: fetch`); with both on one task, `id` was the name and `name` a
+label - move the label to `description`. Python API: `name=` instead of `id=`.
 
 ### Changed
 
