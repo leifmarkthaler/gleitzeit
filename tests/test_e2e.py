@@ -542,3 +542,16 @@ async def test_finished_runs_and_tasks_cannot_be_cancelled():
         with pytest.raises(Exception, match="409"):
             await c._request("POST", f"/tasks/{tasks['x']['task_id']}/cancel")
         assert (await c.get_workflow_status(tasks["x"]["workflow_id"])).status == "completed"
+
+
+
+@pytest.mark.asyncio
+async def test_explicit_inputs_are_not_overwritten_by_a_dependency_of_the_same_name():
+    status, tasks = await run([
+        py("plan", "result = {'text': 'a\\nb'}"),
+        {"id": "use", "type": "python", "depends_on": ["plan", "other"],
+         "params": {"inputs": {"plan": "${plan.text}"}, "code": "result = [inputs['plan'], inputs['other']]"}},
+        py("other", "result = 2"),
+    ])
+    assert status == "completed"
+    assert tasks["use"]["result"] == ["a\nb", 2]     # the author's value; other dependencies still injected

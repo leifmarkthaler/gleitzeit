@@ -1,0 +1,34 @@
+# Human in the loop: an agent drafts, a person approves, then it is published
+# (signal/wait - the run is "waiting" until the signal arrives).
+#
+#   gleitzeit submit examples/agentic/06_human_approval.yaml       # prints the run id
+#   gleitzeit signal send <run id> approve-post --payload '{"approved": true, "note": "ok"}'
+#
+# Needs: Claude Code CLI. 1 call with Haiku.
+
+name: agentic-human-approval
+tasks:
+  - id: draft
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "Write a one-sentence release note for a workflow engine that added loops.",
+             --model, haiku, --tools, ""]
+
+  - id: approval
+    depends_on: [draft]
+    type: signal
+    method: signal/wait
+    params:
+      signal_name: approve-post
+      timeout: 86400                  # a day; then the task fails
+
+  - id: publish
+    depends_on: [draft, approval]
+    type: python
+    params:
+      code: |
+        decision = inputs["approval"]["payload"]
+        result = ({"published": inputs["draft"]["stdout"], "note": decision.get("note")}
+                  if decision.get("approved") else {"published": None, "reason": "rejected"})

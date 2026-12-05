@@ -1,0 +1,65 @@
+# Reflection: critique and revise until a reviewer approves - at most 3 times (loop).
+#
+#   gleitzeit submit --show-result examples/agentic/04_reflection_loop.yaml
+#
+# Needs: Claude Code CLI. 1 + up to 6 calls with Haiku.
+
+name: agentic-reflection
+tasks:
+  - id: draft
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "Write two sentences explaining what a message queue is. Answer with the text only.",
+             --model, haiku, --tools, ""]
+
+  - id: improve
+    depends_on: [draft]
+    loop:
+      start: ${draft}                 # ${previous} in iteration 1; then the last revision
+      tasks:
+        - id: critique
+          type: shell
+          timeout: 180
+          params:
+            command: claude
+            args:
+              - -p
+              - |
+                Review this text for a beginner. If it is clear, correct and under 50 words,
+                answer only APPROVED. Otherwise list at most two concrete fixes.
+
+                ${previous.stdout}
+              - --model
+              - haiku
+              - --tools
+              - ""
+        - id: revise
+          depends_on: [critique]
+          type: shell
+          timeout: 180
+          params:
+            command: claude
+            args:
+              - -p
+              - |
+                Review: ${critique.stdout}
+
+                If the review is APPROVED, return the text below unchanged. Otherwise
+                rewrite it applying the fixes. Answer with the text only.
+
+                ${previous.stdout}
+              - --model
+              - haiku
+              - --tools
+              - ""
+      # exact answer, not a substring: "Not APPROVED" contains "APPROVED"
+      until: 'critique.stdout.strip().upper() == "APPROVED"'
+      max_iterations: 3
+
+  - id: final
+    depends_on: [improve]
+    type: python
+    params:
+      code: result = inputs["improve"]["stdout"]

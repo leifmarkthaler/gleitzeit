@@ -1,0 +1,55 @@
+# Planner: an agent decides the steps, the workflow grows while it runs.
+#
+# - `plan` asks Claude for subtopics;
+# - `dispatch` adds one research task per subtopic plus a summary to *this*
+#   run (${workflow.id}, client.add_tasks) - recorded as a new version of the
+#   run's graph, "added by planner" (GET /workflows/{id}/history).
+#
+# (For "the same step for every item" a map is simpler - see 01_fan_out.yaml.
+# A planner pays off when the steps differ, or depend on what was found.)
+#
+#   gleitzeit submit --show-result --timeout 600 examples/agentic/07_planner.yaml
+#
+# Needs: Claude Code CLI; Gleitzeit on this machine (the task finds the API
+# token itself). 1 + 3 + 1 calls with Haiku.
+
+name: agentic-planner
+tasks:
+  - id: plan
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "List 3 subtopics for a short explainer on workflow orchestration. One per line, no numbering, nothing else.",
+             --model, haiku, --tools, ""]
+
+  - id: dispatch
+    depends_on: [plan]
+    type: python
+    params:
+      inputs: {run: "${workflow.id}", plan: "${plan.stdout}"}
+      code: |
+        import asyncio, re
+        from gleitzeit.client import GleitzeitClient
+
+        topics = [line.strip(" -*") for line in inputs["plan"].splitlines() if line.strip()][:5]
+        claude = ["--model", "haiku", "--tools", ""]
+        tasks = [{"id": f"research_{i}", "type": "shell", "timeout": 180,
+                  "params": {"command": "claude",
+                             "args": ["-p", f"Explain '{t}' in two sentences.", *claude]}}
+                 for i, t in enumerate(topics)]
+        tasks.append({"id": "summary", "type": "shell", "timeout": 180,
+                      "depends_on": [t["id"] for t in tasks],
+                      "params": {"command": "claude", "args": [
+                          "-p", "Below are short texts about workflow orchestration, one per subtopic. "
+                                "Combine them into one paragraph of at most 100 words. "
+                                "Answer with the paragraph only.\n\n"
+                                + "\n\n".join(f"Text {i + 1}: $${{%s.stdout}}" % t["id"]
+                                                for i, t in enumerate(tasks)), *claude]}})
+
+        async def add():
+            async with GleitzeitClient() as client:
+                return await client.add_tasks(inputs["run"], tasks, author="planner")
+
+        added = asyncio.run(add())
+        result = {"topics": topics, "added": [t["key"] for t in added["tasks"]], "version": added["version"]}

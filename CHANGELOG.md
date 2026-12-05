@@ -11,9 +11,18 @@
   NAME --payload '{...}'` - e.g. a person approving a step a `signal/wait`
   task waits for. Kept until a task waits for it. Delivered by the same code
   as `signal/send` tasks (core/signals.py).
+- **examples/agentic/**: seven tested workflows for multi-agent patterns -
+  fan-out, race, local voting, reflection loop, router, human approval,
+  planner - with the Claude Code CLI and Ollama, and what we learned running
+  them.
 
 ### Fixed
 
+- A key the author set in `inputs` was overwritten by the result of a
+  dependency with the same name (`inputs: {plan: "${plan.stdout}"}` with a
+  dependency `plan` got the whole result). The author's value is kept.
+- `submit --show-result` showed the final tasks of the submitted file - not
+  tasks added while the run ran; it uses the graph at its latest version now.
 - A run stayed `running` while it waited for a signal (or timer) whenever a
   task after the waiting one had not started yet - "draft -> approval ->
   publish" never showed `waiting`. The run's status now comes from what is in

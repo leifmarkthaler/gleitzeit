@@ -92,10 +92,13 @@ async def resolve_task_parameters(redis, task: Dict, workflow_id: str) -> Dict:
         task.pop('unresolved', None)
 
     # Automatically inject dependency results as inputs, keyed by the id the
-    # user gave each dependency (inputs["fetch"]), not the internal UUID
+    # user gave each dependency (inputs["fetch"]), not the internal UUID. A key
+    # the author set in `inputs` is kept: `inputs: {plan: "${plan.stdout}"}`
+    # used to be overwritten by the whole result of the dependency "plan".
     dependencies = task.get('dependencies', [])
     if dependencies:
         inputs = task['params'].get('inputs', {})
+        explicit = set(inputs) if isinstance(inputs, dict) else set()
         id_to_key = {v: k for k, v in (await task_keys(redis, workflow_id)).items()}
 
         # with a join rule: which dependencies completed, failed, were skipped...
@@ -110,6 +113,8 @@ async def resolve_task_parameters(redis, task: Dict, workflow_id: str) -> Dict:
             dep_status = (task_status or {}).get(b'status', b'pending').decode()
             join_summary.setdefault(dep_status, []).append(dep_key)
 
+            if dep_key in explicit:
+                continue                    # the author's value stays
             if task_status and b'result' in task_status and dep_status == 'completed':
                 # Parse the result
                 try:

@@ -1,0 +1,67 @@
+# Router: an agent classifies, only the matching branch runs, the branches
+# merge again (validation tasks with on_failure: skip + join: any_succeeded).
+#
+#   gleitzeit submit --show-result examples/agentic/05_router.yaml
+#
+# Needs: Claude Code CLI. 2 calls with Haiku.
+
+name: agentic-router
+tasks:
+  - id: message
+    type: python
+    params:
+      code: result = "The export button does nothing when I click it."
+
+  - id: classify
+    depends_on: [message]
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "Classify this message as bug or question. Answer with one word.\n\n${message}",
+             --model, haiku, --tools, ""]
+
+  - id: is_bug
+    depends_on: [classify]
+    type: validation
+    method: validation/evaluate
+    params:
+      conditions: [{name: bug, expression: '"bug" in category.lower()'}]
+      mode: all
+      on_failure: skip
+      context: {category: "${classify.stdout}"}
+
+  - id: is_question
+    depends_on: [classify]
+    type: validation
+    method: validation/evaluate
+    params:
+      conditions: [{name: question, expression: '"bug" not in category.lower()'}]
+      mode: all
+      on_failure: skip
+      context: {category: "${classify.stdout}"}
+
+  - id: bug_report
+    depends_on: [is_bug, message]
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "Write a one-line bug report title for: ${message}", --model, haiku, --tools, ""]
+
+  - id: answer_question
+    depends_on: [is_question, message]
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "Answer this question in one sentence: ${message}", --model, haiku, --tools, ""]
+
+  - id: reply                         # runs after whichever branch ran
+    depends_on: [bug_report, answer_question]
+    join: any_succeeded
+    type: python
+    params:
+      code: |
+        branch = inputs["_join"]["completed"][0]
+        result = {"branch": branch, "text": inputs[branch]["stdout"]}

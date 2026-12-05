@@ -102,6 +102,10 @@ Gleitzeit can execute:
 - **File operations** (`type: 'file'`)
 - **Command-line programs** (`type: 'shell'`, e.g. the Claude Code CLI) - [docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md)
 
+## Agentic patterns
+
+Runnable multi-agent workflows (fan-out, race, voting, reflection loop, router, human approval, planner) with the Claude Code CLI and Ollama: [examples/agentic/](examples/agentic/).
+
 ## Example Workflow
 
 In Python ([docs/PYTHON_API.md](docs/PYTHON_API.md)):

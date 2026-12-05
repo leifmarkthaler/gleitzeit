@@ -67,6 +67,14 @@ def _final_task_names(workflow: dict) -> set:
     return {t.get('name') or t.get('id') for t in tasks if t.get('id') not in needed}
 
 
+def _final_task_names_at_head(graph: dict) -> set:
+    """The final tasks of a run's graph (GET /workflows/{id}/graph) - map and
+    loop instances excluded (their map / loop task stands for them)."""
+    tasks = [t for t in graph.get('tasks') or [] if not t.get('instance_of')]
+    needed = {dep for t in tasks for dep in t.get('depends_on') or []}
+    return {t['key'] for t in tasks if t['key'] not in needed}
+
+
 def _show_result(result) -> str:
     """A result for the terminal: a command's output as text, anything else as JSON."""
     if isinstance(result, dict) and 'stdout' in result and 'exit_code' in result:
@@ -105,7 +113,10 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
                         click.echo(f"   - {task.get('name')}: {task.get('status')}"
                                    + (f"  ({str(error)[:120]})" if error else ""))
                     if show_result:
-                        final = _final_task_names(workflow)
+                        try:            # the graph at its latest version: tasks added while it ran too
+                            final = _final_task_names_at_head(await client.get_workflow_graph(response.workflow_id))
+                        except Exception:
+                            final = _final_task_names(workflow)
                         for task in tasks:
                             if task.get('name') in final and task.get('status') == 'completed':
                                 result = await client.get_task_result(task['task_id'], response.workflow_id)

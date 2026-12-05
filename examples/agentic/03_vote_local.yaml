@@ -1,0 +1,30 @@
+# Voting with a local model: three independent judgements, majority wins
+# (map over samples, then a tally).
+#
+#   gleitzeit submit --show-result examples/agentic/03_vote_local.yaml
+#
+# Needs: Ollama with the model below (`ollama pull qwen3.5:4b`) - or set your own.
+
+name: agentic-vote-local
+tasks:
+  - id: judge
+    map: [1, 2, 3]                    # three samples of the same question
+    max_items: 5
+    join: {min_succeeded: 2}          # two answers are enough for a majority
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      options: {temperature: 0.8}
+      prompt: |
+        Review: "The setup took two minutes and the docs answered every question."
+        Is this review positive? Answer with one word: yes or no.
+
+  - id: verdict
+    depends_on: [judge]
+    type: python
+    params:
+      code: |
+        votes = [a["response"].strip().lower().startswith("yes") for a in inputs["judge"] if a]
+        result = {"positive": sum(votes) > len(votes) / 2, "votes": votes}

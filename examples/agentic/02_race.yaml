@@ -1,0 +1,28 @@
+# Race: ask several models, take the first answer, stop the others
+# (map + join: first_succeeded + cancel_remaining).
+#
+#   gleitzeit submit --show-result examples/agentic/02_race.yaml
+#
+# Needs: Claude Code CLI. One call each to Haiku and Sonnet (the slower one is stopped).
+
+name: agentic-race
+tasks:
+  - id: answer
+    map: [haiku, sonnet]
+    max_items: 5
+    join: first_succeeded
+    cancel_remaining: true
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "In one sentence: why do workflow engines record task attempts?",
+             --model, "${item}", --tools, ""]
+
+  - id: winner
+    depends_on: [answer]
+    type: python
+    params:
+      code: |
+        models = ["haiku", "sonnet"]
+        result = [{"model": m, "answer": a["stdout"]} for m, a in zip(models, inputs["answer"]) if a][0]
