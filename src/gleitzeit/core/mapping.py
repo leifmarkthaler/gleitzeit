@@ -25,10 +25,11 @@ More than `max_items`, or no list: the collector fails.
 Pure - no Redis here.
 """
 
-import json
 import re
 import uuid
 from typing import Any, Dict, List, Optional
+
+from . import scopes
 
 MAP_FIELDS = ("map", "max_items")
 MAX_ITEMS_LIMIT = 1000          # per map (design: limits)
@@ -36,8 +37,6 @@ DEFAULT_MAX_ITEMS = 100         # without max_items: a map stays bounded anyway
 ITEM = "item"
 ITEM_INDEX = "item_index"
 
-_FULL = re.compile(r"^\$\{(item(?:\.[^}]+)?|item_index)\}$")
-_EMBEDDED = re.compile(r"(?<!\$)\$\{(item(?:\.[^}]+)?|item_index)\}")
 _SOURCE = re.compile(r"^\$\{([^}.]+)(\.[^}]+)?\}$")
 
 
@@ -66,38 +65,14 @@ def source_task(spec: Any) -> Optional[str]:
     return None
 
 
-def _lookup(item: Any, path: str, index: int) -> Any:
-    if path == ITEM_INDEX:
-        return index
-    value = item
-    for field in path.split(".")[1:]:
-        if isinstance(value, dict) and field in value:
-            value = value[field]
-        elif isinstance(value, list) and field.lstrip("-").isdigit() and -len(value) <= int(field) < len(value):
-            value = value[int(field)]
-        else:
-            raise MapError(f"${{{path}}}: item {index} has no '{field}'")
-    return value
-
-
 def substitute(value: Any, item: Any, index: int) -> Any:
     """`value` with ${item...} / ${item_index} filled in: a whole-string
     reference keeps the element's type; embedded ones become text (JSON for
-    lists and dicts)."""
-    if isinstance(value, str):
-        full = _FULL.match(value)
-        if full:
-            return _lookup(item, full.group(1), index)
-
-        def text(m):
-            v = _lookup(item, m.group(1), index)
-            return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-        return _EMBEDDED.sub(text, value)
-    if isinstance(value, dict):
-        return {k: substitute(v, item, index) for k, v in value.items()}
-    if isinstance(value, list):
-        return [substitute(v, item, index) for v in value]
-    return value
+    lists and dicts) - core/scopes.py."""
+    try:
+        return scopes.rewrite(value, values={ITEM: item, ITEM_INDEX: index}, fields=[ITEM])
+    except scopes.ScopeError as e:
+        raise MapError(f"${{{e.reference}}}: item {index} has no '{e.field}'")
 
 
 def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any]]:

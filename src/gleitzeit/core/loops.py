@@ -35,12 +35,13 @@ re-run.
 Pure - no Redis here.
 """
 
-import json
 import re
 import uuid
 from typing import Any, Dict, List, Optional
 
 from simpleeval import SimpleEval
+
+from . import scopes
 
 MAX_ITERATIONS_LIMIT = 100
 PREVIOUS, ITERATION = "previous", "iteration"
@@ -84,57 +85,24 @@ def final_key(spec: Dict[str, Any]) -> str:
     return finals[0]
 
 
-def _lookup(value: Any, path: List[str], what: str) -> Any:
-    for field in path:
-        if isinstance(value, dict) and field in value:
-            value = value[field]
-        elif isinstance(value, list) and field.lstrip("-").isdigit() and -len(value) <= int(field) < len(value):
-            value = value[int(field)]
-        else:
-            raise LoopError(f"${{{what}}}: no '{field}'")
-    return value
-
-
 def rewrite(value: Any, iteration: int, local: set, previous: Any) -> Any:
     """Body parameters for one iteration: ${local} -> ${local#n}; ${iteration}
     -> n; ${previous} -> `previous`: a reference string ("${task#k}" or the
     loop's `start` reference) is kept as a reference (resolved when the task
-    runs), any other value is put in (whole: its type; in text: as text)."""
+    runs), any other value is put in (whole: its type; in text: as text) -
+    core/scopes.py."""
     previous_ref = previous[2:-1] if isinstance(previous, str) and re.fullmatch(r"\$\{[^}]+\}", previous) else None
-
-    def one(ref: str):
-        """(replacement text, literal value or _NONE)"""
-        head, *path = ref.split(".")
-        if head == ITERATION and not path:
-            return None, iteration
-        if head == PREVIOUS:
-            if previous_ref is not None:
-                return "${" + ".".join([previous_ref] + path) + "}", _NONE
-            return None, _lookup(previous, path, ref)
-        if head in local:
-            return "${" + ".".join([instance_key(head, iteration)] + path) + "}", _NONE
-        return "${" + ref + "}", _NONE
-
-    if isinstance(value, str):
-        whole = _REF.fullmatch(value)
-        if whole:
-            text, literal = one(whole.group(1))
-            return literal if literal is not _NONE else text
-
-        def sub(m):
-            text, literal = one(m.group(1))
-            if literal is _NONE:
-                return text or ""
-            return literal if isinstance(literal, str) else json.dumps(literal, ensure_ascii=False)
-        return _REF.sub(sub, value)
-    if isinstance(value, dict):
-        return {k: rewrite(v, iteration, local, previous) for k, v in value.items()}
-    if isinstance(value, list):
-        return [rewrite(v, iteration, local, previous) for v in value]
-    return value
-
-
-_NONE = object()
+    values: Dict[str, Any] = {ITERATION: iteration}
+    references: Dict[str, str] = {}
+    if previous_ref is not None:
+        references[PREVIOUS] = previous_ref
+    else:
+        values[PREVIOUS] = previous
+    try:
+        return scopes.rewrite(value, values=values, fields=[PREVIOUS], references=references,
+                              local=local, suffix=f"#{iteration}")
+    except scopes.ScopeError as e:
+        raise LoopError(str(e))
 
 
 def iteration_tasks(collector: Dict[str, Any], iteration: int,
