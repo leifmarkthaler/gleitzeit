@@ -10,6 +10,12 @@
   `map=` on the task helpers. `gz.loop(review, start=..., until=...)` also
   takes a single task as its body. A workflow function's `return` value is
   `run.result`.
+- **Combinators** for common multi-agent patterns: `gz.first` (a race - the
+  first result, the others stopped), `gz.quorum(n, ...)`, `gz.all(...,
+  tolerate=True)`, `gz.approval(signal)` (wait for a person), `gz.when(condition,
+  value, then=, otherwise=)` (decided at run time). Each is built from map,
+  join rules, validation and signals. Validation tasks also take a whole
+  result as `context` (its fields by name, the whole as `value`).
 - `max_items` is optional: default 100 (YAML and Python); more items fail the
   map with a hint.
 - In a loop's `until`, the fields of the iteration's result can be used

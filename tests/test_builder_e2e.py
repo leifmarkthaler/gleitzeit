@@ -1,5 +1,6 @@
 """Python-defined workflows against a running Gleitzeit (`gleitzeit serve`)."""
 
+import asyncio
 import json
 import uuid
 
@@ -167,3 +168,66 @@ def test_run_result_and_until_on_the_result_fields():
 
     run = wf.run(0, api_url=API_URL, timeout=120)
     assert run.status == "completed" and run.result == {"round": 2, "approved": True}
+
+
+@gleitzeit.task
+def nap(seconds):
+    import time
+    time.sleep(seconds)
+    return seconds
+
+
+@gleitzeit.task
+def kind_of(kind):
+    return {"category": kind}
+
+
+@gleitzeit.task
+def on_bug(t):
+    return "bug"
+
+
+@gleitzeit.task
+def on_other(t):
+    return "other"
+
+
+def test_combinators_run():
+    @gleitzeit.workflow
+    def wf():
+        return gleitzeit.all(
+            gleitzeit.first(nap, [0.2, 5, 5]),
+            gleitzeit.quorum(2, nap, [0.1, 0.2, 5]),
+            gleitzeit.all(words(), broken(), tolerate=True),
+            gleitzeit.when("category == 'bug'", kind_of("bug"), then=on_bug, otherwise=on_other, name="r1"),
+            gleitzeit.when("category == 'bug'", kind_of("idea", name="k2"), then=on_bug, otherwise=on_other, name="r2"),
+            name="summary")
+
+    run = wf.run(api_url=API_URL, timeout=120)
+    first, quorum, tolerated, r1, r2 = run.result
+    assert first == 0.2 and sorted(quorum) == [0.1, 0.2]
+    assert tolerated == [["a", "bb", "ccc"], None] and (r1, r2) == ("bug", "other")
+    assert run.status == "completed_with_failures"           # broken, tolerated by gz.all
+    cancelled = [k for k, t in run.tasks.items() if t.get("status") == "cancelled"]
+    assert len(cancelled) == 3                                 # the two slow racers, the slow third voter
+
+
+@pytest.mark.asyncio
+async def test_approval_waits_for_a_signal():
+    @gleitzeit.workflow
+    def wf():
+        decision = gleitzeit.approval("ok-to-go", after=words())
+        return both(words(name="w2"), decision)
+
+    wf_id = await wf.submit_async(api_url=API_URL)
+    async with GleitzeitClient(API_URL) as c:
+        for _ in range(60):
+            if (await c.get_workflow_status(wf_id)).status == "waiting":
+                break
+            await asyncio.sleep(0.25)
+        sent = await c.send_signal(wf_id, "ok-to-go", {"approved": True})
+        status = (await c.wait_for_workflow(wf_id, timeout=30)).status
+        tasks = {t["name"]: t for t in await c.get_workflow_tasks(wf_id)}
+        result = await c.get_task_result(tasks["both"]["task_id"], wf_id)
+    assert sent["waiting_tasks"] == 1 and status == "completed"
+    assert result == [["a", "bb", "ccc"], {"approved": True}]

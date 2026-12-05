@@ -290,3 +290,35 @@ def test_a_loop_body_must_return_its_last_task():
         gleitzeit.loop(body, max_iterations=2)
     with pytest.raises(DefinitionError, match="last"):
         wf.to_dict()
+
+
+# ---------------------------------------------------------------- combinators
+
+def test_combinators_build_on_map_and_join_rules():
+    @gleitzeit.workflow
+    def wf():
+        gleitzeit.first(size, ["a", "bb"])
+        gleitzeit.first(size("x", name="sx"), size("y", name="sy"), name="race")
+        gleitzeit.quorum(2, size, ["a", "b", "c"])
+        gleitzeit.all(size("p", name="sp"), size("q", name="sq"), tolerate=True, name="both")
+        gleitzeit.approval("go", after=word_list())
+        gleitzeit.when("ok == True", judge("abc"), then=lambda v: size("z", name="yes_branch"), name="route")
+
+    t = {t["name"]: t for t in wf.to_dict()["tasks"]}
+    assert t["first_size_candidates"]["join"] == "first_succeeded" and t["first_size_candidates"]["cancel_remaining"]
+    assert t["first_size"]["depends_on"] == ["first_size_candidates"]
+    assert t["race"]["join"] == "first_succeeded" and t["race"]["depends_on"] == ["sx", "sy"]
+    assert t["quorum_size_candidates"]["join"] == {"min_succeeded": 2}
+    assert t["both"]["join"] == "all_done" and t["both"]["depends_on"] == ["sp", "sq"]
+    assert t["approval_go"]["params"] == {"signal_name": "go", "timeout": 86400}
+    assert t["approval_go"]["depends_on"] == ["word_list"] and "timeout" not in t["approval_go"]
+    assert t["route_yes"]["params"]["context"] == "${judge}"
+    assert "route_yes" in t["yes_branch"]["depends_on"] and t["route"]["join"] == "any_succeeded"
+
+
+def test_quorum_needs_enough_results():
+    @gleitzeit.workflow
+    def wf():
+        gleitzeit.quorum(3, size("a"), size("b", name="sb"))
+    with pytest.raises(DefinitionError, match="only 2 results"):
+        wf.to_dict()

@@ -43,6 +43,7 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Union, overload
 
 __all__ = ["task", "workflow", "shell", "http", "ollama", "python", "custom", "map_", "loop",
+           "first", "quorum", "all_", "approval", "when",
            "item_index", "iteration",
            "run_file", "run_file_async", "Ref", "Run", "Workflow", "DefinitionError", "TaskFailed"]
 
@@ -341,6 +342,164 @@ def map_(fn: Callable, items, *args, max_items: Optional[int] = None, name: Opti
     params = task.pop("params")
     task["params"] = params                       # keep params last, as _add_task does
     return outer.add(task)
+
+
+# ---------------------------------------------------------------- combinators
+
+def _collect(refs: List[Ref], body: str, *, base: str, name: Optional[str], join=None,
+             cancel_remaining=None) -> Ref:
+    """A small Python task over other tasks' results - those that completed are
+    in its `inputs` (by task name), the others are missing: `values` is the
+    list in the given order (None for a missing one), `done` says which
+    completed. `body` sets `result`."""
+    graph = _graph(f"gz.{base}()")
+    spec = [(r._task, list(r._path)) for r in refs]
+    code = textwrap.dedent(f'''
+        _REFS = {spec!r}
+        def _get(task, path):
+            value = inputs.get(task)
+            for key in path:
+                if isinstance(value, dict):
+                    value = value.get(key)
+                elif isinstance(value, list) and key.lstrip("-").isdigit() and -len(value) <= int(key) < len(value):
+                    value = value[int(key)]
+                else:
+                    value = None
+            return value
+        done = [task in inputs for task, _ in _REFS]
+        values = [_get(task, path) if ok else None for (task, path), ok in zip(_REFS, done)]
+        ''').lstrip() + body + "\n"
+    task_name = graph.new_id(name, base, explicit=name is not None)
+    deps = list(dict.fromkeys(r._task for r in refs))
+    return _add_task(graph, task_name, "python", {"code": code}, depends_on=deps,
+                     options=_options(join, None, cancel_remaining))
+
+
+def _refs(values, where: str) -> List[Ref]:
+    refs = list(values)
+    if not refs or not all(isinstance(r, Ref) and not isinstance(r, _Placeholder) for r in refs):
+        raise DefinitionError(f"{where}: give tasks' results (or a function and items)")
+    return refs
+
+
+def _fn_name(fn) -> str:
+    return getattr(getattr(fn, "fn", fn), "__name__", "task")
+
+
+def first(fn_or_result, *rest, name: Optional[str] = None, max_items: Optional[int] = None, **kwargs) -> Ref:
+    """The first result that completes; the others are stopped.
+
+        gz.first(ask, ["haiku", "sonnet"])          # the same task over items (a race)
+        gz.first(ask_claude(q), ask_ollama(q))      # different tasks
+
+    The result is the winner's result (not a list)."""
+    if callable(fn_or_result) and not isinstance(fn_or_result, Ref):
+        if len(rest) < 1:
+            raise DefinitionError("gz.first(fn, items): give the items")
+        base = name or f"first_{_fn_name(fn_or_result)}"
+        candidates = map_(fn_or_result, rest[0], *rest[1:], max_items=max_items, name=f"{base}_candidates",
+                          join="first_succeeded", cancel_remaining=True, **kwargs)
+        return _collect([candidates], "result = next((v for v in values[0] or [] if v is not None), None)",
+                        base="first", name=base)
+    refs = _refs((fn_or_result,) + rest, "gz.first")
+    return _collect(refs, "result = next(v for v, ok in zip(values, done) if ok)", base="first", name=name,
+                    join="first_succeeded", cancel_remaining=True)
+
+
+def quorum(n: int, fn_or_result, *rest, name: Optional[str] = None, cancel_remaining: bool = True,
+           max_items: Optional[int] = None, **kwargs) -> Ref:
+    """The first `n` results that complete (a list); by default the others are
+    stopped then (cancel_remaining=False lets them finish).
+
+        gz.quorum(2, judge, [draft, draft, draft])   # three judgements, two are enough
+        gz.quorum(2, a(), b(), c())"""
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        raise DefinitionError("gz.quorum(n, ...): n must be a whole number >= 1")
+    if callable(fn_or_result) and not isinstance(fn_or_result, Ref):
+        if len(rest) < 1:
+            raise DefinitionError("gz.quorum(n, fn, items): give the items")
+        base = name or f"quorum_{_fn_name(fn_or_result)}"
+        candidates = map_(fn_or_result, rest[0], *rest[1:], max_items=max_items, name=f"{base}_candidates",
+                          join={"min_succeeded": n}, cancel_remaining=cancel_remaining or None, **kwargs)
+        return _collect([candidates], f"result = [v for v in values[0] or [] if v is not None][:{n}]",
+                        base="quorum", name=base)
+    refs = _refs((fn_or_result,) + rest, "gz.quorum")
+    if n > len(refs):
+        raise DefinitionError(f"gz.quorum({n}, ...): only {len(refs)} results given")
+    return _collect(refs, f"result = [v for v, ok in zip(values, done) if ok][:{n}]", base="quorum", name=name,
+                    join={"min_succeeded": n}, cancel_remaining=cancel_remaining or None)
+
+
+def all_(*results, tolerate: bool = False, name: Optional[str] = None) -> Ref:
+    """The results as one list, in order. With tolerate=True it waits for all
+    of them however they end, and a failed one is None (the run continues -
+    completed_with_failures); without, a failure fails the run as usual."""
+    refs = _refs(results, "gz.all")
+    return _collect(refs, "result = values", base="all", name=name, join="all_done" if tolerate else None)
+
+
+def approval(signal: str, *, after=None, timeout: int = 86400, name: Optional[str] = None) -> Ref:
+    """Wait for a person (or another system): the run is `waiting` until the
+    signal arrives - `gleitzeit signal send <run> <signal> --payload '{...}'`.
+    The result is the signal's payload. `after`: tasks to wait for first."""
+    after = after if isinstance(after, (list, tuple)) else ([after] if after is not None else [])
+    graph = _graph("gz.approval()")
+    base = re.sub(r"[^A-Za-z0-9_-]", "_", f"approval_{signal}")
+    # the wait's own timeout is a parameter of signal/wait (seconds, a day by
+    # default) - not the task's timeout, which limits handlers to an hour
+    ref = _add_task(graph, graph.new_id(name, base, explicit=name is not None), "signal",
+                    {"signal_name": signal, "timeout": timeout}, method="signal/wait", depends_on=list(after))
+    return ref.payload
+
+
+def _branch(fn, value, check: Ref, where: str) -> Ref:
+    """Record what `fn(value)` adds; every task of it waits for `check` (skipped
+    with it when the condition does not hold)."""
+    outer = _graph(where)
+    recorder = _Graph()
+    recorder.ids = set(outer.ids)
+    token = _current.set(recorder)
+    try:
+        returned = fn(value)
+    finally:
+        _current.reset(token)
+    local = {t["name"] for t in recorder.tasks}
+    if not recorder.tasks or not isinstance(returned, Ref) or returned._task not in local:
+        raise DefinitionError(f"{where}: the branch must add tasks and return a task's result")
+    for t in recorder.tasks:
+        deps = [d for d in t.get("depends_on", []) if d in local or d in outer.ids or d in t.get("_explicit", ())]
+        t["depends_on"] = list(dict.fromkeys(deps + [check._task]))
+        params = t.pop("params")
+        t["params"] = params
+        outer.add(t)
+    return returned
+
+
+def when(condition: str, value, then: Callable, otherwise: Optional[Callable] = None,
+         name: Optional[str] = None) -> Ref:
+    """Decide at run time: `then(value)` if `condition` holds for `value`, else
+    `otherwise(value)`; the result is the branch that ran. The condition is an
+    expression over the value's fields (`"score > 0.8"`) or `value` itself
+    (`"value > 3"`). Without `otherwise` the result is skipped when the
+    condition does not hold (and so is what depends on it).
+
+        reply = gz.when("category == 'bug'", ticket, then=file_bug, otherwise=answer)"""
+    if not isinstance(value, Ref) or isinstance(value, _Placeholder):
+        raise DefinitionError("gz.when(condition, value, ...): value must be a task's result")
+    graph = _graph("gz.when()")
+    base = name or "when"
+
+    def check(expression, suffix):
+        return custom("validation", method="validation/evaluate", name=graph.new_id(None, f"{base}_{suffix}", False),
+                      conditions=[{"name": suffix, "expression": expression}], mode="all", on_failure="skip",
+                      context=value)
+    yes = check(condition, "yes")
+    results = [_branch(then, value, yes, "gz.when(then=...)")]
+    if otherwise is not None:
+        no = check(f"not ({condition})", "no")
+        results.append(_branch(otherwise, value, no, "gz.when(otherwise=...)"))
+    return _collect(results, "result = next(v for v, ok in zip(values, done) if ok)", base=base,
+                    name=name, join="any_succeeded")
 
 
 # ---------------------------------------------------------------- loops

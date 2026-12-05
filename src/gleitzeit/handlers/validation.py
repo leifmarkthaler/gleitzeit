@@ -110,6 +110,12 @@ class ValidationHandler(BaseHandler):
         conditions = task.params.get('conditions', [])
         mode = task.params.get('mode', 'all')
         context = task.params.get('context', {})
+        # A whole result as context (gz.when): its fields by name, and the
+        # whole value as `value` - also for a value that is not a dict
+        if isinstance(context, dict):
+            context = {"value": context, **context}
+        else:
+            context = {"value": context}
         on_failure = task.params.get('on_failure', 'skip')
 
         logger.debug(f"Evaluating {len(conditions)} conditions with mode={mode}")
