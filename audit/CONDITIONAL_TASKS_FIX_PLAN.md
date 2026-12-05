@@ -566,7 +566,7 @@ tasks:
      - Common patterns
 
 2. **Update WebSocket examples**
-   - File: `docs/python-client-websocket-examples.md`
+   - File: `docs/archive/0.1/python-client-websocket-examples.md`
    - Add section on monitoring conditional workflows
    - Show TASK_SKIPPED and TASK_BLOCKED events
 

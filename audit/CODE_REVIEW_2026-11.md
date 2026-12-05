@@ -143,7 +143,7 @@ No state transition uses MULTI or Lua; each one is a sequence of separate comman
 |---|---|
 | `client.list_workflows()` | Reads `workflow_ids`, but the server returns `workflows`, so it **always returns `[]`**. |
 | `get_configuration()`, `get_rate_limit_status()` | The server always returns 500. |
-| `docs/api/QUICK_START.md` | Puts the code under `"config"`; the loader reads `params`. |
+| `docs/getting-started.md` | Puts the code under `"config"`; the loader reads `params`. |
 | QUICK_START, `examples/client_example.py` | Call `*_sync` methods that exist only in the dead `client_old.py`. |
 | `examples/10_vllm_llm.py` | Uses the wrong return types and a method that doesn't exist. |
 | `TaskStatus.result` | Always None, because the server returns it nested under `state.result`. |

@@ -351,7 +351,8 @@ class HttpHandler(BaseHandler):
             if response.status not in expected:
                 content = await response.text()
                 raise GleitzeitError(
-                    f"Unexpected status code: {response.status}",
+                    # "HTTP <status>": the retry rules decide by it (4xx is not retried)
+                    f"HTTP {response.status} from {params.get('url')}: not an expected status {expected}",
                     code=ErrorCode.PROVIDER_ERROR,
                     data={
                         'expected': expected,

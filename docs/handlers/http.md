@@ -1,0 +1,153 @@
+# HTTP handler
+
+Calls an HTTP API as a task (`type: http`; also `rest`, `api`). The task's
+result is the parsed response body. The task fields are in
+[workflows.md](../workflows.md).
+
+```yaml
+name: http-example
+tasks:
+  - name: login
+    type: http
+    method: http/post
+    params:
+      url: https://auth.example.com/token
+      json: {client_id: reports, client_secret: "..."}
+
+  - name: orders
+    type: http
+    depends_on: [login]
+    params:
+      url: https://api.example.com/orders
+      params: {status: open, limit: 50}
+      auth: {type: bearer, token: "${login.access_token}"}
+      expected_status: 200
+
+  - name: count
+    type: python
+    depends_on: [orders]
+    params:
+      code: result = len(inputs["orders"]["items"])
+```
+
+## Methods
+
+The HTTP verb is the task's `method`: `http/get` (the default), `http/post`,
+`http/put`, `http/patch`, `http/delete`. A `method` inside `params` is a
+validation error ("'method' is not a parameter - the HTTP method is the task's
+method").
+
+## Parameters
+
+| Parameter | Default | |
+|---|---|---|
+| `url` | required | The URL |
+| `headers` | - | A dict of headers |
+| `params` | - | Query parameters (a dict); `true`/`false` are sent as `true`/`false`, `null` as an empty value |
+| `json` | - | A request body sent as JSON (sets `Content-Type: application/json`) |
+| `data` | - | A form body (ignored when `json` is given) |
+| `auth` | - | `{type: bearer, token: ...}`, `{type: basic, username: ..., password: ...}` or `{type: api_key, key: ..., header_name: X-API-Key}` |
+| `timeout` | 30 | Seconds for the request (see below) |
+| `expected_status` | - | A status code or a list; any other status fails the task |
+| `response_type` | `auto` | `json`, `text`, `binary`, or `auto`: JSON for an `application/json` content type, text for `text/*`, else binary |
+| `extract_path` | - | A JSONPath (`$.data.items`): the result is its first match instead of the whole body |
+| `verify_ssl` | `true` | `false` skips certificate checks (test servers only) |
+| `rate_limit` | - | Requests per second: requests with the same key start at least 1/N s apart - per worker process |
+| `rate_limit_key` | the URL | Requests sharing a key share the limit (e.g. one key per API) |
+
+Values can come from other tasks (`${login.access_token}`, a whole result
+`${order}` as the `json` body) and from the run (`${workflow.id}` - e.g. a
+callback URL). A reference that cannot be resolved fails the task with
+`[TASK_PARAMETER_ERROR]` instead of sending the `${...}` text. There is no
+`${env.*}`: credentials are literal values in the definition or come from an
+upstream task - either way they are stored in Redis and in the run's archive.
+
+**Two timeouts.** `params.timeout` (default 30 s) limits the request itself.
+The task's `timeout` (default 300 s) is not applied to the request; it is used
+to detect a lost attempt (still running 60 s past it).
+
+**Rate limits** are per worker process: with several task execution workers
+(or machines) the total is a multiple. They space out requests that would
+start at the same time, e.g. the items of a map.
+
+## Result
+
+The result is the response body: a JSON value, or text. `${orders.items.0.id}`
+and `inputs["orders"]` address the body directly. The status code, response
+headers and final URL (after redirects) are stored in the task's metadata, not
+in the result.
+
+`binary` bodies are stored as text (decoded as UTF-8, invalid bytes replaced) -
+the handler is not meant for downloading files.
+
+## Status codes, errors, retries
+
+| Answer | The task |
+|---|---|
+| below 500, no `expected_status` | completes with the body (a 404 is a result - check it, or set `expected_status`) |
+| 5xx, no `expected_status` | fails (`HTTP 503 from <url>: <body>`), retried |
+| a status not in `expected_status` | fails (`[PROVIDER_ERROR] Unexpected status code: 404`), retried as configured |
+| request timed out, connection error | fails (`HTTP request timed out after 30s`, `HTTP client error: ...`), retried |
+| `extract_path` has no match | fails `[TASK_RESULT_INVALID]`, not retried |
+| `auth` incomplete, unknown `response_type`, bad `rate_limit` | fails `[TASK_PARAMETER_ERROR]`, not retried |
+
+`response_type: json` with a response whose content type is not JSON is a
+client error (retried); use `auto` or `text` for such APIs. Retry settings:
+[retries](../features/retries.md).
+
+## Configuration
+
+The HTTP handler reads no settings from `gleitzeit.yaml`: everything is a task
+parameter. (The `handlers.http.config` keys in the sample configuration -
+`timeout`, `max_retries`, `allowed_hosts`, `default_headers` - have no
+effect.)
+
+## Example: one request per page
+
+A [map](../patterns/map.md) makes one task per item - here per page, at most
+two requests per second:
+
+```yaml
+name: http-example
+tasks:
+  - name: pages
+    type: http
+    map: [1, 2, 3, 4]
+    max_items: 4
+    params:
+      url: https://api.example.com/orders
+      params: {page: "${item}"}
+      rate_limit: 2
+      rate_limit_key: api.example.com
+
+  - name: merge
+    type: python
+    depends_on: [pages]
+    params:
+      code: result = [order for page in inputs["pages"] for order in page["items"]]
+```
+
+For a number of pages known only at run time, let an earlier task return the
+list (`map: ${first_page.page_numbers}`).
+
+## Polling until something is ready
+
+A [loop](../patterns/loop.md) with a timer task between requests:
+
+```yaml
+name: http-example
+tasks:
+  - name: wait_for_export
+    loop:
+      max_iterations: 20
+      on_limit: fail
+      until: check.status == 'done'
+      tasks:
+        - name: pause
+          type: timer
+          params: {duration: 30}
+        - name: check
+          type: http
+          depends_on: [pause]
+          params: {url: https://api.example.com/exports/42}
+```

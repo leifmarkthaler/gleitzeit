@@ -439,3 +439,18 @@ class TestOllamaHandler:
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("protocol", ["ollama", "vllm"])
+async def test_an_open_circuit_fails_the_task_with_a_retryable_code(protocol):
+    """It built a TaskResult without the task id (a validation error was raised
+    instead of a failed task)."""
+    from gleitzeit.handlers.vllm import VllmHandler
+    handler = (OllamaHandler if protocol == "ollama" else VllmHandler)({'base_url': 'http://localhost:1'})
+    task = Task(id='t-open', workflow_id='wf', name='ask', protocol=f'{protocol}/v1',
+                method='ollama/generate' if protocol == 'ollama' else 'vllm/completions',
+                params={'prompt': 'hi', 'model': 'm'})
+    with patch.object(handler.circuit_breaker, 'is_open', return_value=True):
+        result = await handler.execute(task)
+    assert result.status == TaskStatus.FAILED and result.task_id == 't-open'
+    assert result.error.startswith("[PROVIDER_NOT_AVAILABLE]") and "circuit breaker open" in result.error

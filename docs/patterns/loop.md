@@ -1,9 +1,11 @@
 # Loops with a limit
 
 Repeat a few steps until a condition holds - revise until a reviewer approves,
-retry a search with a refined query - at most N times.
+retry a search with a refined query - at most N times. The other task fields
+are in [workflows.md](../workflows.md).
 
 ```yaml
+name: loop-example
 tasks:
   - name: draft
     type: python
@@ -39,7 +41,8 @@ tasks:
 
 1. When the loop's dependencies are done, iteration 1 is added to the run:
    `critique#1`, `revise#1` - a new version of the run's graph
-   ([run history](../features/run_history.md), cause `loop`).
+   ([run history](../features/run_history.md), cause `loop`). The loop task
+   has the status `looping` until it completes.
 2. When an iteration has completed, `until` is evaluated over its results -
    the same expressions as validation tasks: `critique.approved == True`,
    `critique.score >= 8`, `len(revise) > 100`, `iteration >= 2`.
@@ -48,9 +51,14 @@ tasks:
    iteration's last task.
 4. Met, or the limit reached: the loop task completes with the **last
    iteration's result** (the result of the body's final task). With
-   `on_limit: fail` reaching the limit without `until` fails it.
+   `on_limit: fail`, reaching the limit without `until` having held fails the
+   loop task (`until '...' not met after N iterations`).
 
-Without `until` the loop runs exactly `max_iterations` times.
+Without `until` the loop runs exactly `max_iterations` times - use it with the
+default `on_limit: complete` (with `on_limit: fail` such a loop always fails).
+
+`until` may use `len`, `abs`, `min`, `max`, `round`, `str`, `int`, `float`
+and `bool`.
 
 In `until`, the fields of the iteration's result (the body's final task's
 result, if it is a dict) can be used directly: with a final task `review`
@@ -82,6 +90,19 @@ A body task that fails (after its retries) fails the run as any task does
 (join rules apply as usual inside the body). An `until` that cannot be
 evaluated fails the loop task.
 
+## Rules checked at submit
+
+- `loop:` has `tasks` and `max_iterations` (a whole number from 1 to 100),
+  optionally `until` (an expression, as text), `on_limit` (`complete` or
+  `fail`) and `start`; any other key inside `loop:` is an error.
+- `start: ${task}` needs that task in the loop's `depends_on`.
+- The loop task itself has only `name`, `description`, `depends_on`,
+  `optional` and `loop` - `join`, `map`, `cancel_remaining`, `timeout`,
+  `retry` are errors there (put timeouts and retries on the body's tasks).
+- Body tasks: exactly one final task, names not used outside the loop,
+  `previous` and `iteration` reserved, `[` and `#` reserved in names.
+- Iteration 1 is checked like ordinary tasks (parameters, references).
+
 ## Nesting
 
 A loop body may contain a map or another loop, and a loop may sit inside a
@@ -89,6 +110,18 @@ map's body - up to 3 levels deep (see [map.md](map.md#nesting)). Iteration 2
 of a map inside the loop is `fan#2[0]`, `fan#2[1]`, ...; a loop per map item
 is `grow[0]#1`, `grow[0]#2`, ...
 
+## In Python
+
+```python
+def improve(previous):
+    notes = critique(previous)
+    return revise(previous, notes)          # the iteration's result
+
+final = gz.loop(improve, start=draft(), until="critique.approved == True", max_iterations=3)
+```
+
+See [PYTHON_API.md](../PYTHON_API.md).
+
 ## Not yet
 
-- Join rules on the loop task.
+- Join rules, `map` and `cancel_remaining` on the loop task.

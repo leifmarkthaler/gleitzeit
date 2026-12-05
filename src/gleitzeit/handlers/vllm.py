@@ -102,15 +102,18 @@ class VllmHandler(BaseHandler):
     async def execute(self, task: Task) -> TaskResult:
         """Execute vLLM task"""
         start_time = asyncio.get_event_loop().time()
+        metric_start = None
 
         try:
             # Check circuit breaker first - fail fast if service is down
             if self.circuit_breaker.is_open():
                 logger.warning(f"Circuit breaker OPEN for vLLM at {self.base_url}")
-                return TaskResult(
+                # (a TaskResult built here lacked the task id - it raised instead of failing the task)
+                return self.create_result(
+                    task=task,
                     status=TaskStatus.FAILED,
-                    error=f"vLLM service at {self.base_url} is currently unavailable (circuit breaker open)",
-                    handler_id=self.handler_id,
+                    error=f"[PROVIDER_NOT_AVAILABLE] vLLM service at {self.base_url} is currently "
+                          f"unavailable (circuit breaker open)",
                     metadata={
                         'circuit_breaker_state': 'open',
                         'circuit_breaker_stats': self.circuit_breaker.get_status()
@@ -150,7 +153,7 @@ class VllmHandler(BaseHandler):
             )
 
         except asyncio.TimeoutError:
-            if self.metrics:
+            if self.metrics and metric_start is not None:
                 await self.metrics.record_task_end(metric_start, success=False)
 
             return self.create_result(
@@ -161,7 +164,7 @@ class VllmHandler(BaseHandler):
             )
 
         except GleitzeitError as e:
-            if self.metrics:
+            if self.metrics and metric_start is not None:
                 await self.metrics.record_task_end(metric_start, success=False, error=e)
 
             return self.create_result(
@@ -173,7 +176,7 @@ class VllmHandler(BaseHandler):
             )
 
         except Exception as e:
-            if self.metrics:
+            if self.metrics and metric_start is not None:
                 await self.metrics.record_task_end(metric_start, success=False, error=e)
 
             logger.error(f"vLLM execution failed: {e}", exc_info=True)

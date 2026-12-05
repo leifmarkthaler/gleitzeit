@@ -12,7 +12,7 @@ from gleitzeit.client import GleitzeitClient
 async def main():
     """Quick start example"""
 
-    # Create client with auto-login
+    # The client finds the API token itself on this machine (api_key=... elsewhere)
     async with GleitzeitClient('http://localhost:8000') as client:
         print("✓ Connected to Gleitzeit API")
 
@@ -46,8 +46,7 @@ print(f"Generated greeting: {result['message']}")
         tasks = await client.get_workflow_tasks(response.workflow_id)
         if tasks:
             task = tasks[0]
-            task_id = task.get('task_id') if isinstance(task, dict) else task.task_id
-            result = await client.get_task_result(task_id, response.workflow_id)
+            result = await client.get_task_result(task['task_id'])
             print(f"✓ Result: {result}")
 
 

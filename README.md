@@ -1,6 +1,8 @@
 # Gleitzeit
 
-Distributed workflow orchestration system built on Redis Streams.
+A workflow engine on Redis Streams. You write a workflow as data - tasks and
+what they depend on, in YAML or as Python functions - and Gleitzeit runs it on
+its workers and keeps a record of every run.
 
 **Version:** 0.1.3
 **Python:** 3.11+
@@ -8,326 +10,152 @@ Distributed workflow orchestration system built on Redis Streams.
 
 ---
 
-## What It Does
+## What it does
 
-Gleitzeit orchestrates multi-step workflows by breaking them into tasks and executing them as a directed acyclic graph (DAG).
+- **Workflows as data.** A YAML file or a decorated Python function becomes the
+  same definition: tasks (Python code, shell commands, HTTP requests, LLM
+  calls, timers, signals, checks) and their dependencies. Tasks without a
+  dependency between them run in parallel.
+- **Join rules** decide when a task may run: after all of its dependencies,
+  after any one, after N of them (a quorum), after the first (a race).
+- **Map and loops:** one task - or a chain of tasks - per item of a list; a
+  few steps repeated until a condition holds, at most N times. Both nest.
+- **Signals and approvals:** a run waits for a person or another system.
+- **Run history, replay, archive:** every run records its graph (also tasks
+  added while it runs), each task's input and output, and each attempt. A
+  failed run can be resumed after fixing the cause, any finished run replayed
+  from a chosen task; finished runs are archived.
 
-**Key capabilities:**
-- Execute tasks in parallel when dependencies allow
-- Coordinate task execution across dependencies
-- Loops with a limit: revise until approved, at most N times - [docs/patterns/loop.md](docs/patterns/loop.md)
-- Map: one task - or a chain of tasks, or a loop - per item of a list (one agent per document), results collected in order - [docs/patterns/map.md](docs/patterns/map.md)
-- Add tasks to a running workflow (an agent planning the next steps, a person fixing a run) - recorded in a verifiable, append-only history - [docs/features/run_history.md](docs/features/run_history.md)
-- Join rules: quorums (`min_succeeded`), merges after a choice (`any_succeeded`), first answer wins (`first_succeeded` + `cancel_remaining`), tolerated failures (`all_done`, `optional`) - [docs/patterns/join_rules.md](docs/patterns/join_rules.md)
-- Retry transient failures (connection errors, timeouts, HTTP 5xx) with exponential backoff - errors in task code (e.g. a Python exception) fail the task immediately
-- Scale horizontally by adding more workers
-- Monitor execution in real-time via API or web UI
+Workers keep no state of their own - it all lives in Redis - so more workers,
+also on other machines, means more throughput.
 
-**Use cases:**
-- Data pipelines (ETL, data processing)
-- Multi-step automation (API calls, file processing, validation)
-- LLM workflows (chaining prompts, validation, post-processing)
-- Integration workflows (coordinate multiple services)
+## Install
 
-Gleitzeit is built for reliability - workers are stateless, all state lives in Redis, and the system recovers gracefully from failures.
+With pip (Python 3.11+ and a running Redis):
 
-## Installation
-
-**With pip** (Python 3.11+, a running Redis):
 ```bash
 pip install gleitzeit
-gleitzeit serve
+gleitzeit serve              # API on :8000, web UI on :8004, all workers
 ```
 
-**With Docker only** - no Python needed; Gleitzeit, Redis and RustFS (archive)
-in containers, started and checked, prints the URLs and the API token:
+With Docker only (no Python needed) - Gleitzeit, Redis and RustFS (the
+archive) in containers, started and checked; it prints the URLs and the API
+token:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.1.3/scripts/install-docker.sh | sh
 ```
-Or, with the package installed: `gleitzeit docker init --up` writes the same
-setup into `./gleitzeit-docker` and starts it.
 
-**From source** (development):
+With the package installed, `gleitzeit docker init --up` writes the same setup
+into `./gleitzeit-docker` and starts it. From source: `pip install -e .` (or
+`uv sync`).
+
+## Quick start
+
+`hello.yaml`:
+
+```yaml
+name: hello
+tasks:
+  - name: numbers
+    type: python
+    params: {code: "result = list(range(10))"}
+  - name: total
+    type: python
+    depends_on: [numbers]
+    params: {code: "result = sum(inputs['numbers'])"}
+```
+
 ```bash
-pip install -e .            # or: uv sync
+gleitzeit submit --show-result hello.yaml        # prints 45
 ```
 
-## Quick Start
-
-**1. Start Redis:**
-```bash
-redis-server
-```
-
-**2. Start Gleitzeit:**
-```bash
-gleitzeit serve
-```
-
-On first start `serve` creates the **API token** that every API request (and
-the UI login) needs; `gleitzeit token` prints it. The client and CLI on the same
-machine find it themselves.
-
-**3. Submit a workflow:**
-```python
-from gleitzeit.client import GleitzeitClient
-
-async with GleitzeitClient('http://localhost:8000') as client:   # api_key=... on other machines
-    workflow = {
-        'name': 'Hello World',
-        'tasks': [{
-            'id': 'greet',
-            'type': 'python',
-            'params': {
-                'code': 'result = {"message": "Hello, World!"}'
-            }
-        }]
-    }
-
-    response = await client.submit_workflow(workflow)
-    result = await client.wait_for_workflow(response.workflow_id)
-    print(result)
-```
-
-## Task Types
-
-Gleitzeit can execute:
-
-- **Python code** (`type: 'python'`)
-- **HTTP requests** (`type: 'http'`)
-- **Timers/delays** (`type: 'timer'`)
-- **Signals** (`type: 'signal'`)
-- **Data validation** (`type: 'validation'`)
-- **LLMs** (Ollama, vLLM)
-- **File operations** (`type: 'file'`)
-- **Command-line programs** (`type: 'shell'`, e.g. the Claude Code CLI) - [docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md)
-
-## Agentic patterns
-
-Runnable multi-agent workflows (fan-out, race, voting, reflection loop, router, human approval, planner) with the Claude Code CLI and Ollama: [examples/agentic/](examples/agentic/).
-
-## Example Workflow
-
-In Python ([docs/PYTHON_API.md](docs/PYTHON_API.md)):
+The same in Python:
 
 ```python
 import gleitzeit
-from gleitzeit import http
 
 @gleitzeit.task
-def count(data):
-    return {"processed": len(data)}
+def numbers():
+    return list(range(10))
+
+@gleitzeit.task
+def total(values):
+    return sum(values)
 
 @gleitzeit.workflow
-def pipeline():
-    data = http("https://jsonplaceholder.typicode.com/posts")
-    result = count(data)                          # depends on the http task
-    http("https://httpbin.org/post", "POST", json=result)
+def hello():
+    total(numbers())            # numbers' result goes into total
 
-run = pipeline.run()
-print(run["count"])                               # {'processed': 100}
+run = hello.run()               # submit, wait, collect
+print(run["total"])             # 45
 ```
 
-The same as YAML (`gleitzeit submit --show-result pipeline.yaml`):
+Every run shows up in the web UI at http://localhost:8004 (log in with the
+token `gleitzeit token` prints). More: [docs/getting-started.md](docs/getting-started.md).
 
-```yaml
-name: pipeline
-tasks:
-  - name: fetch
-    type: http
-    params: {url: "https://jsonplaceholder.typicode.com/posts"}
-  - name: count
-    type: python
-    depends_on: [fetch]
-    params:
-      code: |
-        result = {"processed": len(inputs["fetch"])}
-  - name: save
-    type: http
-    method: http/post
-    depends_on: [count]
-    params: {url: "https://httpbin.org/post", json: "${count}"}
-```
+## Features
 
-## CLI Commands
+| | |
+|---|---|
+| Workflow definitions: fields, `${task.field}` references, statuses | [docs/workflows.md](docs/workflows.md) |
+| Workflows as Python functions, `gz.map`, `gz.loop`, `gz.first`, `gz.quorum`, `gz.approval`, `gz.when` | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
+| Join rules: `all_done`, `any_succeeded`, `{min_succeeded: N}`, `first_succeeded`, `optional` | [docs/patterns/join_rules.md](docs/patterns/join_rules.md) |
+| Map: one task or a chain of tasks per item | [docs/patterns/map.md](docs/patterns/map.md) |
+| Loops with a limit | [docs/patterns/loop.md](docs/patterns/loop.md) |
+| Branching: run only the matching branch | [docs/patterns/branching.md](docs/patterns/branching.md) |
+| Signals: wait for a person or another run | [docs/features/signals.md](docs/features/signals.md) |
+| Timers | [docs/features/timers.md](docs/features/timers.md) |
+| Retries of transient errors | [docs/features/retries.md](docs/features/retries.md) |
+| Run history: tasks added to a running workflow | [docs/features/run_history.md](docs/features/run_history.md) |
+| Replay, resume, attempts, lineage | [docs/features/replay.md](docs/features/replay.md) |
+| Archive of finished runs | [docs/features/archive.md](docs/features/archive.md) |
+| Live events | [docs/features/events.md](docs/features/events.md) |
+| Task types: `python`, `shell`, `http`, `ollama`, `vllm`, `validation` | [docs/handlers/](docs/README.md#handlers) |
+| Multi-agent examples: fan-out, race, vote, reflection, router, approval, planner | [examples/agentic/](examples/agentic/README.md) |
 
-```bash
-# Start services
-gleitzeit serve
+## Command line
 
-# Check status
-gleitzeit ps
+| Command | Does |
+|---|---|
+| `gleitzeit serve` | start API, UI and workers on this machine (`--workers-only` on more machines) |
+| `gleitzeit stop` | stop the services on this machine |
+| `gleitzeit token` | print the API token |
+| `gleitzeit submit FILE` | submit a workflow file (`--wait`, `--show-result`) |
+| `gleitzeit workflow list` / `workflow status ID` | recent runs; one run and its tasks |
+| `gleitzeit signal send ID NAME --payload '{...}'` | send a signal to a waiting run |
+| `gleitzeit ps` / `gleitzeit logs` | running services; their logs |
+| `gleitzeit worker list` / `worker stop ID` | workers; stop one |
+| `gleitzeit docker init --up` | write and start a Docker setup |
 
-# View logs
-gleitzeit logs <service>
-
-# Stop services
-gleitzeit stop
-```
-
-## Architecture
-
-```
-Client → API (port 8000) → Redis Streams → Workers → Handlers
-```
-
-**Components:**
-- **Workers:** Self-registering processes (task execution, dependency resolution, etc.)
-- **Redis Streams:** Event bus for communication
-- **Handlers:** Execute different task types
-- **State:** Single source of truth in Redis
-
-All workers are stateless and horizontally scalable.
-
-## Configuration
-
-Edit `gleitzeit.yaml` to configure:
-- Worker counts and scaling
-- Handler settings (timeouts, retries)
-- Redis connection
-- Logging and monitoring
-
-## API
-
-REST API on port 8000 (every endpoint except `/health` needs the token):
-
-```bash
-TOKEN=$(gleitzeit token)
-
-# Submit workflow
-curl -X POST http://localhost:8000/workflows/submit \
-  -H "X-API-Key: $TOKEN" -H "Content-Type: application/json" \
-  -d '{"workflow": {...}}'
-
-# Check status
-curl -H "X-API-Key: $TOKEN" http://localhost:8000/workflows/{workflow_id}
-
-# Get results
-curl -H "X-API-Key: $TOKEN" http://localhost:8000/tasks/{task_id}/result
-```
-
-Web UI: http://localhost:8004 (log in once with the token)
+All commands and options: [docs/cli.md](docs/cli.md).
 
 ## Security
 
-- One API token protects the API and the UI ([details](docs/api/API_AUTHENTICATION.md)):
-  from `$GLEITZEIT_API_TOKEN`, `auth.token` in `gleitzeit.yaml`, or
-  `~/.gleitzeit/api_token` (generated, mode 0600). There are no user accounts:
-  whoever has the token has full access.
-- The UI uses an HttpOnly, SameSite=Strict cookie and refuses cross-site requests.
-- `serve` binds to the configured hosts; API and UI speak plain HTTP - put a TLS
-  proxy in front before exposing them beyond localhost. Keep Redis private.
-- Python tasks run as the Gleitzeit user (`handlers.python.execution.mode:
-  subprocess`) - only run workflows you trust, or use `container` for isolation.
-  The same goes for `shell` tasks; `handlers.shell.config.allowed_commands`
-  limits which programs they may run.
+One API token protects the API and the UI; whoever has it has full access
+([docs/authentication.md](docs/authentication.md)). API and UI speak plain
+HTTP - put a TLS proxy in front before exposing them beyond localhost, and keep
+Redis private. Python and shell tasks run as the user running Gleitzeit: only
+run workflows you trust ([docs/configuration.md](docs/configuration.md) has
+the container mode and the shell allow-list).
 
 ## Documentation
 
-- **Quick Start:** [docs/api/QUICK_START.md](docs/api/QUICK_START.md)
-- **Python:** [docs/PYTHON_API.md](docs/PYTHON_API.md) (workflows as functions), [docs/CLIENT_GUIDE.md](docs/CLIENT_GUIDE.md) (the client)
-- **Architecture:** [docs/ARCHITECTURE_OVERVIEW.md](docs/ARCHITECTURE_OVERVIEW.md)
-- **All Documentation:** [docs/](docs/)
-
-## Project Structure
-
-```
-gleitzeit/
-├── src/gleitzeit/      # Source code
-│   ├── api/            # REST API
-│   ├── client/         # Python SDK
-│   ├── workers/        # Worker implementations
-│   ├── handlers/       # Task handlers
-│   └── core/           # Core utilities
-├── docs/               # Documentation
-├── examples/           # Example workflows
-├── tests/              # Tests
-└── gleitzeit.yaml      # Configuration
-```
+All documentation: [docs/README.md](docs/README.md). Examples:
+[examples/](examples/README.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 
 ```bash
-# Install with test dependencies
 pip install -e ".[test]"
-
-# Run tests (unit tests always; tests needing Redis or a running
-# `gleitzeit serve` are skipped with a reason when those aren't available)
-pytest
-pytest -m "not api and not redis"   # unit tests only
-pytest --run-slow                    # also the stress tests
-
-# Development mode with auto-reload
-gleitzeit serve --dev-mode
+pytest                               # tests needing Redis or a running server are skipped without them
+pytest -m "not api and not redis"    # unit tests only
+gleitzeit serve --dev-mode           # auto-reload
 ```
-
-## How It Works
-
-1. Client submits workflow to API
-2. Workflow Loader validates and creates tasks
-3. Dependency Worker tracks task readiness
-4. Task Execution Workers execute via handlers
-5. Results stored in Redis
-6. Client retrieves results
-
-All communication happens through Redis Streams. Workers self-register with heartbeats. Transient failures are retried with exponential backoff (per-task `retry:`); code errors fail fast.
-
-## Deployment
-
-**Single Machine:**
-```bash
-gleitzeit serve                  # Ctrl+C stops everything
-gleitzeit stop                   # or stop it from another terminal
-```
-
-**Docker** (Redis + one container running `gleitzeit serve`):
-```bash
-gleitzeit docker init --up                                   # from the installed package
-docker compose -f docker/docker-compose.yml up -d --build    # from source: make up
-```
-See [docker/README.md](docker/README.md).
-
-**Multi-Machine:**
-```bash
-# Coordinator (API + workers)
-gleitzeit serve
-
-# Workers only
-gleitzeit serve --workers-only --redis-url redis://coordinator:6379
-```
-
-## Monitoring
-
-- Service status: `gleitzeit ps`
-- Redis streams: `redis-cli xlen "{shard:0}:task:ready"`
-- Logs: `gleitzeit logs <service>`
-- Web UI: http://localhost:8004
-
-## Recovery
-
-Gleitzeit handles failures at four levels:
-
-1. **ACK Control:** Workers acknowledge messages
-2. **Consumer Groups:** Redis manages delivery
-3. **XCLAIM Recovery:** Reclaim stuck messages
-4. **Retry Worker:** Exponential backoff
-
-See [docs/RECOVERY_SYSTEM.md](docs/RECOVERY_SYSTEM.md)
-
-## Performance
-
-Typical throughput:
-- 100-1000 tasks/second (depends on task complexity)
-- Horizontally scalable
-- Low overhead (<100ms per task)
-
-## Contributing
-
-Personal project. Feel free to fork and adapt.
 
 ## License
 
-MIT - see LICENSE file
+MIT - see LICENSE.
 
 ---
 

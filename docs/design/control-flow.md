@@ -1,6 +1,14 @@
-# Design draft: control flow - join rules, a versioned run graph, task cancel
+# Design record: control flow - join rules, a versioned run graph, task cancel
 
-Status: **draft** - not implemented. For discussion.
+Status: **implemented** - join rules, task cancel, the run graph (commits,
+history, backup, adding tasks), map, loops, map bodies, nesting and the Python
+API are built. This page is kept as the design record; the "Differences" and
+"Implemented" notes say where the code differs from the text. Not built:
+diff between runs, result reuse by execution key, definition refs and tags,
+replay from a version, `run.add(...)` in the Python API, join rules on a loop.
+User documentation: [join rules](../patterns/join_rules.md),
+[map](../patterns/map.md), [loop](../patterns/loop.md),
+[run history](../features/run_history.md), [Python API](../PYTHON_API.md).
 
 ## Why
 
@@ -107,8 +115,10 @@ failing agent is retried as configured; only its final failure counts.
 > author's key (node ids like `summarise[3]` come with map); added tasks carry
 > `origin: added`; the definition object leaves out the run id; the
 > DependencyWorker finishes a run only if `total_tasks` is unchanged (atomic,
-> so adding and finishing exclude each other). Not yet: map (2a), loops (2b),
-> `run.add` in the Python API, replay from a version, definition refs/tags.
+> so adding and finishing exclude each other). Map (2a) and loops (2b) were
+> built later. Not yet: `run.add` in the Python API (adding to a running run
+> is `client.add_tasks` / `POST /workflows/{id}/tasks`), replay from a
+> version, definition refs/tags.
 
 ### The idea
 
@@ -200,7 +210,10 @@ the run, without `[` or `#`).
 **Storage** (the decision and its reasons: *Persistence* below):
 
 - *Primary, in Redis:* per run the commit objects and the commit list
-  (`{shard:N}:workflow:graph:<run>`), HEAD in the run state; plus a
+  (`{shard:N}:workflow:graph:objects:<run>` and
+  `{shard:N}:workflow:graph:commits:<run>`; the node index
+  `{shard:N}:workflow:graph:nodes:<run>`), HEAD in the run state (`graph_head`,
+  `graph_version`); plus a
   **materialised index** of the graph at HEAD - the dependency graph and the
   per-run task index (today written once by the loader), extended by each
   commit. Like git's index it is derived: rebuildable from the commits at any
@@ -326,7 +339,8 @@ with `join: {min_succeeded: 3}`).
 > `mapping` while its instances run; instances get the collector's
 > dependencies (so their `inputs` are the same), not its join; the expansion
 > commit also rewrites the collector's dependency-index entry (derived data);
-> `max_items` is 1-1000.
+> `max_items` is optional (default 100, at most 1000); a run holds at most
+> `GLEITZEIT_MAX_TASKS_PER_WORKFLOW` tasks (default 10000).
 
 ```yaml
 - name: find_documents
@@ -339,7 +353,7 @@ with `join: {min_succeeded: 3}`).
 - name: summarise                      # in v0: the template and its collector
   depends_on: [find_documents]
   map: ${find_documents}             # a list from an upstream result
-  max_items: 50                      # required: a run must stay bounded
+  max_items: 50                      # optional (default 100): a run must stay bounded
   type: shell
   params:
     command: claude
@@ -366,8 +380,9 @@ with `join: {min_succeeded: 3}`).
 > expression over the iteration's results (`critique.approved == True`, as
 > in validation tasks); `${previous}` (with an optional `start`) and
 > `${iteration}`; the body has exactly one final task, whose result is the
-> iteration's; `on_limit: complete | fail`. Not yet: loops/maps inside a
-> loop, join rules on a loop.
+> iteration's; `on_limit: complete | fail`. Loops and maps inside a loop were built
+> later (nesting, 2d). Not yet: join rules on a loop (`join`, `map` and
+> `cancel_remaining` on a loop task are rejected).
 
 ```yaml
 - name: improve
@@ -393,7 +408,7 @@ with `join: {min_succeeded: 3}`).
 - A structured loop (pattern 21): entered once, left once; outside, the
   graph stays a DAG.
 
-### 2d. Several tasks per item, and nesting (draft)
+### 2d. Several tasks per item, and nesting
 
 > **Status: built** (steps 1-6: one rewrite function, `scope` and triggers,
 > map bodies, failures inside items, nesting up to 3 levels:
@@ -580,6 +595,9 @@ stays as it is.
 
 ## Where it might break Gleitzeit
 
+> A pre-implementation analysis. The points below were resolved by the
+> groundwork and the steps that followed (0.0.12 - 0.1.0).
+
 From a read of the code (DependencyWorker, resolution, replay, archive,
 reconciliation, API, client, UI) and runs against a live instance. Line numbers
 refer to 0.0.9 and are given to find the places, not as a fixed plan.
@@ -590,10 +608,10 @@ A task cancel was ignored for running tasks (they finished, the run
 completed) and hung the run for waiting ones; undispatched tasks could not be
 cancelled; a signal timeout overwrote `cancelled`; cancelling a run
 overwrote `skipped`; the client waited for `completed_with_skips` runs until
-its timeout. Not yet verified: the reconciliation worker's
-`mark_workflow_completed` always writes `completed`, never
-`completed_with_skips` (~805), and the `WorkflowStatus` enum has no
-`completed_with_skips`.
+its timeout. Found then and fixed in 0.0.12: the reconciliation worker's
+`mark_workflow_completed` always wrote `completed`, never
+`completed_with_skips`, and the `WorkflowStatus` enum had no
+`completed_with_skips` (it now has it and `completed_with_failures`).
 
 ### Cross-cutting
 
@@ -673,6 +691,8 @@ for anyway, with a clear target - every reader goes through `run_graph()`.
 
 ## Order
 
+> Steps 0-5 are built; step 6 is not.
+
 0. **Groundwork** (no new features): one readiness function for all dispatch
    paths; re-check dependents on *every* terminal outcome; one list of final
    statuses; reconciliation using the DependencyWorker's completion logic;
@@ -705,6 +725,10 @@ end-to-end tests per pattern (the WCP numbers above) show it.
 4. **Limits**: *Suggestion:* `max_items` and `max_iterations` required;
    a run-wide cap on committed nodes (`limits.max_nodes`, default 1000) and
    commits (default 200) in `gleitzeit.yaml`.
+   *Built:* `max_iterations` is required (1-100);
+   `max_items` is optional (default 100, at most 1000); a run holds at most
+   `GLEITZEIT_MAX_TASKS_PER_WORKFLOW` tasks (default 10000); at most 200
+   commits per run (a constant, `commits.MAX_COMMITS`).
 5. **Who may add tasks?** Today one token can do everything. *Suggestion:*
    same as submitting a workflow for now; scoped tokens (e.g. "may only add
    tasks of type python/shell to run X") come with token scopes.

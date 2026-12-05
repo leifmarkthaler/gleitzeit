@@ -1,9 +1,10 @@
 # Join rules
 
 A task with dependencies says when it may run, based on how its dependencies
-ended. Without `join` nothing changes: every dependency must complete.
+ended. Without `join` nothing changes: every dependency must complete. The
+other task fields are in [workflows.md](../workflows.md).
 
-```yaml
+```yaml partial
 tasks:
   - name: tally                       # quorum: 3 of 5 agents are enough
     depends_on: [agent_0, agent_1, agent_2, agent_3, agent_4]
@@ -23,7 +24,7 @@ tasks:
 
 | `join` | runs when | otherwise |
 |---|---|---|
-| `all_succeeded` (default) | every dependency completed | skipped if one was skipped, blocked if one failed |
+| `all_succeeded` (default) | every dependency completed | blocked if one failed, else cancelled if one was cancelled, else skipped |
 | `all_done` | every dependency finished, however | - |
 | `any_succeeded` | every dependency finished, at least one completed | none completed: blocked if one failed, else skipped |
 | `{min_succeeded: N}` | N completed - it does **not** wait for the rest | N can no longer be reached |
@@ -55,7 +56,8 @@ cancelled with it - validation warns about that.
 
 `inputs` holds the results of the dependencies that **completed**. A task with
 a `join` also gets `inputs["_join"]`: its dependencies by status (when it
-started), by the names you gave them:
+started), by the names you gave them. The keys are task statuses -
+whatever status each dependency had:
 
 ```python
 inputs["_join"]   # {"completed": ["agent_0", "agent_2", "agent_3"], "failed": ["agent_1"], "running": ["agent_4"]}
@@ -81,7 +83,6 @@ An absorbed failure does not stop anything.
 running task is stopped, its dependents are decided by their join rules
 (cancelled too by default), the rest of the run continues. A cancel is
 absorbed like a failure. `POST /workflows/{id}/cancel` stops the whole run.
-(Until 0.0.11 cancelling a task cancelled its run.)
 
 The run ends:
 
@@ -102,8 +103,33 @@ Resuming a run (retrying failed tasks) re-decides blocked tasks with their join
 rules: a merge blocked because all its dependencies failed runs once one of
 the retried dependencies completes.
 
-## Not yet
+## Joins after a validation
 
-- In the Python API (`@gleitzeit.task`) joins are not available yet.
+A task skipped by a validation task (or a gate) counts as `skipped` for its
+dependents' join rules - `join: any_succeeded` merges two branches of which
+only one ran ([branching.md](branching.md)). The validation itself decides
+for the tasks that depend on it directly: those are skipped (or blocked,
+failed) whatever their own join rule.
+
+## Rules checked at submit
+
+- A `join` needs `depends_on` ("a join rule needs dependencies").
+- `join` is one of `all_succeeded`, `all_done`, `any_succeeded`,
+  `first_succeeded`, `{min_succeeded: N}` - anything else is an error listing
+  them.
+- `{min_succeeded: N}`: a whole number from 1 to the number of dependencies
+  (on a map: to its `max_items`).
+- `cancel_remaining` and `optional` are `true` or `false`; `cancel_remaining:
+  true` only with `min_succeeded` or `first_succeeded`.
+- `join` and `cancel_remaining` are not supported on a loop task
+  (`optional` is).
+- Warnings: a tolerant join with `${dep...}` in its params; `cancel_remaining`
+  that may cancel a dependency another task needs too.
+
+## In Python
+
+`join=`, `optional=` and `cancel_remaining=` work on every task;
+`gz.first`, `gz.quorum` and `gz.all` are built on join rules. See
+[PYTHON_API.md](../PYTHON_API.md).
 
 Design: [docs/design/control-flow.md](../design/control-flow.md).

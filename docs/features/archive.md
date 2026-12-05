@@ -6,20 +6,24 @@ replayable there. Redis stays small and its cost bounded; the history is kept.
 
 ## What happens
 
-The `ArchiveWorker` (one per installation) runs every `archive.interval_seconds`:
+The `ArchiveWorker` runs every `archive.interval_seconds`. Every `gleitzeit
+serve` starts one (also with `--workers-only`); several are safe - each run is
+archived under a lock by one of them. Each pass:
 
 1. **Archive runs** that finished longer ago than `keep_in_redis_days`
-   (`completed`, or `failed` - also used for cancelled runs). For each run it
+   (`completed` - also used for `completed_with_skips` and
+   `completed_with_failures` - or `failed`, also used for `cancelled`). For each run it
    writes the large values (blobs) and an immutable **run manifest**, reads the
    manifest back, and only then removes every key of the run from Redis
    (`core/archive.delete_run` - also used by `DELETE /workflows/{id}`). If
    anything fails, the run simply stays in Redis and is tried again.
-2. **Trim the work streams** (`task:ready`, `task:completed`, ...): entries older
+2. **Trim the work streams** (`task:ready`, `task:completed`, `task:failed`, ...,
+   `objects:outbox` - the queue of the history backup): entries older
    than `keep_stream_entries_days`, but only up to the oldest entry any consumer
    group still needs (pending or not yet delivered) - no message is lost.
 3. **Clean up the archive** once a day: manifests older than
-   `keep_in_archive_days` are removed (0 = keep forever), then blobs no remaining
-   manifest refers to (mark and sweep).
+   `keep_in_archive_days` are removed (0 = keep forever), then blobs and
+   history objects no remaining manifest or live run refers to (mark and sweep).
 
 Finished runs are found through the index `{shard:N}:workflows:finished`
 (sorted by finish time) - no keyspace scan. Runs from before the index existed
@@ -36,9 +40,17 @@ blobs/sha256/<ab>/<rest>         large values, content-addressed: stored once
                                  across all runs
 tasks/<task id>                  which run a task belongs to
 lineage/<workflow id>/<replay>   replays started after the run was archived
+objects/sha256/<ab>/<rest>       run history: definitions, nodes, commits
+refs/runs/<workflow id>.json     a run's latest backed-up commit
 ```
 
-Manifests are never changed after they are written.
+`objects/` and `refs/` are the backup of the run history, written while the
+run is still running - see [run_history.md](run_history.md#backup-and-verification).
+`/system/metrics` -> `history_backup` shows how many commits wait for backup.
+
+Manifests are never changed after they are written. There is no separate API
+or CLI to browse the archive: archived runs are read through the normal
+endpoints below.
 
 ## Reading archived runs
 
@@ -73,12 +85,15 @@ counters - no keyspace scan.
 | `s3` | any S3-compatible store: RustFS, MinIO, AWS S3, Garage | `pip install 'gleitzeit[s3]'`, endpoint + bucket + credentials |
 
 S3 credentials come from `GLEITZEIT_S3_ACCESS_KEY` / `GLEITZEIT_S3_SECRET_KEY`
-(endpoint and bucket can also be set with `GLEITZEIT_S3_ENDPOINT` /
-`GLEITZEIT_S3_BUCKET`). The bucket is created if it does not exist. With
+or `archive.s3.access_key` / `archive.s3.secret_key` (the environment wins;
+endpoint and bucket can also be set with `GLEITZEIT_S3_ENDPOINT` /
+`GLEITZEIT_S3_BUCKET`). `GLEITZEIT_ARCHIVE_BACKEND` overrides
+`archive.backend`; `GLEITZEIT_ARCHIVE_PATH` is used only when the
+configuration has no `archive.path`. The bucket is created if it does not exist. With
 several machines, every machine running Gleitzeit must reach the same archive -
 use S3 (or a shared directory).
 
-The Docker setup runs RustFS as the archive (see `docker/README.md`).
+The Docker setup runs RustFS as the archive (see [deployment.md](../deployment.md)).
 
 ## Configuration
 

@@ -1,278 +1,99 @@
-# Ollama Handler
+# Ollama handler
 
-The Ollama handler provides integration with Ollama for local LLM inference in Gleitzeit workflows.
+Sends prompts to a model served by [Ollama](https://github.com/ollama/ollama)
+(`type: ollama`; also `llm`). Ollama must be running (`ollama serve`) with the
+model pulled (`ollama pull llama3.2`). The task fields are in
+[workflows.md](../workflows.md).
 
-## Features
+```yaml
+name: ollama-example
+tasks:
+  - name: summary
+    type: ollama
+    timeout: 180
+    params:
+      model: llama3.2:latest
+      prompt: "Summarise in two sentences: Redis Streams are append-only logs ..."
+      system: You are a concise technical writer.
+      options: {temperature: 0.2, num_predict: 200}
 
-- **Text Generation**: Generate text from prompts with customizable parameters
-- **Chat Completion**: Multi-turn conversations with context preservation
-- **Embeddings**: Generate text embeddings for semantic analysis
-- **Model Management**: List and pull available models
-- **Streaming Support**: `stream: true` - the handler collects the streamed chunks into one result (no live output)
-- **Reasoning models**: `think: false` makes reasoning models (qwen3, deepseek-r1, ...) answer directly
-- **Error Handling**: Error codes plus a circuit breaker; connection errors and timeouts are transient and retried, other errors fail the task
+  - name: title
+    type: ollama
+    method: ollama/chat
+    depends_on: [summary]
+    params:
+      model: llama3.2:latest
+      messages:
+        - {role: system, content: Answer with a title only.}
+        - {role: user, content: "A title for: ${summary.response}"}
+      think: false
+```
 
-## Installation
+In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 
-1. Install Ollama from [ollama.ai](https://ollama.ai)
-2. Pull a model: `ollama pull llama2`
-3. Ensure Ollama is running: `ollama serve`
+## Methods and parameters
+
+| Method | Required | Optional | Result |
+|---|---|---|---|
+| `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
+| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think` | `{message: {role, content}, model, created_at, ...durations and counts}` |
+| `ollama/embeddings` | `model`, `prompt` | `options` | `{embedding: [...], model}` |
+| `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
+| `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
+
+- `messages`: a list of `{role, content}` (`system`, `user`, `assistant`);
+  anything else fails the task with `[INVALID_PARAMS]`.
+- `options`: Ollama's model options - `temperature`, `num_predict`, `top_p`,
+  `num_ctx`, ... Sampling settings go here: `temperature` directly under
+  `params` is an unknown parameter (an error at submit).
+- `think: false` makes reasoning models (qwen3, deepseek-r1, ...) answer
+  directly, which is much faster; without it the model's default applies.
+- `stream: true` changes nothing for the workflow: the handler collects the
+  chunks into one result.
+- `context` is passed to Ollama, but the `generate` result does not include
+  Ollama's context, so it cannot be chained; use `ollama/chat` with the
+  earlier messages instead.
+
+Other tasks use the answer as `${summary.response}` (generate) or
+`${title.message.content}` (chat).
+
+## Timeout
+
+The request is cancelled at the task's `timeout` - default
+`handlers.ollama.config.timeout`, else 300 s. Large models on a slow machine
+need more: set `timeout:` on the task (at most 3600).
 
 ## Configuration
-
-In `gleitzeit.yaml` (handler configuration):
 
 ```yaml
 handlers:
   ollama:
     config:
-      base_url: http://localhost:11434   # Ollama server URL
-      timeout: 300                       # Default request timeout in seconds
-      default_model: llama3.2:latest
-      default_options:                   # Used when a task gives no `options`
+      base_url: http://localhost:11434   # the Ollama server
+      timeout: 300                       # seconds, for tasks without timeout:
+      default_options:                   # used when a task gives no options
         temperature: 0.7
       circuit_breaker:
-        failure_threshold: 3
+        failure_threshold: 5             # failed requests before it opens
         success_threshold: 2
-        reset_timeout: 60
+        reset_timeout: 60                # seconds before it tries again
+        half_open_max_calls: 3
 ```
 
-The request timeout is the task's `timeout` (default 300 s). `model` is required
-on `generate`, `chat` and `embeddings` tasks.
+`model` is required on every task that uses a model; a `default_model` setting
+has no effect. Each task execution worker talks to one `base_url`.
 
-## Supported Methods
+## Errors and retries
 
-### ollama/generate
-Generate text from a prompt.
+| Error | Retried |
+|---|---|
+| Ollama answers with an error, e.g. an unknown model (`[PROVIDER_ERROR] Ollama API error (status 404): ...`) | 4xx no, 5xx yes |
+| Ollama not reachable (`[CONNECTION_REFUSED]`) | yes |
+| The request timed out (`Task timed out after 300s`) | yes |
+| Invalid `messages` (`[INVALID_PARAMS]`) | no |
 
-**Parameters:**
-- `prompt` (required): Input text prompt
-- `model` (required): Model to use
-- `options` (optional): Generation options (temperature, num_predict, etc.)
-- `system` (optional): System prompt
-- `template` (optional): Custom template
-- `context` (optional): Context from previous generation
-- `stream` (optional): Enable streaming (default: false)
-- `raw` (optional): Raw mode without formatting
-- `think` (optional): `false` lets reasoning models answer without thinking first
-
-**Result:** `{"response": "...", "model": ..., "created_at": ..., "total_duration": ..., "eval_count": ..., ...}`
-
-**Example:**
-```python
-task = Task(
-    id='gen-1',
-    workflow_id='workflow-1',
-    protocol='ollama/v1',
-    method='ollama/generate',
-    params={
-        'prompt': 'Explain quantum computing',
-        'model': 'llama2',
-        'options': {
-            'temperature': 0.7,
-            'num_predict': 200
-        }
-    }
-)
-```
-
-### ollama/chat
-Chat completion with conversation history.
-
-**Parameters:**
-- `messages` (required): List of message objects with 'role' and 'content'
-- `model` (required): Model to use
-- `options` (optional): Generation options
-- `template` (optional): Custom template
-- `stream` (optional): Enable streaming
-- `think` (optional): see above
-
-**Result:** `{"message": {"role": "assistant", "content": "..."}, "model": ..., ...}`
-
-**Example:**
-```python
-task = Task(
-    id='chat-1',
-    workflow_id='workflow-1',
-    protocol='ollama/v1',
-    method='ollama/chat',
-    params={
-        'messages': [
-            {'role': 'system', 'content': 'You are a helpful assistant'},
-            {'role': 'user', 'content': 'What is Python?'}
-        ],
-        'model': 'llama2'
-    }
-)
-```
-
-### ollama/embeddings
-Generate embeddings for text.
-
-**Parameters:**
-- `prompt` (required): Text to embed
-- `model` (required): Model to use (must support embeddings)
-- `options` (optional): Embedding options
-
-**Example:**
-```python
-task = Task(
-    id='embed-1',
-    workflow_id='workflow-1',
-    protocol='ollama/v1',
-    method='ollama/embeddings',
-    params={
-        'prompt': 'Machine learning concepts',
-        'model': 'llama2'
-    }
-)
-```
-
-### ollama/list_models
-List available models.
-
-**Parameters:** None
-
-**Example:**
-```python
-task = Task(
-    id='list-1',
-    workflow_id='workflow-1',
-    protocol='ollama/v1',
-    method='ollama/list_models',
-    params={}
-)
-```
-
-### ollama/pull_model
-Pull a model from the Ollama registry.
-
-**Parameters:**
-- `model` (required): Model name to pull
-- `stream` (optional): Stream progress updates
-
-**Example:**
-```python
-task = Task(
-    id='pull-1',
-    workflow_id='workflow-1',
-    protocol='ollama/v1',
-    method='ollama/pull_model',
-    params={
-        'model': 'codellama:latest'
-    }
-)
-```
-
-## Error Handling
-
-The handler uses Gleitzeit error codes for consistency:
-
-- `PROVIDER_ERROR`: API errors from Ollama
-- `PROVIDER_NOT_AVAILABLE`: Circuit breaker open (Ollama failed repeatedly)
-- `CONNECTION_REFUSED`: Cannot connect to Ollama server
-- `TASK_TIMEOUT`: Request timeout
-- `INVALID_PARAMS`: Invalid parameters
-- `METHOD_NOT_SUPPORTED`: Unsupported method
-
-## Workflow Integration
-
-Example workflow using Ollama:
-
-```yaml
-name: ai-assistant
-version: 1.0.0
-
-tasks:
-  - name: generate-code
-    description: Generate Python Code
-    protocol: ollama/v1
-    method: ollama/generate
-    params:
-      model: codellama
-      prompt: "Write a Python function to calculate fibonacci numbers"
-      options:
-        temperature: 0.3
-        num_predict: 500
-
-  - name: explain-code
-    description: Explain Generated Code
-    protocol: ollama/v1
-    method: ollama/chat
-    params:
-      model: llama2
-      messages:
-        - role: system
-          content: "You are a programming teacher"
-        - role: user
-          content: "Explain this code: ${generate-code.response}"
-    depends_on:
-      - generate-code
-```
-
-## Performance Considerations
-
-1. **Model Loading**: First request to a model may be slower due to loading
-2. **Context Length**: Larger contexts increase memory usage and processing time
-3. **Streaming**: Use streaming for better user experience with long generations
-4. **Timeout**: Adjust timeout based on model size and expected response length
-
-## Troubleshooting
-
-### Connection Refused
-- Ensure Ollama is running: `ollama serve`
-- Check the base_url configuration
-- Verify firewall settings
-
-### Model Not Found
-- List available models: `ollama list`
-- Pull required model: `ollama pull <model>`
-
-### Timeout Errors
-- Increase timeout in configuration
-- Use smaller num_predict values
-- Consider using streaming for long responses
-
-## Advanced Usage
-
-### Custom System Prompts
-```python
-params = {
-    'model': 'llama2',
-    'prompt': 'User question',
-    'system': 'You are an expert in quantum physics',
-    'options': {'temperature': 0.5}
-}
-```
-
-### Context Preservation
-
-The `context` parameter is passed through to Ollama, but the result of
-`ollama/generate` does not include Ollama's `context`, so it cannot be chained
-from one task to the next. Use `ollama/chat` with the earlier messages instead.
-
-### Streaming
-```python
-params = {
-    'model': 'llama2',
-    'prompt': 'Long story prompt',
-    'stream': True
-}
-# Handler collects streamed chunks into one result
-```
-
-## Models
-
-Popular models for different use cases:
-
-- **llama2**: General purpose conversations
-- **codellama**: Code generation and explanation
-- **mistral**: Fast, efficient general model
-- **mixtral**: Larger, more capable model
-- **phi**: Small, fast model for simple tasks
-
-## See Also
-
-- [Ollama Documentation](https://github.com/ollama/ollama)
-- [HTTP Handler](HTTP_HANDLER.md), [Python Handler](PYTHON_HANDLER.md)
-- [Example Scripts](../../examples/07_ollama_llm.py), [ollama_example.py](../../examples/ollama_example.py)
+After `failure_threshold` failed `generate` requests in a row the circuit
+breaker opens: while it is open, every Ollama task on that worker fails at once
+without calling the server, until `reset_timeout` has passed
+([circuit breaker](../features/circuit_breaker.md)). Retry settings:
+[retries](../features/retries.md).

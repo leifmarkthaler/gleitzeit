@@ -425,6 +425,7 @@ async def delete_run(redis, workflow_id: str) -> int:
             deleted += await redis.delete(registry.encode())
             await redis.srem(SIGNALS_ANNOUNCED, registry.encode())
     retry_keys = [f"retry:config:workflow:{workflow_id}", f"retry:budget:workflow:{workflow_id}",
+                  f"retry:budget:refill:workflow:{workflow_id}",
                   f"retry:metrics:{workflow_id}", f"retry:metrics:window:{workflow_id}"]
     retry_keys += [f"retry:{kind}:task:{workflow_id}:{t}" for t in task_ids for kind in ("config", "metrics")]
     for k in retry_keys:

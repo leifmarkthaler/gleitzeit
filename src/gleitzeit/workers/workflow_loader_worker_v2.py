@@ -504,6 +504,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         self.naming_problems = ([], [])         # (errors, warnings) - reported by validate_workflow
         from ..core import naming
         self.naming_problems[0].extend(naming.unknown_fields(raw_workflow, naming.WORKFLOW_FIELDS, "The workflow"))
+        if not raw_workflow.get('name'):
+            # (it became 'unnamed', so the check in validate_workflow never fired)
+            self.naming_problems[0].append("The workflow needs a name (name: ...)")
 
         for position, raw_task in enumerate(raw_tasks, start=1):
             task = await self.transform_task(raw_task, workflow_id)
@@ -632,7 +635,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     f"Task {raw_task.get('name')}: timeout must be a number of seconds from 1 to "
                     f"{self.MAX_TASK_TIMEOUT} (a longer wait: a signal or timer task)")
                 return 300
-            return int(given)
+            return int(-(-given // 1))          # whole seconds, rounded up (2.5 -> 3, not 2)
         key = self.HANDLER_TIMEOUT_KEYS.get(protocol)
         configured = None
         if key and hasattr(self, 'config') and hasattr(self.config, 'get_handler_config'):
@@ -699,9 +702,12 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         # Map workflow retry configuration to format used by StatelessRetryService.
         # Also accepts that format itself (strategy/base_delay/max_retries), so a
         # stored definition can be submitted again unchanged (replay).
+        if not isinstance(retry_dict, dict):
+            retry_dict = {}          # reported by validation (core/naming.unknown_fields)
         strategy = retry_dict.get('backoff') or retry_dict.get('strategy') or 'exponential'
-        if strategy not in ('linear', 'fixed'):
-            strategy = 'exponential_jitter'  # exponential (default) always uses jitter
+        if strategy not in ('linear', 'fixed', 'exponential_jitter'):
+            # exponential (the default): with jitter unless `jitter: false` (it was ignored)
+            strategy = 'exponential_jitter' if retry_dict.get('jitter', True) else 'exponential'
 
         return {
             'max_retries': retry_dict.get('max_attempts', 3) - 1 if 'max_attempts' in retry_dict else retry_dict.get('max_retries', 2),  # Default to 2 retries (3 attempts total)

@@ -22,24 +22,27 @@ async with GleitzeitClient() as client:
         {"name": "report", "type": "python", "depends_on": ["summarise_a"],
          "params": {"code": "result = inputs['summarise_a']"}},
     ], author="planner")
-    print(added["version"], added["tasks"])    # 1 [{'key': 'summarise_a', ...}, ...]
+    print(added["version"], added["tasks"])    # 1 [{'name': 'summarise_a', 'task_id': ...}, ...]
 ```
 
 `POST /workflows/{id}/tasks` with `{"tasks": [...], "author": "planner"}`.
+The answer has the new `version`, its `commit`, the added `tasks` (`name`,
+`task_id`) and any validation `warnings`.
 
 - Tasks are written as in a definition. They may depend on **existing tasks**
-  (by the ids you gave them) and on each other; `${task.field}` and join rules
+  (by their names) and on each other; `${task.field}` and join rules
   work as usual.
 - A task whose dependencies are already complete **runs at once**; the others
   run when their join rules allow.
 - The whole graph is validated as it will be: task types and parameters,
-  references, cycles, join rules. Ids must be new and must not contain `[` or
-  `#` (reserved for map and loop instances). Nothing is added if anything is
-  invalid - the error lists every problem.
+  references, cycles, join rules. Names must be new and must not contain `[`
+  or `#` (reserved for map and loop instances). Nothing is added if anything is
+  invalid - the error lists every problem (HTTP 422 with an `errors` list).
 - Only for a **running, waiting or scheduled** workflow. A finished one is
   continued by [resume](replay.md) (failed) or [replay](replay.md) (a new
-  run). Adding and finishing exclude each other: tasks are added before the
-  run finishes, or not at all.
+  run); adding to a finished or archived run answers 409. Adding and
+  finishing exclude each other: tasks are added before the run finishes, or
+  not at all.
 - An added task can also release a run that waits - e.g. a `signal/send` for
   a task stuck in `signal/wait`.
 
@@ -53,9 +56,28 @@ graph_v0 = await client.get_workflow_graph(workflow_id, version=0)
 
 | API | |
 |---|---|
-| `GET /workflows/{id}/history` | the versions: cause (`submitted`, `added` + author), time, tasks, commit |
-| `GET /workflows/{id}/history?verify=true` | + re-hashes everything and compares with the backup |
-| `GET /workflows/{id}/graph?version=N` | the tasks at a version (default: the latest), with `depends_on`, `origin` and the version that added each |
+| `GET /workflows/{id}/history` | the versions: cause, time, tasks, commit |
+| `GET /workflows/{id}/history?verify=true` | + `verified`, `problems` and `backup` (re-hashes everything and compares with the backup) |
+| `GET /workflows/{id}/graph?version=N` | the tasks at a version (default: the latest), with `depends_on`, `join`, `map` / `max_items`, `instance_of` / `item_index`, `scope`, `origin` and the version that added each |
+
+A commit's cause says why it exists:
+
+| `cause.kind` | |
+|---|---|
+| `submitted` | v0, the definition as submitted |
+| `added` | tasks added through the API or client, with `author` |
+| `map` | a map expanded into its items (`task`, `items`) |
+| `loop` | a loop's next iteration |
+
+`map` and `loop` causes also name the task whose completion triggered them
+(`"after": "revise#1"`) and, for nested maps and loops, the `scope` - where
+the node sits (outermost first, e.g. `[{"kind": "loop", "task": "improve",
+"iteration": 2}]`). So "why does this node exist" is answered by the history
+alone.
+
+With `verify=True` the client returns the whole answer
+(`{"versions", "verified", "problems", "backup"}`), otherwise only the list of
+versions.
 
 The workflow page in the UI shows the history (when tasks were added) and
 whether it verified.
@@ -104,11 +126,14 @@ and the age of the oldest - a stuck backup is visible. If the bucket uses S3
 Object Lock (set up on the bucket, not by Gleitzeit), backed-up objects cannot
 be altered even with the store's credentials.
 
+Maps and loops are built on the same commits:
+[patterns/map.md](../patterns/map.md), [patterns/loop.md](../patterns/loop.md).
+
 ## Not yet
 
-- (Map and loops are built on the same commits: [patterns/map.md](../patterns/map.md), [patterns/loop.md](../patterns/loop.md) - each expansion or iteration is a commit with cause `map` / `loop`.)
 - In the Python API (`@gleitzeit.workflow`) adding tasks to a running run is
   not available yet; use the client.
-- Replays start from v0; replaying from a later version comes later.
+- Replays start from v0 (the definition as submitted), not from tasks added
+  later; replaying from a later version comes later.
 
 Design: [docs/design/control-flow.md](../design/control-flow.md).

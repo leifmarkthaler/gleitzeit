@@ -101,15 +101,18 @@ class OllamaHandler(BaseHandler):
     async def execute(self, task: Task) -> TaskResult:
         """Execute Ollama task"""
         start_time = asyncio.get_event_loop().time()
+        metric_start = None
 
         try:
             # Check circuit breaker first - fail fast if service is down
             if self.circuit_breaker.is_open():
                 logger.warning(f"Circuit breaker OPEN for Ollama at {self.base_url}")
-                return TaskResult(
+                # (a TaskResult built here lacked the task id - it raised instead of failing the task)
+                return self.create_result(
+                    task=task,
                     status=TaskStatus.FAILED,
-                    error=f"Ollama service at {self.base_url} is currently unavailable (circuit breaker open)",
-                    handler_id=self.handler_id,
+                    error=f"[PROVIDER_NOT_AVAILABLE] Ollama service at {self.base_url} is currently "
+                          f"unavailable (circuit breaker open)",
                     metadata={
                         'circuit_breaker_state': 'open',
                         'circuit_breaker_stats': self.circuit_breaker.get_status()
@@ -154,7 +157,7 @@ class OllamaHandler(BaseHandler):
 
         except asyncio.TimeoutError:
             # Record failure metrics
-            if self.metrics:
+            if self.metrics and metric_start is not None:
                 await self.metrics.record_task_end(metric_start, success=False)
 
             return self.create_result(
@@ -166,7 +169,7 @@ class OllamaHandler(BaseHandler):
 
         except GleitzeitError as e:
             # Record failure metrics
-            if self.metrics:
+            if self.metrics and metric_start is not None:
                 await self.metrics.record_task_end(metric_start, success=False, error=e)
 
             return self.create_result(
@@ -179,7 +182,7 @@ class OllamaHandler(BaseHandler):
 
         except Exception as e:
             # Record failure metrics
-            if self.metrics:
+            if self.metrics and metric_start is not None:
                 await self.metrics.record_task_end(metric_start, success=False, error=e)
 
             logger.error(f"Ollama execution failed: {e}", exc_info=True)

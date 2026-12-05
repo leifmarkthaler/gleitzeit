@@ -48,6 +48,11 @@
   of N slots, each held 1/N s); requests now start 1/N s apart.
 - Archiving left a map's or loop's once-guards (`tasks:expanded`,
   `tasks:loop_steps`, `tasks:collected`) in Redis.
+- Archiving left a run's retry-budget refill key in Redis.
+- The shipped configs set per-worker handler timeouts
+  (`workers: - task_execution: handler_configs: python/v1: default_timeout`)
+  that never applied - a task's timeout is decided when its workflow loads,
+  from the global `handlers:` section. Removed from the configs.
 - `gz.loop(lambda prev: ...)` was named `<lambda>` - not a valid task name;
   such loops (and maps) are now named `loop` / `map`.
 - Names of tasks deep inside bodies were not reserved for auto-naming: a
@@ -403,7 +408,7 @@ is picked up (indexes are backfilled on first start).
   `gleitzeit serve` creates the token on first start (`~/.gleitzeit/api_token`);
   `gleitzeit token` prints it. The Python client and CLI find it themselves; on
   other machines pass `GleitzeitClient(api_key=...)`. The UI asks for it once.
-  See [docs/api/API_AUTHENTICATION.md](docs/api/API_AUTHENTICATION.md).
+  See [docs/api/API_AUTHENTICATION.md](docs/authentication.md).
 - **Removed:** users, roles, JWT, sessions and auto-login (`/auth/*`, client
   `auto_login`/`session_id`/`jwt_token`/`username`/`password`,
   `create_session`, ...); `POST /workers/stop` (use
@@ -462,7 +467,7 @@ is picked up (indexes are backfilled on first start).
 - Ollama `think` parameter (reasoning models answer directly).
 - **Shell tasks** (`type: shell`): run a command-line program - no shell,
   minimal environment, optional `allowed_commands`; e.g. the Claude Code CLI
-  ([docs/handlers/SHELL_HANDLER.md](docs/handlers/SHELL_HANDLER.md),
+  ([docs/handlers/SHELL_HANDLER.md](docs/handlers/shell.md),
   `examples/claude_text_workflow.yaml`, also on the UI Submit page).
 - `gleitzeit submit --show-result` prints the result of the final tasks.
 - References index lists: `${task.0}`, `${task.rows.-1}`.

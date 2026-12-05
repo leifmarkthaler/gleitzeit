@@ -345,6 +345,9 @@ class TestRetryWorker:
     ("HTTP request timed out after 30s", True),
     ("Task attempt lost: still running 900s after it started", True),
     ("vLLM API error (status 400): invalid request", False),
+    ("[TASK_VALIDATION_FAILED] Assertion failed: big - total > 10", False),     # was retried 3 times
+    ("[PROVIDER_ERROR] HTTP 404 from http://x/: not an expected status [200]", False),
+    ("[PROVIDER_ERROR] HTTP 503 from http://x/: not an expected status [200]", True),
 ])
 def test_retryable_by_error_code_and_status(message, retryable):
     service = StatelessRetryService(AsyncMock(), {})

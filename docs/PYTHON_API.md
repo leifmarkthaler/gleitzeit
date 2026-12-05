@@ -7,7 +7,9 @@ Two levels, both through the API (with the API token):
 - **`GleitzeitClient`** - the complete API: submit definitions, status, events,
   cancel, resume, replay, lineage, metrics. See [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
 
-Both produce and run the same thing as a YAML file.
+Both produce and run the same thing as a YAML file
+([workflows.md](workflows.md)). `import gleitzeit` and `import gleitzeit as gz`
+are the same module; the examples use both.
 
 ## Workflows as functions
 
@@ -49,6 +51,10 @@ report.to_yaml(factor=3)    # the same as YAML - `gleitzeit submit` runs it
 Gleitzeit then runs it like any other workflow: on the workers, with retries,
 in the UI, archived, replayable.
 
+The workflow's name is the function's name and its docstring the
+description; `@gleitzeit.workflow(name="nightly-report", description="...")`
+sets them.
+
 ### The one rule
 
 Inside a workflow function results are references, not values - nothing has
@@ -82,21 +88,27 @@ task is defined, with the name. Import other things inside the function.
 Arguments are JSON values or references. `total.fn(...)` calls the plain
 function - for tests, no Gleitzeit needed.
 
-A task's id is its function name (`count`, `count_2`, ... when used several
-times); pass `name=` to choose: `total(data, name="sum_a")`.
+A task's name is its function name (`count`, `count_2`, ... when used several
+times); pass `name=` to choose: `total(data, name="sum_a")`, or set a default
+with `@gleitzeit.task(name=...)`. Two tasks with the same explicit name are a
+`DefinitionError`.
 
 ### Other task types
 
 | | Task type | Result |
 |---|---|---|
-| `shell(command, *args, stdin=, env=, cwd=, parse=)` | a command-line program ([SHELL_HANDLER.md](handlers/SHELL_HANDLER.md)) | `.stdout`, `.stderr`, `.exit_code` |
-| `http(url, method="get", headers=, json=, ...)` | an HTTP request ([HTTP_HANDLER.md](handlers/HTTP_HANDLER.md)) | the response |
-| `ollama(prompt, model, ...)` | a local LLM ([ollama.md](handlers/ollama.md)) | `.response` |
-| `python(code, **inputs)` | Python code as text | `result` |
-| `custom(type, method=, **params)` | any task type, e.g. `custom("timer", method="timer/sleep", duration=5)` | |
+| `shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
+| `http(url, method="get", headers=, json=, ...)` | an HTTP request ([http](handlers/http.md)) | the response |
+| `ollama(prompt, model, ...)` | a local LLM ([ollama](handlers/ollama.md)) | `.response` |
+| `python(code, env=, **inputs)` | Python code as text ([python](handlers/python.md)); keyword arguments arrive in `inputs` | `result` |
+| `custom(type, method=, **params)` | any task type, e.g. `custom("timer", method="timer/sleep", duration=5)` or `custom("vllm", ...)` | |
 
-All accept `name=`, `timeout=`, `retry=` (number of retries of transient
-errors) and `depends_on=[...]` (order without passing data).
+All of them, and task functions, accept `name=`, `depends_on=[...]` (order
+without passing data) and `join=`, `optional=`, `cancel_remaining=`
+([join rules](patterns/join_rules.md)). The task types also take `timeout=`
+(seconds, 1-3600; default: the handler's configured default, else 300) and
+`retry=` (the number of retries of transient errors) - for task functions
+these go on the decorator.
 
 ### References
 
@@ -116,7 +128,9 @@ the `${...}` text.
 `${...}` you write yourself in a string is a reference only if it names a task
 of the workflow; otherwise it stays text - an f-string like `f"${price}"` in
 Python code stays Python, `${HOME}` in a shell script stays a shell variable.
-`$${...}` is always the literal text `${...}`.
+`$${...}` is always the literal text `${...}`. `${workflow.id}` and
+`${workflow.name}` are filled in at run time, as in YAML - e.g. for a planner
+task that adds tasks to its own run with `client.add_tasks`.
 
 ## Map, loops and join rules
 
@@ -170,8 +184,29 @@ def rnd(previous):
 final = gz.loop(rnd, start="", max_iterations=3)
 ```
 
-In a map nested inside `fn`, `gz.item` is the inner map's element. Tasks
-inside a body are not visible outside it - use the map's / loop's result.
+Each element's tasks get the element's position as a suffix: `write_up[0]`,
+`write_up[1]`, ...; loop iterations `critique#1`, `critique#2`; nested ones
+combine both (`revise[0]#2`: iteration 2 of the loop for element 0). These names show up in the UI, in `run.tasks` and in
+`run.results`; the map's own name (`investigate`) holds the list. Tasks inside
+a body are not visible outside it - use the map's / loop's result.
+
+The element is a placeholder (`${item}`), filled in per element - and
+`gz.item` is the same placeholder, `gz.item_index` the position. In a map
+nested inside `fn` it means the inner map's element, also where you pass the
+outer function's argument. To use the outer element in an inner map, make it
+a task's result first:
+
+```python
+def per_question(q):
+    question = keep(q)                                    # the outer element, as a result
+    return gz.map(lambda m: ask(question, m), models)     # ask(q, m) would get m twice
+answers = gz.map(per_question, questions)                 # [[q1 x each model], [q2 x ...]]
+```
+
+A map is limited to `max_items` elements (default 100, up to 1000); a longer
+list fails the map task, naming the number. A map with a body is the same as
+`map:` with `tasks:` in YAML ([map.md](patterns/map.md#several-tasks-per-item));
+`to_yaml()` shows it.
 
 ### Combinators
 
@@ -205,26 +240,58 @@ that adds tasks and returns the branch's result.
 ```python
 run = report.run(api_url="http://server:8000", api_key="...", timeout=600)
 run = await report.run_async()            # in async code
-workflow_id = report.submit()             # don't wait
+workflow_id = report.submit()             # don't wait (submit_async in async code)
 
 run.status                                # "completed", "completed_with_skips", "failed", ... ("timeout")
 run.ok                                    # finished without failure (completed, also with skips)
 run["say"]                                # a result; TaskFailed if that task did not complete
-run.results                               # {task name: result}
+run.result                                # the result of what the workflow function returned
+run.results                               # {task name: result} of the completed tasks
 run.errors                                # {task name: error}
+run.tasks                                 # {task name: its status, error, times, ...}
 run.workflow_id                           # for the UI, the client, replay
 ```
 
-`run()` works in scripts and in Jupyter (where an event loop is already
-running). The URL defaults to `http://localhost:8000`, the token is found as for
-the client (`GLEITZEIT_API_TOKEN`, `~/.gleitzeit/api_token`).
+`run()` submits, waits up to `timeout` seconds (default 300) and collects the
+results. A run that is still going then has the status `"timeout"` - it goes
+on running; look at it later in the UI or with the client. The statuses a run
+can end in: `completed`, `completed_with_skips` (a check skipped a branch),
+`completed_with_failures` (a join rule tolerated a failure), `failed`,
+`cancelled`.
 
-Workflow files run the same way:
+Results that are dicts can be read as attributes (`run["say"].stdout`), also
+the dicts in a map's list. `run()` works in scripts and in Jupyter (where an
+event loop is already running). The URL defaults to `http://localhost:8000`,
+the token is found as for the client (`GLEITZEIT_API_TOKEN`, `auth.token` in
+`gleitzeit.yaml`, `~/.gleitzeit/api_token`).
+
+Workflow files (YAML or JSON) run the same way and return the same `Run`:
 
 ```python
-run = gleitzeit.run_file("examples/claude_text_workflow.yaml")
+run = gleitzeit.run_file("examples/claude_text_workflow.yaml", timeout=600)
 print(run["edit"].stdout)
+run = await gleitzeit.run_file_async("hello.yaml")      # in async code
 ```
+
+## Errors
+
+| | raised | when |
+|---|---|---|
+| `gleitzeit.DefinitionError` | while building (`run()`, `to_dict()`, ...), before anything is submitted | the workflow cannot be built as written: a result used as a value (`if total(x) > 3`), a task function using a variable of your script, a name used twice, a body that does not return its last task, a workflow without tasks |
+| `gleitzeit.TaskFailed` | reading `run["name"]` or `run.result` | that task did not complete (failed, skipped, cancelled, ...); the message has its status and error |
+
+A task that fails does not raise by itself: `run()` returns, `run.ok` is
+False and `run.errors` says what went wrong:
+
+```python
+run = report.run()
+if not run.ok:
+    print(run.status, run.errors)   # failed {'total': '[TASK_EXECUTION_FAILED] Python execution failed: ...'}
+```
+
+A definition the server refuses (an unknown parameter in a `custom(...)`
+task, a `timeout` above 3600) also ends the run `failed`, with the reason in
+`run.errors["(workflow)"]`.
 
 ## Walkthrough: an LLM pipeline
 
@@ -270,8 +337,8 @@ print(run["report"])
 
 What happens:
 
-- **The graph:** `http` → `pick` → `summary_0`, `summary_1`, `summary_2` (in
-  parallel) → `report`. Nobody wrote `depends_on` - it follows from what is
+- **The graph:** `http` -> `pick` -> `summary_0`, `summary_1`, `summary_2` (in
+  parallel) -> `report`. Nobody wrote `depends_on` - it follows from what is
   passed where.
 - **`claude()` is a plain helper function**, not a task: it only calls
   `shell(...)`, so it can be used like a task type of its own.

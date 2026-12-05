@@ -1,0 +1,221 @@
+# Configuration
+
+Gleitzeit reads one YAML file, `gleitzeit.yaml`, and a few environment
+variables. This page lists the settings that take effect; everything else in
+the shipped file is listed under [Not read](#not-read) at the end.
+
+```yaml
+# gleitzeit.yaml (excerpt)
+handlers:
+  ollama:
+    config:
+      base_url: http://localhost:11434
+      timeout: 300
+workers:
+  - worker_type: task_execution
+    worker_class: gleitzeit.workers.task_execution_worker.TaskExecutionWorker
+    count: 4
+    max_concurrent: 5
+archive:
+  backend: filesystem
+  path: ~/.gleitzeit/archive
+```
+
+## Where it is read
+
+- `gleitzeit serve` reads `-c FILE` (default `./gleitzeit.yaml` in the
+  directory it is started in). If that file does not exist, it uses the
+  packaged default (`src/gleitzeit/config/gleitzeit.yaml.default`).
+- `serve` passes the path of the file it loaded to every worker as
+  `GLEITZEIT_CONFIG`, so `serve -c other.yaml` reaches all of them. Other
+  commands (`gleitzeit token`, ...) read `$GLEITZEIT_CONFIG`, else
+  `./gleitzeit.yaml`, else the packaged default.
+- `serve --config-url URL` downloads the file first.
+
+A file you provide **replaces** the default - nothing is merged. In
+particular, a file without a `workers:` list starts no workers. Start from a
+copy of the default:
+
+```bash
+python -c "import importlib.resources as r; print(r.files('gleitzeit.config').joinpath('gleitzeit.yaml.default').read_text())" > gleitzeit.yaml
+```
+
+(`gleitzeit docker init` writes the same copy next to its compose file.)
+Changes take effect when the services are restarted (`gleitzeit serve
+--restart`, or `docker compose restart gleitzeit`).
+
+## handlers
+
+Settings for the task handlers, by task type. The keys under `config:` are
+what the handler reads.
+
+```yaml
+handlers:
+  python:
+    execution:
+      mode: subprocess          # or: container
+      container:                # used with mode: container
+        image: gleitzeit:0.1.3
+        network: none
+        memory: 512m
+        cpus: 1.0
+        pids_limit: 128
+    config:
+      default_timeout: 300
+  shell:
+    config:
+      default_timeout: 300
+      allowed_commands: []      # empty: any program; else e.g. [claude, git, jq]
+  ollama:
+    config:
+      base_url: http://localhost:11434
+      timeout: 300
+      default_model: llama3.2:latest
+      circuit_breaker:
+        failure_threshold: 3
+        success_threshold: 2
+        reset_timeout: 60
+  signal:
+    config:
+      signal_registry_ttl: 3600
+```
+
+| Key | Default | |
+|---|---|---|
+| `python.execution.mode` | `subprocess` | `subprocess`: a fresh process per task with the worker's user rights; `container`: a fresh Docker container per task - see [handlers/python.md](handlers/python.md) |
+| `python.execution.container.*` | as above | image, network, memory, cpus, pids_limit of that container |
+| `python.config.default_timeout` | 300 | timeout of a Python task without `timeout:` (seconds) |
+| `shell.config.default_timeout` | 300 | the same for shell tasks |
+| `shell.config.allowed_commands` | `[]` | programs shell tasks may run; empty = any - see [handlers/shell.md](handlers/shell.md) |
+| `ollama.config.base_url`, `default_model`, `default_options` | | where Ollama runs, the model when a task names none - see [handlers/ollama.md](handlers/ollama.md) |
+| `ollama.config.timeout` | 300 | timeout of an Ollama task without `timeout:` |
+| `ollama.config.circuit_breaker.*` | 5 / 2 / 60 / 3 | `failure_threshold`, `success_threshold`, `reset_timeout`, `half_open_max_calls` - see [features/circuit_breaker.md](features/circuit_breaker.md) |
+| `vllm.config.*` | | `base_url`, `timeout`, `default_model`, `default_max_tokens`, `default_temperature`, `api_key`, `circuit_breaker` - see [handlers/vllm.md](handlers/vllm.md) |
+| `timer.config.max_duration` | 86400 | longest `timer/sleep` in seconds |
+| `signal.config.signal_registry_ttl` | 3600 | how long a sent signal waits for a task to wait for it (seconds) |
+
+A task's own `timeout:` always wins; without it the handler's default above
+applies, else 300 s. Timeouts are 1-3600 s; longer waits are signal or timer
+tasks.
+
+## workers
+
+The list of worker processes `serve` starts on this machine. Each entry:
+
+| Key | |
+|---|---|
+| `worker_type` | `api`, `ui`, `task_execution`, `dependency`, `workflow_loader`, `retry`, `timer`, `signal`, `reconciliation`, `archive` |
+| `worker_class` | the Python class (keep the value from the default file) |
+| `count` | how many processes of this type (default 1; `api` and `ui` always 1) |
+| `max_concurrent` | messages a process works on at once (default 10) |
+| `batch_size` | at most this many new messages per read (default 10) |
+| `block_timeout` | how long a read waits for new messages, in ms (default 5000) |
+| `handler_configs` | per-worker handler settings, by protocol (`"ollama/v1": {timeout: 180}`), merged over `handlers:` for this worker type only |
+| `extra` | type-specific settings (the reconciliation worker reads `scan_interval`, `batch_size`, `lock_ttl`, `zombie_threshold`) |
+
+The worker that runs tasks is `task_execution`: its `count` times
+`max_concurrent` is how many tasks run at once on this machine (default
+2 x 5). Every process gets a worker id `<type>-<index>@<node>` (see
+`GLEITZEIT_NODE_ID` below). Leave out a type to not run it on this machine -
+see [deployment.md](deployment.md#several-machines).
+
+The `host` / `port` under `extra` of `api` and `ui` are overridden by
+`serve`'s `--api-host`, `--api-port`, `--ui-host`, `--ui-port` (defaults
+0.0.0.0, 8000, 8004).
+
+The shipped default gives `task_execution` its own `handler_configs`
+(`python/v1` `default_timeout: 600`, `ollama/v1` `timeout: 180`). These
+apply to the handlers in those workers, but the timeout a task gets when it
+sets none is decided at submit from `handlers:` - so with the default file a
+Python task without `timeout:` still gets 300 s.
+
+## archive
+
+Where finished runs go and when. See [features/archive.md](features/archive.md).
+
+| Key | Default | |
+|---|---|---|
+| `enabled` | `true` | `false`: finished runs stay in Redis |
+| `backend` | `filesystem` | or `s3` |
+| `path` | `~/.gleitzeit/archive` | the filesystem backend's directory |
+| `s3.endpoint`, `s3.bucket`, `s3.region`, `s3.access_key`, `s3.secret_key` | | the s3 backend (credentials better as environment variables) |
+| `keep_in_redis_days.completed` | 7 | completed runs (also with skips or failures) stay in Redis this long |
+| `keep_in_redis_days.failed` | 30 | failed and cancelled runs |
+| `keep_in_archive_days` | 0 | 0 = keep forever |
+| `keep_stream_entries_days` | 1 | processed work-stream entries |
+| `interval_seconds` | 60 | how often the archive worker runs |
+
+## storage
+
+| Key | Default | |
+|---|---|---|
+| `blob_threshold_kb` | 64 | a larger result is stored once as a blob and passed as a reference |
+| `max_value_mb` | 50 | a larger single value fails the task |
+
+## auth
+
+`auth.token`: the API token, if you want to set it here rather than use the
+generated token file. See [authentication.md](authentication.md).
+
+## logging
+
+| Key | Default | |
+|---|---|---|
+| `file_logging_enabled` | `true` in the default file | write each process's output to `./logs/<process>_<time>.log` |
+| `ttl.debug`, `ttl.info`, `ttl.warning`, `ttl.error` | 172800 | how long logs stay in Redis (seconds) |
+| `loki.enabled`, `loki.url`, `loki.batch_size`, `loki.poll_interval` | off | also ship logs to a Loki server |
+
+## redis
+
+`serve` and its workers connect to the Redis given by `--redis-url` or
+`REDIS_URL` (default `redis://localhost:6379`). Workers use only the host and
+port of that URL - give both, and use a Redis without a password (keep it on a
+private network). The `redis.single_node` section (`host`, `port`) is read
+only by `gleitzeit ps` and the Loki exporter; keep it consistent with the URL.
+
+## Environment variables
+
+| Variable | |
+|---|---|
+| `REDIS_URL` | the Redis for `serve`, `stop`, `ps`, `process` (same as `--redis-url`) |
+| `GLEITZEIT_CONFIG` | the configuration file; `serve` sets it for its workers |
+| `CONFIG_URL` | same as `serve --config-url` |
+| `GLEITZEIT_NODE_ID` | this machine's name in worker ids (`task_execution-0@<node>`); default: the host name. Set it when host names are not unique, or to run two `serve` on one host |
+| `GLEITZEIT_API_URL` | the API for `submit`, `workflow ...`, `signal send` (default `http://127.0.0.1:8000`) |
+| `GLEITZEIT_API_TOKEN` | the API token (wins over `auth.token` and the token file) |
+| `GLEITZEIT_TOKEN_FILE` | the token file (default `~/.gleitzeit/api_token`) |
+| `GLEITZEIT_ARCHIVE_BACKEND` | overrides `archive.backend` |
+| `GLEITZEIT_ARCHIVE_PATH` | the filesystem archive's directory, used only when the file sets no `archive.path` |
+| `GLEITZEIT_S3_ENDPOINT`, `GLEITZEIT_S3_BUCKET` | override `archive.s3.endpoint` / `bucket` |
+| `GLEITZEIT_S3_ACCESS_KEY`, `GLEITZEIT_S3_SECRET_KEY` | archive credentials (override `archive.s3.*`) |
+| `GLEITZEIT_MAX_TASKS_PER_WORKFLOW` | most tasks a run may have, including map and loop instances (default 10000) |
+| `GLEITZEIT_ALLOWED_PATHS`, `GLEITZEIT_MAX_FILE_SIZE_MB`, `GLEITZEIT_MAX_WORKFLOW_SIZE_MB`, `GLEITZEIT_BLOCKED_EXTENSIONS` | limits for file access by `file` tasks and the workflow loader (comma-separated paths / extensions; sizes in MB) |
+| `GLEITZEIT_INSTANCE_NAME`, `GLEITZEIT_INSTANCE_ROLE` | name the API's instance for `/discovery/instance/current` (informational) |
+| `GLEITZEIT_DATACENTER`, `GLEITZEIT_RACK`, `GLEITZEIT_NETWORK_ZONE`, `GLEITZEIT_REGION`, `GLEITZEIT_ZONE`, `GLEITZEIT_CLUSTER`, `GLEITZEIT_ENVIRONMENT` | location labels shown by the `/discovery` routes (informational) |
+
+`serve` itself sets `REDIS_CLUSTER_NODES`, `GLEITZEIT_INSTANCE_ID` and
+`LOG_LEVEL` for its workers; you do not set these. There is no
+`GLEITZEIT_LOG_LEVEL`; use `gleitzeit serve --log-level debug`.
+
+Tasks do not see the worker's environment: Python and shell tasks get a
+minimal one (PATH, HOME, USER, ...) plus what the task passes in `env`.
+
+## Not read
+
+These keys are in the shipped file but have no effect:
+
+- `handlers.http.config` (`timeout`, `max_retries`, `allowed_hosts`,
+  `default_headers`) - HTTP tasks set these per task, see
+  [handlers/http.md](handlers/http.md); `handlers.file.config`;
+  `handlers.timer.config.precision_ms` / `backend`;
+  `handlers.signal.config.delivery_mode` / `max_signals_per_workflow`;
+  `handlers.*.execution.mode` except for `python`;
+  `handlers.ollama.config.circuit_breaker.enabled` (the breaker is always on).
+- `workers[].enabled_task_types`.
+- `redis.mode`, `redis.health`, `redis.shutdown`.
+- `sharding` - there are always 16 shards.
+- `logging.redis_logging_enabled`, `redis_log_level`, `sampling`,
+  `component_levels`, `limits`, `loki.retention_days`.
+- `monitoring` (all of it).
+- `security.cors` - the API adds no CORS headers.
+- `serve` - ports and hosts come from the `serve` options.

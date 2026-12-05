@@ -215,7 +215,7 @@ class TestHttpHandler:
 
             # Should fail due to unexpected status
             assert result.status == TaskStatus.FAILED
-            assert 'Unexpected status code: 404' in result.error
+            assert 'HTTP 404 from' in result.error and 'not an expected status' in result.error
             assert result.metadata['error_code'] == ErrorCode.PROVIDER_ERROR.value
 
     @pytest.mark.asyncio

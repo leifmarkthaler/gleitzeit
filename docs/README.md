@@ -1,0 +1,62 @@
+# Documentation
+
+Every page of the Gleitzeit documentation, by topic. New here? Start with
+[getting-started.md](getting-started.md).
+
+## Start
+
+- [getting-started.md](getting-started.md) - install, `gleitzeit serve`, the token, a first workflow in YAML and in Python
+- [../README.md](../README.md) - what Gleitzeit is, in one page
+- [../examples/](../examples/README.md) - runnable examples, and [multi-agent patterns](../examples/agentic/README.md)
+
+## Writing workflows
+
+- [workflows.md](workflows.md) - the workflow definition: every field, `${task.field}` references, statuses, validation
+
+## Patterns
+
+- [patterns/join_rules.md](patterns/join_rules.md) - when a task may run: quorums, races, tolerated failures, `optional`
+- [patterns/map.md](patterns/map.md) - one task, or a chain of tasks, per item of a list; nesting
+- [patterns/loop.md](patterns/loop.md) - repeat steps until a condition holds, at most N times
+- [patterns/branching.md](patterns/branching.md) - run only the matching branch: `gz.when`, validation `on_failure`, the gate
+
+## Python
+
+- [PYTHON_API.md](PYTHON_API.md) - workflows as Python functions: `@gleitzeit.task`, `gz.map`, `gz.loop`, combinators, run results
+- [CLIENT_GUIDE.md](CLIENT_GUIDE.md) - `GleitzeitClient`: every method, live events
+
+## Running Gleitzeit
+
+- [cli.md](cli.md) - every `gleitzeit` command
+- [api.md](api.md) - the HTTP API routes
+- [authentication.md](authentication.md) - the API token
+- [configuration.md](configuration.md) - `gleitzeit.yaml` keys and environment variables
+- [deployment.md](deployment.md) - Docker, several machines, scaling workers
+
+## Features
+
+- [features/signals.md](features/signals.md) - wait for and send signals; approvals
+- [features/timers.md](features/timers.md) - wait for a duration or a point in time
+- [features/retries.md](features/retries.md) - retries of transient errors
+- [features/run_history.md](features/run_history.md) - a run's versioned graph; adding tasks to a running workflow
+- [features/replay.md](features/replay.md) - resume, replay, attempts, lineage
+- [features/archive.md](features/archive.md) - finished runs in an object store
+- [features/events.md](features/events.md) - workflow and task events, the timeline
+- [features/recovery.md](features/recovery.md) - what happens when a worker or machine dies
+- [features/circuit_breaker.md](features/circuit_breaker.md) - stop calling an LLM server that is down
+
+## Handlers
+
+- [handlers/python.md](handlers/python.md) - `type: python`: Python code
+- [handlers/shell.md](handlers/shell.md) - `type: shell`: command-line programs (e.g. the Claude Code CLI)
+- [handlers/http.md](handlers/http.md) - `type: http`: HTTP requests
+- [handlers/ollama.md](handlers/ollama.md) - `type: ollama`: local LLMs
+- [handlers/vllm.md](handlers/vllm.md) - `type: vllm`: models served by vLLM
+- [handlers/validation.md](handlers/validation.md) - `type: validation`: checks, skip, assert, gate
+
+## Internals
+
+- [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md) - how it works inside: processes, streams, the life of a run
+- [design/control-flow.md](design/control-flow.md) - design record: join rules, the versioned run graph, map, loops
+- [design/reports.md](design/reports.md) - design draft: run reports (not implemented)
+- [../CHANGELOG.md](../CHANGELOG.md) - what changed in each release

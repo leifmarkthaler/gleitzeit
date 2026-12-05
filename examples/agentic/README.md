@@ -6,15 +6,18 @@ happens when one fails or hangs - and records every run; what happens inside
 an agent (its own tool calls) is the agent's business: here the Claude Code
 CLI (shell handler) and a local model via Ollama.
 
-| File | Pattern | Built from |
-|---|---|---|
-| [01_fan_out.yaml](01_fan_out.yaml) | one agent per item, results in order | `map`, `join: all_done` |
-| [02_race.yaml](02_race.yaml) | ask several models, first answer wins, stop the rest | `map`, `first_succeeded`, `cancel_remaining` |
-| [03_vote_local.yaml](03_vote_local.yaml) | independent judgements, majority (local model) | `map`, `{min_succeeded: 2}` |
-| [04_reflection_loop.yaml](04_reflection_loop.yaml) | critique and revise until approved, at most 3 times | `loop`, `until` |
-| [05_router.yaml](05_router.yaml) | classify, run only the matching branch, merge | validation `on_failure: skip`, `any_succeeded` |
-| [06_human_approval.yaml](06_human_approval.yaml) | a person approves before it continues | `signal/wait`, `gleitzeit signal send` |
-| [07_planner.yaml](07_planner.yaml) | an agent decides the steps; the run grows | `${workflow.id}`, `client.add_tasks` |
+| File | Pattern | Built from | In Python |
+|---|---|---|---|
+| [01_fan_out.yaml](01_fan_out.yaml) | one agent per item, results in order | `map`, `join: all_done` | `gz.map` |
+| [02_race.yaml](02_race.yaml) | ask several models, first answer wins, stop the rest | `map`, `first_succeeded`, `cancel_remaining` | `gz.first` |
+| [03_vote_local.yaml](03_vote_local.yaml) | independent judgements, majority (local model) | `map`, `{min_succeeded: 2}` | `gz.quorum` |
+| [04_reflection_loop.yaml](04_reflection_loop.yaml) | critique and revise until approved, at most 3 times | `loop`, `until` | `gz.loop` |
+| [05_router.yaml](05_router.yaml) | classify, run only the matching branch, merge | validation `on_failure: skip`, `any_succeeded` | `gz.when` |
+| [06_human_approval.yaml](06_human_approval.yaml) | a person approves before it continues | `signal/wait`, `gleitzeit signal send` | `gz.approval` |
+| [07_planner.yaml](07_planner.yaml) | an agent decides the steps; the run grows | `${workflow.id}`, `client.add_tasks` | - |
+
+The Python column names the function that builds the same pattern
+([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.
 
 ## Run them
 
@@ -29,6 +32,7 @@ gleitzeit submit --show-result --timeout 600 examples/agentic/04_reflection_loop
 
 # 06: submit, then approve when it is waiting
 gleitzeit submit examples/agentic/06_human_approval.yaml
+gleitzeit workflow status <run id>        # status: waiting
 gleitzeit signal send <run id> approve-post --payload '{"approved": true, "note": "ok"}'
 ```
 
@@ -55,4 +59,7 @@ the planner added, with author and time, verified.
 
 See also: [map](../../docs/patterns/map.md), [loops](../../docs/patterns/loop.md),
 [join rules](../../docs/patterns/join_rules.md),
+[branching](../../docs/patterns/branching.md),
+[signals](../../docs/features/signals.md),
 [adding tasks and the run's history](../../docs/features/run_history.md).
+All examples: [../README.md](../README.md).

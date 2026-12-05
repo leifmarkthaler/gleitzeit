@@ -263,3 +263,16 @@ async def test_a_map_whose_dependencies_finish_together_is_not_collected_early()
             py("after", "result = inputs['m']", deps=["m"]),
         ], timeout=30)
         assert status == "completed" and tasks["after"]["result"] == [2, 4, 6], tasks.get("after")
+
+
+@pytest.mark.asyncio
+async def test_a_nested_map_that_is_not_the_last_body_task_finishes():
+    """Its instances inherited item_final False from it (its place in the outer
+    item) and were not counted - it stayed 'mapping' for good."""
+    status, tasks = await run([
+        body_map("outer", [1, 2], [
+            {"name": "inner", "map": [10, 20], "type": "python",
+             "params": {"code": "result = inputs['a'] * inputs['b']", "inputs": {"a": "${item}", "b": 2}}},
+            step("sum_up", "result = sum(inputs['inner'])", ["inner"])]),
+    ], timeout=30)
+    assert status == "completed" and tasks["outer"]["result"] == [60, 60]

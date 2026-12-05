@@ -51,6 +51,11 @@ MAP_BODY_FIELDS = frozenset({"name", "description", "depends_on", "dependencies"
 LOOP_FIELDS = frozenset({"name", "description", "depends_on", "dependencies", "loop", "optional",
                          "join", "map", "cancel_remaining"})
 WORKFLOW_FIELDS = frozenset({"name", "description", "version", "tasks"})
+# `retry:` - as written (max_attempts, backoff, delay) and as stored (max_retries, strategy,
+# base_delay - a stored definition is submitted again by replay)
+RETRY_FIELDS = frozenset({"max_attempts", "backoff", "delay", "max_delay", "jitter", "multiplier",
+                          "max_retries", "strategy", "base_delay"})
+BACKOFFS = ("exponential", "linear", "fixed", "exponential_jitter")
 
 
 def task_kind(raw: Dict[str, Any]) -> str:
@@ -81,4 +86,16 @@ def unknown_fields(raw: Dict[str, Any], allowed=None, what: Optional[str] = None
         close = difflib.get_close_matches(str(field), sorted(allowed), n=1, cutoff=0.6)
         hint = f" - did you mean {close[0]}?" if close else f" (known: {', '.join(sorted(allowed))})"
         errors.append(f"{what}: '{field}' is not a field{hint}")
+    retry = raw.get("retry") if kind == "task" and allowed is TASK_FIELDS else None
+    if retry is not None:
+        if not isinstance(retry, dict):
+            errors.append(f"{what}: retry must be a mapping (max_attempts, backoff, delay, ...)")
+        else:
+            errors += unknown_fields(retry, RETRY_FIELDS, f"{what} retry")
+            backoff = retry.get("backoff", retry.get("strategy"))
+            if backoff is not None and backoff not in BACKOFFS:
+                errors.append(f"{what} retry: backoff must be exponential, linear or fixed")
+            attempts = retry.get("max_attempts")
+            if attempts is not None and (isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1):
+                errors.append(f"{what} retry: max_attempts must be a whole number >= 1 (1: no retries)")
     return errors

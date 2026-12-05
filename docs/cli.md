@@ -1,0 +1,283 @@
+# Command line
+
+Every `gleitzeit` command with its options. `gleitzeit <command> --help`
+prints the same, and `gleitzeit --version` the installed version.
+
+```bash
+gleitzeit serve                                  # start everything on this machine
+gleitzeit submit --show-result my_workflow.yaml  # run a workflow, print its result
+gleitzeit workflow list                          # recent runs
+```
+
+Commands that talk to the API (`submit`, `workflow ...`, `signal send`) take
+`--api-url` (default `http://127.0.0.1:8000`, or `GLEITZEIT_API_URL`) and send
+the API token they find the same way the server does - see
+[authentication.md](authentication.md). Commands that talk to Redis directly
+take a Redis URL: `serve`, `stop`, `ps` and `process ...` have their own
+`--redis-url` (or `REDIS_URL`); `worker ...` and `admin ...` use the global
+option, `gleitzeit --redis-url redis://redis-host:6379 worker list` (default
+`redis://localhost:6379`).
+
+## Services
+
+### serve
+
+Starts the API, the web UI and all workers on this machine and supervises them
+(a crashed worker is restarted). Runs until Ctrl+C or SIGTERM, then stops
+everything; a second Ctrl+C kills at once.
+
+```bash
+gleitzeit serve
+gleitzeit serve --workers-only --redis-url redis://redis-host:6379
+```
+
+| Option | |
+|---|---|
+| `-c, --config-file FILE` | configuration file (default `./gleitzeit.yaml`, else the packaged default) - see [configuration.md](configuration.md) |
+| `--config-url URL` | download the configuration from an http(s) URL instead (also `CONFIG_URL`) |
+| `--api-host`, `--api-port` | where the API listens (default `0.0.0.0:8000`) |
+| `--ui-host`, `--ui-port` | where the UI listens (default `0.0.0.0:8004`) |
+| `--no-ui` | no web UI |
+| `--api-only` | only API and UI, no workers |
+| `--workers-only` | only workers, no API and UI (further machines, see [deployment.md](deployment.md)) |
+| `--redis-url URL` | Redis (also `REDIS_URL`; default `redis://localhost:6379`) |
+| `--restart` | stop the Gleitzeit services already running on this machine first |
+| `--port-offset N` | add N to the API and UI ports |
+| `--dev-mode` | auto-reload the API and UI on code changes |
+| `--log-level [debug\|info\|warning\|error]` | log level of `serve` itself |
+
+At start `serve` checks that Redis is reachable and reports how durable it is
+(append-only file, snapshots only, or nothing - see
+[features/recovery.md](features/recovery.md#redis-durability)), and creates the
+API token on first start. It refuses to start a second time on the same
+machine (use `--restart`). Worker logs go to `./logs/` when
+`logging.file_logging_enabled` is set.
+
+### stop
+
+Stops all Gleitzeit services running natively on **this** machine (other
+machines sharing the Redis are not touched) and removes them from the worker
+registry.
+
+```bash
+gleitzeit stop
+```
+
+| Option | |
+|---|---|
+| `--timeout N` | seconds to wait for a clean shutdown before killing (default 10) |
+| `--force` | kill at once (SIGKILL) |
+| `--validate / --no-validate` | check that everything stopped |
+| `--redis-url URL` | Redis for the registry clean-up (also `REDIS_URL`) |
+
+### token
+
+Prints the API token: `$GLEITZEIT_API_TOKEN`, else `auth.token` in
+gleitzeit.yaml, else the token file `~/.gleitzeit/api_token` (created by
+`serve`). Where it came from is printed on stderr.
+
+```bash
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/workflows/list
+```
+
+| Option | |
+|---|---|
+| `--create` | create the token file if no token is configured yet |
+
+### docker init
+
+Writes a self-contained Docker setup into a directory (default
+`./gleitzeit-docker`): Gleitzeit of this version from PyPI, Redis and RustFS as
+the archive. See [deployment.md](deployment.md#docker).
+
+```bash
+gleitzeit docker init --up
+```
+
+| Option | |
+|---|---|
+| `--up` | then build and start it (`docker compose up -d --build`) |
+| `--force` | replace `Dockerfile`, `docker-compose.yml` and `README.md` (`.env` and `gleitzeit.yaml` are always kept) |
+
+## Workflows
+
+### submit
+
+Submits workflow files (YAML or JSON) to a running Gleitzeit and prints each
+run id.
+
+```bash
+gleitzeit submit examples/http_workflow.yaml
+gleitzeit submit --show-result examples/claude_text_workflow.yaml
+```
+
+| Option | |
+|---|---|
+| `--format [yaml\|json]` | file format (default: from the file extension) |
+| `--wait` | wait for each run to finish and print its task statuses |
+| `--timeout N` | seconds to wait with `--wait` (default 300) |
+| `--show-result` | print the results of the final tasks (implies `--wait`) |
+| `--api-url URL` | the API (also `GLEITZEIT_API_URL`) |
+
+### workflow list
+
+Recent runs, newest first, live and archived: submit time, status, completed /
+total tasks, name, run id.
+
+```bash
+gleitzeit workflow list --status failed --limit 20
+```
+
+| Option | |
+|---|---|
+| `--limit N` | how many (default 10) |
+| `--status S` | only runs with this status |
+| `--api-url URL` | the API |
+
+### workflow status
+
+One run: status, submit and finish time, task counts, and every task with its
+status and error. Works for archived runs too.
+
+```bash
+gleitzeit workflow status workflow-6f0c...
+```
+
+Option: `--api-url URL`.
+
+### workflow submit
+
+Submits one file - the same as `gleitzeit submit`, with `--format`, `--wait`
+and `--api-url`.
+
+```bash
+gleitzeit workflow submit my_workflow.yaml --wait
+```
+
+## Signals
+
+### signal send
+
+Sends signal NAME to a running workflow; a `signal/wait` task waiting for it
+receives the payload. If no task waits for it yet, it is kept until one does.
+See [features/signals.md](features/signals.md).
+
+```bash
+gleitzeit signal send workflow-6f0c... approve-post --payload '{"approved": true}'
+```
+
+| Option | |
+|---|---|
+| `--payload JSON` | a JSON object the waiting task receives (default `{}`) |
+| `--sender NAME` | who sends it, recorded with the signal (default: `$USER`) |
+| `--api-url URL` | the API |
+
+## Workers
+
+### worker list
+
+The registered (live) workers: id, type, host, PID, shards, start time.
+
+```bash
+gleitzeit worker list
+```
+
+### worker stop
+
+Stops one worker. It shuts down cleanly within one heartbeat, wherever it runs,
+and `serve` does not start it again.
+
+```bash
+gleitzeit worker stop timer-0
+gleitzeit worker stop task_execution-1@node-b --restart
+```
+
+Worker ids are `<type>-<index>@<node>`; `timer-0` is enough while only one
+machine has a `timer-0`, otherwise give the full id. The API and UI are stopped
+with `gleitzeit stop`, not here.
+
+| Option | |
+|---|---|
+| `--restart` | restart it instead (`serve` starts it again, e.g. to reset its in-memory state) |
+
+### ps
+
+Running services, read from the Redis service registry.
+
+```bash
+gleitzeit ps --format json
+```
+
+| Option | |
+|---|---|
+| `-a, --all` | also stale registrations |
+| `--format [table\|json\|simple]` | output format |
+| `--services` | group by service type |
+| `--redis-url URL` | Redis (default: from gleitzeit.yaml) |
+
+### logs
+
+Shows the log files of this machine's services from `./logs/` (the directory
+`serve` was started in; only written with `logging.file_logging_enabled`).
+SERVICE is a process name such as `api`, `worker_task_execution` or
+`worker_timer-0`; without it, all logs. It reads the files only while the
+services run; otherwise look into `./logs/` directly.
+
+```bash
+gleitzeit logs worker_task_execution -n 50
+gleitzeit logs -f
+```
+
+| Option | |
+|---|---|
+| `-f, --follow` | follow the output |
+| `-n, --tail N` | the last N lines |
+| `-t, --timestamps` | show timestamps |
+| `--since` | Docker mode only (see below) |
+
+For the Docker setup use `docker compose logs -f gleitzeit` instead.
+
+### scale
+
+```bash
+gleitzeit scale --dry-run task_execution=4
+```
+
+`SPEC` is `worker_type=count`; `--dry-run` only shows what would change. It
+works only for an older multi-container Docker layout and does nothing for a
+native `serve` or the current Docker setup. To change how many workers run,
+set `count` in gleitzeit.yaml and restart - see
+[deployment.md](deployment.md#scaling-workers).
+
+## Other
+
+### process
+
+Process views from the process registry: `process ps` (`--json`, `--watch`,
+`--interval N`, `--instance`, `--machine`, `--all-machines`), `process inspect
+NAME`, `process logs NAME` (`-f`, `-n/--lines`) and `process machines`
+(`--json`). All take `--redis-url` (or `REDIS_URL`). Informational;
+`gleitzeit worker list` and `gleitzeit ps` are the usual views.
+
+```bash
+gleitzeit process machines
+```
+
+### clean
+
+Removes local files in the current directory: `--logs` (everything in
+`./logs/`), `--cache` (Python caches such as `__pycache__`, `.pytest_cache`).
+The Docker options (`--volumes`, `--images`; `--all` for everything) only act
+on the older Docker layout; for the current one use `docker compose down -v`.
+Refuses while services run and asks before removing, unless `--force`.
+
+```bash
+gleitzeit clean --logs
+```
+
+### admin
+
+`admin clear-streams --confirm` and `admin metrics` are older maintenance
+commands that look for stream and metric keys without the `{shard:N}:` prefix
+the current version uses, so they find nothing. Use the API instead:
+`GET /system/queues`, `GET /system/metrics` (see [api.md](api.md)).

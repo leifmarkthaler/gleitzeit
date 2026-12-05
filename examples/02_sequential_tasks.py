@@ -5,7 +5,7 @@ Sequential Tasks Example - Task Dependencies
 This example demonstrates how to chain tasks together where each task
 depends on the output of the previous task.
 
-IMPORTANT: Use 'inputs' to access dependency results, not 'dependencies'
+A task reads the results of the tasks it depends on from `inputs`, by task name.
 """
 
 import asyncio

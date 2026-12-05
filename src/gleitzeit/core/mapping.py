@@ -152,8 +152,13 @@ def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any
     key = collector.get("key") or collector["id"]
     made = []
     for index, item in enumerate(items):
+        # a copy of the collector without what makes it a collector - nor its own
+        # place in an outer map item / loop iteration (item_final, body_key, ...:
+        # an instance that inherited item_final False was not counted as an item,
+        # so a nested map that was not its body's last task never finished)
         task = {k: v for k, v in collector.items()
-                if k not in MAP_FIELDS + ("id", "key", "name", "join", "cancel_remaining", "optional", "origin")}
+                if k not in MAP_FIELDS + ("id", "key", "name", "join", "cancel_remaining", "optional", "origin",
+                                          "item_final", "body_key", "base_key", "loop_key", "iteration")}
         task.update({
             "id": str(uuid.uuid4()),
             "key": instance_key(key, index),

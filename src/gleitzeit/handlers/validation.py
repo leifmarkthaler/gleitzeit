@@ -14,6 +14,10 @@ from gleitzeit.handlers.base import BaseHandler
 from gleitzeit.handlers.registry import HandlerRegistry
 from gleitzeit.core.models import Task, TaskResult, TaskStatus
 
+# A failed assertion / an invalid condition does not go away by retrying: the
+# error code makes the RetryWorker fail the task at once (it retried 3 times)
+NOT_RETRIED = "[TASK_VALIDATION_FAILED]"
+
 logger = logging.getLogger(__name__)
 
 
@@ -92,14 +96,14 @@ class ValidationHandler(BaseHandler):
                 return self.create_result(
                     task=task,
                     status=TaskStatus.FAILED,
-                    error=f"Unknown validation method: {task.method}"
+                    error=f"{NOT_RETRIED} Unknown validation method: {task.method}"
                 )
         except Exception as e:
             logger.error(f"ValidationHandler error for task {task.id}: {e}")
             return self.create_result(
                 task=task,
                 status=TaskStatus.FAILED,
-                error=str(e)
+                error=f"{NOT_RETRIED} {e}"
             )
 
     async def _evaluate_conditions(self, task: Task) -> TaskResult:
@@ -244,7 +248,7 @@ class ValidationHandler(BaseHandler):
                     return self.create_result(
                         task=task,
                         status=TaskStatus.FAILED,
-                        error=error_msg,
+                        error=f"{NOT_RETRIED} {error_msg}",
                         result={
                             'valid': False,
                             'failed_assertion': name,
@@ -267,7 +271,7 @@ class ValidationHandler(BaseHandler):
                 return self.create_result(
                     task=task,
                     status=TaskStatus.FAILED,
-                    error=error_msg,
+                    error=f"{NOT_RETRIED} {error_msg}",
                     result={
                         'valid': False,
                         'failed_assertion': name,

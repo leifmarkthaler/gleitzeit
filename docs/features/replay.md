@@ -56,8 +56,12 @@ r = await client.replay_workflow(workflow_id, workflow=fixed_definition)  # with
 r["workflow_id"]   # the new run;  r["rerun"], r["reused"]: which tasks run / are reused
 ```
 
-Only finished workflows (completed, completed_with_skips, failed, cancelled) can
-be replayed. Which tasks run again:
+Only finished workflows (`completed`, `completed_with_skips`,
+`completed_with_failures`, `failed`, `cancelled`) can be replayed. A replay
+starts from the definition as submitted (v0 of the [run history](run_history.md)),
+not from tasks added while the run was running. Map bodies and loops are
+replayed like any other task; their instances are created again. Which tasks
+run again:
 
 - the task given as `from_task`,
 - every task whose definition changed (protocol, method, params, dependencies)
@@ -106,13 +110,16 @@ Every replay is also an event (`workflow:replayed`) in the original's timeline.
 **Retry** (`POST /workflows/{id}/retry`, `POST /tasks/{id}/retry`) continues a
 *failed* run in place: failed tasks run again, the tasks they blocked follow,
 completed tasks keep their results, and the run's status goes back to running.
-Use it after a temporary problem. **Replay** never touches the original - use it
+Use it after a temporary problem. In Python: `client.retry_workflow(workflow_id)`,
+`client.retry_task(task_id)`. **Replay** never touches the original - use it
 after changing code, to debug, or to reproduce.
+
+There is no replay command in the CLI; use the API, the client or the web UI.
 
 ## Storage
 
-Plans and links live in Redis next to the run: `workflow:replay:<new run>`
-(what was reused, what changed) and `workflow:replays:<original>` (its replays).
+Plans and links live in Redis next to the run: `{shard:N}:workflow:replay:<new run>`
+(what was reused, what changed) and `{shard:N}:workflow:replays:<original>` (its replays).
 Attempts: `{shard:N}:task:attempts:<task id>`.
 
 ## Archived runs

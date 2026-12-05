@@ -1,9 +1,11 @@
 # Map: one task per item
 
 Run the same task for every item of a list - one agent per document, one
-request per customer - in parallel, and collect the results in order.
+request per customer - in parallel, and collect the results in order. The
+other task fields are in [workflows.md](../workflows.md).
 
 ```yaml
+name: map-example
 tasks:
   - name: find_documents
     type: python
@@ -43,7 +45,9 @@ tasks:
    `inputs["summarise"]` downstream is that list.
 
 The instances have the map task's type, method, parameters, retry and
-timeout, and its dependencies (so they get the same `inputs`).
+timeout (with a body: each body task's own), and its dependencies (so they
+get the same `inputs`). They do not inherit `join`, `optional` or
+`cancel_remaining` - those belong to the map task.
 
 In Python tasks pass the element through `inputs` - not into the code text:
 
@@ -92,6 +96,22 @@ take the first answer):
   recorded with the item put in) - keep them small: pass paths or ids, not
   whole documents.
 - Instance names end in `[n]`; `[` and `#` are reserved in task names.
+- Instances count toward the run's task limit
+  (`GLEITZEIT_MAX_TASKS_PER_WORKFLOW`, 10000); a map that would pass it fails.
+- `optional: true` on a map task is allowed, like on any task.
+
+## Rules checked at submit
+
+- `map` is `${task}`, `${task.field}` or a literal list; the task it names
+  must be in `depends_on`.
+- `max_items` is a whole number from 1 to 1000; a literal list longer than
+  `max_items` is an error.
+- `${item}` / `${item_index}` outside a map is only a warning - it stays as
+  text.
+- A map with a body has no `type`, `method`, `params`, `timeout` or `retry`
+  of its own (an error) - put them on its tasks. Body tasks may depend on
+  other body tasks and on the map's own dependencies; exactly one of them is
+  final; their names are unique in the whole run.
 
 ## Several tasks per item
 

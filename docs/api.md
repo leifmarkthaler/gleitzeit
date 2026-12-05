@@ -1,0 +1,130 @@
+# HTTP API
+
+The REST API that the CLI, the Python client and the web UI use. It listens
+on port 8000 by default; interactive documentation of every route is at
+`/docs` (OpenAPI). From Python, use [GleitzeitClient](CLIENT_GUIDE.md) rather
+than calling the routes yourself.
+
+```bash
+TOKEN=$(gleitzeit token)
+curl -s -X POST http://localhost:8000/workflows/submit \
+  -H "X-API-Key: $TOKEN" -H "Content-Type: application/json" \
+  -d '{"workflow": {"name": "hello", "tasks": [
+        {"name": "greet", "type": "python", "params": {"code": "result = \"hi\""}}]}}'
+# {"workflow_id": "3b1c...", "status": "submitted", "message": "...", "submitted_at": "..."}
+
+curl -s -H "X-API-Key: $TOKEN" http://localhost:8000/workflows/3b1c.../tasks
+```
+
+## Authentication
+
+Every route needs the API token, sent as `X-API-Key: <token>` or
+`Authorization: Bearer <token>`; without it the answer is 401. Exceptions:
+`/`, `/docs`, `GET /health/`, `GET /health/ready` and `GET /health/live`. The
+WebSocket `/ws/events` checks the same headers before it accepts the
+connection. Where the token comes from: [authentication.md](authentication.md).
+
+Errors are JSON `{"detail": ...}` with the usual status codes: 404 unknown run
+or task, 409 the run is finished or archived (or the id is taken), 400 or 422
+invalid input.
+
+## Workflows
+
+Runs are addressed by their run id (`workflow_id`). Routes that read a run fall
+back to the [archive](features/archive.md) when it is no longer in Redis; their
+answer then has `"archived": true`.
+
+| Method and path | What it does |
+|---|---|
+| `POST /workflows/submit` | Submit a workflow. Body: `workflow` (the definition, see [workflows.md](workflows.md)), optional `workflow_id` (409 if it is used, live or archived), optional `metadata`. Answers `workflow_id`, `status: submitted`. The definition is validated by the loader afterwards; an invalid one ends the run `failed`. |
+| `POST /workflows/validate` | Validate a definition without running it. Body: `{"workflow": {...}}`. Answers `valid`, `errors`, `warnings` (and a `summary` when valid). |
+| `GET /workflows/list` | Runs, newest first, live and archived. Query: `limit` (max 1000, default 100), `offset`, `status`. Answers `workflows`, `workflow_ids`, `total`. |
+| `POST /workflows/` | Several runs by id. Body: `{"workflow_ids": [...]}` (at most 100). |
+| `GET /workflows/{id}` | A run: `state` (status, counters, times) and `data` (the definition). |
+| `GET /workflows/{id}/tasks` | All tasks of a run with their state (`task_id`, `name`, `status`, `result`, `error`, ...). Tasks not dispatched yet appear as `pending`. |
+| `GET /workflows/{id}/tasks/{task}/dependencies` | What a task depends on (the task by name or id). |
+| `GET /workflows/{id}/tasks/{task}/dependents` | What depends on a task (by name or id). |
+| `POST /workflows/{id}/tasks` | Add tasks to a running, waiting or scheduled run. Body: `tasks` (as in a definition), `author`. Answers `version`, `commit`, `tasks` (`name`, `task_id`), `warnings`; 422 with `errors` if invalid, 409 if the run is finished. See [features/run_history.md](features/run_history.md). |
+| `POST /workflows/{id}/signals/{name}` | Send a signal. Body: `payload` (object), `sender`. Answers `waiting_tasks` and a `message`; 409 for a finished run, 422 for a bad name. See [features/signals.md](features/signals.md). |
+| `GET /workflows/{id}/history` | The run's versions (v0 and each commit). `?verify=true` adds `verified`, `problems`, `backup`. |
+| `GET /workflows/{id}/graph` | The graph at a version (`?version=N`, default the latest): tasks with `depends_on`, `join`, `map`, `scope`, `origin`, `version`. |
+| `GET /workflows/{id}/events` | The run's events, newest first. Query: `limit` (default 100), `event_types` (comma-separated). See [features/events.md](features/events.md). |
+| `GET /workflows/{id}/lineage` | Where the run comes from (`ancestors`), its `replays`, and `changes` of a replay. |
+| `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body: `from_task`, `workflow` (a corrected definition), both optional. Answers the new `workflow_id`, `rerun`, `reused`. See [features/replay.md](features/replay.md). |
+| `POST /workflows/{id}/retry` | Resume a failed run in place: its failed tasks run again, then the tasks they blocked. Answers `retried_tasks`. |
+| `POST /workflows/{id}/cancel` | Cancel a run and all its open tasks; running tasks are stopped. 409 if it is finished. |
+| `DELETE /workflows/{id}` | Delete a run and all its keys from Redis. An archived copy is not touched. Cannot be undone. |
+
+## Tasks
+
+Tasks are addressed by their internal `task_id` (from
+`GET /workflows/{id}/tasks`), not by name.
+
+| Method and path | What it does |
+|---|---|
+| `GET /tasks/list` | Tasks of the newest runs, or of one run. Query: `limit` (max 1000), `offset`, `status`, `workflow_id`. Answers `tasks`, `more`. |
+| `POST /tasks/` | Several tasks by id. Body: `{"task_ids": [...]}`. |
+| `GET /tasks/{id}` | A task's `state` and its `workflow_id`. |
+| `GET /tasks/{id}/result` | The result as its real value (large results stored as blobs are read). |
+| `GET /tasks/{id}/attempts` | Every attempt (start, end, worker, status, error) and the reconstructed `input`. |
+| `GET /tasks/{id}/events` | The task's events, oldest first. |
+| `GET /tasks/{id}/logs` | Log entries of the run that name this task. |
+| `POST /tasks/{id}/retry` | Re-run a failed task; resumes its run. |
+| `POST /tasks/{id}/replay` | Run one task alone, as a new one-task run, with its recorded input. Body: `params` (merged over the input), optional. |
+| `POST /tasks/{id}/cancel` | Cancel this task only; the run continues and its dependents follow their [join rules](patterns/join_rules.md). 409 if the task or run is finished. |
+
+## Workers and system
+
+| Method and path | What it does |
+|---|---|
+| `GET /workers/` | Registered workers: `worker_id`, `worker_type`, `host`, `pid`, `shards`, `started_at`. |
+| `GET /workers/{worker_id}` | One worker by exact id. |
+| `POST /system/workers/{worker_id}/stop` | Stop one worker cleanly; `serve` does not restart it. Query: `reason`. A short id (`timer-0`) works while only one machine has it. The API and UI cannot be stopped this way. |
+| `POST /system/workers/{worker_id}/restart` | Restart one worker (`serve` starts it again). |
+| `POST /system/workers/{worker_id}/reload` | Make one worker reload its configuration. |
+| `POST /system/workers/health-check` | Ask all workers for a health check. |
+| `GET /system/workers` | Registered workers (as above). |
+| `GET /system/status` | Overall status. |
+| `GET /system/metrics` | Run and task counts, worker and queue figures, `history_backup` (commits waiting for backup). |
+| `GET /system/metrics/workflows`, `GET /system/metrics/tasks` | Counts by status (and by task type). |
+| `GET /system/queues` | Length of every work stream. |
+| `GET /system/redis/info` | Redis server information. |
+| `GET /system/resources` | CPU, memory and disk of the API host. |
+| `GET /system/config` | The configuration, without secrets. |
+| `GET /system/logs` | Logs stored in Redis. Query: `level` (default INFO), `workflow_id`, `component`, `limit`, `offset`, `start_time`, `end_time`. |
+| `GET /system/logs/errors` | Error logs (same filters). |
+| `GET /system/logs/workflow/{workflow_id}` | Logs of one run (`level`, `limit`, `offset`). |
+| `GET /system/logs/component/{component}` | Logs of one component. |
+| `GET /system/logs/stats` | Log counts. |
+| `GET /system/audit/logs` | Placeholder; returns nothing useful. |
+| `GET /metrics` | Prometheus text format (log counts by level). |
+
+## Live events
+
+`/ws/events` is a WebSocket that pushes events as they happen (send the token
+header when connecting). After connecting, send
+`{"action": "subscribe", "workflow_ids": [...], "task_ids": [...]}` to receive
+only those; `{"action": "ping"}` is answered with `pong`. Messages look like
+`{"type": "workflow_event", "workflow_id": ..., "task_id": ..., "event_type":
+"task:completed", "timestamp": ..., "data": {...}}`. The client wraps this as
+`client.stream_workflow_events(...)` - see [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
+
+## Health
+
+| Method and path | Token | What it does |
+|---|---|---|
+| `GET /health/` | no | Basic health (Redis reachable). |
+| `GET /health/ready` | no | Readiness probe. |
+| `GET /health/live` | no | Liveness probe. |
+| `GET /health/detailed` | yes | Detailed health of Redis, workers and streams. |
+| `GET /health/cluster` | yes | Service instances across deployment modes. |
+| `GET /health/coordination` | yes | Leader election, registry, streams, sharding. |
+
+## Discovery
+
+`/discovery/services/{service_type}` (`?nearest_only=`), `/discovery/machines`
+(`?datacenter=&rack=&zone=`), `/discovery/topology`,
+`/discovery/health/{service_type}` and `/discovery/instance/current` report the
+machine and instance registry. They are informational - nothing in Gleitzeit
+depends on them - and need the token. `/discovery/instance/current` answers
+only when the API was started with `GLEITZEIT_INSTANCE_NAME` set.
