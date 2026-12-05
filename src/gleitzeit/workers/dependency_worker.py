@@ -18,7 +18,7 @@ from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
 from ..core.replay import plan_key
 from ..core.resolution import _Missing, _NOT_A_REFERENCE, _resolve_reference, resolve_task_parameters
 from ..core.statuses import TASK_FINAL
-from ..core import commits, joins, mapping, run_graph, run_progress
+from ..core import commits, joins, loops, mapping, run_graph, run_progress
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_status,
                                    is_workflow_finished)
 from ..core.cache import LRUCache
@@ -26,6 +26,11 @@ from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
 
 logger = logging.getLogger(__name__)
+
+
+def _is_collector(task) -> bool:
+    """A map or loop task: expanded by this worker, never sent to a worker."""
+    return mapping.is_map(task) or loops.is_loop(task)
 
 
 # Set a run's final status only if total_tasks is unchanged and it is not
@@ -199,8 +204,8 @@ class DependencyWorker(BaseWorker):
         shard = default_sharding.get_shard(workflow_id)
         # a map ready at the start (a literal list, or its dependencies reused)
         # is expanded below - it never goes to a worker
-        initial_maps = [t['id'] for t in initial_tasks if mapping.is_map(t)]
-        initial_tasks = [t for t in initial_tasks if not mapping.is_map(t)]
+        initial_maps = [t['id'] for t in initial_tasks if _is_collector(t)]
+        initial_tasks = [t for t in initial_tasks if not _is_collector(t)]
 
         for task_data in initial_tasks:
             # Record it as dispatched, like tasks dispatched later on (a failure
@@ -776,16 +781,25 @@ class DependencyWorker(BaseWorker):
                 continue                    # decided already, or dispatched
             deps = dependency_map.get(dependent, [])
             join = (graph.task(dependent) or {}).get("join")
-            expanded = mapping.is_map(graph.task(dependent)) and await self.redis.sismember(
+            collector = _is_collector(graph.task(dependent))
+            expanded = collector and await self.redis.sismember(
                 default_sharding.get_workflow_key("tasks:expanded", workflow_id).encode(), dependent.encode())
             if expanded:
-                # a map collector waits for its instances, under its join rule
+                # a collector waits for its instances, under its join rule (a map's)
                 decision = joins.evaluate(join, {d: outcomes.get(d, joins.OPEN) for d in graph.instances(dependent)})
             else:
                 # (a collector's own join is for its instances; before them it needs its dependencies)
-                decision = joins.evaluate(None if mapping.is_map(graph.task(dependent)) else join,
+                decision = joins.evaluate(None if collector else join,
                                           {d: outcomes.get(d, joins.OPEN) for d in deps})
-            if decision == joins.READY and mapping.is_map(graph.task(dependent)):
+            if decision == joins.READY and collector and loops.is_loop(graph.task(dependent)):
+                if expanded:                  # an iteration is done: until, the limit - or the next one
+                    admitted, done = await self._loop_step(workflow_id, graph, dependent, outcomes)
+                else:
+                    admitted, done = await self._expand(workflow_id, graph, dependent)
+                ready += admitted
+                resolved += done
+                continue
+            if decision == joins.READY and collector:
                 if expanded:
                     if (graph.task(dependent) or {}).get("cancel_remaining") is True:
                         for d in graph.instances(dependent):          # enough instances: stop the rest
@@ -847,12 +861,21 @@ class DependencyWorker(BaseWorker):
             return [], []
         collector = graph.task(collector_id) or {}
         state_key = key("state")
-        # it is in progress from now on (as if dispatched): running, status "mapping"
+        is_loop = loops.is_loop(collector)
+        # it is in progress from now on (as if dispatched): running, status "mapping" / "looping"
         await self.redis.hincrby(state_key, b"running_tasks", 1)
         await self.redis.hincrby(state_key, b"pending_tasks", -1)
         await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
-            b"status": b"mapping", b"workflow_id": workflow_id.encode(),
+            b"status": b"looping" if is_loop else b"mapping", b"workflow_id": workflow_id.encode(),
             b"started_at": datetime.utcnow().isoformat().encode()})
+        if is_loop:
+            try:
+                made = loops.iteration_tasks(collector, 1)
+            except loops.LoopError as e:
+                await self._fail_collector(workflow_id, collector_id, str(e))
+                return [], []
+            return await self._commit_instances(workflow_id, collector_id, made, {
+                "kind": "loop", "task": collector.get("key") or collector_id, "iteration": 1})
         try:
             spec = collector.get("map")
             if isinstance(spec, list):
@@ -869,25 +892,73 @@ class DependencyWorker(BaseWorker):
         if not made:
             await self._collect(workflow_id, graph, collector_id, {})        # zero items: []
             return [], []
+        return await self._commit_instances(workflow_id, collector_id, made, {
+            "kind": "map", "task": collector.get("key") or collector_id, "items": len(made)})
+
+    async def _commit_instances(self, workflow_id: str, collector_id: str, made: List[Dict],
+                                cause: Dict) -> Tuple[List[str], List[str]]:
+        """Commit a collector's new instances (a new version of the graph; the
+        collector's dependency-index entry: all its instances), then decide
+        them - their dependencies may be met already."""
+        graph = await run_graph.load(self.redis, workflow_id)
+        all_instances = (graph.instances(collector_id) if graph else []) + [t["id"] for t in made]
         for _ in range(20):                                   # HEAD moved: commit on top of it
             parent = await commits.ensure_definition_commit(self.redis, workflow_id)
             try:
-                await commits.commit_nodes(
-                    self.redis, workflow_id, parent, made,
-                    {"kind": "map", "task": collector.get("key") or collector_id, "items": len(made)},
-                    index_updates={collector_id: [t["id"] for t in made]})
+                await commits.commit_nodes(self.redis, workflow_id, parent, made, cause,
+                                           index_updates={collector_id: all_instances})
                 break
             except commits.CommitConflict:
                 continue
             except commits.NotAddable:
                 return [], []                                 # the run finished meanwhile
         else:
-            await self._fail_collector(workflow_id, collector_id, "could not add the map's tasks (busy)")
+            await self._fail_collector(workflow_id, collector_id, f"could not add the {cause['kind']}'s tasks (busy)")
             return [], []
         await run_graph.index_tasks(self.redis, workflow_id, [t["id"] for t in made])
-        logger.info(f"Workflow {workflow_id}: map {collector.get('key')} -> {len(made)} task(s)")
+        logger.info(f"Workflow {workflow_id}: {cause} -> {len(made)} task(s)")
         graph = await run_graph.load(self.redis, workflow_id)
         return await self._decide(workflow_id, graph, [t["id"] for t in made], await self._task_outcomes(workflow_id))
+
+    async def _loop_step(self, workflow_id: str, graph, collector_id: str,
+                         outcomes: Dict[str, str]) -> Tuple[List[str], List[str]]:
+        """A loop's latest iteration has completed: `until` met, or the limit
+        reached - the loop completes with the iteration's result (or fails,
+        on_limit: fail); else the next iteration is committed. Once per
+        iteration."""
+        collector = graph.task(collector_id) or {}
+        spec = collector["loop"]
+        tasks = [graph.task(t) for t in graph.instances(collector_id)]
+        n = max(t.get("iteration", 1) for t in tasks)
+        if not await self.redis.sadd(default_sharding.get_workflow_key("tasks:loop_steps", workflow_id).encode(),
+                                     f"{collector_id}#{n}".encode()):
+            return [], []
+        current = {t["loop_key"]: t["id"] for t in tasks if t.get("iteration") == n}
+        results = {}
+        for local_key, task_id in current.items():
+            raw = await self.redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"result")
+            results[local_key] = await materialize(self.redis, json.loads(raw)) if raw else None
+        final_id = current[loops.final_key(spec)]
+        try:
+            finished = loops.done(spec, results, n)
+        except loops.LoopError as e:
+            await self._fail_collector(workflow_id, collector_id, str(e))
+            return [], []
+        limit = spec.get("max_iterations")
+        if not finished and n < limit:
+            made = loops.iteration_tasks(collector, n + 1, previous_final_id=final_id)
+            return await self._commit_instances(workflow_id, collector_id, made, {
+                "kind": "loop", "task": collector.get("key") or collector_id, "iteration": n + 1})
+        task_key = default_sharding.get_task_key(collector_id, workflow_id).encode()
+        await self.redis.hset(task_key, mapping={b"iterations": str(n).encode(),
+                                                 b"until_met": b"1" if finished else b"0"})
+        if not finished and spec.get("on_limit") == "fail":
+            await self._fail_collector(workflow_id, collector_id,
+                                       f"until '{spec.get('until')}' not met after {n} iterations (max_iterations)")
+            return [], []
+        raw = await self.redis.hget(default_sharding.get_task_key(final_id, workflow_id).encode(), b"result")
+        await self._complete_collector(workflow_id, collector_id, json.loads(raw) if raw else None)
+        return [], []
 
     async def _collect(self, workflow_id: str, graph, collector_id: str, outcomes: Dict[str, str]) -> None:
         """Complete a map collector with its instances' results in item order
@@ -900,7 +971,10 @@ class DependencyWorker(BaseWorker):
             raw = (await self.redis.hget(default_sharding.get_task_key(instance, workflow_id).encode(), b"result")
                    if outcomes.get(instance) == joins.COMPLETED else None)
             results.append(json.loads(raw) if raw else None)
-        stored = await store_value(self.redis, workflow_id, results)
+        await self._complete_collector(workflow_id, collector_id, await store_value(self.redis, workflow_id, results))
+
+    async def _complete_collector(self, workflow_id: str, collector_id: str, stored: Any) -> None:
+        """Record a collector's result and report it like any completion."""
         encoded = json.dumps(stored).encode()
         await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
             b"status": b"completed", b"result": encoded, b"workflow_id": workflow_id.encode(),

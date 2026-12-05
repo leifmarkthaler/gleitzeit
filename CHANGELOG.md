@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Loops with a limit**: `loop: {tasks, until, max_iterations, start,
+  on_limit}` - the body runs as `critique#1`, `revise#1`, then `#2` ... until
+  the condition holds over an iteration's results or the limit is reached;
+  `${previous}` and `${iteration}` in the body. Each iteration is a commit in
+  the run's history (cause `loop`). See docs/patterns/loop.md.
 - **Map**: `map: ${task}` (or a field, or a literal list) and `max_items`
   run one task per item - `${item}`, `${item.field}`, `${item_index}` in
   its parameters - and collect the results in item order. Each expansion is

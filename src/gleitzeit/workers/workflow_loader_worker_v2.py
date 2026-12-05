@@ -512,6 +512,17 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         # Second pass: update dependencies to use IDs instead of names
         for task in transformed_tasks:
+            if isinstance(task.get('loop'), dict):
+                # body tasks: outer dependencies by id, the body's own stay local keys
+                local = {t.get('key') for t in task['loop'].get('tasks', [])}
+                for body_task in task['loop'].get('tasks', []):
+                    body_task['dependencies'] = [d if d in local else name_to_id_map.get(d, d)
+                                                 for d in body_task.get('dependencies') or []]
+                start = task['loop'].get('start')
+                if isinstance(start, str) and start.startswith('${') and start.endswith('}'):
+                    source = start[2:-1].split('.')[0]
+                    if source in name_to_id_map:
+                        task['loop']['start_task'] = name_to_id_map[source]
             if task.get('dependencies'):
                 updated_deps = []
                 for dep in task['dependencies']:
@@ -527,6 +538,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         """Transform raw task into protocol-based format"""
         # Always generate a new ID - don't use any ID from the file
         task_id = str(uuid.uuid4())
+        if isinstance(raw_task.get('loop'), dict):
+            return await self._transform_loop(raw_task, task_id, workflow_id)
         task_type = raw_task.get('type', 'python')
 
         # Get protocol for task type
@@ -575,6 +588,28 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             if field in raw_task:
                 task[field] = raw_task[field]
 
+        return task
+
+    async def _transform_loop(self, raw_task: Dict, task_id: str, workflow_id: str) -> Dict:
+        """A loop task (core/loops.py): the collector, with its body transformed
+        like tasks (dependencies on other body tasks stay local keys; on outer
+        tasks they are mapped to ids in transform_workflow)."""
+        key = raw_task.get('id') or raw_task.get('name') or task_id
+        spec = {k: v for k, v in raw_task['loop'].items() if k != 'tasks'}
+        body = []
+        for raw in raw_task['loop'].get('tasks') or []:
+            if isinstance(raw, dict):
+                body.append(await self.transform_task(raw, workflow_id))
+        spec['tasks'] = body
+        task = {
+            'id': task_id, 'key': key, 'workflow_id': workflow_id, 'name': raw_task.get('name') or key,
+            'description': raw_task.get('description', ''), 'type': 'loop',
+            'dependencies': raw_task.get('depends_on', raw_task.get('dependencies', [])),
+            'loop': spec,
+        }
+        for field in ('join', 'map', 'cancel_remaining', 'optional'):   # refused by validation
+            if field in raw_task:
+                task[field] = raw_task[field]
         return task
 
     def _create_retry_config(self, retry_dict: Dict[str, Any]) -> Dict[str, Any]:
@@ -629,7 +664,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         # The handler is responsible for validating its own params
         return raw_task.get('params', {})
 
-    def validate_workflow(self, workflow: Dict) -> List[str]:
+    def validate_workflow(self, workflow: Dict, _nested: bool = False) -> List[str]:
         """
         Validate workflow structure and task parameters.
         """
@@ -659,6 +694,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 errors.append(f"Duplicate task ID: {names.get(task_id, task_id)}")
             else:
                 task_ids.add(task_id)
+            if task.get('type') == 'loop':
+                continue                    # a loop collector does no work itself (checked below)
 
             # Validate task type/protocol
             task_type = task.get('type')
@@ -708,6 +745,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         joins_errors, joins_warnings = self._check_joins(tasks, names)
         errors += joins_errors
         self.last_warnings += joins_warnings
+        if not _nested:
+            loop_errors, loop_warnings = self._check_loops(workflow, tasks, names)
+            errors += [e for e in loop_errors if e not in errors]
+            self.last_warnings += [w for w in loop_warnings if w not in self.last_warnings]
 
         # Validate dependencies reference existing tasks
         for task in tasks:
@@ -721,6 +762,35 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     errors.append(f"Task {names.get(task_id, task_id)} has unknown dependency: {names.get(dep, dep)}")
 
         return errors
+
+    def _check_loops(self, workflow: Dict, tasks: List[Dict], names: Dict[str, str]):
+        """(errors, warnings) for loop tasks (core/loops.py): the loop's own rules,
+        then iteration 1 validated as the graph it will be (the body's types,
+        parameters, references and dependencies)."""
+        from ..core import loops
+        errors, warnings = [], []
+        outer_keys = [t.get('key') or t.get('id') for t in tasks]
+        for task in tasks:
+            if task.get('type') != 'loop':
+                continue
+            me = names.get(task.get('id'), task.get('id'))
+            dep_keys = [names.get(d, d) for d in task.get('dependencies') or []]
+            spec = task.get('loop') or {}
+            # body dependencies on outer tasks are ids here; check them by key
+            readable = {**task, 'loop': {**spec, 'tasks': [
+                {**t, 'dependencies': [names.get(d, d) for d in t.get('dependencies') or []]}
+                for t in spec.get('tasks') or []]}}
+            problems = loops.check(readable, dep_keys, [k for k in outer_keys if k != me])
+            errors += [f"Task {me}: {p}" for p in problems]
+            if problems:
+                continue
+            first = loops.iteration_tasks(task, 1)
+            saved = self.last_warnings
+            nested = self.validate_workflow({**workflow, 'tasks': list(tasks) + first}, _nested=True)
+            errors += [f"Task {me} (loop): {e}" for e in nested if not e.startswith(tuple(f"Task {k}" for k in outer_keys if k != me)) or '#1' in e]
+            warnings += [f"Task {me} (loop): {w}" for w in self.last_warnings if '#1' in w]
+            self.last_warnings = saved
+        return errors, warnings
 
     @staticmethod
     def _check_joins(tasks: List[Dict], names: Dict[str, str]):

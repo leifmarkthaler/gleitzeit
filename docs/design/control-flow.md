@@ -360,6 +360,15 @@ with `join: {min_succeeded: 3}`).
 
 ### 2b. Loops with a limit
 
+> **Implemented** - user documentation: [docs/patterns/loop.md](../patterns/loop.md).
+> Differences from this draft: iteration 1 is committed when the loop's
+> dependencies are met (like a map), not part of v0; `until` is an
+> expression over the iteration's results (`critique.approved == True`, as
+> in validation tasks); `${previous}` (with an optional `start`) and
+> `${iteration}`; the body has exactly one final task, whose result is the
+> iteration's; `on_limit: complete | fail`. Not yet: loops/maps inside a
+> loop, join rules on a loop.
+
 ```yaml
 - id: improve
   depends_on: [draft]

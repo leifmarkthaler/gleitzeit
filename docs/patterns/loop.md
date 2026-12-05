@@ -1,0 +1,82 @@
+# Loops with a limit
+
+Repeat a few steps until a condition holds - revise until a reviewer approves,
+retry a search with a refined query - at most N times.
+
+```yaml
+tasks:
+  - id: draft
+    type: python
+    params: {code: "result = write_draft()"}
+
+  - id: improve
+    depends_on: [draft]
+    loop:
+      start: ${draft}                     # ${previous} in iteration 1 (optional)
+      tasks:                              # the body: one iteration
+        - id: critique
+          type: python
+          params:
+            inputs: {text: "${previous}"}
+            code: "result = review(inputs['text'])      # {'approved': ..., 'notes': ...}"
+        - id: revise
+          depends_on: [critique]
+          type: python
+          params:
+            inputs: {text: "${previous}", notes: "${critique.notes}"}
+            code: "result = rewrite(inputs['text'], inputs['notes'])"
+      until: critique.approved == True    # checked after each iteration (optional)
+      max_iterations: 3                   # required (1-100)
+      on_limit: complete                  # or fail
+
+  - id: publish
+    depends_on: [improve]                 # gets the last iteration's result
+    type: python
+    params: {code: "result = inputs['improve']"}
+```
+
+## How it runs
+
+1. When the loop's dependencies are done, iteration 1 is added to the run:
+   `critique#1`, `revise#1` - a new version of the run's graph
+   ([run history](../features/run_history.md), cause `loop`).
+2. When an iteration has completed, `until` is evaluated over its results -
+   the same expressions as validation tasks: `critique.approved == True`,
+   `critique.score >= 8`, `len(revise) > 100`, `iteration >= 2`.
+3. Not met and below `max_iterations`: the next iteration is added
+   (`critique#2`, `revise#2`); its first tasks depend on the previous
+   iteration's last task.
+4. Met, or the limit reached: the loop task completes with the **last
+   iteration's result** (the result of the body's final task). With
+   `on_limit: fail` reaching the limit without `until` fails it.
+
+Without `until` the loop runs exactly `max_iterations` times.
+
+## In the body
+
+| | means |
+|---|---|
+| `${critique}`, `${critique.notes}` | a body task's result - in the same iteration |
+| `${previous}`, `${previous.text}` | the previous iteration's result; in iteration 1 the loop's `start` (a reference like `${draft}` or a literal value) |
+| `${iteration}` | 1, 2, 3, ... |
+
+- The body needs exactly **one final task** (one no other body task depends
+  on) - its result is the iteration's result.
+- Body tasks may depend on other body tasks and on tasks the loop depends on.
+- Body task ids are local to the loop, but must not repeat outside it;
+  `previous` and `iteration` are reserved.
+
+Every iteration is new tasks: `critique#1` and `critique#2` each run once and
+keep their result - nothing is overwritten, and the run's history shows each
+iteration and why it was added.
+
+## Failures
+
+A body task that fails (after its retries) fails the run as any task does
+(join rules apply as usual inside the body). An `until` that cannot be
+evaluated fails the loop task.
+
+## Not yet
+
+- Loops or maps inside a loop, and join rules on the loop task.
+- Loops in the Python API (`@gleitzeit.workflow`).

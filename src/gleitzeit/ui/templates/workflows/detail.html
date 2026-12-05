@@ -483,6 +483,8 @@ async function loadHistory() {
             c = c || {};
             if (c.kind === 'submitted') return 'submitted';
             if (c.kind === 'added') return `tasks added by <strong>${esc(c.author || 'api')}</strong>`;
+            if (c.kind === 'map') return `map <strong>${esc(c.task)}</strong>: ${esc(c.items)} item(s)`;
+            if (c.kind === 'loop') return `loop <strong>${esc(c.task)}</strong>: iteration ${esc(c.iteration)}`;
             return esc(c.kind || '?');
         };
         const rows = versions.map(v => `<tr>
