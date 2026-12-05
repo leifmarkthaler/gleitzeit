@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **examples/agentic/11_audit_and_replay.py** - a run, its verified history,
+  one prompt changed and replayed (only that step runs again, the rest is
+  reused), and both runs compared task by task.
+
 ### Fixed
 
 - **The voting example was not a vote.** It waited for the first two of three

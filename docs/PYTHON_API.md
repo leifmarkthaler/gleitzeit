@@ -376,6 +376,9 @@ asyncio.run(audit(run.workflow_id))
 
 The same is in the web UI (each run's History section) and in the
 [run history](features/run_history.md) and [replay](features/replay.md) docs.
+All of it in one runnable example - run, verify, change one prompt, replay
+(only that step runs again), compare both runs:
+[11_audit_and_replay.py](../examples/agentic/11_audit_and_replay.py).
 
 ## Errors
 

@@ -198,6 +198,11 @@ The history shows each version of the run's graph and why it was made - for
 `fun_fact[1]`, `fun_fact[2]` - each with its content hash, and
 `"verified": true`.
 
+Change one prompt and replay the run: only that step runs again, the rest is
+reused, and the new run is linked to the old one -
+[11_audit_and_replay.py](examples/agentic/11_audit_and_replay.py) shows it
+end to end and compares both runs.
+
 More: [docs/getting-started.md](docs/getting-started.md); the agentic patterns
 with Claude, with a local model or with Gemma 4:
 [examples/agentic/](examples/agentic/README.md).
