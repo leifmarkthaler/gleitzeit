@@ -16,6 +16,21 @@ from redis.cluster import ClusterNode
 logger = logging.getLogger(__name__)
 
 
+def _node_of(redis_url: str) -> Dict[str, Any]:
+    """{"host", "port"} of a redis:// / rediss:// / unix:// URL (port 6379 if not given)."""
+    import urllib.parse
+    parsed = urllib.parse.urlparse(redis_url)
+    if parsed.scheme not in ("redis", "rediss", "unix") or not (parsed.hostname or parsed.path):
+        raise ValueError(f"Invalid Redis URL: {redis_url}")
+    return {"host": parsed.hostname or "localhost", "port": parsed.port or 6379}
+
+
+def redis_node(redis_url: str) -> str:
+    """host:port of a Redis URL - without credentials (for logs and REDIS_CLUSTER_NODES)."""
+    node = _node_of(redis_url)
+    return f"{node['host']}:{node['port']}"
+
+
 @dataclass
 class RedisConfig:
     """Redis Cluster configuration"""
@@ -32,44 +47,37 @@ class RedisConfig:
     socket_timeout: int = 30
     retry_on_timeout: bool = True
     health_check_interval: int = 30
+    # The full Redis URL of a single node: kept so its username, password,
+    # database and rediss:// (TLS) reach the client (only host:port did once)
+    url: Optional[str] = None
 
     @classmethod
     def from_env(cls) -> 'RedisConfig':
         """Create config from environment variables or ConfigurationManager"""
         # First try environment variables (NO FALLBACK)
         nodes_str = os.getenv("REDIS_CLUSTER_NODES")
-        if not nodes_str:
-            # Try REDIS_URL format from environment
-            redis_url = os.getenv("REDIS_URL")
-            if redis_url:
-                # Parse redis://host:port/db format
-                import urllib.parse
-                parsed = urllib.parse.urlparse(redis_url)
-                if parsed.hostname and parsed.port:
-                    nodes_str = f"{parsed.hostname}:{parsed.port}"
+        redis_url = os.getenv("REDIS_URL")
 
-        # If still no config from environment, use ConfigurationManager
-        if not nodes_str:
+        # If no config from environment, use ConfigurationManager
+        if not nodes_str and not redis_url:
             from ..core.config_manager import ConfigurationManager
             config_manager = ConfigurationManager(os.environ.get('GLEITZEIT_CONFIG', 'gleitzeit.yaml'), {})
             redis_url = config_manager.get_redis_url()
 
-            # Parse the URL from ConfigurationManager
-            import urllib.parse
-            parsed = urllib.parse.urlparse(redis_url)
-            if parsed.hostname and parsed.port:
-                nodes_str = f"{parsed.hostname}:{parsed.port}"
-            else:
-                raise ValueError(f"Invalid Redis URL from configuration: {redis_url}")
-
-        nodes = []
-        for node_str in nodes_str.split(","):
-            if ":" in node_str:
-                host, port = node_str.strip().split(":")
-                nodes.append({"host": host, "port": int(port)})
+        # One node: the whole URL (credentials, database, TLS), not only host:port
+        url = None
+        if redis_url and (not nodes_str or "," not in nodes_str):
+            nodes, url = [_node_of(redis_url)], redis_url
+        else:
+            nodes = []
+            for node_str in nodes_str.split(","):
+                if ":" in node_str:
+                    host, port = node_str.strip().split(":")
+                    nodes.append({"host": host, "port": int(port)})
 
         return cls(
             cluster_nodes=nodes,
+            url=url,
             max_connections_per_node=int(os.getenv("REDIS_MAX_CONNECTIONS", "50")),
             socket_keepalive=os.getenv("REDIS_KEEPALIVE", "true").lower() == "true",
             decode_responses=False,  # Always use bytes for Gleitzeit
@@ -96,16 +104,8 @@ class GleitzeitRedisCluster:
             redis_url: Redis URL to use (optional override, e.g. from environment)
         """
         if redis_url:
-            # Parse redis_url to create config
-            import urllib.parse
-            parsed = urllib.parse.urlparse(redis_url)
-            if parsed.hostname and parsed.port:
-                self.config = RedisConfig(
-                    cluster_nodes=[{"host": parsed.hostname, "port": parsed.port}],
-                    decode_responses=False
-                )
-            else:
-                raise ValueError(f"Invalid redis_url: {redis_url}")
+            self.config = RedisConfig(cluster_nodes=[_node_of(redis_url)], decode_responses=False,
+                                      url=redis_url)
         elif config:
             self.config = config
         else:
@@ -132,7 +132,7 @@ class GleitzeitRedisCluster:
         if len(self.config.cluster_nodes) == 1:
             node = self.config.cluster_nodes[0]
             self.client = await aioredis.from_url(
-                f"redis://{node['host']}:{node['port']}",
+                self.config.url or f"redis://{node['host']}:{node['port']}",
                 decode_responses=self.config.decode_responses,
                 socket_keepalive=self.config.socket_keepalive,
                 socket_connect_timeout=self.config.socket_connect_timeout,

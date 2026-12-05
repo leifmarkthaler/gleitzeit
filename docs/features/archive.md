@@ -88,8 +88,8 @@ S3 credentials come from `GLEITZEIT_S3_ACCESS_KEY` / `GLEITZEIT_S3_SECRET_KEY`
 or `archive.s3.access_key` / `archive.s3.secret_key` (the environment wins;
 endpoint and bucket can also be set with `GLEITZEIT_S3_ENDPOINT` /
 `GLEITZEIT_S3_BUCKET`). `GLEITZEIT_ARCHIVE_BACKEND` overrides
-`archive.backend`; `GLEITZEIT_ARCHIVE_PATH` is used only when the
-configuration has no `archive.path`. The bucket is created if it does not exist. With
+`archive.backend`, `GLEITZEIT_ARCHIVE_PATH` overrides `archive.path` (a
+variable set to an empty string counts as not set). The bucket is created if it does not exist. With
 several machines, every machine running Gleitzeit must reach the same archive -
 use S3 (or a shared directory).
 

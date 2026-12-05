@@ -1,11 +1,12 @@
 """
 Clean command for Gleitzeit CLI
 
-Provides cleanup of Docker resources, logs, and other artifacts.
+Removes local files of a native setup: logs and Python caches. (The Docker
+setup is cleaned with docker compose itself: `docker compose down -v` removes
+its containers and data volumes.)
 """
 
 import click
-import subprocess
 import shutil
 from pathlib import Path
 from typing import List
@@ -13,28 +14,25 @@ from .mode_utils import detect_running_mode
 
 
 @click.command()
-@click.option('--volumes', is_flag=True, help='Remove Docker volumes')
-@click.option('--images', is_flag=True, help='Remove Docker images')
-@click.option('--logs', is_flag=True, help='Remove log files')
-@click.option('--cache', is_flag=True, help='Remove cache files')
-@click.option('--all', is_flag=True, help='Remove everything (volumes, images, logs, cache)')
+@click.option('--logs', is_flag=True, help='Remove log files (./logs/)')
+@click.option('--cache', is_flag=True, help='Remove cache files (__pycache__, .pytest_cache, ...)')
+@click.option('--all', is_flag=True, help='Remove logs and cache files')
 @click.option('--force', is_flag=True, help='Force removal without confirmation')
-def clean(volumes: bool, images: bool, logs: bool, cache: bool, all: bool, force: bool):
+def clean(logs: bool, cache: bool, all: bool, force: bool):
     """
-    Clean up Gleitzeit resources.
+    Clean up local Gleitzeit files: logs and Python caches.
 
-    Removes Docker volumes, images, logs, and cache files.
+    For the Docker setup use `docker compose down -v` (removes its data).
 
     Examples:
         gleitzeit clean --logs        # Remove log files
-        gleitzeit clean --volumes     # Remove Docker volumes
-        gleitzeit clean --all         # Remove everything
-        gleitzeit clean --all --force # Remove everything without confirmation
+        gleitzeit clean --all         # Remove logs and caches
+        gleitzeit clean --all --force # ... without confirmation
     """
     if all:
-        volumes = images = logs = cache = True
+        logs = cache = True
 
-    if not any([volumes, images, logs, cache]):
+    if not any([logs, cache]):
         click.echo("ℹ️  No cleanup options specified. Use --help to see available options.")
         return
 
@@ -49,10 +47,6 @@ def clean(volumes: bool, images: bool, logs: bool, cache: bool, all: bool, force
     # Confirm cleanup
     if not force:
         items_to_clean = []
-        if volumes:
-            items_to_clean.append("Docker volumes")
-        if images:
-            items_to_clean.append("Docker images")
         if logs:
             items_to_clean.append("log files")
         if cache:
@@ -66,12 +60,6 @@ def clean(volumes: bool, images: bool, logs: bool, cache: bool, all: bool, force
     # Perform cleanup
     success = True
 
-    if volumes:
-        success = clean_docker_volumes() and success
-
-    if images:
-        success = clean_docker_images() and success
-
     if logs:
         success = clean_log_files() and success
 
@@ -82,124 +70,6 @@ def clean(volumes: bool, images: bool, logs: bool, cache: bool, all: bool, force
         click.echo("✅ Cleanup completed successfully")
     else:
         click.echo("⚠️  Some cleanup operations failed. Check messages above.")
-
-
-def clean_docker_volumes() -> bool:
-    """Remove Docker volumes"""
-    compose_file = Path("docker-compose-proper.yml")
-
-    if not compose_file.exists():
-        click.echo("📁 No Docker compose file found, skipping volume cleanup")
-        return True
-
-    click.echo("🗑️  Removing Docker volumes...")
-
-    try:
-        # First try docker-compose down with volumes
-        result = subprocess.run(
-            ["docker-compose", "-f", str(compose_file), "down", "-v"],
-            capture_output=True,
-            text=True,
-            timeout=30
-        )
-
-        if result.returncode == 0:
-            click.echo("   ✓ Docker volumes removed")
-            return True
-        else:
-            # Fallback to direct volume removal
-            # List volumes with gleitzeit prefix
-            list_result = subprocess.run(
-                ["docker", "volume", "ls", "-q", "--filter", "name=gleitzeit"],
-                capture_output=True,
-                text=True
-            )
-
-            if list_result.returncode == 0 and list_result.stdout:
-                volumes = list_result.stdout.strip().split('\n')
-                removed_count = 0
-
-                for volume in volumes:
-                    if volume:
-                        remove_result = subprocess.run(
-                            ["docker", "volume", "rm", volume],
-                            capture_output=True
-                        )
-                        if remove_result.returncode == 0:
-                            removed_count += 1
-
-                if removed_count > 0:
-                    click.echo(f"   ✓ Removed {removed_count} Docker volumes")
-                else:
-                    click.echo("   No Docker volumes to remove")
-                return True
-            else:
-                click.echo("   No Docker volumes found")
-                return True
-
-    except subprocess.TimeoutExpired:
-        click.echo("   ✗ Volume removal timed out")
-        return False
-    except FileNotFoundError:
-        click.echo("   ✗ Docker or docker-compose not found")
-        return False
-    except Exception as e:
-        click.echo(f"   ✗ Error removing volumes: {e}")
-        return False
-
-
-def clean_docker_images() -> bool:
-    """Remove Docker images"""
-    compose_file = Path("docker-compose-proper.yml")
-
-    if not compose_file.exists():
-        click.echo("📁 No Docker compose file found, skipping image cleanup")
-        return True
-
-    click.echo("🗑️  Removing Docker images...")
-
-    try:
-        # Get list of images used in docker-compose
-        result = subprocess.run(
-            ["docker-compose", "-f", str(compose_file), "config", "--images"],
-            capture_output=True,
-            text=True,
-            timeout=10
-        )
-
-        if result.returncode == 0 and result.stdout:
-            images = result.stdout.strip().split('\n')
-            removed_count = 0
-
-            for image in images:
-                if image and ('gleitzeit' in image or image.startswith('gleitzeit')):
-                    # Remove the image
-                    remove_result = subprocess.run(
-                        ["docker", "rmi", image, "-f"],
-                        capture_output=True
-                    )
-                    if remove_result.returncode == 0:
-                        removed_count += 1
-                        click.echo(f"   ✓ Removed image: {image}")
-
-            if removed_count == 0:
-                click.echo("   No Docker images to remove")
-            else:
-                click.echo(f"   ✓ Removed {removed_count} Docker images")
-
-            return True
-
-    except subprocess.TimeoutExpired:
-        click.echo("   ✗ Image removal timed out")
-        return False
-    except FileNotFoundError:
-        click.echo("   ✗ Docker or docker-compose not found")
-        return False
-    except Exception as e:
-        click.echo(f"   ✗ Error removing images: {e}")
-        return False
-
-    return True
 
 
 def clean_log_files() -> bool:
@@ -303,51 +173,3 @@ def clean_cache_files() -> bool:
             click.echo(f"   ✓ Removed {pyc_removed} compiled Python files")
 
     return True
-
-
-def get_disk_usage_stats() -> dict:
-    """Get disk usage statistics for Gleitzeit resources"""
-    stats = {
-        'logs': 0,
-        'docker_volumes': 0,
-        'docker_images': 0,
-        'cache': 0
-    }
-
-    # Calculate log files size
-    log_dir = Path("logs")
-    if log_dir.exists():
-        for item in log_dir.rglob("*"):
-            if item.is_file():
-                stats['logs'] += item.stat().st_size
-
-    # Calculate cache size
-    cache_dirs = [
-        Path("__pycache__"),
-        Path(".pytest_cache"),
-        Path(".mypy_cache"),
-        Path(".ruff_cache"),
-    ]
-    for cache_dir in cache_dirs:
-        if cache_dir.exists():
-            for item in cache_dir.rglob("*"):
-                if item.is_file():
-                    stats['cache'] += item.stat().st_size
-
-    # Get Docker stats (if available)
-    try:
-        # Get volume sizes
-        result = subprocess.run(
-            ["docker", "system", "df", "-v", "--format", "json"],
-            capture_output=True,
-            text=True,
-            timeout=5
-        )
-        if result.returncode == 0:
-            import json
-            data = json.loads(result.stdout)
-            # Parse Docker stats (implementation depends on Docker version)
-    except Exception:
-        pass
-
-    return stats

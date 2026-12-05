@@ -133,7 +133,9 @@ class UIWorker(BaseWorker):
 
         # Set environment variables for UI
         os.environ['REDIS_URL'] = self.config.redis_url or ''
-        os.environ['REDIS_CLUSTER_NODES'] = (self.config.redis_url or '').replace('redis://', '').replace('/', '')
+        if self.config.redis_url:
+            from ..core.redis_cluster import redis_node
+            os.environ['REDIS_CLUSTER_NODES'] = redis_node(self.config.redis_url)
 
         try:
             # Start UI server (this blocks until shutdown)

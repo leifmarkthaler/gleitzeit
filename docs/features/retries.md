@@ -27,7 +27,8 @@ jitter, 1 s base delay, at most 30 s between attempts.
 
 ## Configuration
 
-`retry:` on the task:
+`retry:` on the task. Its keys and values are checked at submit - an unknown
+key is an error with a suggestion (`max_atempts` -> `max_attempts`):
 
 | Field | Default | |
 |---|---|---|
@@ -37,13 +38,13 @@ jitter, 1 s base delay, at most 30 s between attempts.
 | `delay` | 1.0 | base delay in seconds |
 | `max_delay` | 30.0 | no delay is longer than this |
 | `multiplier` | 2.0 | growth factor for `exponential` and `linear` |
-| `jitter` | `true` | accepted, but has no effect: `exponential` always uses jitter, `linear` and `fixed` never |
+| `jitter` | `true` | `exponential` only: `false` waits exactly the computed delay; `linear` and `fixed` never use jitter |
 
 The delay before retry n (n = 0 for the first retry), capped at `max_delay`:
 
 | `backoff` | delay | with the defaults |
 |---|---|---|
-| `exponential` | a random value between 0 and `delay` x `multiplier`^n (full jitter) | up to 1 s, 2 s, 4 s, ... |
+| `exponential` | a random value between 0 and `delay` x `multiplier`^n (full jitter); with `jitter: false` exactly that | up to 1 s, 2 s, 4 s, ... |
 | `linear` | `delay` x (n + 1) x `multiplier` | 2 s, 4 s, 6 s, ... |
 | `fixed` | `delay` | 1 s, 1 s, 1 s, ... |
 

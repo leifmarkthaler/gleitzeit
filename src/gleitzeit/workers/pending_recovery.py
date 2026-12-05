@@ -14,8 +14,9 @@ Delivery model (Redis Streams consumer groups, at-least-once):
       holding when it stopped or was killed (e.g. a task interrupted at shutdown);
     * every OWN_PENDING_INTERVAL seconds - retries messages whose processing
       returned False or raised.
-  This happens in the main loop *between* batches, so nothing is in flight and a
-  message is never processed twice concurrently.
+  Messages are processed continuously (up to max_concurrent at a time), so some
+  are always in flight: the drain skips those (they stay pending until they are
+  acknowledged), so a message is never processed twice concurrently.
 
 - Messages held by a dead consumer (no worker registry entry, i.e. no heartbeat
   for 60s, and idle for at least CLAIM_MIN_IDLE_MS) are XCLAIMed by a live worker

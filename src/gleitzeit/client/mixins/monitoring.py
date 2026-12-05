@@ -155,38 +155,6 @@ class MonitoringMixin:
         response = await self._request("GET", "/system/queues")
         return response.get("queues", {})
 
-    async def get_audit_logs(
-        self,
-        limit: int = 100,
-        offset: int = 0,
-        user: Optional[str] = None,
-        action: Optional[str] = None
-    ) -> List[Dict[str, Any]]:
-        """
-        Get audit logs.
-
-        Args:
-            limit: Maximum number of logs
-            offset: Offset for pagination
-            user: Filter by user
-            action: Filter by action
-
-        Returns:
-            List of audit log entries
-        """
-        params = {"limit": limit, "offset": offset}
-        if user:
-            params["user"] = user
-        if action:
-            params["action"] = action
-
-        response = await self._request(
-            "GET",
-            "/system/audit/logs",
-            params=params
-        )
-        return response.get("logs", [])
-
     async def get_error_logs(
         self,
         limit: int = 100,

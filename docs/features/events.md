@@ -32,7 +32,9 @@ async with GleitzeitClient() as client:
 | UI | workflow page, "Workflow Timeline" | task page, "Task Timeline" |
 
 - `event_types` is a comma-separated filter (`task:completed,task:failed`);
-  the run's events are read from its newest 100.
+  the run's events are read from its newest 100. Entries made from a task's
+  state when it has no event stream are named `task_completed`,
+  `task_started`, ...; the filter matches either spelling.
 - A task's events carry `event_type`, `timestamp`, `data` and `event_id`.
   Tasks are addressed by their internal id (from `GET /workflows/{id}/tasks`).
 - Archived runs keep their events in the run manifest; both routes read them
@@ -75,7 +77,7 @@ Task events:
 | `task:failed` | an attempt failed (from the execution worker); again when it fails for good (from the retry worker, with `retry_decision`) | `error`, `worker_id` / `retry_decision`, `metadata` |
 | `task:retry_scheduled` | a retry was scheduled | `attempt`, `delay`, `wake_time`, `error` |
 | `task:skipped` | a validation or a gate skipped it | `reason`, `validation_task` |
-| `task:cancelled` | a validation with `on_failure: block` blocked it (`data.status: blocked`) | `reason`, `validation_task`, `on_failure`, `status` |
+| `task:cancelled` | it was cancelled - by `POST /tasks/{id}/cancel` (`reason: user_requested`), with its run (`workflow_cancelled`) or by `cancel_remaining`; or a validation with `on_failure: block` blocked it (`data.status: blocked`) | `reason`, `status`; for a block also `validation_task`, `on_failure` |
 | `task:waiting` | a signal task started waiting | `signal_name`, `signal_type`, `timeout` |
 | `timer:created` | a timer task started waiting | `timer_type`, `wake_time`, `duration_seconds` |
 | `timer:fired` | its timer came due | `timer_type`, `wake_time`, `fired_at`, `scheduled_at` |

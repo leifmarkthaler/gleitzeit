@@ -550,7 +550,7 @@ async def add_tasks(
 ):
     """Add tasks to a running workflow - a commit on its history.
 
-    The tasks may depend on existing tasks (by the ids the author gave them);
+    The tasks may depend on existing tasks (by their names);
     they run as soon as their join rules allow. Only for a running, waiting or
     scheduled workflow: a finished one is continued by resume (failed) or
     replay (a branch). The commit records the author.
@@ -693,7 +693,7 @@ async def get_workflow_graph(
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """The run's graph at a version (default: HEAD) - its tasks, what each
-    depends on (by the ids the author gave them), and which version added it."""
+    depends on (by task names), and which version added it."""
     from ...core import commits
     reader = await _history_reader(redis, workflow_id)
     graph = await commits.graph_at(reader, workflow_id, version)
@@ -819,13 +819,18 @@ async def get_workflow_events(
     """Workflow and task events for the timeline (no cache), newest first.
 
     event_types: comma-separated filter (e.g. "task:completed,task:failed");
+    either spelling matches - events from the event stream are named
+    "task:completed", the ones made from a task's state "task_completed";
     limit: at most this many (both were accepted by the client but ignored).
     """
-    wanted = {t.strip() for t in event_types.split(",") if t.strip()} if event_types else None
+    def spelling(event_type: str) -> str:
+        return event_type.replace(":", "_", 1)
+
+    wanted = {spelling(t.strip()) for t in event_types.split(",") if t.strip()} if event_types else None
 
     def select(items):
         if wanted:
-            items = [e for e in items if e.get("type") in wanted]
+            items = [e for e in items if spelling(e.get("type") or "") in wanted]
         return items[:max(1, limit)]
 
     # Look for events in the event stream

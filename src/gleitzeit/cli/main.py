@@ -19,7 +19,6 @@ from .. import __version__
 from .serve_unified import serve_unified
 from .process_commands import add_process_commands
 from .logs_command import logs
-from .scale_command import scale
 from .stop_command import stop
 from .clean_command import clean
 from .ps_command import ps as ps_new
@@ -35,7 +34,8 @@ logger = logging.getLogger(__name__)
 
 @click.group(help=f"Gleitzeit {__version__} - Distributed Workflow Orchestration")
 @click.version_option(__version__, prog_name="gleitzeit")
-@click.option('--redis-url', default='redis://localhost:6379', help='Redis connection URL')
+@click.option('--redis-url', envvar='REDIS_URL', default='redis://localhost:6379',
+              help='Redis connection URL (also via REDIS_URL)')
 @click.pass_context
 def cli(ctx, redis_url):
     ctx.ensure_object(dict)
@@ -99,6 +99,8 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
                     try:
                         status = await client.wait_for_workflow(response.workflow_id, timeout=timeout)
                         click.echo(f"   status: {getattr(status, 'status', status)}")
+                        if getattr(status, 'error', None):      # e.g. the definition was invalid
+                            click.echo(f"   error:  {status.error}")
                     except TimeoutError:
                         click.echo(f"   still running after {timeout}s")
                     tasks = [t if isinstance(t, dict) else t.__dict__
@@ -285,6 +287,8 @@ def workflow_status(workflow_id, api_url):
         state = info.get("state") or {}
         click.echo(f"\n📋 {state.get('name') or 'workflow'}  ({workflow_id})")
         click.echo(f"   status:    {state.get('status', 'unknown')}" + ("  (archived)" if info.get("archived") else ""))
+        if state.get("error"):          # the run's own error, e.g. an invalid definition
+            click.echo(f"   error:     {state['error']}")
         for label, key in (("submitted", "submitted_at"), ("finished", "completed_at")):
             if _state_text(state, key):
                 click.echo(f"   {label + ':':10} {_state_text(state, key)[:19].replace('T', ' ')}")
@@ -330,104 +334,6 @@ def workflow_list(limit, status_filter, api_url):
                    f"{state.get('name') or run.get('name') or '':30} {run.get('workflow_id')}")
 
 
-@cli.group()
-@click.pass_context
-def admin(ctx):
-    """Administrative commands"""
-    pass
-
-
-@admin.command('clear-streams')
-@click.option('--confirm', is_flag=True, help='Confirm stream clearing')
-@click.pass_context
-def clear_streams(ctx, confirm):
-    """Clear all Redis streams (WARNING: destructive)"""
-    if not confirm:
-        click.echo("⚠️  This will clear all streams! Use --confirm to proceed")
-        return
-
-    async def clear():
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
-
-        # Find all stream keys
-        patterns = [
-            b"task:*",
-            b"workflow:*",
-            b"dependency:*"
-        ]
-
-        total_deleted = 0
-        for pattern in patterns:
-            cursor = b"0"
-            while True:
-                cursor, keys = await redis.scan(cursor, match=pattern)
-                if keys:
-                    await redis.delete(*keys)
-                    total_deleted += len(keys)
-                if cursor == b"0":
-                    break
-
-        click.echo(f"✅ Cleared {total_deleted} stream keys")
-        await redis.aclose()
-
-    asyncio.run(clear())
-
-
-@admin.command('metrics')
-@click.pass_context
-def show_metrics(ctx):
-    """Show system metrics"""
-    async def metrics():
-        redis = await aioredis.from_url(ctx.obj['redis_url'])
-
-        # Count streams by type
-        stream_counts = {}
-        for base in ['task:ready', 'task:completed', 'workflow:submitted']:
-            total = 0
-            for shard in range(16):
-                length = await redis.xlen(f"{base}:{shard}".encode())
-                total += length
-            stream_counts[base] = total
-
-        click.echo("\n📊 System Metrics:")
-        click.echo("-" * 50)
-        click.echo("\nStream Depths:")
-        for stream, count in stream_counts.items():
-            click.echo(f"  {stream}: {count}")
-
-        # Worker metrics
-        pattern = b"worker:metrics:*"
-        cursor = b"0"
-        keys = []
-        while cursor != b"0" or not keys:
-            cursor, batch = await redis.scan(cursor, match=pattern)
-            keys.extend(batch)
-            if cursor == b"0":
-                break
-
-        total_processed = 0
-        total_failed = 0
-        for key in keys:
-            metrics = await redis.hgetall(key)
-            if metrics:
-                processed = int(metrics.get(b"processed", b"0").decode())
-                failed = int(metrics.get(b"failed", b"0").decode())
-                total_processed += processed
-                total_failed += failed
-
-        click.echo("\nWorker Totals:")
-        click.echo(f"  Tasks Processed: {total_processed}")
-        click.echo(f"  Tasks Failed: {total_failed}")
-
-        if total_processed > 0:
-            success_rate = ((total_processed - total_failed) / total_processed) * 100
-            click.echo(f"  Success Rate: {success_rate:.1f}%")
-
-        await redis.aclose()
-
-    asyncio.run(metrics())
-
-
 # `gleitzeit serve` (native supervisor; Docker runs the same command in a container)
 @cli.command('token')
 @click.option('--create', is_flag=True, help='Create the token file if no token is configured yet')
@@ -452,7 +358,6 @@ def token(create: bool):
 
 cli.add_command(serve_unified, name='serve')
 cli.add_command(logs)
-cli.add_command(scale)
 cli.add_command(stop)
 cli.add_command(clean)
 cli.add_command(ps_new, name='ps')

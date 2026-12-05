@@ -138,19 +138,6 @@ async def test_get_configuration():
 
 
 @pytest.mark.asyncio
-async def test_get_audit_logs():
-    """Test getting audit logs."""
-    async with GleitzeitClient() as client:
-        logs = await client.get_audit_logs(limit=10)
-
-        print(f"✓ Got {len(logs)} audit log entries")
-
-        if logs:
-            for log in logs[:3]:
-                print(f"  {log}")
-
-
-@pytest.mark.asyncio
 async def test_get_error_logs():
     """Test getting error logs."""
     async with GleitzeitClient() as client:
@@ -194,7 +181,6 @@ if __name__ == "__main__":
         asyncio.run(test_get_resource_usage())
         asyncio.run(test_check_api_version())
         asyncio.run(test_get_configuration())
-        asyncio.run(test_get_audit_logs())
         asyncio.run(test_get_error_logs())
         asyncio.run(test_trigger_health_check_all_workers())
         print("\n✓ All monitoring tests passed!")

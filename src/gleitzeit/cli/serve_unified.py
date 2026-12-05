@@ -22,9 +22,9 @@ logger = logging.getLogger(__name__)
 
 @click.command()
 @click.option('--config-file', '-c', default='gleitzeit.yaml', help='Config file path')
-@click.option('--api-host', default=None, help='API host (default: 0.0.0.0)')
+@click.option('--api-host', default=None, help='API host (default: from config or 0.0.0.0)')
 @click.option('--api-port', type=int, default=None, help='API port (default: from config or 8000)')
-@click.option('--ui-host', default=None, help='UI host (default: 0.0.0.0)')
+@click.option('--ui-host', default=None, help='UI host (default: from config or 0.0.0.0)')
 @click.option('--ui-port', type=int, default=None, help='UI port (default: from config or 8004)')
 @click.option('--dev-mode', is_flag=True, help='Enable development mode with auto-reload')
 @click.option('--no-ui', is_flag=True, help='Disable UI service')
@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 @click.option('--restart', is_flag=True, help='Stop and restart all services')
 @click.option('--instance-name', hidden=True, help='Deprecated: no effect')
 @click.option('--instance-role', default='standalone', hidden=True, help='Deprecated: no effect')
-@click.option('--port-offset', type=int, default=0, help='Port offset for multi-instance on same machine')
+@click.option('--port-offset', type=int, default=0, help='Add N to the API and UI ports (multi-instance on one machine)')
 @click.option('--force-native', is_flag=True, hidden=True,
               help='Deprecated: serve always runs natively (use docker/docker-compose.yml for Docker)')
 @click.option('--api-only', is_flag=True, help='Run only API/UI services, no workers')
@@ -102,10 +102,10 @@ def serve_unified(
 
     asyncio.run(serve_native_async(
         config_file=config_file,
-        api_host=api_host or "0.0.0.0",
-        api_port=api_port or 8000,
-        ui_host=ui_host or "0.0.0.0",
-        ui_port=ui_port or 8004,
+        api_host=api_host,
+        api_port=api_port,
+        ui_host=ui_host,
+        ui_port=ui_port,
         dev_mode=dev_mode,
         no_ui=no_ui,
         restart=restart,
@@ -117,12 +117,29 @@ def serve_unified(
     ))
 
 
+def resolve_endpoints(config: dict, api_host: Optional[str] = None, api_port: Optional[int] = None,
+                      ui_host: Optional[str] = None, ui_port: Optional[int] = None,
+                      port_offset: int = 0) -> dict:
+    """Where the API and UI listen: the option, else `extra` of the `api` / `ui`
+    entry in `workers:`, else 0.0.0.0:8000 / 0.0.0.0:8004; --port-offset is
+    added to both ports (once)."""
+    extra = {w.get('worker_type'): (w.get('extra') or {})
+             for w in (config or {}).get('workers') or [] if isinstance(w, dict)}
+    api, ui = extra.get('api', {}), extra.get('ui', {})
+    return {
+        'api_host': api_host or api.get('host') or '0.0.0.0',
+        'api_port': int(api_port or api.get('port') or 8000) + port_offset,
+        'ui_host': ui_host or ui.get('host') or '0.0.0.0',
+        'ui_port': int(ui_port or ui.get('port') or 8004) + port_offset,
+    }
+
+
 async def serve_native_async(
     config_file: str,
-    api_host: str,
-    api_port: int,
-    ui_host: str,
-    ui_port: int,
+    api_host: Optional[str],
+    api_port: Optional[int],
+    ui_host: Optional[str],
+    ui_port: Optional[int],
     dev_mode: bool,
     no_ui: bool,
     restart: bool = False,
@@ -148,22 +165,22 @@ async def serve_native_async(
             logging.getLogger('gleitzeit').setLevel(numeric_level)
             print(f"🔍 Log level set to {log_level_upper}")
 
-    # Apply port offset
-    api_port = api_port + port_offset
-    ui_port = ui_port + port_offset
-
     # Load configuration using ConfigurationManager (handles fallback to packaged config)
     config_path = Path(config_file)
     config_manager = ConfigurationManager(str(config_path), {})
     config = config_manager.yaml_config
+
+    # Where the API and UI listen (options, else the config file), offset applied once
+    endpoints = resolve_endpoints(config, api_host, api_port, ui_host, ui_port, port_offset)
+    api_host, api_port = endpoints['api_host'], endpoints['api_port']
+    ui_host, ui_port = endpoints['ui_host'], endpoints['ui_port']
 
     # Create async service manager with config file path and Redis URL
     manager = AsyncServiceManager(
         config=config,
         log_dir=Path("logs"),
         config_file=config_path,
-        redis_url=redis_url,
-        port_offset=port_offset
+        redis_url=redis_url
     )
 
     # --restart: stop the Gleitzeit services already running on this machine first

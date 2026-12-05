@@ -80,8 +80,8 @@ handlers:
         half_open_max_calls: 3
 ```
 
-`model` is required on every task that uses a model; a `default_model` setting
-has no effect. Each task execution worker talks to one `base_url`.
+`model` is required on every task that uses a model - there is no default
+model. Each task execution worker talks to one `base_url`.
 
 ## Errors and retries
 

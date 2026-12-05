@@ -14,9 +14,9 @@ Commands that talk to the API (`submit`, `workflow ...`, `signal send`) take
 the API token they find the same way the server does - see
 [authentication.md](authentication.md). Commands that talk to Redis directly
 take a Redis URL: `serve`, `stop`, `ps` and `process ...` have their own
-`--redis-url` (or `REDIS_URL`); `worker ...` and `admin ...` use the global
-option, `gleitzeit --redis-url redis://redis-host:6379 worker list` (default
-`redis://localhost:6379`).
+`--redis-url` (or `REDIS_URL`); `worker ...` uses the global option,
+`gleitzeit --redis-url redis://redis-host:6379 worker list` (also `REDIS_URL`;
+default `redis://localhost:6379`).
 
 ## Services
 
@@ -35,14 +35,14 @@ gleitzeit serve --workers-only --redis-url redis://redis-host:6379
 |---|---|
 | `-c, --config-file FILE` | configuration file (default `./gleitzeit.yaml`, else the packaged default) - see [configuration.md](configuration.md) |
 | `--config-url URL` | download the configuration from an http(s) URL instead (also `CONFIG_URL`) |
-| `--api-host`, `--api-port` | where the API listens (default `0.0.0.0:8000`) |
-| `--ui-host`, `--ui-port` | where the UI listens (default `0.0.0.0:8004`) |
+| `--api-host`, `--api-port` | where the API listens (default: `host` / `port` under `extra` of the `api` worker in the configuration file, else `0.0.0.0:8000`) |
+| `--ui-host`, `--ui-port` | where the UI listens (default: the same for the `ui` worker, else `0.0.0.0:8004`) |
 | `--no-ui` | no web UI |
 | `--api-only` | only API and UI, no workers |
 | `--workers-only` | only workers, no API and UI (further machines, see [deployment.md](deployment.md)) |
 | `--redis-url URL` | Redis (also `REDIS_URL`; default `redis://localhost:6379`) |
 | `--restart` | stop the Gleitzeit services already running on this machine first |
-| `--port-offset N` | add N to the API and UI ports |
+| `--port-offset N` | add N to the API and UI ports (to the ones given or configured) |
 | `--dev-mode` | auto-reload the API and UI on code changes |
 | `--log-level [debug\|info\|warning\|error]` | log level of `serve` itself |
 
@@ -114,7 +114,7 @@ gleitzeit submit --show-result examples/claude_text_workflow.yaml
 | Option | |
 |---|---|
 | `--format [yaml\|json]` | file format (default: from the file extension) |
-| `--wait` | wait for each run to finish and print its task statuses |
+| `--wait` | wait for each run to finish and print its status, its error if it has one (e.g. an invalid definition) and its task statuses |
 | `--timeout N` | seconds to wait with `--wait` (default 300) |
 | `--show-result` | print the results of the final tasks (implies `--wait`) |
 | `--api-url URL` | the API (also `GLEITZEIT_API_URL`) |
@@ -136,8 +136,9 @@ gleitzeit workflow list --status failed --limit 20
 
 ### workflow status
 
-One run: status, submit and finish time, task counts, and every task with its
-status and error. Works for archived runs too.
+One run: status, the run's own error (for example why its definition was
+invalid - such a run fails with no tasks), submit and finish time, task
+counts, and every task with its status and error. Works for archived runs too.
 
 ```bash
 gleitzeit workflow status workflow-6f0c...
@@ -217,11 +218,16 @@ gleitzeit ps --format json
 
 ### logs
 
-Shows the log files of this machine's services from `./logs/` (the directory
-`serve` was started in; only written with `logging.file_logging_enabled`).
-SERVICE is a process name such as `api`, `worker_task_execution` or
-`worker_timer-0`; without it, all logs. It reads the files only while the
+Shows the logs of this machine's services. Natively (`gleitzeit serve`) these
+are the files in `./logs/` (the directory `serve` was started in; only written
+with `logging.file_logging_enabled`); SERVICE is a process name such as `api`,
+`worker_task_execution` or `worker_timer-0`. It reads the files only while the
 services run; otherwise look into `./logs/` directly.
+
+When the Docker setup runs (the compose project `gleitzeit`, see
+[deployment.md](deployment.md)), it shows `docker compose logs` instead; SERVICE
+is then `gleitzeit` (API, UI and all workers), `redis` or `archive`. Without
+SERVICE, all logs.
 
 ```bash
 gleitzeit logs worker_task_execution -n 50
@@ -233,21 +239,11 @@ gleitzeit logs -f
 | `-f, --follow` | follow the output |
 | `-n, --tail N` | the last N lines |
 | `-t, --timestamps` | show timestamps |
-| `--since` | Docker mode only (see below) |
+| `--since TIME` | Docker only: logs since a time (`10m`, `1h`, `2026-01-01`) |
 
-For the Docker setup use `docker compose logs -f gleitzeit` instead.
-
-### scale
-
-```bash
-gleitzeit scale --dry-run task_execution=4
-```
-
-`SPEC` is `worker_type=count`; `--dry-run` only shows what would change. It
-works only for an older multi-container Docker layout and does nothing for a
-native `serve` or the current Docker setup. To change how many workers run,
-set `count` in gleitzeit.yaml and restart - see
-[deployment.md](deployment.md#scaling-workers).
+To change how many workers run, set `count` in gleitzeit.yaml and restart -
+see [deployment.md](deployment.md#scaling-workers). (There is no `scale`
+command: one `serve` - or one container running it - starts all workers.)
 
 ## Other
 
@@ -266,18 +262,11 @@ gleitzeit process machines
 ### clean
 
 Removes local files in the current directory: `--logs` (everything in
-`./logs/`), `--cache` (Python caches such as `__pycache__`, `.pytest_cache`).
-The Docker options (`--volumes`, `--images`; `--all` for everything) only act
-on the older Docker layout; for the current one use `docker compose down -v`.
-Refuses while services run and asks before removing, unless `--force`.
+`./logs/`), `--cache` (Python caches such as `__pycache__`, `.pytest_cache`);
+`--all` for both. Refuses while services run and asks before removing, unless
+`--force`. The Docker setup is cleaned with `docker compose down -v` (that
+removes its Redis and archive data too).
 
 ```bash
 gleitzeit clean --logs
 ```
-
-### admin
-
-`admin clear-streams --confirm` and `admin metrics` are older maintenance
-commands that look for stream and metric keys without the `{shard:N}:` prefix
-the current version uses, so they find nothing. Use the API instead:
-`GET /system/queues`, `GET /system/metrics` (see [api.md](api.md)).

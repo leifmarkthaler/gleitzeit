@@ -251,6 +251,11 @@ _archive: Optional[Archive] = None
 _archive_config: Optional[Dict[str, Any]] = None
 
 
+def _env(name: str, default: Any = None) -> Any:
+    """An environment variable overrides the file - when it is set and not empty."""
+    return os.environ.get(name) or default
+
+
 def archive_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if config is None:
         try:
@@ -261,9 +266,10 @@ def archive_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     settings = dict(config.get("archive") or {})
     settings.setdefault("enabled", True)
     settings.setdefault("backend", "filesystem")
-    if os.environ.get("GLEITZEIT_ARCHIVE_BACKEND"):
-        settings["backend"] = os.environ["GLEITZEIT_ARCHIVE_BACKEND"]
-    settings.setdefault("path", os.environ.get("GLEITZEIT_ARCHIVE_PATH", "~/.gleitzeit/archive"))
+    # GLEITZEIT_ARCHIVE_* win over the file (the path used to apply only when
+    # the file set none - and the shipped file sets one)
+    settings["backend"] = _env("GLEITZEIT_ARCHIVE_BACKEND", settings["backend"])
+    settings["path"] = _env("GLEITZEIT_ARCHIVE_PATH", settings.get("path") or "~/.gleitzeit/archive")
     keep = settings.get("keep_in_redis_days") or {}
     settings["keep_in_redis_days"] = {"completed": float(keep.get("completed", 7)),
                                       "failed": float(keep.get("failed", 30))}
@@ -283,11 +289,11 @@ def get_archive(config: Optional[Dict[str, Any]] = None) -> Optional[Archive]:
     if settings["backend"] == "s3":
         s3 = settings.get("s3") or {}
         store = S3Store(
-            endpoint=os.environ.get("GLEITZEIT_S3_ENDPOINT", s3.get("endpoint")),
-            bucket=os.environ.get("GLEITZEIT_S3_BUCKET", s3.get("bucket", "gleitzeit")),
+            endpoint=_env("GLEITZEIT_S3_ENDPOINT", s3.get("endpoint")),
+            bucket=_env("GLEITZEIT_S3_BUCKET", s3.get("bucket", "gleitzeit")),
             region=s3.get("region", "us-east-1"),
-            access_key=os.environ.get("GLEITZEIT_S3_ACCESS_KEY", s3.get("access_key")),
-            secret_key=os.environ.get("GLEITZEIT_S3_SECRET_KEY", s3.get("secret_key")))
+            access_key=_env("GLEITZEIT_S3_ACCESS_KEY", s3.get("access_key")),
+            secret_key=_env("GLEITZEIT_S3_SECRET_KEY", s3.get("secret_key")))
     else:
         store = FileSystemStore(settings["path"])
     archive = Archive(store, settings)

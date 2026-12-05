@@ -234,26 +234,6 @@ async def get_queue_depths(
     }
 
 
-@router.get("/audit/logs")
-async def get_audit_logs(
-    limit: int = 100,
-    offset: int = 0,
-    level: Optional[str] = None,
-    workflow_id: Optional[str] = None,
-    redis: aioredis.Redis = Depends(get_redis)
-):
-    """Get audit logs (placeholder - would need proper logging implementation)"""
-
-    # This is a placeholder - in production you'd query actual audit logs
-    return {
-        "logs": [],
-        "total": 0,
-        "limit": limit,
-        "offset": offset,
-        "message": "Audit logging not yet implemented"
-    }
-
-
 @router.get("/logs/errors")
 async def get_error_logs(
     limit: int = 100,

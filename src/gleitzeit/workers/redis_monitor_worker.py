@@ -70,20 +70,8 @@ class RedisMonitorWorker:
             3600
         )
 
-        # Build Redis URL from config if not provided
-        if redis_url:
-            self.redis_url = redis_url
-        else:
-            redis_mode = redis_config.get('mode', 'single')
-            if redis_mode == 'single':
-                single_config = redis_config.get('single_node', {})
-                host = single_config.get('host', 'localhost')
-                port = single_config.get('port', 6379)
-                db = single_config.get('db', 0)
-                self.redis_url = f"redis://{host}:{port}/{db}"
-            else:
-                # Default fallback
-                self.redis_url = "redis://localhost:6379"
+        # The given URL, else REDIS_URL or the config file's redis section
+        self.redis_url = redis_url or self.config_manager.get_redis_url()
 
         self.worker_id = worker_id
         self.redis: Optional[aioredis.Redis] = None

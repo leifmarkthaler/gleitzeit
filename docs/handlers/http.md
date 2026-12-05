@@ -98,9 +98,8 @@ client error (retried); use `auto` or `text` for such APIs. Retry settings:
 ## Configuration
 
 The HTTP handler reads no settings from `gleitzeit.yaml`: everything is a task
-parameter. (The `handlers.http.config` keys in the sample configuration -
-`timeout`, `max_retries`, `allowed_hosts`, `default_headers` - have no
-effect.)
+parameter. Nothing restricts which hosts a task may call - run only workflows
+you trust.
 
 ## Example: one request per page
 

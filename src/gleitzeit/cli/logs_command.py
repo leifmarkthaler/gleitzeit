@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, List
-from .mode_utils import detect_running_mode
+from .mode_utils import compose_command, detect_running_mode
 
 
 @click.command()
@@ -22,15 +22,17 @@ def logs(service: Optional[str], follow: bool, tail: int, since: Optional[str], 
     """
     View service logs (Docker or native).
 
-    SERVICE can be: api, ui, worker_task_execution, worker_dependency, etc.
-    If SERVICE is not specified, shows logs from all services.
+    Native (`gleitzeit serve`): the files in ./logs/; SERVICE is a process
+    name such as api, ui, worker_task_execution. Docker (compose project
+    "gleitzeit" running): `docker compose logs`; SERVICE is gleitzeit, redis
+    or archive. Without SERVICE, all logs.
 
     Examples:
         gleitzeit logs               # Show all logs
         gleitzeit logs api           # Show API logs
         gleitzeit logs -f            # Follow all logs
         gleitzeit logs api -n 50     # Show last 50 lines of API logs
-        gleitzeit logs --since 10m   # Show logs from last 10 minutes (Docker only)
+        gleitzeit logs gleitzeit --since 10m   # Docker: the last 10 minutes
     """
     mode = detect_running_mode()
 
@@ -46,52 +48,29 @@ def logs(service: Optional[str], follow: bool, tail: int, since: Optional[str], 
 
 def show_docker_logs(service: Optional[str], follow: bool, tail: int,
                      since: Optional[str], timestamps: bool):
-    """Show Docker container logs using docker-compose"""
-    compose_file = Path("docker-compose-proper.yml")
+    """Show the logs of the Docker setup (compose project "gleitzeit": the
+    services gleitzeit, redis, archive). API, UI and workers all log through
+    the one `gleitzeit` container (it runs `gleitzeit serve`)."""
+    cmd = compose_command("logs")
 
-    if not compose_file.exists():
-        click.echo("❌ Docker compose file not found")
-        return
-
-    cmd = ["docker-compose", "-f", str(compose_file), "logs"]
-
-    # Add options
     if follow:
         cmd.append("-f")
-
     if tail:
         cmd.extend(["--tail", str(tail)])
-
     if since:
         cmd.extend(["--since", since])
-
     if timestamps:
         cmd.append("-t")
-
-    # Add service if specified
     if service:
-        # Map service names to Docker service names
-        service_map = {
-            'api': 'api',
-            'ui': 'ui',
-            'redis': 'redis',
-            'worker_task_execution': 'worker-task-execution',
-            'worker_dependency': 'worker-dependency',
-            'worker_workflow_loader': 'worker-workflow-loader',
-        }
-
-        docker_service = service_map.get(service, service)
-        cmd.append(docker_service)
-
-        click.echo(f"🐳 Showing Docker logs for {docker_service}...")
+        cmd.append(service)
+        click.echo(f"🐳 Showing Docker logs for {service}...")
     else:
         click.echo("🐳 Showing Docker logs for all services...")
 
     try:
-        # Run the command
         subprocess.run(cmd)
-    except subprocess.CalledProcessError as e:
-        click.echo(f"❌ Failed to get Docker logs: {e}")
+    except FileNotFoundError:
+        click.echo("❌ docker not found")
     except KeyboardInterrupt:
         click.echo("\n👋 Stopped following logs")
 

@@ -207,10 +207,10 @@ background and returns the `asyncio.Task`; `await` it to wait for the end.
 | Method | Does |
 |---|---|
 | `stream_workflow_events(workflow_ids=None, task_ids=None)` | an async iterator over events (all of them without filters); runs until you `break` |
-| `wait_for_task_ws(task_id, workflow_id, on_complete=None, on_failure=None, timeout=None)` | waits for one task's `task:completed` / `task:failed` (also if it already ended) and returns that event; `TimeoutError` after `timeout` |
-| `watch_multiple_workflows(workflow_ids, on_workflow_complete=None, on_all_complete=None, on_workflow_failed=None, timeout=None)` | follows several runs; returns `{"total", "completed", "failed", "timeout", "workflow_ids": {...}}` (counts, and the ids by outcome) |
+| `wait_for_task_ws(task_id, workflow_id, on_complete=None, on_failure=None, timeout=None)` | waits until one task ends and returns that event: `on_complete` for `task:completed`, `on_failure` for `task:failed`, `task:cancelled`, `task:skipped`, `task:blocked` (also if it already ended); `TimeoutError` after `timeout` |
+| `watch_multiple_workflows(workflow_ids, on_workflow_complete=None, on_all_complete=None, on_workflow_failed=None, timeout=None)` | follows several runs; returns `{"total", "completed", "failed", "timeout", "workflow_ids": {...}}` (counts, and the ids by outcome; `completed` includes `completed_with_skips` / `completed_with_failures`, `failed` includes `cancelled`) |
 | `monitor_all_workflows(on_workflow_start=None, on_workflow_complete=None, on_task_event=None, duration=None)` | every event of every run for `duration` seconds; returns counts |
-| `get_workflow_events_history(workflow_id, event_types=None, limit=100)` | a run's stored events, newest first (over HTTP, also for archived runs) |
+| `get_workflow_events_history(workflow_id, event_types=None, limit=100)` | a run's stored events, newest first (over HTTP, also for archived runs); `event_types=["task:completed"]` also matches the `task_completed` entries made from a task's state |
 | `get_connection_stats()` | WebSocket connect time and ping latency |
 
 ```python
@@ -221,11 +221,11 @@ async for event in client.stream_workflow_events(workflow_ids=[workflow_id]):
 ```
 
 `stream_workflow_events` shows only what happens after it subscribed - check
-`get_workflow_status()` first if the run may have ended already. The same goes
-for `watch_multiple_workflows`, which also reacts only to `workflow:completed`
-and `workflow:failed`: a cancelled run or one that ended before it subscribed
-is counted under `"timeout"`. `wait_for_task_ws` reports a task that was
-cancelled, skipped or blocked only through its `timeout` - give one.
+`get_workflow_status()` first if the run may have ended already.
+`watch_multiple_workflows` and `wait_for_task_ws` check the status themselves -
+when they subscribe and whenever no event came for 5 seconds - so a run or task
+that ended before, or without an event reaching them, is reported too (the
+event then has `data["already_completed"]`).
 
 ## Monitoring
 

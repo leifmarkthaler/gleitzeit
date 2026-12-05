@@ -31,7 +31,6 @@ def _service_manager(workers=None) -> AsyncServiceManager:
     mgr = AsyncServiceManager.__new__(AsyncServiceManager)
     mgr.config = {'workers': workers or []}
     mgr.redis_url = 'redis://localhost:6379'
-    mgr.port_offset = 0
     mgr.process_manager = AsyncProcessManager(file_logging_enabled=False)
     mgr.handler_configs = {}
     mgr.redis_client = None
@@ -143,6 +142,50 @@ def test_mode_flags_filter_workers():
     assert mgr._apply_overrides({'worker_type': 'api'}, {'workers_only': True}) is None
     assert mgr._apply_overrides({'worker_type': 'ui'}, {'no_ui': True}) is None
     assert mgr._apply_overrides({'worker_type': 'api'}, {'api_only': True}) is not None
+
+
+def test_ports_come_from_options_then_config_and_the_offset_is_added_once():
+    from gleitzeit.cli.serve_unified import resolve_endpoints
+    config = {'workers': [{'worker_type': 'api', 'extra': {'host': '127.0.0.1', 'port': 9000}},
+                          {'worker_type': 'ui', 'extra': {'port': 9004}},
+                          {'worker_type': 'timer'}]}
+
+    # the config file's ports (serve used 8000 / 8004 whatever the file said)
+    assert resolve_endpoints(config) == {'api_host': '127.0.0.1', 'api_port': 9000,
+                                         'ui_host': '0.0.0.0', 'ui_port': 9004}
+    # options win; --port-offset once (it was added twice: printed URLs were wrong)
+    assert resolve_endpoints(config, api_port=7000, port_offset=10) == {
+        'api_host': '127.0.0.1', 'api_port': 7010, 'ui_host': '0.0.0.0', 'ui_port': 9014}
+    assert resolve_endpoints({}, port_offset=1) == {'api_host': '0.0.0.0', 'api_port': 8001,
+                                                    'ui_host': '0.0.0.0', 'ui_port': 8005}
+
+
+@pytest.mark.asyncio
+async def test_start_all_uses_the_ports_it_is_given(monkeypatch):
+    """serve passes the effective ports (offset applied); start_all must not add it again."""
+    import gleitzeit.core.async_process_manager as apm
+    mgr = _service_manager()
+    mgr.config_manager = type('CM', (), {'get_value': lambda self, key: {}})()
+    seen = {}
+
+    async def init_smart_manager():
+        mgr.smart_manager = type('SM', (), {'redis': None})()
+
+    async def start_essential_workers(overrides):
+        seen.update(overrides)
+        return [], []
+
+    async def validate(_redis):
+        return None
+
+    monkeypatch.setattr(mgr, '_init_smart_manager', init_smart_manager)
+    monkeypatch.setattr(mgr, 'start_essential_workers', start_essential_workers)
+    monkeypatch.setattr(apm, 'validate_sharding_config', validate)
+    mgr.port_offset = 10        # what serve's --port-offset 10 used to leave here
+
+    await mgr.start_all(api_port=8010, ui_port=8014)
+
+    assert seen['api_port'] == 8010 and seen['ui_port'] == 8014
 
 
 # --------------------------------------------------------------------------- restarts

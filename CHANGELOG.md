@@ -40,6 +40,14 @@
   have used other consumer groups - use `gleitzeit serve --workers-only`), and
   the readers of four streams nothing writes (`task:retry`, `workflow:reload`,
   `retry:check`, `retry:configure`).
+- Removed: `gleitzeit scale` (it scaled worker containers of an old Docker
+  layout; one `serve` - or one container running it - starts all workers: set
+  `count` in gleitzeit.yaml), `gleitzeit admin clear-streams` and `admin
+  metrics` (they looked for keys without the `{shard:N}:` prefix and found
+  nothing - use `GET /system/queues`, `GET /system/metrics`), `gleitzeit
+  clean --volumes` /
+  `--images` (an old layout too; use `docker compose down -v`), and the
+  placeholder `GET /system/audit/logs` with the client's `get_audit_logs()`.
 
 ### Fixed
 
@@ -83,6 +91,41 @@
   later task could get the same name (the loader refused the workflow).
 - The API put `workflow_id` into the submitted definition (unused).
 - examples/10_vllm_llm.py read `task['id']` (KeyError; it is `task['name']`).
+- **Workers ignored most of the Redis URL.** They connected to its host and
+  port only - user, password, database and `rediss://` (TLS) were dropped, so
+  a Redis with a password, another database than 0 or TLS could not be used.
+  Workers, API, UI, the Loki exporter and the Redis monitor now use the whole
+  URL `serve` was given (the last two used the configuration file's).
+- **`serve --port-offset` was added twice** (the services listened on
+  port + 2N, the printed URLs said + N), and `serve` ignored the API and UI
+  ports and hosts of the configuration file (`extra` of the `api` / `ui`
+  workers) although its help said "from config". Options win, then the file,
+  then 8000 / 8004; the offset is added once.
+- `GET /health/ready` answered 200 with a JSON list when Redis was down; it is
+  now HTTP 503 `{"ready": false}`.
+- **A cancelled task left no event.** `POST /tasks/{id}/cancel`, a cancelled
+  run and `cancel_remaining` now record `task:cancelled` in the run's events
+  (only validation blocks did).
+- `GLEITZEIT_ARCHIVE_PATH` was ignored whenever the configuration set
+  `archive.path` (the shipped one does). Like the other `GLEITZEIT_*`
+  variables it now overrides the file; an empty variable counts as not set
+  (also for `GLEITZEIT_S3_*`).
+- Client: `watch_multiple_workflows` counted a cancelled run, or one that had
+  ended before it subscribed, as timed out; `wait_for_task_ws` ended only on
+  `task:completed` / `task:failed` (a cancelled, skipped or blocked task ran
+  into the timeout). Both now also check the status, like
+  `wait_for_workflow_async`.
+- `event_types` of `GET /workflows/{id}/events` (and
+  `get_workflow_events_history`) matched only one spelling: `task:completed`
+  missed the `task_completed` entries made from a task's state. Both match.
+- `gleitzeit submit --wait` and `gleitzeit workflow status` did not print the
+  error of a run whose definition was invalid (failed, no tasks); they do.
+- `gleitzeit logs` in Docker mode looked for a `docker-compose-proper.yml`
+  that does not exist; it now shows `docker compose logs` of the compose
+  project `gleitzeit`. `gleitzeit worker ...` reads `REDIS_URL` too.
+- Docstrings: own pending messages are re-read continuously (skipping those
+  in flight), not "between batches"; add_tasks and the graph use task names,
+  not ids; event names use `:` (`workflow:completed`).
 
 ## 0.1.3
 

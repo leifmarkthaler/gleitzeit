@@ -80,7 +80,7 @@ handlers:
 ```
 
 The keys may also sit directly under `handlers.vllm`. `model` is required on
-every completions and chat task; a `default_model` setting has no effect.
+every completions and chat task - there is no default model.
 
 ## Errors and retries
 

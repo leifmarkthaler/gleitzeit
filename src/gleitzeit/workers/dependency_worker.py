@@ -1657,6 +1657,16 @@ class DependencyWorker(BaseWorker):
         if not await self.redis.sadd(key("tasks:cancelled"), task_id.encode()):
             return                                  # processed already (redelivery, a second cancel)
 
+        # In the run's events like every other task outcome (a cancel by the
+        # API or of the whole run used to leave none)
+        await self.event_store.store_event(
+            event_type=EventType.TASK_CANCELLED,
+            workflow_id=workflow_id,
+            task_id=task_id,
+            level=EventLevel.IMPORTANT,
+            data={'reason': reason, 'status': 'cancelled'},
+        )
+
         # Part of a cancelled (or otherwise finished) run: marking it is all
         if await is_workflow_finished(self.redis, workflow_id):
             return

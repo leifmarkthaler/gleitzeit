@@ -225,9 +225,9 @@ class WorkflowMixin:
         """Add tasks to a running workflow (a new version of its graph).
 
         Tasks are given as in a definition and may depend on existing tasks by
-        the ids you gave them. Returns {"version", "commit", "tasks": [{key,
-        task_id}], "warnings"}; raises if they are invalid or the workflow is
-        not running.
+        their names. Returns {"workflow_id", "version", "commit", "tasks":
+        [{"name", "task_id"}], "warnings"}; raises if they are invalid or the
+        workflow is not running.
         """
         return await self._request("POST", f"/workflows/{workflow_id}/tasks",
                                    json_data={"tasks": tasks, "author": author})

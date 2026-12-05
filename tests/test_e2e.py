@@ -273,7 +273,8 @@ async def test_task_logs_and_events():
     assert status == "completed"
     assert logs["log_count"] > 0 and all(entry["task_id"] == task_id for entry in logs["logs"])
     assert {"task:started", "task:completed"} <= set(events)
-    assert len(everything) > 2 and [e["type"] for e in completed] == ["task:completed"]
+    # either spelling: "task:completed" (event stream) and "task_completed" (from the task's state)
+    assert len(everything) > 2 and [e["type"].replace("_", ":", 1) for e in completed] == ["task:completed"]
 
 
 def test_client_can_be_created_outside_an_event_loop():

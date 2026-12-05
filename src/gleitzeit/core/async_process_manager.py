@@ -430,11 +430,10 @@ class AsyncProcessManager:
 class AsyncServiceManager:
     """High-level service management using AsyncProcessManager"""
 
-    def __init__(self, config: dict = None, log_dir: Path = None, config_file: str = None, redis_url: str = None, port_offset: int = 0):
+    def __init__(self, config: dict = None, log_dir: Path = None, config_file: str = None, redis_url: str = None):
         self.config = config or {}
         self.config_file = config_file or 'gleitzeit.yaml'
         self.redis_url = redis_url or os.environ.get('REDIS_URL', 'redis://localhost:6379')
-        self.port_offset = port_offset
 
         # Use ConfigurationManager as per the plan!
         from .config_manager import ConfigurationManager
@@ -630,7 +629,8 @@ class AsyncServiceManager:
         # (including CLI overrides such as --api-host / --api-port).
         self.worker_specs[process_name] = (worker_config, index)
 
-        redis_nodes = self.redis_url.split('://', 1)[-1].split('/', 1)[0]
+        from .redis_cluster import redis_node
+        redis_nodes = redis_node(self.redis_url)     # host:port; workers connect with the full URL
 
         # Build complete configuration including handler configs
         full_config = {
@@ -735,7 +735,7 @@ class AsyncServiceManager:
 
     async def start_loki_exporter(self, loki_config: dict):
         """Start the Loki exporter worker as a standalone process"""
-        redis_url = self.config_manager.get_redis_url()
+        redis_url = self.redis_url       # the Redis serve uses (--redis-url / REDIS_URL)
         loki_url = loki_config.get('url', 'http://localhost:3100')
         batch_size = loki_config.get('batch_size', 100)
         poll_interval = loki_config.get('poll_interval', 5)
@@ -768,7 +768,7 @@ class AsyncServiceManager:
 
     async def start_redis_monitor(self, monitor_config: dict):
         """Start the Redis monitor worker as a standalone process"""
-        redis_url = self.config_manager.get_redis_url()
+        redis_url = self.redis_url       # the Redis serve uses (--redis-url / REDIS_URL)
         check_interval = monitor_config.get('check_interval', 10)
         retention = monitor_config.get('retention_seconds', 3600)
 
@@ -926,10 +926,10 @@ class AsyncServiceManager:
         if self.existing_services:
             raise ServicesAlreadyRunning(self.existing_services)
 
-        # Build CLI overrides dict
+        # Build CLI overrides dict (the effective ports: serve applied --port-offset)
         cli_overrides = {
-            'api_port': api_port + self.port_offset,
-            'ui_port': ui_port + self.port_offset,
+            'api_port': api_port,
+            'ui_port': ui_port,
             'api_host': api_host,
             'ui_host': ui_host,
             'dev_mode': dev_mode,

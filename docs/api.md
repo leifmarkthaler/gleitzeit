@@ -48,11 +48,11 @@ answer then has `"archived": true`.
 | `POST /workflows/{id}/signals/{name}` | Send a signal. Body: `payload` (object), `sender`. Answers `waiting_tasks` and a `message`; 409 for a finished run, 422 for a bad name. See [features/signals.md](features/signals.md). |
 | `GET /workflows/{id}/history` | The run's versions (v0 and each commit). `?verify=true` adds `verified`, `problems`, `backup`. |
 | `GET /workflows/{id}/graph` | The graph at a version (`?version=N`, default the latest): tasks with `depends_on`, `join`, `map`, `scope`, `origin`, `version`. |
-| `GET /workflows/{id}/events` | The run's events, newest first. Query: `limit` (default 100), `event_types` (comma-separated). See [features/events.md](features/events.md). |
+| `GET /workflows/{id}/events` | The run's events, newest first. Query: `limit` (default 100), `event_types` (comma-separated; `task:completed` and `task_completed` both match). See [features/events.md](features/events.md). |
 | `GET /workflows/{id}/lineage` | Where the run comes from (`ancestors`), its `replays`, and `changes` of a replay. |
 | `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body: `from_task`, `workflow` (a corrected definition), both optional. Answers the new `workflow_id`, `rerun`, `reused`. See [features/replay.md](features/replay.md). |
 | `POST /workflows/{id}/retry` | Resume a failed run in place: its failed tasks run again, then the tasks they blocked. Answers `retried_tasks`. |
-| `POST /workflows/{id}/cancel` | Cancel a run and all its open tasks; running tasks are stopped. 409 if it is finished. |
+| `POST /workflows/{id}/cancel` | Cancel a run and all its open tasks; running tasks are stopped. Each cancelled task gets a `task:cancelled` event. 409 if it is finished. |
 | `DELETE /workflows/{id}` | Delete a run and all its keys from Redis. An archived copy is not touched. Cannot be undone. |
 
 ## Tasks
@@ -71,7 +71,7 @@ Tasks are addressed by their internal `task_id` (from
 | `GET /tasks/{id}/logs` | Log entries of the run that name this task. |
 | `POST /tasks/{id}/retry` | Re-run a failed task; resumes its run. |
 | `POST /tasks/{id}/replay` | Run one task alone, as a new one-task run, with its recorded input. Body: `params` (merged over the input), optional. |
-| `POST /tasks/{id}/cancel` | Cancel this task only; the run continues and its dependents follow their [join rules](patterns/join_rules.md). 409 if the task or run is finished. |
+| `POST /tasks/{id}/cancel` | Cancel this task only; the run continues and its dependents follow their [join rules](patterns/join_rules.md). Recorded as a `task:cancelled` event. 409 if the task or run is finished. |
 
 ## Workers and system
 
@@ -96,7 +96,6 @@ Tasks are addressed by their internal `task_id` (from
 | `GET /system/logs/workflow/{workflow_id}` | Logs of one run (`level`, `limit`, `offset`). |
 | `GET /system/logs/component/{component}` | Logs of one component. |
 | `GET /system/logs/stats` | Log counts. |
-| `GET /system/audit/logs` | Placeholder; returns nothing useful. |
 | `GET /metrics` | Prometheus text format (log counts by level). |
 
 ## Live events
@@ -114,7 +113,7 @@ only those; `{"action": "ping"}` is answered with `pong`. Messages look like
 | Method and path | Token | What it does |
 |---|---|---|
 | `GET /health/` | no | Basic health (Redis reachable). |
-| `GET /health/ready` | no | Readiness probe. |
+| `GET /health/ready` | no | Readiness probe: 200 `{"ready": true}`, or 503 `{"ready": false}` when Redis does not answer. |
 | `GET /health/live` | no | Liveness probe. |
 | `GET /health/detailed` | yes | Detailed health of Redis, workers and streams. |
 | `GET /health/cluster` | yes | Service instances across deployment modes. |

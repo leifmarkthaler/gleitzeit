@@ -45,7 +45,7 @@ tasks:
 
 | Field | Default | |
 |---|---|---|
-| `name` | `unnamed` | The run's name (UI, `gleitzeit workflow list`, `${workflow.name}`) |
+| `name` | required | The run's name (UI, `gleitzeit workflow list`, `${workflow.name}`) |
 | `description` | `""` | Free text |
 | `version` | `1.0.0` | Free text, stored with the run |
 | `tasks` | - | Required: a list of at least one task |
@@ -151,7 +151,8 @@ handlers always receive the value.
 
 ## Timeouts and retries
 
-`timeout` is the task's limit in seconds, 1 to 3600. Without it the task gets
+`timeout` is the task's limit in seconds, 1 to 3600 (a fraction is rounded
+up). Without it the task gets
 its handler's configured default from `gleitzeit.yaml`
 (`handlers.python.config.default_timeout`, `handlers.shell.config.default_timeout`,
 `handlers.ollama.config.timeout`, `handlers.vllm.config.timeout`), else 300.
@@ -169,12 +170,14 @@ retry:
   delay: 2                 # seconds (default 1)
   max_delay: 60            # cap (default 30)
   multiplier: 2            # growth per attempt (default 2)
+  jitter: true             # exponential only: random delays up to the computed one (default true)
 ```
 
 Only transient errors are retried - timeouts, network errors, HTTP 5xx,
 lost attempts. An error in the task's code or parameters, or a program's
-non-zero exit code, fails the task at once. Keys inside `retry:` are not
-checked. Details: [retries](features/retries.md).
+non-zero exit code, fails the task at once. Keys and values inside `retry:`
+are checked at submit like the task's fields. Details:
+[retries](features/retries.md).
 
 ## Join rules, map, loops, branching
 
@@ -242,7 +245,7 @@ Every definition is checked before anything runs:
 - **Fields.** Unknown workflow or task fields are errors, with a suggestion:
   `Task b: 'depend_on' is not a field - did you mean depends_on?`. `id:` on a
   task is an error (`write name: ...`).
-- **Names.** Every task has a valid name; no name is used twice (body task
+- **Names.** The workflow has a name. Every task has a valid name; no name is used twice (body task
   names of maps and loops are unique in the whole run as well).
 - **Types and parameters.** The type or protocol exists, the method belongs to
   it, required parameters are there, unknown parameters are errors with a hint

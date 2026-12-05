@@ -151,8 +151,7 @@ workers:
 Change it and restart (`gleitzeit serve --restart`, or `docker compose restart
 gleitzeit`). More machines add capacity the same way. A single worker can be
 stopped or restarted without touching the others: `gleitzeit worker stop ID
-[--restart]`. (`gleitzeit scale` does not work with `serve` or the current
-Docker setup.)
+[--restart]`.
 
 LLM tasks are usually limited by the model server, not by Gleitzeit: more
 `task_execution` slots than Ollama can serve in parallel only make tasks wait

@@ -3,6 +3,7 @@ Health check endpoints
 """
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 
 from ... import __version__
 import redis.asyncio as aioredis
@@ -40,13 +41,13 @@ async def health_check(
 async def readiness_check(
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """Readiness check for k8s"""
+    """Readiness check for k8s: 200 {"ready": true}, or 503 when Redis does not answer"""
 
     try:
         await redis.ping()
         return {"ready": True}
-    except:
-        return {"ready": False}, 503
+    except Exception:
+        return JSONResponse(status_code=503, content={"ready": False})
 
 
 @router.get("/live")

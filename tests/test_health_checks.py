@@ -474,3 +474,22 @@ class TestHealthCheckRunner:
 
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])
+
+
+@pytest.mark.asyncio
+async def test_readiness_answers_503_when_redis_does_not():
+    """GET /health/ready: 200 {"ready": true}, or HTTP 503 (it returned a tuple,
+    which FastAPI sent as a 200 with a JSON list)."""
+    from gleitzeit.api.routes.health import readiness_check
+
+    class DownRedis:
+        async def ping(self):
+            raise ConnectionError("down")
+
+    class UpRedis:
+        async def ping(self):
+            return True
+
+    response = await readiness_check(redis=DownRedis())
+    assert response.status_code == 503 and json.loads(response.body) == {"ready": False}
+    assert await readiness_check(redis=UpRedis()) == {"ready": True}

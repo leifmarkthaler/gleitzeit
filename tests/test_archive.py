@@ -150,3 +150,25 @@ async def test_garbage_collection(r, archive):
     assert await A.collect_garbage(archive, time.time()) == {"runs": 0, "blobs": 0}
     assert await A.collect_garbage(archive, time.time() + 2 * 86400) == {"runs": 1, "blobs": 1}
     assert await archive.get_run(wf) is None and await archive.get_blob(ref["$blob"]) is None
+
+
+def test_environment_overrides_the_file(monkeypatch, tmp_path):
+    """GLEITZEIT_ARCHIVE_* win over gleitzeit.yaml, like the other GLEITZEIT_*
+    variables (the path used to apply only when the file set none - and the
+    shipped file sets one)."""
+    config = {"archive": {"path": "~/from-file", "backend": "filesystem",
+                          "s3": {"endpoint": "http://file:9000", "bucket": "file"}}}
+    assert A.archive_settings(config)["path"] == "~/from-file"
+    monkeypatch.setenv("GLEITZEIT_ARCHIVE_PATH", str(tmp_path))
+    assert A.archive_settings(config)["path"] == str(tmp_path)
+    assert A.get_archive(config).store.root == tmp_path
+    monkeypatch.setenv("GLEITZEIT_ARCHIVE_BACKEND", "s3")
+    assert A.archive_settings(config)["backend"] == "s3"
+    # empty means "not set" for all of them (compose files pass ${VAR:-})
+    monkeypatch.setenv("GLEITZEIT_ARCHIVE_PATH", "")
+    monkeypatch.setenv("GLEITZEIT_S3_BUCKET", "")
+    assert A.archive_settings(config)["path"] == "~/from-file"
+    monkeypatch.setenv("GLEITZEIT_S3_ENDPOINT", "http://env:9000")
+    monkeypatch.setattr(A, "S3Store", lambda **kw: kw)          # what the store is made with
+    store = A.get_archive(config).store
+    assert (store["bucket"], store["endpoint"]) == ("file", "http://env:9000")

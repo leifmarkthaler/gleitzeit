@@ -11,7 +11,7 @@ import websockets
 from typing import Optional, Callable, Dict, Any, List
 from urllib.parse import urlparse
 
-from ...core.statuses import WORKFLOW_FINAL
+from ...core.statuses import TASK_FINAL, WORKFLOW_FINAL
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +25,64 @@ class WebSocketMixin:
     - Callback-based workflow monitoring
     - Real-time task updates
     """
+
+    async def _workflow_final_event(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+        """If the run is in a final status: a synthetic workflow event for it
+        (event_type workflow:completed for completed / completed_with_skips /
+        completed_with_failures, else workflow:<status>), with
+        data["already_completed"]. None while it runs (or if its state cannot
+        be read). An end can happen without an event reaching a subscriber -
+        before it subscribed, or a cancel - so waits check this too."""
+        try:
+            state = await self.get_workflow_status(workflow_id)
+        except Exception as e:
+            logger.warning(f"Could not check workflow state: {e}")
+            return None
+        status = state.status
+        if status not in WORKFLOW_FINAL:
+            return None
+        ok = status.startswith("completed")
+        return {
+            "type": "workflow_event",
+            "workflow_id": workflow_id,
+            "event_type": "workflow:completed" if ok else f"workflow:{status}",
+            "timestamp": state.completed_at,
+            "data": {"status": status, "already_completed": True,
+                     **({} if ok else {"error": state.error})},
+        }
+
+    async def _task_final_event(self, task_id: str, workflow_id: str) -> Optional[Dict[str, Any]]:
+        """If the task is in a final status (completed, failed, cancelled,
+        skipped, blocked): a synthetic task:<status> event with
+        data["already_completed"]; else None."""
+        try:
+            tasks = await self.get_workflow_tasks(workflow_id)
+        except Exception as e:
+            logger.warning(f"Could not check task state: {e}")
+            return None
+        for task in tasks:
+            task = task if isinstance(task, dict) else task.__dict__
+            if task.get('task_id') != task_id:
+                continue
+            status = task.get('status')
+            if status not in TASK_FINAL:
+                return None
+            data = {"status": status, "already_completed": True}
+            if status == 'completed':
+                data["result"] = task.get('result')
+            else:
+                data["error"] = (task.get('error') or task.get('cancelled_reason') or task.get('skipped_reason')
+                                 or task.get('blocked_reason'))
+            return {
+                "type": "workflow_event",
+                "workflow_id": workflow_id,
+                "task_id": task_id,
+                "event_type": f"task:{status}",
+                "timestamp": (task.get('completed_at') or task.get('failed_at') or task.get('cancelled_at')
+                              or task.get('skipped_at') or task.get('blocked_at')),
+                "data": data,
+            }
+        return None
 
     async def wait_for_workflow_async(
         self,
@@ -79,24 +137,10 @@ class WebSocketMixin:
             """If the run is in a final status, report it (on_complete for
             completed / completed_with_skips / completed_with_failures,
             on_failure for failed / cancelled) and return True."""
-            try:
-                state = await self.get_workflow_status(workflow_id)
-            except Exception as e:
-                logger.warning(f"Could not check workflow state: {e}")
+            event = await self._workflow_final_event(workflow_id)
+            if event is None:
                 return False
-            status = state.status
-            if status not in WORKFLOW_FINAL:
-                return False
-            ok = status.startswith("completed")
-            event = {
-                "type": "workflow_event",
-                "workflow_id": workflow_id,
-                "event_type": "workflow:completed" if ok else f"workflow:{status}",
-                "timestamp": state.completed_at,
-                "data": {"status": status, "already_completed": True,
-                         **({} if ok else {"error": state.error})},
-            }
-            callback = on_complete if ok else on_failure
+            callback = on_complete if event["event_type"].startswith("workflow:completed") else on_failure
             if callback:
                 callback(event)
             return True
@@ -214,7 +258,7 @@ class WebSocketMixin:
             ```python
             async for event in client.stream_workflow_events([workflow_id]):
                 print(f"Event: {event['event_type']}")
-                if event['event_type'] == 'workflow.completed':
+                if event['event_type'] == 'workflow:completed':
                     break
             ```
         """
@@ -261,6 +305,11 @@ class WebSocketMixin:
         """
         Monitor multiple workflows simultaneously.
 
+        A run counts as completed for completed, completed_with_skips and
+        completed_with_failures, as failed for failed and cancelled - also
+        when it had ended before this subscribed (its status is checked at the
+        start and whenever no event came for 5 s).
+
         Args:
             workflow_ids: List of workflow IDs to monitor
             on_workflow_complete: Called when each workflow completes (workflow_id, event)
@@ -298,6 +347,29 @@ class WebSocketMixin:
         failed = {}
         remaining = set(workflow_ids)
 
+        def record(workflow_id: str, event: Dict[str, Any]) -> None:
+            """A run ended: completed (also with skips / absorbed failures) or
+            failed (failed, cancelled)."""
+            if workflow_id not in remaining:
+                return
+            remaining.remove(workflow_id)
+            if event.get("event_type", "").startswith("workflow:completed"):
+                completed[workflow_id] = event
+                if on_workflow_complete:
+                    on_workflow_complete(workflow_id, event)
+            else:
+                failed[workflow_id] = event
+                if on_workflow_failed:
+                    on_workflow_failed(workflow_id, event)
+
+        async def check_finished() -> None:
+            """Runs that ended without an event reaching us (before we
+            subscribed, or cancelled) - from their status."""
+            for workflow_id in list(remaining):
+                event = await self._workflow_final_event(workflow_id)
+                if event is not None:
+                    record(workflow_id, event)
+
         async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
             # Connect and subscribe
             await websocket.recv()  # connection message
@@ -306,6 +378,9 @@ class WebSocketMixin:
                 "workflow_ids": workflow_ids
             }))
             await websocket.recv()  # subscription confirmation
+
+            # Already finished (before we subscribed)?
+            await check_finished()
 
             start_time = asyncio.get_event_loop().time()
             last_ping_time = asyncio.get_event_loop().time()
@@ -331,21 +406,13 @@ class WebSocketMixin:
 
                     event_type = event.get("event_type", "")
                     workflow_id = event.get("workflow_id")
-
-                    if "workflow:completed" in event_type and workflow_id in remaining:
-                        completed[workflow_id] = event
-                        remaining.remove(workflow_id)
-                        if on_workflow_complete:
-                            on_workflow_complete(workflow_id, event)
-
-                    if "workflow:failed" in event_type and workflow_id in remaining:
-                        failed[workflow_id] = event
-                        remaining.remove(workflow_id)
-                        if on_workflow_failed:
-                            on_workflow_failed(workflow_id, event)
+                    if workflow_id in remaining and event_type.startswith(
+                            ("workflow:completed", "workflow:failed", "workflow:cancelled")):
+                        record(workflow_id, event)
 
                 except asyncio.TimeoutError:
-                    continue
+                    # Quiet for a while: a run may have ended without an event
+                    await check_finished()
 
         # Create summary
         summary = {
@@ -374,16 +441,19 @@ class WebSocketMixin:
         timeout: Optional[int] = None
     ) -> Dict[str, Any]:
         """
-        Wait for a specific task to complete using WebSocket events.
+        Wait until a specific task ends, using WebSocket events.
 
-        If the task has already completed before subscribing, the callback
-        will be fired immediately with the current task state.
+        Ends on task:completed (on_complete) and on task:failed,
+        task:cancelled, task:skipped or task:blocked (on_failure). If the task
+        has already ended before subscribing - or ends without an event
+        reaching us - the callback is fired with a synthetic event from its
+        state (data["already_completed"]).
 
         Args:
             task_id: Task ID to monitor
             workflow_id: Workflow ID containing the task
-            on_complete: Called when task completes
-            on_failure: Called when task fails
+            on_complete: Called when the task completes
+            on_failure: Called when it fails, is cancelled, skipped or blocked
             timeout: Optional timeout in seconds
 
         Returns:
@@ -418,54 +488,18 @@ class WebSocketMixin:
             }))
             await websocket.recv()
 
-            # Now check if task already completed
-            try:
-                tasks = await self.get_workflow_tasks(workflow_id)
-                for task in tasks:
-                    if task.get('task_id') == task_id:
-                        status = task.get('status')
+            def report(event: Dict[str, Any]) -> Dict[str, Any]:
+                callback = on_complete if event.get("event_type") == "task:completed" else on_failure
+                if callback:
+                    callback(event)
+                return event
 
-                        if status == 'completed':
-                            # Task already done - create synthetic event and fire callback
-                            final_event = {
-                                "type": "workflow_event",
-                                "workflow_id": workflow_id,
-                                "task_id": task_id,
-                                "event_type": "task:completed",
-                                "timestamp": task.get('completed_at'),
-                                "data": {
-                                    "result": task.get('result'),
-                                    "status": status,
-                                    "already_completed": True
-                                }
-                            }
-                            if on_complete:
-                                on_complete(final_event)
-                            return final_event
+            # Now check if the task already ended
+            event = await self._task_final_event(task_id, workflow_id)
+            if event is not None:
+                return report(event)
 
-                        elif status == 'failed':
-                            # Task already failed - create synthetic event and fire callback
-                            final_event = {
-                                "type": "workflow_event",
-                                "workflow_id": workflow_id,
-                                "task_id": task_id,
-                                "event_type": "task:failed",
-                                "timestamp": task.get('completed_at') or task.get('failed_at'),
-                                "data": {
-                                    "error": task.get('error'),
-                                    "status": status,
-                                    "already_completed": True
-                                }
-                            }
-                            if on_failure:
-                                on_failure(final_event)
-                            return final_event
-
-            except Exception as e:
-                logger.warning(f"Could not check task state: {e}")
-                # Continue to WebSocket listening
-
-            # Task not completed yet, listen for events
+            # Task not finished yet, listen for events
             start_time = asyncio.get_event_loop().time()
             last_ping_time = asyncio.get_event_loop().time()
 
@@ -486,24 +520,18 @@ class WebSocketMixin:
                     if event.get("type") == "pong":
                         continue
 
-                    event_type = event.get("event_type", "")
-                    event_task_id = event.get("task_id")
-
-                    if event_task_id == task_id:
-                        if "task:completed" in event_type:
-                            final_event = event
-                            if on_complete:
-                                on_complete(event)
-                            break
-
-                        if "task:failed" in event_type:
-                            final_event = event
-                            if on_failure:
-                                on_failure(event)
-                            break
+                    if event.get("task_id") == task_id and event.get("event_type") in (
+                            "task:completed", "task:failed", "task:cancelled", "task:skipped", "task:blocked"):
+                        final_event = report(event)
+                        break
 
                 except asyncio.TimeoutError:
-                    continue
+                    # Quiet for a while: the task may have ended without an
+                    # event reaching us (blocked tasks have none) - its status
+                    event = await self._task_final_event(task_id, workflow_id)
+                    if event is not None:
+                        final_event = report(event)
+                        break
 
         return final_event
 
@@ -709,7 +737,9 @@ class WebSocketMixin:
 
         Args:
             workflow_id: Workflow ID
-            event_types: Optional filter for specific event types
+            event_types: Optional filter for specific event types; "task:completed"
+                and "task_completed" both match (the run's event stream uses
+                the first, events made from a task's state the second)
             limit: Maximum number of events to retrieve
 
         Returns:
