@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 Examples and fixes: audit and replay end to end, a debate, a supervisor with
 specialist agents and RAG with embeddings and citations (examples/agentic/

@@ -4,7 +4,7 @@ Gleitzeit - Distributed Workflow Orchestration
 A worker-based, horizontally scalable workflow orchestration system.
 """
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 from .workers.base import BaseWorker, WorkerConfig
 from .core.sharding import ShardingStrategy, default_sharding

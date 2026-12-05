@@ -30,7 +30,7 @@ services:
     build:
       context: ..
       dockerfile: docker/Dockerfile
-    image: gleitzeit:0.3.0
+    image: gleitzeit:0.3.1
     environment:
       REDIS_URL: redis://redis:6379
       # Optional: your own token; empty = the generated one in the token volume

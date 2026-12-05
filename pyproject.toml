@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gleitzeit"
-version = "0.3.0"
+version = "0.3.1"
 description = "Event-driven workflow orchestration system with distributed task execution"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -56,8 +56,8 @@ s3 = [
 
 [project.urls]
 Homepage = "https://github.com/leifmarkthaler/gleitzeit"
-Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.3.0"
-Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.3.0/CHANGELOG.md"
+Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.3.1"
+Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.3.1/CHANGELOG.md"
 Issues = "https://github.com/leifmarkthaler/gleitzeit/issues"
 
 [project.scripts]
