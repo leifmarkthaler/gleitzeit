@@ -21,6 +21,12 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - **Update the UI tests** - the web UI's tests have not kept up with the
   recent changes (run history, map / loop instances, worker ids with the
   machine, new task types such as `openai`).
+- **Update the old API and logging tests** (testapi/, testlogging/ - kept
+  locally, not published, not collected by pytest). The API tests log in with
+  sessions (`/auth/session/create`, `X-Session-ID`) that no longer exist - the
+  API uses the token (`X-API-Key`); 47 of 75 fail for that reason, a few test
+  removed endpoints. Update the login, drop what tests removed endpoints, then
+  move both into tests/.
 
 ## Engine
 
