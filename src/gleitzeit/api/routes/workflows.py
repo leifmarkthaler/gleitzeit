@@ -600,6 +600,46 @@ async def add_tasks(
     }
 
 
+class SignalRequest(BaseModel):
+    """A signal sent to a workflow from outside"""
+    payload: Dict[str, Any] = Field(default_factory=dict, description="Data the waiting task receives")
+    sender: Optional[str] = Field(None, max_length=200, description="Who sends it (recorded)")
+
+
+@router.post("/{workflow_id}/signals/{name}")
+async def send_signal(
+    workflow_id: str,
+    name: str,
+    request: Optional[SignalRequest] = None,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """Send a signal to a running workflow - e.g. a person approving a step a
+    `signal/wait` task waits for. Delivered like a `signal/send` task; if no
+    task waits for it yet, it is kept until one does."""
+    from ...core import signals
+    request = request or SignalRequest()
+    if not signals.NAME.match(name):
+        raise HTTPException(status_code=422, detail="Signal names: letters, digits, . _ : - (up to 200)")
+    status = await get_workflow_status(redis, workflow_id)
+    if not status:
+        if await archived_run(workflow_id):
+            raise HTTPException(status_code=409, detail="The workflow is finished (archived)")
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    if status in TERMINAL_WORKFLOW_STATUSES:
+        raise HTTPException(status_code=409, detail=f"Workflow already finished: {status}")
+    waiting = await redis.scard(default_sharding.get_signal_key("waiters", workflow_id, name).encode())
+    entry = await signals.deliver(redis, workflow_id, name, request.payload,
+                                  sender=f"api:{request.sender or 'unknown'}")
+    return {
+        "workflow_id": workflow_id,
+        "signal": name,
+        "entry": entry,
+        "waiting_tasks": waiting,
+        "message": (f"Delivered to {waiting} waiting task(s)" if waiting
+                    else "No task waits for it yet - kept until one does"),
+    }
+
+
 async def _history_reader(redis, workflow_id: str):
     """Redis for a live run, the archived manifest's view for an archived one."""
     from ...core.archive import ManifestRedis

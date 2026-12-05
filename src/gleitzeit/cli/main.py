@@ -290,6 +290,38 @@ def workflow_submit(workflow_file, file_format, api_url, wait):
     asyncio.run(_submit_files(api_url, [workflow_file], file_format, wait))
 
 
+@cli.group()
+def signal():
+    """Send signals to running workflows"""
+    pass
+
+
+@signal.command('send')
+@click.argument('workflow_id')
+@click.argument('name')
+@click.option('--payload', default='{}', help='JSON the waiting task receives, e.g. \'{"approved": true}\'')
+@click.option('--sender', default=None, help='Who sends it (recorded)')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def signal_send(workflow_id, name, payload, sender, api_url):
+    """Send signal NAME to a running workflow (a signal/wait task waits for it)."""
+    from ..client import GleitzeitClient
+    try:
+        data = json.loads(payload)
+    except ValueError as e:
+        raise click.BadParameter(f"not JSON: {e}", param_hint="--payload")
+    if not isinstance(data, dict):
+        raise click.BadParameter("must be a JSON object", param_hint="--payload")
+
+    async def send():
+        async with GleitzeitClient(api_url) as client:
+            return await client.send_signal(workflow_id, name, data, sender=sender or os.environ.get("USER"))
+    try:
+        result = asyncio.run(send())
+    except Exception as e:
+        raise click.ClickException(str(e))
+    click.echo(f"✅ Signal '{name}' sent to {workflow_id}: {result.get('message')}")
+
+
 @workflow.command('status')
 @click.argument('workflow_id')
 @click.pass_context

@@ -14,12 +14,12 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core.signals import deliver as deliver_signal
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core.task_record import finish_attempt, start_attempt
 from ..core.timers import schedule_timer
-from .signal_worker import SIGNALS_ANNOUNCED
 from ..core.workflow_state import is_workflow_finished
 # Retry is now handled by RetryWorker - no local retry imports needed
 from ..core.events import EventType
@@ -783,37 +783,12 @@ class TaskExecutionWorker(BaseWorker):
         target_workflow: Optional[str] = None
     ):
         """Emit a signal to the signal processing system"""
-        # Write signal directly to the sharded workflow signals stream
-        # This matches what SignalWorker expects (replaces StatelessSignalManager)
-
         # Default to sender workflow if no target specified
         if target_workflow is None:
             target_workflow = sender_workflow_id
-
-        # Get the workflow signals stream key (sharded)
-        # SignalWorker scans for {shard:N}:workflow:signals:*
-        workflow_signals_key = default_sharding.get_workflow_key("signals", target_workflow)
-
-        # Add signal to the workflow's signal stream
-        signal_id = await self.redis.xadd(
-            workflow_signals_key.encode(),
-            {
-                b"signal": signal_name.encode(),
-                b"payload": json.dumps(payload).encode(),
-                b"sender_workflow": sender_workflow_id.encode(),
-                b"timestamp": datetime.utcnow().isoformat().encode()
-            }
-        )
-
-        # CRITICAL: Also register in global signal registry for SignalWorker
-        # This eliminates race conditions - signals are discoverable immediately
-        # Use individual key with TTL for automatic cleanup (prevents memory leak)
-        registry_entry_key = f"signal:registry:{target_workflow}:{signal_name}"
-
-        # Use TTL loaded from config during initialization
-        await self.redis.setex(registry_entry_key, self.signal_registry_ttl, "1")
-        # ...and list it in the index the SignalWorker reads (no keyspace SCAN)
-        await self.redis.sadd(SIGNALS_ANNOUNCED, registry_entry_key)
+        # the one delivery (core/signals.py - the API sends from outside with it)
+        signal_id = await deliver_signal(self.redis, target_workflow, signal_name, payload,
+                                         sender=sender_workflow_id, registry_ttl=self.signal_registry_ttl)
 
         # Publish signal sent event
         await self.event_store.store_event(
@@ -829,12 +804,12 @@ class TaskExecutionWorker(BaseWorker):
 
         if target_workflow == sender_workflow_id:
             logger.info(
-                f"Emitted signal '{signal_name}' (ID: {signal_id.decode()}) "
+                f"Emitted signal '{signal_name}' (ID: {signal_id}) "
                 f"within workflow {sender_workflow_id}, registered in global registry"
             )
         else:
             logger.info(
-                f"Emitted signal '{signal_name}' (ID: {signal_id.decode()}) "
+                f"Emitted signal '{signal_name}' (ID: {signal_id}) "
                 f"from workflow {sender_workflow_id} to {target_workflow}, registered in global registry"
             )
 

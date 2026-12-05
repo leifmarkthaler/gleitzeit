@@ -232,6 +232,13 @@ class WorkflowMixin:
         return await self._request("POST", f"/workflows/{workflow_id}/tasks",
                                    json_data={"tasks": tasks, "author": author})
 
+    async def send_signal(self, workflow_id: str, name: str, payload: Optional[Dict[str, Any]] = None,
+                          sender: Optional[str] = None) -> Dict[str, Any]:
+        """Send a signal to a running workflow (e.g. approve a step a
+        `signal/wait` task waits for). Kept until a task waits for it."""
+        return await self._request("POST", f"/workflows/{workflow_id}/signals/{name}",
+                                   json_data={"payload": payload or {}, "sender": sender})
+
     async def get_workflow_history(self, workflow_id: str, verify: bool = False) -> List[Dict[str, Any]]:
         """The workflow's versions: v0 (as submitted) and each commit on top
         (cause, author, time, tasks). With verify=True the history is re-hashed

@@ -6,6 +6,19 @@
 
 - `${workflow.id}` and `${workflow.name}` in task parameters - e.g. for a
   planner task that adds tasks to its own run (`client.add_tasks`).
+- **Sending signals from outside**: `POST /workflows/{id}/signals/{name}`
+  (payload, sender), `client.send_signal(...)`, `gleitzeit signal send RUN
+  NAME --payload '{...}'` - e.g. a person approving a step a `signal/wait`
+  task waits for. Kept until a task waits for it. Delivered by the same code
+  as `signal/send` tasks (core/signals.py).
+
+### Fixed
+
+- A run stayed `running` while it waited for a signal (or timer) whenever a
+  task after the waiting one had not started yet - "draft -> approval ->
+  publish" never showed `waiting`. The run's status now comes from what is in
+  flight (one rule for the DependencyWorker and the reconciliation); tasks not
+  dispatched yet don't count.
 
 ## 0.1.0
 

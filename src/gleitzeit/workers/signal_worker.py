@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Set of the `signal:registry:<workflow>:<name>` keys of signals sent but not yet
 # delivered - the SignalWorker reads this instead of scanning the keyspace
-SIGNALS_ANNOUNCED = "signal:announced"
+from ..core.signals import SIGNALS_ANNOUNCED  # noqa: E402  (one name for the announce index)
 
 
 class SignalWorker(BaseWorker):
