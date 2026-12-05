@@ -42,7 +42,8 @@ import textwrap
 import threading
 from typing import Any, Callable, Dict, List, Optional, Union, overload
 
-__all__ = ["task", "workflow", "shell", "http", "ollama", "python", "custom",
+__all__ = ["task", "workflow", "shell", "http", "ollama", "python", "custom", "loop",
+           "item", "item_index", "iteration",
            "run_file", "run_file_async", "Ref", "Run", "Workflow", "DefinitionError", "TaskFailed"]
 
 _ARGS = "__args__"                     # key of a task function's arguments in `inputs`
@@ -98,6 +99,25 @@ class Ref:
     __bool__ = __len__ = __iter__ = __int__ = __float__ = __index__ = _no_value
     __lt__ = __le__ = __gt__ = __ge__ = __contains__ = _no_value
     __add__ = __radd__ = __sub__ = __rsub__ = __mul__ = __rmul__ = __truediv__ = _no_value
+
+
+class _Placeholder(Ref):
+    """`${item}`, `${item_index}`, `${iteration}`, `${previous}` - filled in by
+    Gleitzeit per map item / loop iteration; never a dependency."""
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> "Ref":
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return _Placeholder(self._task, self._path + (name,))
+
+    def __getitem__(self, key) -> "Ref":
+        return _Placeholder(self._task, self._path + (str(key),))
+
+
+item = _Placeholder("item")                 # in a map: the element (item.title: a field of it)
+item_index = _Placeholder("item_index")     # in a map: its position, 0, 1, ...
+iteration = _Placeholder("iteration")       # in a loop body: 1, 2, 3, ...
 
 
 class _Graph:
@@ -159,12 +179,34 @@ def _references(value: Any) -> List[str]:
     return []
 
 
+def _options(join=None, optional=None, cancel_remaining=None, map=None, max_items=None) -> Dict[str, Any]:
+    """Task fields beside the parameters: join rules (docs/patterns/join_rules.md)
+    and map (docs/patterns/map.md)."""
+    options: Dict[str, Any] = {}
+    for key, value in (("join", join), ("optional", optional), ("cancel_remaining", cancel_remaining),
+                       ("max_items", max_items)):
+        if value is not None:
+            options[key] = value
+    if map is not None:
+        if isinstance(map, Ref) and not isinstance(map, _Placeholder):
+            options["map"] = str(map)
+        elif isinstance(map, (list, tuple)):
+            options["map"] = _plain(list(map), "map")
+        else:
+            raise DefinitionError("map= takes a task's result (or a field of it) or a list")
+        if max_items is None:
+            raise DefinitionError("map= needs max_items= (a run stays bounded)")
+    return options
+
+
 def _add_task(graph: _Graph, task_id: str, task_type: str, params: Dict[str, Any], *,
-              method: Optional[str] = None, depends_on=None, timeout=None, retry=None) -> Ref:
+              method: Optional[str] = None, depends_on=None, timeout=None, retry=None,
+              options: Optional[Dict[str, Any]] = None) -> Ref:
     params = _plain(params, f"task '{task_id}'")
+    options = options or {}
     explicit = [d._task if isinstance(d, Ref) else str(d) for d in (depends_on or [])]
     deps = []
-    for dep in explicit + _references(params):
+    for dep in explicit + _references(params) + _references(options.get("map")):
         if dep != task_id and dep not in deps:
             deps.append(dep)
     task: Dict[str, Any] = {"name": task_id, "type": task_type}
@@ -178,6 +220,7 @@ def _add_task(graph: _Graph, task_id: str, task_type: str, params: Dict[str, Any
         task["timeout"] = timeout
     if retry is not None:
         task["retry"] = retry if isinstance(retry, dict) else {"max_attempts": int(retry) + 1}
+    task.update(options)
     task["params"] = params
     return graph.add(task)
 
@@ -190,7 +233,7 @@ def _common(graph: _Graph, name: Optional[str], base: str):
 
 def shell(command: str, *args, name: Optional[str] = None, stdin=None, env=None, cwd=None,
           parse: Optional[str] = None, ok_exit_codes=None, timeout=None, retry=None,
-          depends_on=None) -> Ref:
+          depends_on=None, join=None, optional=None, cancel_remaining=None, map=None, max_items=None) -> Ref:
     """A command-line program (`type: shell`). Result: .stdout, .stderr, .exit_code."""
     graph = _graph("shell()")
     params: Dict[str, Any] = {"command": command, "args": list(args)}
@@ -200,31 +243,32 @@ def shell(command: str, *args, name: Optional[str] = None, stdin=None, env=None,
             params[key] = value
     base = re.sub(r"\W", "_", str(command).rsplit("/", 1)[-1]) or "shell"
     return _add_task(graph, _common(graph, name, base), "shell", params,
-                     depends_on=depends_on, timeout=timeout, retry=retry)
+                     depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining, map, max_items))
 
 
 def http(url: str, method: str = "get", *, name: Optional[str] = None,
          timeout=None, retry=None,
-         depends_on=None, **params) -> Ref:
+         depends_on=None, join=None, optional=None, cancel_remaining=None, map=None, max_items=None, **params) -> Ref:
     """An HTTP request (`type: http`); params as in the HTTP handler (headers, json, ...)."""
     graph = _graph("http()")
     return _add_task(graph, _common(graph, name, "http"), "http", {"url": url, **params},
-                     method=f"http/{method.lower()}", depends_on=depends_on, timeout=timeout, retry=retry)
+                     method=f"http/{method.lower()}", depends_on=depends_on, timeout=timeout, retry=retry,
+                     options=_options(join, optional, cancel_remaining, map, max_items))
 
 
 def ollama(prompt, model: str, *, name: Optional[str] = None,
            timeout=None, retry=None,
-           depends_on=None, **params) -> Ref:
+           depends_on=None, join=None, optional=None, cancel_remaining=None, map=None, max_items=None, **params) -> Ref:
     """A prompt to a local Ollama model (`type: ollama`). Result: .response."""
     graph = _graph("ollama()")
     return _add_task(graph, _common(graph, name, "ollama"), "ollama",
                      {"prompt": prompt, "model": model, **params},
-                     depends_on=depends_on, timeout=timeout, retry=retry)
+                     depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining, map, max_items))
 
 
 def python(code: str, *, name: Optional[str] = None, timeout=None,
            retry=None, depends_on=None,
-           env=None, **inputs) -> Ref:
+           env=None, join=None, optional=None, cancel_remaining=None, map=None, max_items=None, **inputs) -> Ref:
     """Python code as text (`type: python`); keyword arguments arrive in `inputs`."""
     graph = _graph("python()")
     params: Dict[str, Any] = {"code": textwrap.dedent(code)}
@@ -233,19 +277,128 @@ def python(code: str, *, name: Optional[str] = None, timeout=None,
     if env:
         params["env"] = env
     return _add_task(graph, _common(graph, name, "python"), "python", params,
-                     depends_on=depends_on, timeout=timeout, retry=retry)
+                     depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining, map, max_items))
 
 
 def custom(task_type: str, *, name: Optional[str] = None,
            method: Optional[str] = None,
-           timeout=None, retry=None, depends_on=None, **params) -> Ref:
+           timeout=None, retry=None, depends_on=None, join=None, optional=None, cancel_remaining=None, map=None, max_items=None, **params) -> Ref:
     """Any task type, e.g. custom("timer", method="timer/sleep", duration=5)."""
     graph = _graph("custom()")
     return _add_task(graph, _common(graph, name, task_type), task_type, params, method=method,
-                     depends_on=depends_on, timeout=timeout, retry=retry)
+                     depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining, map, max_items))
+
+
+# ---------------------------------------------------------------- loops
+
+def loop(body: Callable, *, max_iterations: int, start=None, until: Optional[str] = None,
+         on_limit: Optional[str] = None, name: Optional[str] = None) -> Ref:
+    """Repeat the tasks `body` adds until `until` holds, at most max_iterations
+    times (docs/patterns/loop.md). `body(previous)` is called once, to record
+    one iteration: `previous` is the previous iteration's result (in iteration
+    1: `start`), `gleitzeit.iteration` its number. It returns the iteration's
+    result (its last task). `until` is an expression over the iteration's
+    results by task name: "critique.approved == True". The loop's result is
+    the last iteration's.
+
+        def improve(previous):
+            notes = critique(previous)
+            return revise(previous, notes)
+
+        final = gleitzeit.loop(improve, start=draft(), until="critique.approved == True",
+                               max_iterations=3)
+    """
+    outer = _graph("gleitzeit.loop()")
+    body_graph = _Graph()
+    body_graph.ids = set(outer.ids)            # body names must not repeat the workflow's
+    reserved = set(outer.ids)
+    token = _current.set(body_graph)
+    try:
+        params = inspect.signature(body).parameters
+        last = body(_Placeholder("previous")) if params else body()
+    finally:
+        _current.reset(token)
+    tasks = body_graph.tasks
+    if not tasks:
+        raise DefinitionError(f"loop {body.__name__}: the body adds no tasks")
+    local = {t["name"] for t in tasks}
+    if not isinstance(last, Ref) or last._task not in local or last._path:
+        raise DefinitionError(f"loop {body.__name__}: return the iteration's result - the body's last task")
+    outer_deps: List[str] = []
+    for t in tasks:
+        deps = []
+        for d in t.get("depends_on", []):
+            if d in local or d in reserved or d in t.get("_explicit", ()):
+                deps.append(d)
+                if d not in local and d not in outer_deps:
+                    outer_deps.append(d)
+        unknown = [d for d in t.pop("_explicit", ()) if d not in local and d not in reserved]
+        if unknown:
+            raise DefinitionError(f"loop task '{t['name']}' depends on unknown task(s): {', '.join(unknown)}")
+        if deps:
+            t["depends_on"] = deps
+        else:
+            t.pop("depends_on", None)
+    if any(last._task in t.get("depends_on", []) for t in tasks):
+        raise DefinitionError(f"loop {body.__name__}: the returned task must be the body's last one "
+                              f"(no other body task may depend on it)")
+    spec: Dict[str, Any] = {"tasks": tasks, "max_iterations": max_iterations}
+    if start is not None:
+        spec["start"] = _plain(start, "loop start")
+        outer_deps += [d for d in _references(spec["start"]) if d in reserved and d not in outer_deps]
+    if until is not None:
+        spec["until"] = until
+    if on_limit is not None:
+        spec["on_limit"] = on_limit
+    loop_name = outer.new_id(name, body.__name__, explicit=name is not None)
+    outer.ids |= local                         # nor may later tasks repeat the body's names
+    task: Dict[str, Any] = {"name": loop_name, "loop": spec}
+    if outer_deps:
+        task["depends_on"] = outer_deps
+    return outer.add(task)
 
 
 # ---------------------------------------------------------------- @gleitzeit.task
+
+_RESULT = "$result"
+
+# Put into a task function's code when results come through `inputs` (a
+# tolerant join): {"$result": task, "path": [...]} -> the value, or None.
+_SOFT_ARGS = '''def _args(value):
+    if isinstance(value, dict) and set(value) == {"$result", "path"}:
+        found = inputs.get(value["$result"])
+        for key in value["path"]:
+            if isinstance(found, dict):
+                found = found.get(key)
+            elif isinstance(found, list) and key.lstrip("-").isdigit() and -len(found) <= int(key) < len(found):
+                found = found[int(key)]
+            else:
+                found = None
+        return found
+    if isinstance(value, dict):
+        return {k: _args(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_args(v) for v in value]
+    return value
+
+'''
+
+
+def _soft_results(value):
+    """(value with each result Ref as {"$result": task, "path": [...]}, tasks used)."""
+    used: List[str] = []
+
+    def walk(v):
+        if isinstance(v, Ref) and not isinstance(v, _Placeholder):
+            used.append(v._task)
+            return {_RESULT: v._task, "path": list(v._path)}
+        if isinstance(v, dict):
+            return {k: walk(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [walk(x) for x in v]
+        return v
+    return walk(value), used
+
 
 class TaskFunction:
     """A Python function that runs as a Gleitzeit task."""
@@ -311,20 +464,52 @@ class TaskFunction:
         return "\n".join(imports + ["", ast.unparse(node), "",
                                     f"result = {fn.__name__}(**inputs[{_ARGS!r}])", ""]).lstrip()
 
-    def __call__(self, *args, name: Optional[str] = None, depends_on=None, **kwargs) -> Ref:
-        graph = _graph(f"{self.fn.__name__}()")
+    def __call__(self, *args, name: Optional[str] = None, depends_on=None, join=None, optional=None,
+                 cancel_remaining=None, **kwargs) -> Ref:
+        """Add the function as a task; `join=`, `optional=`, `cancel_remaining=`
+        as in docs/patterns/join_rules.md. With a join rule that lets it run
+        without all of its dependencies, an argument that is another task's
+        result is None if that task did not complete."""
+        return self._task(args, kwargs, name, depends_on,
+                          _options(join, optional, cancel_remaining), f"{self.fn.__name__}()")
+
+    def map(self, items, *args, max_items: int, name: Optional[str] = None, depends_on=None,
+            join=None, cancel_remaining=None, item_arg: Optional[str] = None, **kwargs) -> Ref:
+        """One task per element of `items` (a task's result, a field of it, or a
+        list) - the element goes to the function's first parameter not given
+        here (or `item_arg=`). The result is the list of the results, in order
+        (docs/patterns/map.md)."""
+        given = set(self.signature.bind_partial(*args, **kwargs).arguments)
+        free = [p for p in self.signature.parameters if p not in given]
+        target = item_arg or (free[0] if free else None)
+        if target is None or target not in self.signature.parameters or target in given:
+            raise DefinitionError(f"{self.fn.__name__}.map(): no parameter left for the item "
+                                  f"(give item_arg=)")
+        return self._task(args, {**kwargs, target: item}, name, depends_on,
+                          _options(join, None, cancel_remaining, items, max_items), f"{self.fn.__name__}.map()")
+
+    def _task(self, args, kwargs, name, depends_on, options, where) -> Ref:
+        graph = _graph(where)
         try:
             bound = self.signature.bind(*args, **kwargs)
         except TypeError as e:
-            raise DefinitionError(f"{self.fn.__name__}(): {e}")
+            raise DefinitionError(f"{where}: {e}")
         bound.apply_defaults()
         wanted = name or self.task_name
         task_id = graph.new_id(wanted, self.fn.__name__, explicit=wanted is not None)
-        params: Dict[str, Any] = {"code": self.code, "inputs": {_ARGS: dict(bound.arguments)}}
+        arguments, code, depends_on = dict(bound.arguments), self.code, list(depends_on or [])
+        if options.get("join") not in (None, "all_succeeded"):
+            # a dependency may not complete: pass results through `inputs` (absent
+            # -> None) instead of ${...}, which would fail the task
+            arguments, used = _soft_results(arguments)
+            depends_on += [d for d in used if d not in depends_on]
+            code = code.replace(f"result = {self.fn.__name__}(**inputs[{_ARGS!r}])",
+                                _SOFT_ARGS + f"result = {self.fn.__name__}(**_args(inputs[{_ARGS!r}]))")
+        params: Dict[str, Any] = {"code": code, "inputs": {_ARGS: arguments}}
         if self.env:
             params["env"] = self.env
         return _add_task(graph, task_id, "python", params, depends_on=depends_on,
-                         timeout=self.timeout, retry=self.retry)
+                         timeout=self.timeout, retry=self.retry, options=options)
 
     def __repr__(self):
         return f"<gleitzeit.task {self.fn.__name__}>"
@@ -362,8 +547,17 @@ class Result(dict):
             raise AttributeError(name)
 
 
+def _wrap(value):
+    """Result dicts with attribute access - also inside a map's list of results."""
+    if isinstance(value, dict):
+        return Result(value)
+    if isinstance(value, list):
+        return [Result(v) if isinstance(v, dict) else v for v in value]
+    return value
+
+
 class Run:
-    """A finished (or timed out) run: `run["task_id"]` is that task's result."""
+    """A finished (or timed out) run: `run["task_name"]` is that task's result."""
 
     def __init__(self, workflow_id: str, status: str, tasks: Dict[str, Dict[str, Any]],
                  results: Dict[str, Any]):
@@ -423,7 +617,7 @@ async def _submit_and_collect(definition: Dict[str, Any], api_url, api_key, time
             tasks[key] = t
             if t.get("status") == "completed":
                 value = await client.get_task_result(t["task_id"], wf_id)
-                results[key] = Result(value) if isinstance(value, dict) else value
+                results[key] = _wrap(value)
         if status != "timeout" and not tasks and status == "failed":
             state = await client.get_workflow_status(wf_id)
             tasks["(workflow)"] = {"status": "failed", "error": getattr(state, "error", None)}

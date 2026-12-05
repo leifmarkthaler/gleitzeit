@@ -23,6 +23,13 @@
   NAME --payload '{...}'` - e.g. a person approving a step a `signal/wait`
   task waits for. Kept until a task waits for it. Delivered by the same code
   as `signal/send` tasks (core/signals.py).
+- **Map, loops and join rules in the Python API**: `task.map(items,
+  max_items=...)`, `map=` with `gleitzeit.item` / `gleitzeit.item_index` on
+  any task type, `join=` / `optional=` / `cancel_remaining=` on every task
+  (with a tolerant join, a result argument of a task that did not complete is
+  `None`), `gleitzeit.loop(body, start=, until=, max_iterations=)`. Map
+  results have attribute access too (`run["say"][0].stdout`). See
+  docs/PYTHON_API.md.
 - **examples/agentic/**: seven tested workflows for multi-agent patterns -
   fan-out, race, local voting, reflection loop, router, human approval,
   planner - with the Claude Code CLI and Ollama, and what we learned running

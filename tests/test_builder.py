@@ -179,3 +179,94 @@ def test_http_method_and_retry():
     t = wf.to_dict()["tasks"][0]
     assert (t["type"], t["method"], t["retry"]) == ("http", "http/post", {"max_attempts": 1})
     assert t["params"] == {"url": "https://example.com", "json": {"a": 1}}
+
+
+# ---------------------------------------------------------------- map, loops, join rules
+
+@gleitzeit.task
+def word_list():
+    return ["a", "bb"]
+
+
+@gleitzeit.task
+def size(word, factor=1):
+    return len(word) * factor
+
+
+@gleitzeit.task
+def pair(a, b):
+    return [a, b]
+
+
+@gleitzeit.task
+def judge(text):
+    return {"ok": len(text) > 2}
+
+
+@gleitzeit.task
+def rewrite(text, notes):
+    return text + "+"
+
+
+def test_map_on_a_task_function_and_a_shell_command():
+    @gleitzeit.workflow
+    def wf():
+        words = word_list()
+        size.map(words, factor=2, max_items=10, join="all_done")
+        shell("echo", f"{gleitzeit.item} {gleitzeit.item_index}", map=["x", "y"], max_items=2, name="say")
+
+    tasks = {t["name"]: t for t in wf.to_dict()["tasks"]}
+    assert tasks["size"]["map"] == "${word_list}" and tasks["size"]["max_items"] == 10
+    assert tasks["size"]["join"] == "all_done" and tasks["size"]["depends_on"] == ["word_list"]
+    assert tasks["size"]["params"]["inputs"]["__args__"] == {"word": "${item}", "factor": 2}
+    assert tasks["say"]["map"] == ["x", "y"] and tasks["say"]["params"]["args"] == ["${item} ${item_index}"]
+    assert "depends_on" not in tasks["say"]                 # item is no task
+
+
+def test_map_needs_max_items():
+    @gleitzeit.workflow
+    def wf():
+        shell("echo", gleitzeit.item, map=["x"])
+    with pytest.raises(DefinitionError, match="max_items"):
+        wf.to_dict()
+
+
+def test_a_tolerant_join_passes_results_through_inputs():
+    @gleitzeit.workflow
+    def wf():
+        pair(size("abc"), size("de", name="other"), join="any_succeeded")
+
+    t = {t["name"]: t for t in wf.to_dict()["tasks"]}["pair"]
+    assert t["join"] == "any_succeeded" and t["depends_on"] == ["size", "other"]
+    assert t["params"]["inputs"]["__args__"] == {"a": {"$result": "size", "path": []},
+                                                  "b": {"$result": "other", "path": []}}
+    namespace = {"inputs": {"__args__": t["params"]["inputs"]["__args__"], "size": 3}}   # other did not complete
+    exec(t["params"]["code"], namespace)
+    assert namespace["result"] == [3, None]
+
+
+def test_a_loop_records_its_body_once():
+    @gleitzeit.workflow
+    def wf():
+        def improve(previous):
+            return rewrite(previous, judge(previous))
+        gleitzeit.loop(improve, start=word_list(), until="judge.ok == True", max_iterations=3)
+
+    loop_task = {t["name"]: t for t in wf.to_dict()["tasks"]}["improve"]
+    assert loop_task["depends_on"] == ["word_list"]
+    spec = loop_task["loop"]
+    assert spec["start"] == "${word_list}" and spec["until"] == "judge.ok == True" and spec["max_iterations"] == 3
+    assert [b["name"] for b in spec["tasks"]] == ["judge", "rewrite"]
+    assert spec["tasks"][1]["depends_on"] == ["judge"]
+
+
+def test_a_loop_body_must_return_its_last_task():
+    @gleitzeit.workflow
+    def wf():
+        def body(previous):
+            first = judge(previous)
+            rewrite(previous, first)
+            return first
+        gleitzeit.loop(body, max_iterations=2)
+    with pytest.raises(DefinitionError, match="last"):
+        wf.to_dict()

@@ -100,3 +100,54 @@ def test_run_with_skipped_branch_finishes():
     run = with_skip.run(api_url=API_URL, timeout=60)
     assert run.status == "completed_with_skips" and time.time() - start < 20
     assert run.tasks["big_only"]["status"] == "skipped"
+
+
+# ---------------------------------------------------------------- map, loops, join rules
+
+@gleitzeit.task
+def words():
+    return ["a", "bb", "ccc"]
+
+
+@gleitzeit.task
+def length(word, factor=1):
+    return len(word) * factor
+
+
+@gleitzeit.task
+def broken():
+    raise ValueError("down")
+
+
+@gleitzeit.task
+def both(a, b):
+    return [a, b]
+
+
+@gleitzeit.task
+def check(text):
+    return {"approved": len(text) >= 3}
+
+
+@gleitzeit.task
+def grow(text, notes):
+    return text + "+"
+
+
+def test_map_loop_and_a_tolerant_join_run():
+    @gleitzeit.workflow
+    def wf():
+        sizes = length.map(words(), factor=10, max_items=10)
+        shell("echo", f"{gleitzeit.item} #{gleitzeit.item_index}", map=["x", "y"], max_items=2, name="say")
+        both(sizes, broken(), join="all_done", name="merged")
+
+        def improve(previous):
+            return grow(previous, check(previous))
+        gleitzeit.loop(improve, start="a", until="check.approved == True", max_iterations=5)
+
+    run = wf.run(api_url=API_URL, timeout=120)
+    assert run.status == "completed_with_failures"           # broken failed, absorbed by all_done
+    assert run["length"] == [10, 20, 30]
+    assert [r.stdout for r in run["say"]] == ["x #0", "y #1"]
+    assert run.results["merged"] == [[10, 20, 30], None]
+    assert run["improve"] == "a+++"                           # approved at "a++", revised once more

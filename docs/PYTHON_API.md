@@ -118,6 +118,46 @@ of the workflow; otherwise it stays text - an f-string like `f"${price}"` in
 Python code stays Python, `${HOME}` in a shell script stays a shell variable.
 `$${...}` is always the literal text `${...}`.
 
+## Map, loops and join rules
+
+The same as in YAML ([map](patterns/map.md), [loops](patterns/loop.md),
+[join rules](patterns/join_rules.md)), written in Python:
+
+```python
+import gleitzeit
+from gleitzeit import shell
+
+@gleitzeit.workflow
+def research():
+    docs = find_documents()
+
+    # map: one task per element - the element goes to the first free parameter
+    summaries = summarise.map(docs, max_items=50, join="all_done")
+    # ... or for any task type: map= with gleitzeit.item / gleitzeit.item_index
+    shell("echo", f"{gleitzeit.item} (#{gleitzeit.item_index})", map=docs, max_items=50, name="say")
+
+    # join rules: join=, optional=, cancel_remaining= on any task
+    report = merge(summaries, fetch_extra(), join="all_done")
+
+    # loops: the body is a function, called once to record one iteration
+    def improve(previous):                 # the previous iteration's result (iteration 1: start)
+        notes = critique(previous)
+        return revise(previous, notes)     # the iteration's result: the body's last task
+    final = gleitzeit.loop(improve, start=report, until="critique.approved == True",
+                           max_iterations=3)
+    publish(final)
+```
+
+| | |
+|---|---|
+| `task.map(items, max_items=N, ...)` | `items`: a result, a field of it, or a list; other arguments are the same for every item; `item_arg="..."` picks the parameter; the result is the list of results, in order |
+| `map=items, max_items=N` | on `shell`, `http`, `ollama`, `python`, `custom`; `gleitzeit.item` (`.field`), `gleitzeit.item_index` in their parameters |
+| `join=`, `optional=`, `cancel_remaining=` | on every task. With a rule that lets a task run without all of its dependencies (`all_done`, `any_succeeded`, ...), an argument that is another task's result is `None` if that task did not complete |
+| `gleitzeit.loop(body, max_iterations=N, start=, until=, on_limit=, name=)` | `until`: an expression over the iteration's results by task name; `gleitzeit.iteration` is 1, 2, ... in the body; the loop's result is the last iteration's |
+
+`run["summarise"]` is the map's list of results (each with attribute access,
+`run["say"][0].stdout`); `run["improve"]` the loop's result.
+
 ## Running
 
 ```python
