@@ -40,7 +40,7 @@ import json
 import re
 import textwrap
 import threading
-from typing import Any, Callable, Dict, List, Optional, Union, overload
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, overload
 
 __all__ = ["task", "workflow", "shell", "http", "ollama", "python", "custom", "map_", "loop",
            "first", "quorum", "all_", "approval", "when",
@@ -623,6 +623,110 @@ def loop(body: Callable, *, max_iterations: int, start=None, until: Optional[str
     if outer_deps:
         task["depends_on"] = outer_deps
     return outer.add(task)
+
+
+# ---------------------------------------------------------------- agents
+
+_PARSE_ACTION = '''import json, re
+reply = inputs["reply"]
+if isinstance(reply, dict) and "stdout" in reply:
+    reply = reply["stdout"]
+data = reply if isinstance(reply, dict) else None
+if data is None:
+    found = re.search(r"\\{.*\\}", str(reply), re.S)
+    try:
+        data = json.loads(found.group(0)) if found else None
+    except ValueError:
+        data = None
+if not isinstance(data, dict) or "tool" not in data:
+    result = {"tool": "invalid", "input": str(reply)[:300],
+              "error": 'the reply was not one JSON object {"tool": ..., "input": ...}'}
+elif data["tool"] != "done" and data["tool"] not in TOOLS:
+    result = {"tool": "invalid", "input": data.get("input"),
+              "error": "unknown tool %r - the tools are: %s" % (data["tool"], ", ".join(TOOLS))}
+else:
+    result = {"tool": str(data["tool"]), "input": data.get("input")}
+'''
+
+_OBSERVE = '''state, action = inputs["state"], inputs[ACTION]
+failed = (inputs.get("_join") or {}).get("failed") or []
+tool = action["tool"]
+if tool == "invalid":
+    seen = action["error"]
+elif tool == "done":
+    seen = None
+elif RESULTS[tool] in failed:
+    seen = "the tool failed"
+else:
+    seen = inputs.get(RESULTS[tool])
+done = tool == "done"
+result = dict(state, steps=list(state.get("steps") or []) + [{"tool": tool, "input": action["input"], "result": seen}],
+              done=done, answer=action["input"] if done else None)
+'''
+
+
+def _tool_info(tool) -> Tuple[str, str]:
+    """(name, description) of a tool: its function's name and docstring's first line."""
+    fn = getattr(tool, "fn", tool)
+    tool_name = getattr(fn, "__name__", "")
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", tool_name or ""):
+        raise DefinitionError(f"gz.agent: a tool must be a named function (@gz.task or def), not {tool!r}")
+    return tool_name, ((fn.__doc__ or "").strip().splitlines() or [""])[0]
+
+
+def agent(decide: Callable, tools, *, question=None, start: Optional[Dict[str, Any]] = None,
+          max_rounds: int = 10, on_limit: Optional[str] = None, name: Optional[str] = None) -> Ref:
+    """An agent loop (docs/patterns/agent.md): each round `decide(state)` asks
+    a model for the next action - a JSON object {"tool": ..., "input": ...},
+    "done" with the answer as input - the chosen tool runs as its own task,
+    and its result is added to the state; until the model is done, at most
+    `max_rounds` rounds.
+
+    `tools`: task functions (or functions adding a task) taking the input;
+    their names and docstrings describe them in the state. The state is
+    {"question", "tools", "steps": [{"tool", "input", "result"}], "done",
+    "answer"} (and what `start` adds); the result is the last state. A reply
+    that is not such an object, or names an unknown tool, becomes a step with
+    the error - the model sees it in the next round.
+
+    It builds the same graph as examples/agentic/10_agent_loop.yaml: a loop
+    whose body is decide, action (the parsed reply), a validation per tool,
+    the tools, observe - every decision and tool call is a task of the run.
+    Tools not chosen in a round are skipped (the run ends completed_with_skips).
+    """
+    tools = list(tools.values()) if isinstance(tools, dict) else list(tools)
+    if not tools:
+        raise DefinitionError("gz.agent: give at least one tool")
+    infos = [_tool_info(t) for t in tools]
+    tool_names = [n for n, _ in infos]
+    if len(set(tool_names)) != len(tool_names) or {"done", "invalid"} & set(tool_names):
+        raise DefinitionError(f"gz.agent: tool names must be unique and not 'done' / 'invalid': {tool_names}")
+    state = dict(start or {})
+    if question is not None:
+        state["question"] = _plain(question, "gz.agent question")
+    state.setdefault("tools", [{"name": n, "description": d} for n, d in infos])
+    state.setdefault("steps", [])
+
+    def round_(previous):
+        graph = _graph("gz.agent()")
+        reply = decide(previous)
+        if not isinstance(reply, Ref) or isinstance(reply, _Placeholder):
+            raise DefinitionError("gz.agent: decide(state) must add a task and return its result")
+        action = python(f"TOOLS = {tool_names!r}\n" + _PARSE_ACTION,
+                        name=graph.new_id(None, "action", False), reply=reply)
+        results = {}
+        for tool, tool_name in zip(tools, tool_names):
+            use = custom("validation", method="validation/evaluate", name=graph.new_id(None, f"use_{tool_name}", False),
+                         conditions=[{"name": "tool", "expression": f"tool == {tool_name!r}"}], mode="all",
+                         on_failure="skip", context=action)
+            results[tool_name] = _branch(tool, action.input, use, "gz.agent(tools=...)")._task
+        code = f"ACTION = {action._task!r}\nRESULTS = {results!r}\n" + _OBSERVE
+        return python(code, name=graph.new_id(None, "observe", False), join="any_succeeded",
+                      depends_on=[action] + [Ref(r) for r in results.values()], state=previous)
+
+    round_.__name__ = name or "agent"
+    return loop(round_, start=state, until="done == True", max_iterations=max_rounds, on_limit=on_limit,
+                name=name)
 
 
 # ---------------------------------------------------------------- @gleitzeit.task

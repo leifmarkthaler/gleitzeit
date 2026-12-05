@@ -19,6 +19,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [patterns/map.md](patterns/map.md) - one task, or a chain of tasks, per item of a list; nesting
 - [patterns/loop.md](patterns/loop.md) - repeat steps until a condition holds, at most N times
 - [patterns/branching.md](patterns/branching.md) - run only the matching branch: `gz.when`, validation `on_failure`, the gate
+- [patterns/agent.md](patterns/agent.md) - an agent loop: the model picks a tool each round until it answers (`gz.agent`)
 - [patterns/planner.md](patterns/planner.md) - an agent decides the subtasks: plan + map, routing per subtask, adding tasks at run time
 
 ## Python

@@ -14,9 +14,13 @@
   run time is now 09_dynamic_planner - for when the agent must change the
   graph itself.
 
-- examples/agentic/10_agent_loop: each round the model picks a tool (or
-  answers), the tool runs as its own task, until it answers - every decision
-  and tool call is recorded.
+- **`gz.agent(decide, tools=[...])`** - an agent loop in Python
+  (docs/patterns/agent.md): each round the model picks a tool (or answers),
+  the tool runs as its own task, its result goes into the next round's state.
+  Tools are task functions, described to the model by their docstrings. An
+  invalid reply, an unknown tool or a failing tool becomes a recorded step the
+  model sees - the agent goes on. It builds the same graph as
+  examples/agentic/10_agent_loop.yaml (YAML; 10_agent_loop.py with gz.agent).
 
 ### Fixed
 

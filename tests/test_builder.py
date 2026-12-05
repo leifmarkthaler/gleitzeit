@@ -377,3 +377,33 @@ def test_quorum_needs_enough_results():
         gleitzeit.quorum(3, size("a"), size("b", name="sb"))
     with pytest.raises(DefinitionError, match="only 2 results"):
         wf.to_dict()
+
+
+def test_gz_agent_builds_a_loop_with_a_routed_body():
+    @gleitzeit.task
+    def look(name):
+        """Look something up."""
+        return name
+
+    @gleitzeit.workflow
+    def wf():
+        return gleitzeit.agent(lambda state: python("result = '{}'", name="ask", s=state), tools=[look],
+                               question="q", max_rounds=3)
+    task = wf.to_dict()["tasks"][0]
+    body = [t["name"] for t in task["loop"]["tasks"]]
+    assert task["name"] == "agent" and body == ["ask", "action", "use_look", "look", "observe"]
+    assert task["loop"]["start"]["tools"] == [{"name": "look", "description": "Look something up."}]
+    assert task["loop"]["until"] == "done == True" and task["loop"]["max_iterations"] == 3
+
+
+def test_gz_agent_refuses_reserved_tool_names():
+    @gleitzeit.task
+    def done(x):
+        """Not allowed: 'done' is the answer."""
+        return x
+
+    @gleitzeit.workflow
+    def bad():
+        gleitzeit.agent(lambda s: python("result = 1", s=s), tools=[done])
+    with pytest.raises(DefinitionError, match="unique and not 'done'"):
+        bad.to_dict()

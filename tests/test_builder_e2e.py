@@ -250,6 +250,78 @@ def test_a_planner_with_routing_per_subtask_runs():
 
 
 @gleitzeit.task
+def facts(name):
+    """A fact by name, e.g. "everest"."""
+    return {"everest": 8849, "mont blanc": 4806}.get(str(name).lower(), "unknown")
+
+
+@gleitzeit.task
+def double(number):
+    """Twice a number."""
+    return 2 * float(number)
+
+
+@gleitzeit.task
+def scripted(state):
+    """Stands in for a model: the next reply, by how many steps there are."""
+    replies = ['not json at all',
+               '{"tool": "search", "input": "x"}',
+               'Sure: {"tool": "facts", "input": "everest"}',
+               '{"tool": "double", "input": 8849}',
+               '{"tool": "done", "input": "17698"}']
+    return replies[len(state["steps"])]
+
+
+def test_agent_loop_runs_tools_and_records_every_step():
+    @gleitzeit.workflow
+    def wf():
+        return gleitzeit.agent(scripted, tools=[facts, double], question="Everest, doubled?", max_rounds=8)
+
+    run = wf.run(api_url=API_URL, timeout=120)
+    state = run.result
+    assert run.status == "completed_with_skips" and state["done"] is True and state["answer"] == "17698"
+    assert [(s["tool"], s["result"]) for s in state["steps"]] == [
+        ("invalid", 'the reply was not one JSON object {"tool": ..., "input": ...}'),
+        ("invalid", "unknown tool 'search' - the tools are: facts, double"),
+        ("facts", 8849), ("double", 17698.0), ("done", None)]
+    assert state["tools"] == [{"name": "facts", "description": 'A fact by name, e.g. "everest".'},
+                              {"name": "double", "description": "Twice a number."}]
+    assert run.tasks["facts#3"]["status"] == "completed" and run.tasks["double#3"]["status"] == "skipped"
+
+
+@gleitzeit.task
+def broken_tool(x):
+    """Always fails."""
+    raise ValueError("nope")
+
+
+@gleitzeit.task
+def try_then_give_up(state):
+    """Fake model: the failing tool first, then an answer."""
+    return '{"tool": "broken_tool", "input": 1}' if not state["steps"] else '{"tool": "done", "input": "gave up"}'
+
+
+def test_a_failing_tool_is_a_step_and_the_agent_goes_on():
+    @gleitzeit.workflow
+    def wf():
+        return gleitzeit.agent(try_then_give_up, tools=[broken_tool], question="?", max_rounds=3)
+
+    run = wf.run(api_url=API_URL, timeout=120)
+    assert [(s["tool"], s["result"]) for s in run.result["steps"]] == [("broken_tool", "the tool failed"),
+                                                                       ("done", None)]
+    assert run.status == "completed_with_failures"          # absorbed, not hidden
+
+
+def test_agent_limit():
+    @gleitzeit.workflow
+    def wf():
+        return gleitzeit.agent(scripted, tools=[facts, double], question="?", max_rounds=2)
+
+    run = wf.run(api_url=API_URL, timeout=120)
+    assert run.result["done"] is False and len(run.result["steps"]) == 2      # on_limit: complete
+
+
+@gleitzeit.task
 def nap(seconds):
     import time
     time.sleep(seconds)

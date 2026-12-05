@@ -106,12 +106,13 @@ token `gleitzeit token` prints). More: [docs/getting-started.md](docs/getting-st
 | | |
 |---|---|
 | Workflow definitions: fields, `${task.field}` references, statuses | [docs/workflows.md](docs/workflows.md) |
-| Workflows as Python functions, `gz.map`, `gz.loop`, `gz.first`, `gz.quorum`, `gz.approval`, `gz.when` | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
+| Workflows as Python functions, `gz.map`, `gz.loop`, `gz.first`, `gz.quorum`, `gz.approval`, `gz.when`, `gz.agent` | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
 | Join rules: `all_done`, `any_succeeded`, `{min_succeeded: N}`, `first_succeeded`, `optional` | [docs/patterns/join_rules.md](docs/patterns/join_rules.md) |
 | Map: one task or a chain of tasks per item | [docs/patterns/map.md](docs/patterns/map.md) |
 | Loops with a limit | [docs/patterns/loop.md](docs/patterns/loop.md) |
 | Branching: run only the matching branch | [docs/patterns/branching.md](docs/patterns/branching.md) |
 | Planner: an agent decides the subtasks, a worker per subtask | [docs/patterns/planner.md](docs/patterns/planner.md) |
+| Agent loop: the model picks a tool each round until it answers (`gz.agent`) | [docs/patterns/agent.md](docs/patterns/agent.md) |
 | Signals: wait for a person or another run | [docs/features/signals.md](docs/features/signals.md) |
 | Timers | [docs/features/timers.md](docs/features/timers.md) |
 | Retries of transient errors | [docs/features/retries.md](docs/features/retries.md) |

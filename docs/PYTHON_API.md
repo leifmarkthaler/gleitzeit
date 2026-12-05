@@ -231,6 +231,7 @@ reply    = gz.when("category == 'bug'", ticket,        # decided at run time
 | `gz.all(*results, tolerate=False)` | the results as a list, in order; with `tolerate=True` a failed one is `None` and the run continues (`completed_with_failures`) | `all_done` |
 | `gz.approval(signal, after=, timeout=86400)` | the signal's payload; the run is `waiting` until it arrives (`gleitzeit signal send`, `client.send_signal`) | `signal/wait` |
 | `gz.when(condition, value, then=, otherwise=)` | the result of the branch that ran; the condition is over the value's fields (`"score > 0.8"`) or `value` itself; without `otherwise` it is skipped when false | validation tasks (skip) + `any_succeeded` |
+| `gz.agent(decide, tools=[...], question=, max_rounds=)` | an agent loop: each round `decide(state)` asks the model for `{"tool", "input"}` or `done`; the chosen tool runs as its own task; the result is the last state (`answer`, `steps`) - [agent loop](patterns/agent.md) | a loop with a routed body |
 
 `then` / `otherwise` are a `@gz.task` (called with the value) or a function
 that adds tasks and returns the branch's result.
