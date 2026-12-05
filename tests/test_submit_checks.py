@@ -55,3 +55,9 @@ def test_a_misspelt_on_failure_is_an_error():
     assert errors(validation("skp")) == [
         "Task check: on_failure must be one of skip, block, fail, continue, not 'skp' - did you mean skip?"]
     assert "did you mean" not in errors(validation("stop"))[0]
+
+
+def test_a_name_with_a_trailing_newline_is_refused():
+    """`$` matches before a final newline - "build\\n" passed as a valid name
+    (found by the Claude Code review example)."""
+    assert any("a name may contain" in e for e in errors({"name": "w", "tasks": [py("build\n")]}))

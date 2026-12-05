@@ -36,6 +36,14 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   gleitzeit.yaml is fixed).
 - Per-completion reads that grow with the run's size (outcome sets).
 - Log noise when a WebSocket closes.
+- **Check the Claude Code review's findings** (examples/agentic/
+  claude_code_review.py on src/gleitzeit/core): `restart_process` restarts a
+  worker without its original env / cwd; the API token file is created before
+  the token is written (a concurrent reader can see it empty); `put_ref` in
+  the archive does read-check-write without a lock; archive GC vs. a run
+  being archived; `os.killpg` after the leader was reaped; `retry:` values
+  other than `max_attempts` (`delay`, `max_delay`, ...) are not type-checked.
+  Each: confirm, then fix with a test.
 
 ## Configuration and docs
 

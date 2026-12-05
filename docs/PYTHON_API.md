@@ -116,6 +116,26 @@ def ask(prompt):
     return gz.ollama(prompt, "qwen3.5:4b", think=False, timeout=180, retry=2)
 ```
 
+**Claude Code** is a shell task: `claude -p` answers and exits. `--tools`
+decides what it may do - `""` nothing but answer, `"Read,Grep,Glob"` read the
+files in `cwd`, more tools to change them:
+
+```python
+def claude_code(prompt, cwd=None, tools=""):
+    return gz.shell("claude", "-p", prompt, "--model", "haiku", "--tools", tools,
+                    cwd=cwd, timeout=300, retry=2)          # result: .stdout
+
+@gz.workflow
+def review(project):
+    return claude_code("Review app.py for bugs. At most 3 findings.", cwd=project, tools="Read,Grep,Glob")
+
+print(review.run("/path/to/project").result.stdout)
+```
+
+[examples/agentic/claude_code_review.py](../examples/agentic/claude_code_review.py)
+reviews files in parallel this way - one Claude Code session per file - and
+summarises the findings.
+
 ### References
 
 | In the workflow function | Becomes | Means |

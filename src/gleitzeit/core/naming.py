@@ -31,7 +31,7 @@ def resolve(raw: Dict[str, Any], where: str = "") -> Tuple[Optional[str], List[s
     if name is None:
         return None, errors, warnings
     name = str(name)
-    if not VALID.match(name):
+    if not VALID.fullmatch(name):          # match() let "build\n" through: $ matches before a final newline
         errors.append(f"Task '{name}': a name may contain letters, digits, _ and - "
                       f"(it is used in ${{{name}.field}}){where}")
     return name, errors, warnings

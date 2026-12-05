@@ -18,6 +18,7 @@ CLI (shell handler) and a local model via Ollama.
 | [08_answer_and_review.yaml](08_answer_and_review.yaml) | per question a draft, then critique and revise until approved - several steps and a loop per item | `map` with `tasks:`, a `loop` in the body | `gz.map(fn)` with `gz.loop` inside - [08_answer_and_review.py](08_answer_and_review.py) |
 | [09_dynamic_planner.yaml](09_dynamic_planner.yaml) | the agent changes the graph itself; the run grows (the escape hatch) | `${workflow.id}`, `client.add_tasks` | - |
 | [10_agent_loop.yaml](10_agent_loop.yaml) | each round the model picks a tool or answers; the tool runs as its own task; until it answers | `loop` with a routed body (validations, `any_succeeded`) | `gz.agent` - [10_agent_loop.py](10_agent_loop.py) |
+| [claude_code_review.py](claude_code_review.py) | a code review: one Claude Code session per file, in parallel, allowed only to read; then a summary | `map` over files, `shell` (`claude -p --tools Read,Grep,Glob`) | it is Python |
 
 The Python column names the function that builds the same pattern
 ([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.

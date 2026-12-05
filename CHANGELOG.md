@@ -49,8 +49,16 @@
 - `gz.agent` reads the reply from any model task's result: `stdout` (CLI),
   `response` (Ollama), `message.content` (chat), `text`, `content`.
 
+- examples/agentic/claude_code_review.py: a code review with Claude Code - one
+  session per file, in parallel, allowed only to read (`--tools
+  Read,Grep,Glob`), then a summary. The README and the Python API doc show
+  Claude Code as a task (`claude -p` through `gz.shell`).
+
 ### Fixed
 
+- A task name with a trailing newline (`"build\n"`) passed the name check
+  (`$` matches before a final newline) - found by the Claude Code review
+  example.
 - `gz.first` / `gz.quorum` over a lambda named their tasks `first_<lambda>` -
   not a valid name, the workflow was refused; they are named `first` /
   `quorum` now. `run["task"]` / `run.result` of a run refused before any
