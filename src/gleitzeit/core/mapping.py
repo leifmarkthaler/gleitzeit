@@ -4,7 +4,7 @@
 - name: summarise
   depends_on: [find_documents]
   map: ${find_documents}        # a list from an upstream result (or a literal list)
-  max_items: 50                 # required: a run stays bounded
+  max_items: 50                 # optional, default 100: a run stays bounded
   type: shell
   params: {command: claude, args: [-p, "Summarise ${item}"]}
 ```
@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional
 
 MAP_FIELDS = ("map", "max_items")
 MAX_ITEMS_LIMIT = 1000          # per map (design: limits)
+DEFAULT_MAX_ITEMS = 100         # without max_items: a map stays bounded anyway
 ITEM = "item"
 ITEM_INDEX = "item_index"
 
@@ -105,9 +106,10 @@ def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any
     join or cancel_remaining (those are the collector's)."""
     if not isinstance(items, list):
         raise MapError(f"map needs a list, got {type(items).__name__}")
-    limit = collector.get("max_items") or MAX_ITEMS_LIMIT
+    limit = collector.get("max_items") or DEFAULT_MAX_ITEMS
     if len(items) > limit:
-        raise MapError(f"map gave {len(items)} items, max_items is {limit}")
+        hint = "" if collector.get("max_items") else f" (the default - set max_items, up to {MAX_ITEMS_LIMIT})"
+        raise MapError(f"map gave {len(items)} items, max_items is {limit}{hint}")
     key = collector.get("key") or collector["id"]
     made = []
     for index, item in enumerate(items):
@@ -130,7 +132,7 @@ def instances(collector: Dict[str, Any], items: List[Any]) -> List[Dict[str, Any
 def check(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
     """Validation errors for a map task (written as the author's keys)."""
     errors = []
-    spec, limit = task.get("map"), task.get("max_items")
+    spec, limit = task.get("map"), task.get("max_items", DEFAULT_MAX_ITEMS)
     if isinstance(spec, list):
         if isinstance(limit, int) and len(spec) > limit:
             errors.append(f"map has {len(spec)} items, max_items is {limit}")
@@ -141,7 +143,7 @@ def check(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
         elif source not in dependency_keys:
             errors.append(f"map takes its items from '{source}' - add depends_on: [{source}]")
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_ITEMS_LIMIT:
-        errors.append(f"a map needs max_items: a whole number from 1 to {MAX_ITEMS_LIMIT}")
+        errors.append(f"max_items must be a whole number from 1 to {MAX_ITEMS_LIMIT} (default {DEFAULT_MAX_ITEMS})")
     key = task.get("key") or ""
     if "[" in key or "#" in key:
         errors.append("'[' and '#' are reserved in task names (map and loop instances)")

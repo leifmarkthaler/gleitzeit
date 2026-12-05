@@ -52,6 +52,12 @@ tasks:
 
 Without `until` the loop runs exactly `max_iterations` times.
 
+In `until`, the fields of the iteration's result (the body's final task's
+result, if it is a dict) can be used directly: with a final task `review`
+returning `{"approved": ..., "notes": ...}`, `until: approved == True` is the
+same as `until: review.approved == True` (a task name wins over a field of the
+same name).
+
 ## In the body
 
 | | means |

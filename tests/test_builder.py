@@ -208,27 +208,47 @@ def rewrite(text, notes):
     return text + "+"
 
 
-def test_map_on_a_task_function_and_a_shell_command():
+def test_gz_map_over_a_task_function_and_a_one_task_function():
     @gleitzeit.workflow
     def wf():
         words = word_list()
-        size.map(words, factor=2, max_items=10, join="all_done")
-        shell("echo", f"{gleitzeit.item} {gleitzeit.item_index}", map=["x", "y"], max_items=2, name="say")
+        gleitzeit.map(size, words, factor=2, max_items=10, join="all_done")
+        gleitzeit.map(lambda w: shell("echo", f"{w} {gleitzeit.item_index}"), ["x", "y"], name="say")
 
     tasks = {t["name"]: t for t in wf.to_dict()["tasks"]}
     assert tasks["size"]["map"] == "${word_list}" and tasks["size"]["max_items"] == 10
     assert tasks["size"]["join"] == "all_done" and tasks["size"]["depends_on"] == ["word_list"]
     assert tasks["size"]["params"]["inputs"]["__args__"] == {"word": "${item}", "factor": 2}
     assert tasks["say"]["map"] == ["x", "y"] and tasks["say"]["params"]["args"] == ["${item} ${item_index}"]
-    assert "depends_on" not in tasks["say"]                 # item is no task
+    assert "max_items" not in tasks["say"] and "depends_on" not in tasks["say"]     # default; item is no task
 
 
-def test_map_needs_max_items():
+def test_gz_map_takes_one_task_per_element():
     @gleitzeit.workflow
     def wf():
-        shell("echo", gleitzeit.item, map=["x"])
-    with pytest.raises(DefinitionError, match="max_items"):
+        def two(word):
+            return size(size(word))
+        gleitzeit.map(two, ["x"])
+    with pytest.raises(DefinitionError, match="exactly one task"):
         wf.to_dict()
+
+
+def test_the_returned_result_and_a_task_as_loop_body():
+    @gleitzeit.workflow
+    def wf():
+        return gleitzeit.loop(judge, start="ab", until="ok == True", max_iterations=3)
+
+    definition, returned = wf._build()
+    loop_task = definition["tasks"][0]
+    assert loop_task["name"] == "judge_loop" and [b["name"] for b in loop_task["loop"]["tasks"]] == ["judge"]
+    assert loop_task["loop"]["until"] == "ok == True" and returned._task == "judge_loop"
+
+    @gleitzeit.workflow
+    def bad():
+        word_list()
+        return 3
+    with pytest.raises(DefinitionError, match="return a task's result"):
+        bad.to_dict()
 
 
 def test_a_tolerant_join_passes_results_through_inputs():

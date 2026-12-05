@@ -15,7 +15,7 @@ tasks:
   - name: summarise                       # one task per document
     depends_on: [find_documents]
     map: ${find_documents}              # the list (or ${task.field}, or a literal list)
-    max_items: 50                       # required: a run stays bounded
+    max_items: 50                       # optional, default 100: a run stays bounded
     type: shell
     params:
       command: claude
@@ -86,8 +86,8 @@ take the first answer):
 ## Limits and edge cases
 
 - **Zero items:** the map completes with `[]` at once; tasks after it run.
-- **More than `max_items`**, or the value is not a list: the map task fails
-  (`max_items` is 1-1000).
+- **More than `max_items`** (default 100, up to 1000), or the value is not a
+  list: the map task fails, naming the number of items.
 - Items are part of the run's history (each instance's parameters are
   recorded with the item put in) - keep them small: pass paths or ids, not
   whole documents.

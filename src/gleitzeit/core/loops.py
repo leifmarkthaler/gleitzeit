@@ -176,13 +176,18 @@ def iteration_tasks(collector: Dict[str, Any], iteration: int,
 
 def done(spec: Dict[str, Any], results: Dict[str, Any], iteration: int) -> bool:
     """Whether `until` holds for an iteration's results ({local key: result});
-    without `until` the loop runs max_iterations times."""
+    without `until` the loop runs max_iterations times. The fields of the
+    iteration's result (its final task's, if a dict) can be used directly -
+    `approved == True` - besides the tasks by name (`review.approved`), which
+    win if a field has the same name."""
     until = spec.get("until")
     if not until:
         return False
     evaluator = SimpleEval()
     evaluator.functions = dict(_FUNCTIONS)
-    evaluator.names = {**results, ITERATION: iteration}
+    final = results.get(final_key(spec))
+    fields = {str(k): v for k, v in final.items()} if isinstance(final, dict) else {}
+    evaluator.names = {**fields, **results, ITERATION: iteration}
     try:
         return bool(evaluator.eval(until))
     except Exception as e:

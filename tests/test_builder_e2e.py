@@ -137,8 +137,8 @@ def grow(text, notes):
 def test_map_loop_and_a_tolerant_join_run():
     @gleitzeit.workflow
     def wf():
-        sizes = length.map(words(), factor=10, max_items=10)
-        shell("echo", f"{gleitzeit.item} #{gleitzeit.item_index}", map=["x", "y"], max_items=2, name="say")
+        sizes = gleitzeit.map(length, words(), factor=10)
+        gleitzeit.map(lambda w: shell("echo", f"{w} #{gleitzeit.item_index}"), ["x", "y"], name="say")
         both(sizes, broken(), join="all_done", name="merged")
 
         def improve(previous):
@@ -151,3 +151,19 @@ def test_map_loop_and_a_tolerant_join_run():
     assert [r.stdout for r in run["say"]] == ["x #0", "y #1"]
     assert run.results["merged"] == [[10, 20, 30], None]
     assert run["improve"] == "a+++"                           # approved at "a++", revised once more
+
+
+
+@gleitzeit.task
+def score(report):
+    rounds = report["round"] + 1
+    return {"round": rounds, "approved": rounds >= 2}
+
+
+def test_run_result_and_until_on_the_result_fields():
+    @gleitzeit.workflow
+    def wf(start_round):
+        return gleitzeit.loop(score, start={"round": start_round}, until="approved == True", max_iterations=5)
+
+    run = wf.run(0, api_url=API_URL, timeout=120)
+    assert run.status == "completed" and run.result == {"round": 2, "approved": True}

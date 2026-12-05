@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed
+
+- **Python API: `gz.map` and `gz.loop` as functions** (`import gleitzeit as
+  gz`): `gz.map(fn, items)` - `fn` a `@gz.task` or any function adding one
+  task (e.g. a lambda around `gz.shell`); replaces `task.map(...)` and
+  `map=` on the task helpers. `gz.loop(review, start=..., until=...)` also
+  takes a single task as its body. A workflow function's `return` value is
+  `run.result`.
+- `max_items` is optional: default 100 (YAML and Python); more items fail the
+  map with a hint.
+- In a loop's `until`, the fields of the iteration's result can be used
+  directly (`approved == True`).
+
 ### Fixed
 
 - **Large maps were quadratic.** After every task completion the

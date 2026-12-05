@@ -824,7 +824,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 errors += [f"Task {me}: {e}" for e in mapping.check(task, [names.get(d, d) for d in deps])]
                 # a map's join rule applies to its instances (up to max_items of them)
                 if 'join' in task:
-                    limit = task.get('max_items') if isinstance(task.get('max_items'), int) else 1
+                    limit = task.get('max_items') if isinstance(task.get('max_items'), int) else mapping.DEFAULT_MAX_ITEMS
                     problem = joins.check(task['join'], limit, task.get('cancel_remaining'))
                     if problem:
                         errors.append(f"Task {me}: {problem}")

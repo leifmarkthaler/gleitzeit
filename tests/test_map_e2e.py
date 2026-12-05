@@ -95,7 +95,7 @@ async def test_first_succeeded_map_stops_the_other_items():
 
 
 @pytest.mark.parametrize("task,error", [
-    ({"name": "m", "type": "python", "map": [1], "params": {"code": "result = 1"}}, "needs max_items"),
+    ({"name": "m", "type": "python", "map": [1], "max_items": 0, "params": {"code": "result = 1"}}, "max_items must be"),
     ({"name": "m", "type": "python", "map": "${a}", "max_items": 3, "params": {"code": "result = 1"}}, "add depends_on: [a]"),
     ({"name": "m", "type": "python", "map": "a", "max_items": 3, "params": {"code": "result = 1"}}, "map must be a reference"),
     ({"name": "m", "type": "python", "map": [1, 2, 3], "max_items": 2, "params": {"code": "result = 1"}}, "3 items, max_items is 2"),
@@ -135,3 +135,16 @@ async def test_resume_retries_a_failed_item_and_collects(tmp_path):
         status, tasks = await finish(c, wf, timeout=30)
     assert status == "completed"
     assert tasks["each"]["result"] == [10, 20, 30] and tasks["after"]["result"] == 60
+
+
+
+@pytest.mark.asyncio
+async def test_max_items_defaults_to_100():
+    def wf(n):
+        return [py("src", f"result = list(range({n}))"),
+                {"name": "each", "type": "shell", "depends_on": ["src"], "map": "${src}",
+                 "params": {"command": "true", "args": ["${item}"]}}]
+    status, tasks = await run(wf(100), timeout=120)
+    assert status == "completed" and len(tasks["each"]["result"]) == 100
+    status, tasks = await run(wf(101), timeout=120)
+    assert status == "failed" and "101 items, max_items is 100 (the default" in tasks["each"]["error"]

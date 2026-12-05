@@ -121,42 +121,44 @@ Python code stays Python, `${HOME}` in a shell script stays a shell variable.
 ## Map, loops and join rules
 
 The same as in YAML ([map](patterns/map.md), [loops](patterns/loop.md),
-[join rules](patterns/join_rules.md)), written in Python:
+[join rules](patterns/join_rules.md)), as functions - `import gleitzeit as gz`:
 
 ```python
-import gleitzeit
-from gleitzeit import shell
+import gleitzeit as gz
 
-@gleitzeit.workflow
-def research():
-    docs = find_documents()
+@gz.workflow
+def research(topic):
+    questions = decompose(topic)
+    findings = gz.map(investigate, questions)          # one task per question, results in order
+    report = synthesize(findings)
 
-    # map: one task per element - the element goes to the first free parameter
-    summaries = summarise.map(docs, max_items=50, join="all_done")
-    # ... or for any task type: map= with gleitzeit.item / gleitzeit.item_index
-    shell("echo", f"{gleitzeit.item} (#{gleitzeit.item_index})", map=docs, max_items=50, name="say")
+    return gz.loop(review, start=report,               # review(report), review(...) ...
+                   until="approved == True",          # a field of review's result
+                   max_iterations=3)
 
-    # join rules: join=, optional=, cancel_remaining= on any task
-    report = merge(summaries, fetch_extra(), join="all_done")
-
-    # loops: the body is a function, called once to record one iteration
-    def improve(previous):                 # the previous iteration's result (iteration 1: start)
-        notes = critique(previous)
-        return revise(previous, notes)     # the iteration's result: the body's last task
-    final = gleitzeit.loop(improve, start=report, until="critique.approved == True",
-                           max_iterations=3)
-    publish(final)
+run = research.run("Spinal infections")
+print(run.result)                                      # what the workflow returned
 ```
 
 | | |
 |---|---|
-| `task.map(items, max_items=N, ...)` | `items`: a result, a field of it, or a list; other arguments are the same for every item; `item_arg="..."` picks the parameter; the result is the list of results, in order |
-| `map=items, max_items=N` | on `shell`, `http`, `ollama`, `python`, `custom`; `gleitzeit.item` (`.field`), `gleitzeit.item_index` in their parameters |
+| `gz.map(fn, items, ...)` | one task per element of `items` (a result, a field of it, or a list), in parallel; the result is the list of results, in order. `fn` is a `@gz.task` (the element goes to its first parameter not given) or any function that adds exactly one task: `gz.map(lambda doc: gz.shell("claude", "-p", f"Summarise {doc}"), docs)`. Other arguments are the same for every element; `gz.item_index` is the position. `max_items=` (default 100, up to 1000), `join=`, `cancel_remaining=`, `name=` |
+| `gz.loop(body, start=, until=, max_iterations=, on_limit=, name=)` | `body` is a `@gz.task` (called with the previous result) or a function that adds the iteration's tasks and returns its last one; `previous` is its argument (iteration 1: `start`), `gz.iteration` the number. `until` is an expression over the iteration's result fields (`approved == True`) or its tasks by name (`critique.approved == True`); the loop's result is the last iteration's |
 | `join=`, `optional=`, `cancel_remaining=` | on every task. With a rule that lets a task run without all of its dependencies (`all_done`, `any_succeeded`, ...), an argument that is another task's result is `None` if that task did not complete |
-| `gleitzeit.loop(body, max_iterations=N, start=, until=, on_limit=, name=)` | `until`: an expression over the iteration's results by task name; `gleitzeit.iteration` is 1, 2, ... in the body; the loop's result is the last iteration's |
+| `return` in the workflow function | `run.result` is that task's result |
 
-`run["summarise"]` is the map's list of results (each with attribute access,
-`run["say"][0].stdout`); `run["improve"]` the loop's result.
+A loop body with several tasks:
+
+```python
+def improve(previous):
+    notes = critique(previous)
+    return revise(previous, notes)          # the iteration's result
+
+final = gz.loop(improve, start=draft(), until="critique.approved == True", max_iterations=3)
+```
+
+`gz.map` maps one task per element - several tasks per element (research,
+then summarise, per question) are not supported yet.
 
 ## Running
 
