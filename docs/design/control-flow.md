@@ -467,6 +467,38 @@ expanded when they run, each as its own commit.
   run's task limit (`MAX_TASKS_PER_WORKFLOW`, 10 000) - an expansion that would
   exceed it fails its map / loop task with a clear error, it is not committed.
 
+#### The audit trail: one run, one history
+
+Items and nested levels are **nodes of the same run** - no child runs. Every
+expansion is a commit in the run's history; the whole run, with every item
+and iteration, is one hash chain - verified and backed up as one.
+
+- **Each node records where it belongs - explicitly, not only in its name:**
+  a `scope` field, outermost first:
+
+  ```json
+  {"name": "critique[3]#2", "origin": "loop", "template": "<critique_loop[3] id>",
+   "scope": [{"kind": "map", "task": "per_question", "item_index": 3},
+             {"kind": "loop", "task": "critique_loop", "iteration": 2}]}
+  ```
+
+  It is part of the node's content (and so of its address and the chain):
+  the hierarchy does not depend on a naming convention, and the UI groups by
+  it. One-task maps and loops record it too (one level).
+- **Each commit's cause names its trigger,** also for nested expansions:
+  `{"kind": "loop", "task": "critique_loop[3]", "iteration": 2, "scope": [...],
+  "after": "<the node whose completion triggered it>"}` - "why does this node
+  exist" is answered by the history alone.
+- **Execution stays per node:** attempts, reconstructable inputs, results; a
+  failure absorbed inside an item stays visible as `failed` with its error
+  (the run: `completed_with_failures`).
+- **What each item ran with is in its nodes:** the element is put into the
+  parameters when the nodes are made.
+
+Not chosen: a child run per item or sub-graph (as in other engines) - the
+trail would be split over many runs with their own histories, linked only by
+reference, each verified separately.
+
 #### What it takes - and where it might break
 
 | Place | Today | With bodies |
@@ -480,6 +512,7 @@ expanded when they run, each as its own commit.
 | Replay (`replay.submittable`) | converts loop bodies | map bodies too, recursively |
 | Python API | `gz.map` requires one task | a function adding several tasks becomes the body |
 | Scaling | measured for one task per item | N x body size nodes per commit; the collector waits for N final nodes - the 0.1.2 numbers should hold per node; to be measured |
+| Node content | `origin`, `template`, `item_index` / `iteration` | + `scope` (the whole path); commit causes + `scope`, `after` |
 
 #### Open questions - with suggested answers
 
@@ -494,9 +527,11 @@ expanded when they run, each as its own commit.
    *Suggestion: no, pass it in explicitly* - keeps the rewriting simple and
    the dependencies visible.
 4. **Order of work:** *Suggestion:* (1) one rewrite function for both levels
-   (refactoring, no behaviour change); (2) map bodies; (3) absorption of
-   failures inside items; (4) nesting (maps/loops in bodies); (5) Python API;
-   each with its own tests, the scaling benchmark again after (2).
+   (refactoring, no behaviour change); (2) `scope` in every node and the
+   trigger in commit causes (also for today's maps and loops); (3) map
+   bodies; (4) absorption of failures inside items; (5) nesting (maps/loops in
+   bodies); (6) Python API; each with its own tests, the scaling benchmark
+   again after (3).
 
 ### 2c. Adding tasks to a running run
 
