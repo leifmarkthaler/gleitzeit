@@ -1,6 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
+
+Workflows that change while they run - and keep a verifiable record of it.
+
+- **Map** (one task per item) and **loops with a limit** (revise until
+  approved, at most N times), on top of
+- **a versioned run graph**: every run has an append-only, content-addressed
+  history (v0 = the definition as submitted); maps, loop iterations and
+  **tasks added to a running workflow** (by an agent or a person) are commits
+  with their cause and author, backed up to the archive store within seconds
+  and verifiable (`GET /workflows/{id}/history?verify=true`).
+
+Existing workflows run unchanged. Details below.
 
 ### Added
 
