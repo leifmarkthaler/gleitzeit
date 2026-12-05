@@ -97,6 +97,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         # Worker state
         self._running = False
         self._semaphore = asyncio.Semaphore(config.max_concurrent)
+        self._in_flight: Dict[str, asyncio.Task] = {}      # message id -> its processing
         self._tasks: Dict[str, asyncio.Task] = {}
         self.messages_processed = 0
         self.messages_failed = 0
@@ -367,38 +368,37 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                     # Ensure consumer groups exist
                     await self._ensure_consumer_groups(streams)
 
-                    # Between batches nothing is in flight: safe to re-process our
-                    # own pending messages (startup, failed messages, claimed ones)
+                    # Re-process our own pending messages (startup, failed
+                    # messages, claimed ones) - except those running right now
+                    # (they are pending until acknowledged)
                     now = loop.time()
                     if self.own_pending_due(now):
-                        await self.drain_own_pending(now)
+                        await self.drain_own_pending(now, skip=set(self._in_flight))
                         continue
 
-                    # Blocking read of new messages
+                    # Up to max_concurrent messages run at a time; a new one is
+                    # read as soon as a slot is free. (A batch used to be read and
+                    # waited for as a whole - one slow task, an LLM call, held up
+                    # every task behind it while the other slots were idle.)
+                    free = self.config.max_concurrent - len(self._in_flight)
+                    if free <= 0:
+                        await asyncio.wait(set(self._in_flight.values()), timeout=1.0,
+                                           return_when=asyncio.FIRST_COMPLETED)
+                        continue
+
+                    # Blocking read of new messages (short while tasks run, so
+                    # the loop keeps up with own pending messages and shutdown)
                     messages = await self.redis.xreadgroup(
                         self.config.consumer_group.encode(),
                         self.config.worker_id.encode(),
                         streams,
-                        count=self.config.batch_size,
-                        block=self.config.block_timeout
+                        count=min(self.config.batch_size, free),
+                        block=self.config.block_timeout if not self._in_flight else 1000
                     )
 
-                    if messages:
-                        # Process messages concurrently with semaphore
-                        tasks = []
-                        for stream_key, stream_messages in messages:
-                            for msg_id, data in stream_messages:
-                                task = asyncio.create_task(
-                                    self._process_with_semaphore(
-                                        stream_key.decode(),
-                                        msg_id.decode(),
-                                        data
-                                    )
-                                )
-                                tasks.append(task)
-
-                        # Wait for batch to complete
-                        await asyncio.gather(*tasks, return_exceptions=True)
+                    for stream_key, stream_messages in messages or []:
+                        for msg_id, data in stream_messages:
+                            self._start(stream_key.decode(), msg_id.decode(), data)
 
                 except Exception as e:
                     self.logger.error(f"Error in worker loop: {e}", exc_info=True)
@@ -406,9 +406,17 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
 
         finally:
             self._running = False
+            if self._in_flight:              # let running messages finish (they ACK themselves)
+                await asyncio.gather(*self._in_flight.values(), return_exceptions=True)
             heartbeat_task.cancel()
             await self.stop_recovery_task()  # Stop recovery task
             await self._cleanup()
+
+    def _start(self, stream: str, msg_id: str, data) -> None:
+        """Process a message in the background; it is "in flight" until done."""
+        task = asyncio.create_task(self._process_with_semaphore(stream, msg_id, data))
+        self._in_flight[msg_id] = task
+        task.add_done_callback(lambda _t, m=msg_id: self._in_flight.pop(m, None))
 
     async def _ensure_consumer_groups(self, streams: Dict[bytes, bytes]):
         """Create consumer groups if they don't exist"""

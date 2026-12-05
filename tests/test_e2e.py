@@ -563,3 +563,22 @@ async def test_a_timeout_names_the_task():
                                 "params": {"command": "sleep", "args": ["5"]}}], timeout=60)
     assert status == "failed"
     assert "Task slow timed out after 1s" in tasks["slow"]["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_slow_task_does_not_hold_up_others():
+    """Workers keep up to max_concurrent tasks running and take new ones as
+    slots free up - they used to read a batch and wait for all of it, so one
+    slow task held back every task behind it."""
+    import time as _time
+    async with GleitzeitClient(API_URL) as c:
+        start = _time.time()
+        wf = (await c.submit_workflow({"name": "no-head-of-line", "tasks": [
+            py("slow1", "import time; time.sleep(8); result = 1"),
+            py("slow2", "import time; time.sleep(8); result = 2"),
+            py("a", "result = 1"), py("b", "result = 2", deps=["a"]),
+            py("c", "result = 3", deps=["b"]), py("d", "import time; result = time.time()", deps=["c"]),
+        ]})).workflow_id
+        status, tasks = await finish(c, wf, timeout=60)
+    assert status == "completed"
+    assert tasks["d"]["result"] - start < 5          # the chain did not wait for the slow tasks

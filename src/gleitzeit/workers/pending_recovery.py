@@ -79,8 +79,9 @@ class PendingRecoveryMixin:
 
     # ------------------------------------------------------------------ own PEL
 
-    async def drain_own_pending(self, now: float) -> int:
-        """Re-process this consumer's pending messages. Call only between batches.
+    async def drain_own_pending(self, now: float, skip=frozenset()) -> int:
+        """Re-process this consumer's pending messages - except those in `skip`
+        (running right now: pending until they are acknowledged).
 
         Returns the number of messages handed to processing.
         """
@@ -111,6 +112,8 @@ class PendingRecoveryMixin:
                 tasks = []
                 for msg_id, data in entries:
                     last_id = msg_id
+                    if (msg_id.decode() if isinstance(msg_id, bytes) else msg_id) in skip:
+                        continue                  # running right now
                     if not data:
                         # Entry was deleted from the stream (XDEL/trim) - just ACK it
                         await self.redis.xack(stream_key, group, msg_id)

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+
+- **A slow task held up others.** Workers read a batch of up to 10 messages,
+  ran them concurrently and read the next batch only when *all* were done -
+  one long task (an LLM call) blocked every task behind it while the other
+  slots were idle. Workers now keep up to `max_concurrent` messages running
+  and take a new one as soon as a slot is free; re-processing their own
+  pending messages leaves the ones running alone (they would have run
+  twice). A four-step chain next to two 8-second tasks: 8.8 s -> under 5 s;
+  a map of 1000 items is collected 0.1 s after its last item (was 5.5 s).
+
 ### Added
 
 - **Several tasks per map item:** `map:` with `tasks:` (a body) instead of
