@@ -1,4 +1,4 @@
-# gleitzeit.
+# Gleitzeit
 
 **Auditable agentic orchestration.**
 
