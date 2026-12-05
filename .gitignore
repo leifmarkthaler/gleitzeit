@@ -86,3 +86,6 @@ research_notes/
 # internal notes - kept locally, not published
 audit/
 docs/archive/
+# outdated test folders - kept locally until updated
+testapi/
+testlogging/
