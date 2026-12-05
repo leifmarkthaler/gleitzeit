@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Large maps were quadratic.** After every task completion the
+  DependencyWorker read the status of every task of the run (to see whether
+  the run's status changes) and parsed the run's graph several times. A map
+  of 1000 near-empty items took 68 s (63 s DependencyWorker CPU, 1.1 million
+  Redis commands); now 9 s (7.6 s, 80 000). The status is only recomputed
+  when the in-flight counters say it can change; the parsed graph is kept per
+  run while its HEAD is unchanged; dependents are indexed.
+  `scripts/bench_map.py` measures it.
+
 ## 0.1.1
 
 Agentic patterns: a planner can extend its own run, people approve steps from

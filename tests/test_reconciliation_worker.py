@@ -139,7 +139,7 @@ class TestBug15_TaskIDDiscovery:
         task_ids = await worker.get_workflow_task_ids(workflow_id, shard)
 
         expected_key = default_sharding.get_workflow_key("data", workflow_id)
-        worker.redis.hget.assert_called_once_with(expected_key.encode(), b"workflow")
+        worker.redis.hget.assert_any_call(expected_key.encode(), b"workflow")      # (after the HEAD check)
         assert task_ids == ['task-1', 'task-2', 'task-3']
 
     @pytest.mark.asyncio

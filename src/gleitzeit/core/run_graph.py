@@ -14,6 +14,7 @@ Task ids are internal (UUIDs); a task's *key* is the id the author wrote
 """
 
 import json
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -33,6 +34,7 @@ class RunGraph:
     _by_id: Dict[str, Dict[str, Any]] = field(default_factory=dict, repr=False)
     _by_key: Dict[str, str] = field(default_factory=dict, repr=False)
     _deps: Dict[str, List[str]] = field(default_factory=dict, repr=False)
+    _dependents: Dict[str, List[str]] = field(default_factory=dict, repr=False)
 
     @property
     def task_ids(self) -> List[str]:
@@ -52,7 +54,7 @@ class RunGraph:
         return {t["id"]: list(self._deps.get(t["id"], [])) for t in self.tasks}
 
     def dependents(self, task_id: str) -> List[str]:
-        return [t["id"] for t in self.tasks if task_id in self._deps.get(t["id"], ())]
+        return list(self._dependents.get(task_id, ()))
 
     def instances(self, collector_id: str) -> List[str]:
         """A map collector's instances, in item order ([] before it expanded)."""
@@ -88,6 +90,10 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
     for collector, instances in made.items():          # a collector waits for its instances
         if collector in deps:
             deps[collector] = [t["id"] for t in sorted(instances, key=lambda t: t.get("item_index", 0))]
+    dependents: Dict[str, List[str]] = {}
+    for t in tasks:                                     # in task order, as before
+        for d in dict.fromkeys(deps.get(t["id"], ())):  # a dependency listed twice counts once
+            dependents.setdefault(d, []).append(t["id"])
     return RunGraph(
         workflow_id=workflow_id,
         definition=definition,
@@ -95,19 +101,41 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
         _by_id={t["id"]: t for t in tasks},
         _by_key={t["key"]: t["id"] for t in tasks if t.get("key")},
         _deps=deps,
+        _dependents=dependents,
     )
+
+
+# Parsed graphs by run, valid while the run's HEAD is unchanged: a graph only
+# changes by a commit, and every commit moves HEAD. Reading the definition and
+# every added task and parsing them on each call made the DependencyWorker
+# O(N) per task completion - O(N^2) for a map of N items. Callers must not
+# modify what they get (they copy before changing a task).
+_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+_CACHE_SIZE = 128
 
 
 async def load(redis, workflow_id: str) -> Optional[RunGraph]:
     """The run's graph at HEAD; None if the run is not in Redis."""
     from . import commits
+    head = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"graph_head")
+    if head:
+        cached = _CACHE.get(workflow_id)
+        if cached and cached[0] == head:
+            _CACHE.move_to_end(workflow_id)
+            return cached[1]
     raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
     if not raw:
         return None
     try:
-        return from_definition(workflow_id, json.loads(raw), await commits.added_tasks(redis, workflow_id))
+        graph = from_definition(workflow_id, json.loads(raw), await commits.added_tasks(redis, workflow_id))
     except (ValueError, TypeError):
         return None
+    if head:                                    # runs without a history (before 0.1.0): not cached
+        _CACHE[workflow_id] = (head, graph)
+        _CACHE.move_to_end(workflow_id)
+        while len(_CACHE) > _CACHE_SIZE:
+            _CACHE.popitem(last=False)
+    return graph
 
 
 async def task(redis, workflow_id: str, task_id: str) -> Optional[Dict[str, Any]]:

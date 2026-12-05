@@ -1123,6 +1123,16 @@ class DependencyWorker(BaseWorker):
             if current_status not in ["running", "waiting", "scheduled", "pending", "paused"]:
                 return
 
+            # The in-flight counters say whether the status can change at all:
+            # a running run with a running task stays running. Reading every
+            # task's status after each completion was O(N) per completion -
+            # 78% of all Redis commands in a map of 300 items. When the
+            # counters suggest a change, it is decided from the task states.
+            in_flight = {f: int(workflow_state.get(f"{f}_tasks".encode(), b"0") or 0)
+                         for f in ("running", "waiting", "scheduled")}
+            if current_status == "running" and in_flight["running"] > 0:
+                return
+
             # Compute workflow status from actual task states
             new_status, task_counts = await self.compute_workflow_status(workflow_id)
 
