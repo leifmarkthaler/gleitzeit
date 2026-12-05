@@ -19,6 +19,8 @@ CLI (shell handler) and a local model via Ollama.
 | [09_dynamic_planner.yaml](09_dynamic_planner.yaml) | the agent changes the graph itself; the run grows (the escape hatch) | `${workflow.id}`, `client.add_tasks` | - |
 | [10_agent_loop.yaml](10_agent_loop.yaml) | each round the model picks a tool or answers; the tool runs as its own task; until it answers | `loop` with a routed body (validations, `any_succeeded`) | `gz.agent` - [10_agent_loop.py](10_agent_loop.py) |
 | [11_audit_and_replay.py](11_audit_and_replay.py) | **audit and replay**: run, verify the history, change one prompt, replay - only that step runs again, the rest is reused - and compare both runs (local model) | history `verify=true`, `replay_workflow(workflow=...)`, lineage | it is Python |
+| [12_debate.py](12_debate.py) | **debate**: two agents argue opposite sides, rebut each other round by round (in parallel), a judge returns a structured verdict (local model) | `gz.loop` with two parallel tasks per round, `format` (JSON) | it is Python |
+| [13_supervisor.py](13_supervisor.py) | **supervisor**: an agent delegates to specialist agents (researcher, risk analyst, cost estimator), round by round, until it can recommend (local model) | `gz.agent` whose tools are agents, native tool calling | it is Python |
 | [claude_code_review.py](claude_code_review.py) | a code review: one Claude Code session per file, in parallel, allowed only to read; then a summary | `map` over files, `shell` (`claude -p --tools Read,Grep,Glob`) | it is Python |
 
 The Python column names the function that builds the same pattern

@@ -7,6 +7,10 @@
 - **examples/agentic/11_audit_and_replay.py** - a run, its verified history,
   one prompt changed and replayed (only that step runs again, the rest is
   reused), and both runs compared task by task.
+- **examples/agentic/12_debate.py** - two agents argue opposite sides over
+  several rounds, a judge returns a structured verdict.
+- **examples/agentic/13_supervisor.py** - a supervisor agent delegates to
+  specialist agents (its tools) until it can recommend.
 
 ### Fixed
 
