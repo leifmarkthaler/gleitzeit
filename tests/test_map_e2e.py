@@ -276,3 +276,22 @@ async def test_a_nested_map_that_is_not_the_last_body_task_finishes():
             step("sum_up", "result = sum(inputs['inner'])", ["inner"])]),
     ], timeout=30)
     assert status == "completed" and tasks["outer"]["result"] == [60, 60]
+
+
+@pytest.mark.asyncio
+async def test_routing_inside_a_map_item():
+    """A planner whose subtasks differ in kind: each item runs only its branch."""
+    route = lambda name, kind: {"name": name, "type": "validation", "params": {
+        "conditions": [{"name": "kind", "expression": f"kind == '{kind}'"}], "context": "${item}",
+        "on_failure": "skip"}}
+    status, tasks = await run([
+        py("plan", "result = [{'kind': 'a', 'v': 1}, {'kind': 'b', 'v': 2}]"),
+        body_map("work", "${plan}", [
+            route("is_a", "a"), route("is_b", "b"),
+            step("do_a", "result = inputs['v'] * 10", ["is_a"], v="${item.v}"),
+            step("do_b", "result = inputs['v'] * 100", ["is_b"], v="${item.v}"),
+            {**step("done", "result = inputs.get('do_a') or inputs.get('do_b')", ["do_a", "do_b"]),
+             "join": "any_succeeded"}], deps=["plan"], join="all_done"),
+    ], timeout=30)
+    assert status == "completed_with_skips" and tasks["work"]["result"] == [10, 200]
+    assert tasks["do_b[0]"]["status"] == "skipped" and tasks["do_a[1]"]["status"] == "skipped"

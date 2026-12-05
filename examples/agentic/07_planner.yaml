@@ -1,17 +1,15 @@
-# Planner: an agent decides the steps, the workflow grows while it runs.
+# Planner (orchestrator - workers): an agent decides the subtasks, one worker
+# agent per subtask, then the results are combined. Built from plan + map:
+# the workflow is fully declared and validated at submit; only the number of
+# subtasks comes from the agent. Each research[i] is recorded with its item.
 #
-# - `plan` asks Claude for subtopics;
-# - `dispatch` adds one research task per subtopic plus a summary to *this*
-#   run (${workflow.id}, client.add_tasks) - recorded as a new version of the
-#   run's graph, "added by planner" (GET /workflows/{id}/history).
+# Subtasks of different kinds: give each item a kind and route inside a map
+# body (docs/patterns/planner.md). The agent must change the graph itself:
+# 09_dynamic_planner.yaml.
 #
-# (For "the same step for every item" a map is simpler - see 01_fan_out.yaml.
-# A planner pays off when the steps differ, or depend on what was found.)
+#   gleitzeit submit --show-result examples/agentic/07_planner.yaml
 #
-#   gleitzeit submit --show-result --timeout 600 examples/agentic/07_planner.yaml
-#
-# Needs: Claude Code CLI; Gleitzeit on this machine (the task finds the API
-# token itself). 1 + 3 + 1 calls with Haiku.
+# Needs: Claude Code CLI. 1 + 3 + 1 calls with Haiku.
 
 name: agentic-planner
 tasks:
@@ -23,33 +21,49 @@ tasks:
       args: [-p, "List 3 subtopics for a short explainer on workflow orchestration. One per line, no numbering, nothing else.",
              --model, haiku, --tools, ""]
 
-  - name: dispatch
+  - name: subtopics                   # the plan as a list (at most 5)
     depends_on: [plan]
     type: python
     params:
-      inputs: {run: "${workflow.id}", plan: "${plan.stdout}"}
       code: |
-        import asyncio, re
-        from gleitzeit.client import GleitzeitClient
+        lines = [line.strip(" -*0123456789.") for line in inputs["plan"]["stdout"].splitlines()]
+        result = [line for line in lines if line][:5]
 
-        topics = [line.strip(" -*") for line in inputs["plan"].splitlines() if line.strip()][:5]
-        claude = ["--model", "haiku", "--tools", ""]
-        tasks = [{"name": f"research_{i}", "type": "shell", "timeout": 180,
-                  "params": {"command": "claude",
-                             "args": ["-p", f"Explain '{t}' in two sentences.", *claude]}}
-                 for i, t in enumerate(topics)]
-        tasks.append({"name": "summary", "type": "shell", "timeout": 180,
-                      "depends_on": [t["name"] for t in tasks],
-                      "params": {"command": "claude", "args": [
-                          "-p", "Below are short texts about workflow orchestration, one per subtopic. "
-                                "Combine them into one paragraph of at most 100 words. "
-                                "Answer with the paragraph only.\n\n"
-                                + "\n\n".join(f"Text {i + 1}: $${{%s.stdout}}" % t["name"]
-                                                for i, t in enumerate(tasks)), *claude]}})
+  - name: research                    # research[0], research[1], ... - in parallel
+    depends_on: [subtopics]
+    map: ${subtopics}
+    max_items: 5
+    join: all_done                    # a failed subtopic is left out of the summary
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args: [-p, "Explain '${item}' in two sentences, in the context of workflow orchestration. Answer with the text only.",
+             --model, haiku, --tools, ""]
 
-        async def add():
-            async with GleitzeitClient() as client:
-                return await client.add_tasks(inputs["run"], tasks, author="planner")
+  - name: notes                       # the texts, named, for the summary prompt
+    depends_on: [subtopics, research]
+    type: python
+    params:
+      code: |
+        result = "\n\n".join(f"Text {i + 1} ({topic}): {answer['stdout'].strip()}"
+                             for i, (topic, answer) in enumerate(zip(inputs["subtopics"], inputs["research"]))
+                             if answer)
 
-        added = asyncio.run(add())
-        result = {"topics": topics, "added": [t["name"] for t in added["tasks"]], "version": added["version"]}
+  - name: summary
+    depends_on: [notes]
+    type: shell
+    timeout: 180
+    params:
+      command: claude
+      args:
+        - -p
+        - |
+          Below are short texts about workflow orchestration, one per subtopic. Combine them
+          into one paragraph of at most 100 words. Answer with the paragraph only.
+
+          ${notes}
+        - --model
+        - haiku
+        - --tools
+        - ""

@@ -14,8 +14,9 @@ CLI (shell handler) and a local model via Ollama.
 | [04_reflection_loop.yaml](04_reflection_loop.yaml) | critique and revise until approved, at most 3 times | `loop`, `until` | `gz.loop` |
 | [05_router.yaml](05_router.yaml) | classify, run only the matching branch, merge | validation `on_failure: skip`, `any_succeeded` | `gz.when` |
 | [06_human_approval.yaml](06_human_approval.yaml) | a person approves before it continues | `signal/wait`, `gleitzeit signal send` | `gz.approval` |
-| [07_planner.yaml](07_planner.yaml) | an agent decides the steps; the run grows | `${workflow.id}`, `client.add_tasks` | - |
+| [07_planner.yaml](07_planner.yaml) | an agent decides the subtasks, a worker agent per subtask, a summary | a plan task, `map` | `gz.map` - [07_planner.py](07_planner.py) |
 | [08_answer_and_review.yaml](08_answer_and_review.yaml) | per question a draft, then critique and revise until approved - several steps and a loop per item | `map` with `tasks:`, a `loop` in the body | `gz.map(fn)` with `gz.loop` inside - [08_answer_and_review.py](08_answer_and_review.py) |
+| [09_dynamic_planner.yaml](09_dynamic_planner.yaml) | the agent changes the graph itself; the run grows (the escape hatch) | `${workflow.id}`, `client.add_tasks` | - |
 
 The Python column names the function that builds the same pattern
 ([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.
@@ -38,8 +39,8 @@ gleitzeit signal send <run id> approve-post --payload '{"approved": true, "note"
 ```
 
 Every run is in the UI (`gleitzeit serve` prints the address): tasks, results,
-and for 04 and 07 the **History** section - each loop iteration and the tasks
-the planner added, with author and time, verified.
+and for 04, 08 and 09 the **History** section - each loop iteration and the
+tasks the dynamic planner added, with author and time, verified.
 
 ## What we learned writing them
 
@@ -54,9 +55,10 @@ the planner added, with author and time, verified.
   answer ("Text 1: ...", "Answer with the paragraph only") fixed it.
 - **`inputs` holds the results of a task's dependencies** - a key you set
   yourself in `inputs` is kept (`inputs: {plan: "${plan.stdout}"}`).
-- **Map or planner?** For the same step on every item, a map is simpler and
-  fully declared. A planner (07) pays off when the steps differ or depend on
-  what was found - and the history shows what it added.
+- **Plan + map, or add tasks?** A planner is usually a plan task and a map
+  (07): fully declared, validated at submit; subtasks of different kinds get a
+  routed map body. Adding tasks at run time (09) is for when the agent must
+  change the graph itself - see docs/patterns/planner.md.
 
 See also: [map](../../docs/patterns/map.md), [loops](../../docs/patterns/loop.md),
 [join rules](../../docs/patterns/join_rules.md),

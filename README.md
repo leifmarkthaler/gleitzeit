@@ -111,6 +111,7 @@ token `gleitzeit token` prints). More: [docs/getting-started.md](docs/getting-st
 | Map: one task or a chain of tasks per item | [docs/patterns/map.md](docs/patterns/map.md) |
 | Loops with a limit | [docs/patterns/loop.md](docs/patterns/loop.md) |
 | Branching: run only the matching branch | [docs/patterns/branching.md](docs/patterns/branching.md) |
+| Planner: an agent decides the subtasks, a worker per subtask | [docs/patterns/planner.md](docs/patterns/planner.md) |
 | Signals: wait for a person or another run | [docs/features/signals.md](docs/features/signals.md) |
 | Timers | [docs/features/timers.md](docs/features/timers.md) |
 | Retries of transient errors | [docs/features/retries.md](docs/features/retries.md) |

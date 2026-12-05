@@ -6,6 +6,13 @@
 
 - examples/agentic/08_answer_and_review (YAML and Python): per question a draft,
   then critique and revise until approved - several steps and a loop per map item.
+- **Planner pattern** (docs/patterns/planner.md): an agent decides the
+  subtasks, a worker per subtask - as a plan task plus a map, fully declared
+  and validated at submit; subtasks of different kinds through routing inside
+  the map body (`gz.when` inside `gz.map`, tested now). examples/agentic/
+  07_planner is this pattern (YAML and Python); the example that adds tasks at
+  run time is now 09_dynamic_planner - for when the agent must change the
+  graph itself.
 
 ### Fixed
 

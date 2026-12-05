@@ -218,6 +218,38 @@ def test_map_bodies_and_nesting_run():
 
 
 @gleitzeit.task
+def subtasks():
+    return [{"kind": "explain", "topic": "groups"}, {"kind": "compare", "topic": "streams"}]
+
+
+@gleitzeit.task
+def one(item):
+    return item
+
+
+@gleitzeit.task
+def explain_it(s):
+    return "explain " + s["topic"]
+
+
+@gleitzeit.task
+def compare_it(s):
+    return "compare " + s["topic"]
+
+
+def test_a_planner_with_routing_per_subtask_runs():
+    """plan + map, with gz.when inside the map function: subtasks of different kinds."""
+    @gleitzeit.workflow
+    def wf():
+        def work(item):
+            return gleitzeit.when("kind == 'explain'", one(item), then=explain_it, otherwise=compare_it)
+        return gleitzeit.map(work, subtasks(), join="all_done")
+
+    run = wf.run(api_url=API_URL, timeout=120)
+    assert run.status == "completed_with_skips" and run.result == ["explain groups", "compare streams"]
+
+
+@gleitzeit.task
 def nap(seconds):
     import time
     time.sleep(seconds)
