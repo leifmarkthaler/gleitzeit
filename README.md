@@ -167,9 +167,6 @@ for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
     print(fact.stdout)
 ```
 
-A bigger one - Claude Code reviews files in parallel, allowed only to read
-them, then summarises: [claude_code_review.py](examples/agentic/claude_code_review.py).
-
 **5. See what was recorded** - every run is in the web UI
 (http://localhost:8004, log in with the token `gleitzeit token` prints), and
 on the command line:
