@@ -1,8 +1,15 @@
-# Gleitzeit
+# gleitzeit.
 
-A workflow engine on Redis Streams. You write a workflow as data - tasks and
-what they depend on, in YAML or as Python functions - and Gleitzeit runs it on
-its workers and keeps a record of every run.
+**Auditable agentic orchestration.**
+
+Gleitzeit is a lightweight, distributed orchestration engine for building
+transparent, reproducible and accountable agentic systems. It is designed with
+scientific research, healthcare and other regulated AI applications in mind -
+but anyone who values control, simplicity and transparency should enjoy using
+it.
+
+Built on Redis, with a git-like run graph for replay and audit, and
+S3-compatible storage for persistence.
 
 **Version:** 0.2.0
 **Python:** 3.11+
