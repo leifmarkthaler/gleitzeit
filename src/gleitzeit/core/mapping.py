@@ -111,25 +111,25 @@ def item_tasks(collector: Dict[str, Any], item: Any, index: int, validating: boo
     made = []
     for t in body:
         own = [d for d in t.get("dependencies") or [] if d in local]
-        deps = [ids[d] if d in local else d for d in t.get("dependencies") or []]
-        if not own:
-            deps = list(dict.fromkeys(list(collector.get("dependencies") or []) + deps))
         try:
-            params = scopes.rewrite(t.get("params") or {}, values=values, fields=[ITEM], local=local, suffix=suffix)
+            # params, dependencies and - for a map / loop in the body - its spec
+            task = scopes.instance(t, ids=ids, suffix=suffix, values=values, fields=[ITEM])
         except scopes.ScopeError as e:
             raise MapError(f"${{{e.reference}}}: item {index} has no '{e.field}'")
-        task = {k: v for k, v in t.items() if k not in ("id", "key", "name", "dependencies", "depends_on", "params")}
+        deps = task["dependencies"]
+        if not own:
+            deps = list(dict.fromkeys(list(collector.get("dependencies") or []) + deps))
+        task = {k: v for k, v in task.items() if k not in ("depends_on",)}
         task.update({
             "id": ids[t["key"]],
             "key": t["key"] + suffix,
             "name": t["key"] + suffix,
             "dependencies": deps,
-            "params": params,
             "origin": "map",
             "template": collector["id"],
             "item_index": index,
             "item_final": t["key"] == final,
-            "body_key": t["key"],
+            "body_key": t.get("base_key", t["key"]),
             "scope": scope,
         })
         made.append(task)
@@ -185,7 +185,7 @@ def check(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
             errors.append(f"map takes its items from '{source}' - add depends_on: [{source}]")
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_ITEMS_LIMIT:
         errors.append(f"max_items must be a whole number from 1 to {MAX_ITEMS_LIMIT} (default {DEFAULT_MAX_ITEMS})")
-    key = task.get("key") or ""
+    key = scopes.author_name(task)
     if "[" in key or "#" in key:
         errors.append("'[' and '#' are reserved in task names (map and loop instances)")
     return errors
@@ -203,11 +203,12 @@ def check_body(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
         errors.append("the map's body tasks need unique names")
     for t in body:
         me = t.get("key") or t.get("name")
-        if "loop" in t or "map" in t:
-            errors.append(f"map body task {me}: maps and loops inside a map are not supported yet")
         for d in t.get("dependencies") or t.get("depends_on") or []:
             if d not in keys and d not in dependency_keys:
                 errors.append(f"map body task {me}: depends on '{d}' - a task of the body or one the map depends on")
+    from .loops import MAX_DEPTH
+    if scopes.depth(task) > MAX_DEPTH:
+        errors.append(f"maps and loops nest at most {MAX_DEPTH} levels deep")
     try:
         body_final({**task, "tasks": [{**t, "key": t.get("key") or t.get("name")} for t in body]})
     except MapError as e:

@@ -237,8 +237,8 @@ async def test_a_failure_inside_an_item_stays_in_the_item():
      "the name is used by a already"),
     ([body_map("a", [1], [step("x", "result = 1"), step("y", "result = 1")])], "exactly one final task"),
     ([py("z", "result = 1"), body_map("a", [1], [step("x", "result = 1", ["z"])])], "depends on 'z'"),
-    ([body_map("a", [1], [{"name": "inner", "map": [1], "tasks": [step("x", "result = 1")]}])],
-     "not supported yet"),
+    ([body_map("a", [1], [{"name": "inner", "map": [1], "tasks": [step("x", "result = 1"), step("y", "result = 1")]}])],
+     "exactly one final task"),                     # nesting is allowed - an inner body is validated too
     ([body_map("a", [1], [step("x", "result = 1")], method="python/execute")], "no method of its own"),
     ([body_map("a", [1], [step("x", "result = ${nope}")])], None),
 ])
@@ -249,3 +249,17 @@ def test_invalid_bodies_are_rejected(tasks, error):
         assert not errors and any("nope" in w for w in warnings), (errors, warnings)
     else:
         assert any(error in e for e in errors), errors
+
+
+@pytest.mark.asyncio
+async def test_a_map_whose_dependencies_finish_together_is_not_collected_early():
+    """Two dependencies completing at once: one DependencyWorker expands the map,
+    the other must not see 'expanded, no instances' and collect [] (a race)."""
+    for _ in range(6):
+        status, tasks = await run([
+            py("a", "result = 'x'"), py("items", "result = [1, 2, 3]"),
+            body_map("m", "${items}", [step("one", "result = inputs['i']", i="${item}"),
+                                       step("two", "result = inputs['one'] * 2", ["one"])], deps=["a", "items"]),
+            py("after", "result = inputs['m']", deps=["m"]),
+        ], timeout=30)
+        assert status == "completed" and tasks["after"]["result"] == [2, 4, 6], tasks.get("after")

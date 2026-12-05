@@ -395,9 +395,9 @@ with `join: {min_succeeded: 3}`).
 
 ### 2d. Several tasks per item, and nesting (draft)
 
-> **Status: steps 1-4 built** (one rewrite function, `scope` and triggers,
-> map bodies, failures inside items). Not yet: nesting (step 5), the Python
-> API for bodies (step 6).
+> **Status: steps 1-5 built** (one rewrite function, `scope` and triggers,
+> map bodies, failures inside items, nesting up to 3 levels:
+> `scopes.instance`). Not yet: the Python API for bodies (step 6).
 
 **What it is for:** "for every question: research, then write up" - and
 combinations: a review loop for every document (loop in a map), a fan-out in

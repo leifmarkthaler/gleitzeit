@@ -512,23 +512,30 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             if task.get('key') and task['key'] != task['id']:
                 name_to_id_map[task['key']] = task['id']
 
-        # Second pass: update dependencies to use IDs instead of names
-        for task in transformed_tasks:
-            body_tasks = (task['loop'].get('tasks', []) if isinstance(task.get('loop'), dict)
-                          else task['tasks'] if task.get('type') == 'map' and isinstance(task.get('tasks'), list)
-                          else None)
-            if body_tasks is not None:
-                # body tasks: outer dependencies by id, the body's own stay local keys
-                local = {t.get('key') for t in body_tasks}
-                for body_task in body_tasks:
-                    body_task['dependencies'] = [d if d in local else name_to_id_map.get(d, d)
-                                                 for d in body_task.get('dependencies') or []]
+        def map_body_names(task, enclosing):
+            """Dependencies in (nested) bodies: names of the body itself or of an
+            enclosing body stay names (each instance resolves them), the
+            workflow's tasks become their ids; a loop's start likewise."""
+            body = (task['loop'].get('tasks', []) if isinstance(task.get('loop'), dict)
+                    else task['tasks'] if task.get('type') == 'map' and isinstance(task.get('tasks'), list)
+                    else None)
+            if body is None:
+                return
+            local = set(enclosing) | {t.get('key') for t in body}
+            for body_task in body:
+                body_task['dependencies'] = [d if d in local else name_to_id_map.get(d, d)
+                                             for d in body_task.get('dependencies') or []]
+                map_body_names(body_task, local)
             if isinstance(task.get('loop'), dict):
                 start = task['loop'].get('start')
                 if isinstance(start, str) and start.startswith('${') and start.endswith('}'):
                     source = start[2:-1].split('.')[0]
-                    if source in name_to_id_map:
+                    if source in name_to_id_map and source not in enclosing:
                         task['loop']['start_task'] = name_to_id_map[source]
+
+        # Second pass: update dependencies to use IDs instead of names
+        for task in transformed_tasks:
+            map_body_names(task, set())
             if task.get('dependencies'):
                 updated_deps = []
                 for dep in task['dependencies']:
@@ -805,63 +812,71 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         return errors
 
+    @staticmethod
+    def _body_of(task: Dict):
+        if task.get('type') == 'loop' or isinstance(task.get('loop'), dict):
+            return (task.get('loop') or {}).get('tasks') or []
+        if 'map' in task and isinstance(task.get('tasks'), list):
+            return task['tasks']
+        return None
+
     def _check_loops(self, workflow: Dict, tasks: List[Dict], names: Dict[str, str]):
-        """(errors, warnings) for loop tasks (core/loops.py): the loop's own rules,
-        then iteration 1 validated as the graph it will be (the body's types,
-        parameters, references and dependencies)."""
-        from ..core import loops, mapping
+        """(errors, warnings) for loop tasks and maps with a body (core/loops.py,
+        core/mapping.py): their own rules, then their first instance (iteration
+        1 / item 0) validated as the graph it will be - and the maps / loops in
+        it the same way (nesting, docs/design 2d)."""
         errors, warnings = [], []
-        outer_keys = [t.get('key') or t.get('id') for t in tasks]
-        # body names (loops and maps with a body) become instance names
-        # (critique#2, research[0]): unique across the run
-        seen = {k: "the workflow" for k in outer_keys}
-        for task in tasks:
-            body = (task.get('loop') or {}).get('tasks') if task.get('type') == 'loop' else (
-                task.get('tasks') if task.get('type') == 'map' else None)
-            owner = names.get(task.get('id'), task.get('id'))
-            for b in body or []:
+        # body names become instance names (critique#2, research[0]): unique
+        # across the run, at every depth
+        seen = {(t.get('key') or t.get('id')): "the workflow" for t in tasks}
+
+        def walk(task, owner):
+            for b in self._body_of(task) or []:
                 k = b.get('key')
                 if k in seen and seen[k] != owner:
                     errors.append(f"Task {owner}: body task '{k}' - the name is used by {seen[k]} already "
                                   f"(body task names are local, but unique in the run)")
                 seen.setdefault(k, owner)
+                walk(b, owner)
         for task in tasks:
-            if task.get('type') == 'map' and isinstance(task.get('tasks'), list):
-                me = names.get(task.get('id'), task.get('id'))
-                dep_keys = [names.get(d, d) for d in task.get('dependencies') or []]
-                readable = {**task, 'tasks': [
-                    {**t, 'dependencies': [names.get(d, d) for d in t.get('dependencies') or []]}
-                    for t in task['tasks']]}
-                problems = mapping.check_body(readable, dep_keys)
-                errors += [f"Task {me}: {p}" for p in problems]
-                if problems:
-                    continue
-                first = mapping.item_tasks(task, None, 0, validating=True)
-                saved = self.last_warnings
-                nested = self.validate_workflow({**workflow, 'tasks': list(tasks) + first}, _nested=True)
-                errors += [f"Task {me} (map item): {e}" for e in nested if '[0]' in e]
-                warnings += [f"Task {me} (map item): {w}" for w in self.last_warnings if '[0]' in w]
-                self.last_warnings = saved
-                continue
-            if task.get('type') != 'loop':
-                continue
+            walk(task, names.get(task.get('id'), task.get('id')))
+        collectors = [t for t in tasks if self._body_of(t) is not None]
+        found_errors, found_warnings = self._check_bodies(workflow, list(tasks), collectors)
+        return errors + found_errors, warnings + found_warnings
+
+    def _check_bodies(self, workflow: Dict, context: List[Dict], collectors: List[Dict]):
+        from ..core import loops, mapping
+        errors, warnings = [], []
+        names = {t.get('id'): t.get('key') or t.get('id') for t in context}
+        outer_keys = list(names.values())
+        for task in collectors:
             me = names.get(task.get('id'), task.get('id'))
             dep_keys = [names.get(d, d) for d in task.get('dependencies') or []]
-            spec = task.get('loop') or {}
-            # body dependencies on outer tasks are ids here; check them by key
-            readable = {**task, 'loop': {**spec, 'tasks': [
-                {**t, 'dependencies': [names.get(d, d) for d in t.get('dependencies') or []]}
-                for t in spec.get('tasks') or []]}}
-            problems = loops.check(readable, dep_keys, [k for k in outer_keys if k != me])
+            readable_body = [{**t, 'dependencies': [names.get(d, d) for d in t.get('dependencies') or []]}
+                             for t in self._body_of(task)]
+            if isinstance(task.get('loop'), dict):
+                kind = "loop"
+                problems = loops.check({**task, 'loop': {**task['loop'], 'tasks': readable_body}}, dep_keys,
+                                       [k for k in outer_keys if k != me])
+            else:
+                kind = "map item"
+                problems = mapping.check_body({**task, 'tasks': readable_body}, dep_keys)
             errors += [f"Task {me}: {p}" for p in problems]
             if problems:
                 continue
-            first = loops.iteration_tasks(task, 1)
+            first = (loops.iteration_tasks(task, 1) if kind == "loop"
+                     else mapping.item_tasks(task, None, 0, validating=True))
+            first_names = [t['key'] for t in first]
             saved = self.last_warnings
-            nested = self.validate_workflow({**workflow, 'tasks': list(tasks) + first}, _nested=True)
-            errors += [f"Task {me} (loop): {e}" for e in nested if not e.startswith(tuple(f"Task {k}" for k in outer_keys if k != me)) or '#1' in e]
-            warnings += [f"Task {me} (loop): {w}" for w in self.last_warnings if '#1' in w]
+            nested = self.validate_workflow({**workflow, 'tasks': context + first}, _nested=True)
+            errors += [f"Task {me} ({kind}): {e}" for e in nested if any(n in e for n in first_names)]
+            warnings += [f"Task {me} ({kind}): {w}" for w in self.last_warnings if any(n in w for n in first_names)]
             self.last_warnings = saved
+            inner = [t for t in first if self._body_of(t) is not None]
+            if inner:                                   # maps / loops in the body: their first instance too
+                more_errors, more_warnings = self._check_bodies(workflow, context + first, inner)
+                errors += more_errors
+                warnings += more_warnings
         return errors, warnings
 
     @staticmethod

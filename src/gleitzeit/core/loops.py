@@ -44,6 +44,7 @@ from simpleeval import SimpleEval
 from . import scopes
 
 MAX_ITERATIONS_LIMIT = 100
+MAX_DEPTH = 3                   # levels of nested map / loop bodies
 PREVIOUS, ITERATION = "previous", "iteration"
 ON_LIMIT = ("complete", "fail")
 
@@ -85,12 +86,9 @@ def final_key(spec: Dict[str, Any]) -> str:
     return finals[0]
 
 
-def rewrite(value: Any, iteration: int, local: set, previous: Any) -> Any:
-    """Body parameters for one iteration: ${local} -> ${local#n}; ${iteration}
-    -> n; ${previous} -> `previous`: a reference string ("${task#k}" or the
-    loop's `start` reference) is kept as a reference (resolved when the task
-    runs), any other value is put in (whole: its type; in text: as text) -
-    core/scopes.py."""
+def _bindings(iteration: int, previous: Any):
+    """(values, references) of an iteration: ${iteration}, and ${previous} - a
+    reference ("${task#k}", the loop's `start` reference) or a value."""
     previous_ref = previous[2:-1] if isinstance(previous, str) and re.fullmatch(r"\$\{[^}]+\}", previous) else None
     values: Dict[str, Any] = {ITERATION: iteration}
     references: Dict[str, str] = {}
@@ -98,6 +96,16 @@ def rewrite(value: Any, iteration: int, local: set, previous: Any) -> Any:
         references[PREVIOUS] = previous_ref
     else:
         values[PREVIOUS] = previous
+    return values, references
+
+
+def rewrite(value: Any, iteration: int, local: set, previous: Any) -> Any:
+    """Body parameters for one iteration: ${local} -> ${local#n}; ${iteration}
+    -> n; ${previous} -> `previous`: a reference string ("${task#k}" or the
+    loop's `start` reference) is kept as a reference (resolved when the task
+    runs), any other value is put in (whole: its type; in text: as text) -
+    core/scopes.py."""
+    values, references = _bindings(iteration, previous)
     try:
         return scopes.rewrite(value, values=values, fields=[PREVIOUS], references=references,
                               local=local, suffix=f"#{iteration}")
@@ -121,24 +129,30 @@ def iteration_tasks(collector: Dict[str, Any], iteration: int,
     else:
         previous = "${" + instance_key(final, iteration - 1) + "}"
         entry_dep = previous_final_id
+    values, references = _bindings(iteration, previous)
     made = []
     for t in body:
-        deps = [ids[d] if d in ids else d for d in t.get("dependencies") or []]
+        try:
+            # params, dependencies and - for a map / loop in the body - its spec
+            task = scopes.instance(t, ids=ids, suffix=f"#{iteration}", values=values, fields=[PREVIOUS],
+                                   references=references)
+        except scopes.ScopeError as e:
+            raise LoopError(str(e))
+        deps = task["dependencies"]
         if not _local_deps(t, local) and entry_dep and entry_dep not in deps:
             deps.append(entry_dep)
-        task = {k: v for k, v in t.items() if k not in ("id", "key", "name", "dependencies", "depends_on")}
+        task = {k: v for k, v in task.items() if k not in ("depends_on",)}
         task.update({
             "id": ids[t["key"]],
             "key": instance_key(t["key"], iteration),
             "name": instance_key(t["key"], iteration),
             "dependencies": deps,
-            "params": rewrite(t.get("params") or {}, iteration, local, previous),
             "origin": "loop",
             "template": collector["id"],
             "iteration": iteration,
             "scope": list(collector.get("scope") or []) + [
                 {"kind": "loop", "task": collector.get("key") or collector["id"], "iteration": iteration}],
-            "loop_key": t["key"],
+            "loop_key": t.get("base_key", t["key"]),       # the author's name: `until` uses it
         })
         made.append(task)
     return made
@@ -155,7 +169,8 @@ def done(spec: Dict[str, Any], results: Dict[str, Any], iteration: int) -> bool:
         return False
     evaluator = SimpleEval()
     evaluator.functions = dict(_FUNCTIONS)
-    final = results.get(final_key(spec))
+    base = {t["key"]: t.get("base_key", t["key"]) for t in _body(spec)}
+    final = results.get(base.get(final_key(spec), final_key(spec)))
     fields = {str(k): v for k, v in final.items()} if isinstance(final, dict) else {}
     evaluator.names = {**fields, **results, ITERATION: iteration}
     try:
@@ -176,17 +191,18 @@ def check(task: Dict[str, Any], dependency_keys: List[str], outer_keys: List[str
     keys = [t.get("key") or t.get("id") for t in body]
     if len(set(keys)) != len(keys) or not all(keys):
         errors.append("loop tasks need unique names")
-    for k in keys:
-        if k and ("[" in k or "#" in k):
+    for t, k in zip(body, keys):
+        written = scopes.author_name(t) or k
+        if written and ("[" in written or "#" in written):
             errors.append(f"loop task {k}: '[' and '#' are reserved in task names")
         if k in outer_keys:
             errors.append(f"loop task {k}: the workflow has a task '{k}' already (loop task names are "
                           f"local to the loop, but must not repeat outside it)")
-        if k in (PREVIOUS, ITERATION):
-            errors.append(f"loop task {k}: '{k}' is reserved in a loop")
+        if written in (PREVIOUS, ITERATION):
+            errors.append(f"loop task {k}: '{written}' is reserved in a loop")
+    if scopes.depth(task) > MAX_DEPTH:
+        errors.append(f"maps and loops nest at most {MAX_DEPTH} levels deep")
     for t in body:
-        if "loop" in t or "map" in t:
-            errors.append(f"loop task {t.get('key') or t.get('id')}: loops and maps inside a loop are not supported yet")
         for d in t.get("dependencies") or t.get("depends_on") or []:
             if d not in keys and d not in dependency_keys:
                 errors.append(f"loop task {t.get('key') or t.get('id')}: depends on '{d}' - a task of the body "
@@ -205,7 +221,8 @@ def check(task: Dict[str, Any], dependency_keys: List[str], outer_keys: List[str
     start = spec.get("start")
     if isinstance(start, str) and _REF.fullmatch(start):
         source = start[2:-1].split(".")[0]
-        if source not in dependency_keys:
+        # an enclosing map's / loop's placeholder (a loop in a map item: start: ${item})
+        if source not in dependency_keys and source not in ("item", "item_index", PREVIOUS, ITERATION):
             errors.append(f"loop start takes '{source}' - add depends_on: [{source}]")
     unknown = set(spec) - {"tasks", "until", "max_iterations", "on_limit", "start", "start_task"}
     if unknown:

@@ -87,3 +87,90 @@ def rewrite(value: Any, *, values: Optional[Dict[str, Any]] = None, fields: Iter
         return v
 
     return walk(value)
+
+
+# ---------------------------------------------------------------- nested bodies
+
+# Placeholders a level owns: inside a nested map `${item}` is its element, inside
+# a nested loop `${previous}` / `${iteration}` its own - an outer level leaves them.
+SHIELDS = {"map": ("item", "item_index"), "loop": ("previous", "iteration")}
+
+
+def _without(mapping: Dict[str, Any], names: Iterable[str]) -> Dict[str, Any]:
+    return {k: v for k, v in mapping.items() if k not in set(names)}
+
+
+def instance(task: Dict[str, Any], *, ids: Dict[str, str], suffix: str, values: Optional[Dict[str, Any]] = None,
+             fields: Iterable[str] = (), references: Optional[Dict[str, str]] = None,
+             renamed: frozenset = frozenset()) -> Dict[str, Any]:
+    """A body task rewritten for one map item / loop iteration (docs/design
+    2d): its parameters (as `rewrite`), its dependencies (the level's own tasks
+    -> this instance's ids, `ids`), and - for a map or loop nested in the body -
+    its spec: the item list / `start` in this level's scope, its body's names
+    and references to this level's tasks with this suffix (`critique` ->
+    `critique[0]`, so its own expansion makes `critique[0]#2`), this level's
+    placeholders - except those the nested level owns (SHIELDS).
+
+    Identity (id, key, name) is set by the caller for the task itself; nested
+    body tasks get `key` + suffix and keep their author's name as `base_key`."""
+    values = values or {}
+    references = references or {}
+    fields = list(fields)
+    names = set(ids) | set(renamed)
+
+    def rw(value, shield=()):
+        return rewrite(value, values=_without(values, shield), fields=fields,
+                       references=_without(references, shield), local=names, suffix=suffix)
+
+    def deps_of(t):
+        return [ids[d] if d in ids else (d + suffix if d in renamed else d) for d in t.get("dependencies") or []]
+
+    def inner(body, kind):
+        own = {b["key"] for b in body}
+        shield = SHIELDS[kind]
+        out = []
+        for b in body:
+            nb = instance(b, ids=ids, suffix=suffix, values=_without(values, shield), fields=fields,
+                          references=_without(references, shield), renamed=frozenset(set(renamed) | own))
+            nb["key"] = nb["name"] = b["key"] + suffix
+            nb["base_key"] = b.get("base_key", b["key"])
+            out.append(nb)
+        return out
+
+    new = dict(task)
+    new["dependencies"] = deps_of(task)
+    one_task_map = "map" in task and not isinstance(task.get("tasks"), list)
+    if "params" in task or not (isinstance(task.get("loop"), dict) or isinstance(task.get("tasks"), list)):
+        new["params"] = rw(task.get("params") or {}, SHIELDS["map"] if one_task_map else ())
+    if "map" in task:
+        new["map"] = rw(task["map"])                       # the item list: this level's scope
+    if isinstance(task.get("tasks"), list) and "map" in task:
+        new["tasks"] = inner(task["tasks"], "map")
+    if isinstance(task.get("loop"), dict):
+        spec = dict(task["loop"])
+        start = spec.get("start")
+        if start is not None:
+            spec["start"] = rw(start)
+            whole = REFERENCE.fullmatch(start) if isinstance(start, str) else None
+            head = whole.group(1).split(".")[0] if whole else None
+            if head in ids:                                # start refers to this level's task
+                spec["start_task"] = ids[head]
+        spec["tasks"] = inner(spec.get("tasks") or [], "loop")
+        new["loop"] = spec
+    return new
+
+
+def depth(task: Dict[str, Any]) -> int:
+    """Levels of map / loop bodies in a task (1: its own body, no nesting)."""
+    body = (task.get("loop") or {}).get("tasks") if isinstance(task.get("loop"), dict) else (
+        task.get("tasks") if isinstance(task.get("tasks"), list) and "map" in task else None)
+    if body is None:
+        return 0
+    return 1 + max([depth(b) for b in body] or [0])
+
+
+def author_name(task: Dict[str, Any]) -> str:
+    """The name a task was written with - an instance's name has suffixes
+    ([0], #2) added; rules on names apply to what the author wrote."""
+    return (task.get("base_key") or task.get("body_key") or task.get("loop_key")
+            or task.get("key") or task.get("name") or "")

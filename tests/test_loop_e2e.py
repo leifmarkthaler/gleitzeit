@@ -154,3 +154,73 @@ async def test_a_workflow_with_a_loop_can_be_replayed():
         new = (await c.replay_workflow(wf))["workflow_id"]
         status, tasks = await finish(c, new, timeout=60)
     assert status == "completed" and tasks["improve"]["result"] == "a++"
+
+
+# ---------------------------------------------------------------- nesting
+
+@pytest.mark.asyncio
+async def test_a_loop_in_every_map_item():
+    status, tasks = await run([
+        py("docs", "result = ['a', 'bbb']"),
+        {"name": "per_doc", "depends_on": ["docs"], "map": "${docs}", "tasks": [
+            body_py("draft", "result = inputs['d']", d="${item}"),
+            {"name": "polish", "depends_on": ["draft"], "loop": {
+                "start": "${draft}", "max_iterations": 5, "until": "len(grow) >= 4",
+                "tasks": [body_py("grow", "result = inputs['p'] + '+'", p="${previous}")]}}]},
+    ], timeout=60)
+    assert status == "completed" and tasks["per_doc"]["result"] == ["a+++", "bbb+"]
+    assert "grow[0]#3" in tasks and "grow[1]#2" not in tasks
+
+
+@pytest.mark.asyncio
+async def test_a_map_in_every_iteration_and_inputs_by_body_name():
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "map-in-loop", "tasks": [
+            {"name": "rounds", "loop": {"start": 1, "max_iterations": 3, "tasks": [
+                {"name": "fan", "map": [1, 2], "type": "python",
+                 "params": {"code": "result = inputs['x'] * inputs['p']", "inputs": {"x": "${item}", "p": "${previous}"}}},
+                body_py("total", "result = sum(inputs['fan'])", ["fan"])]}}]})).workflow_id   # inputs['fan']
+        status, tasks = await finish(c, wf, timeout=60)
+        graph = await c.get_workflow_graph(wf)
+        history = await c.get_workflow_history(wf, verify=True)
+    assert status == "completed" and tasks["rounds"]["result"] == 27
+    nodes = {t["name"]: t for t in graph["tasks"]}
+    assert nodes["fan#2[1]"]["scope"] == [{"kind": "loop", "task": "rounds", "iteration": 2},
+                                         {"kind": "map", "task": "fan#2", "item_index": 1}]
+    assert history["verified"] and ("fan#2", 2) in [(v["cause"].get("task"), v["cause"].get("items"))
+                                                     for v in history["versions"]]
+
+
+@pytest.mark.asyncio
+async def test_a_loop_in_a_loop():
+    status, tasks = await run([
+        {"name": "outer", "loop": {"start": 0, "max_iterations": 2, "tasks": [
+            {"name": "inner", "loop": {"start": "${previous}", "max_iterations": 3,
+                                       "tasks": [body_py("inc", "result = inputs['v'] + 1", v="${previous}")]}}]}},
+    ], timeout=60)
+    assert status == "completed" and tasks["outer"]["result"] == 6 and "inc#2#3" in tasks
+
+
+@pytest.mark.asyncio
+async def test_a_failure_deep_in_a_tolerant_map_item_stays_in_the_item():
+    status, tasks = await run([
+        {"name": "per_doc", "map": [1, 2], "join": "all_done", "tasks": [
+            {"name": "polish", "loop": {"start": "${item}", "max_iterations": 2, "tasks": [
+                body_py("step", "if inputs['v'] == 2: raise ValueError('no')\nresult = inputs['v'] * 10",
+                        v="${previous}")]}}]},
+    ], timeout=60)
+    assert status == "completed_with_failures"
+    assert tasks["per_doc"]["result"] == [100, None]
+    assert tasks["step[1]#1"]["status"] == "failed"
+
+
+def test_nesting_is_validated_and_limited():
+    from gleitzeit.api.routes.workflows import _check_workflow
+    level = lambda name, inner: {"name": name, "map": [1], "tasks": [inner]}
+    deep = level("l1", level("l2", level("l3", level("l4", body_py("x", "result = 1")))))
+    _, errors, _ = asyncio.run(_check_workflow({"name": "deep", "tasks": [deep]}))
+    assert any("at most 3 levels" in e for e in errors), errors
+    bad = {"name": "outer", "map": [1], "tasks": [
+        {"name": "inner", "loop": {"max_iterations": 2, "tasks": [{"name": "t", "type": "teleport", "params": {}}]}}]}
+    _, errors, _ = asyncio.run(_check_workflow({"name": "bad-inner", "tasks": [bad]}))
+    assert any("teleport" in e for e in errors), errors

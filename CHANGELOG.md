@@ -12,8 +12,25 @@
   pending messages leaves the ones running alone (they would have run
   twice). A four-step chain next to two 8-second tasks: 8.8 s -> under 5 s;
   a map of 1000 items is collected 0.1 s after its last item (was 5.5 s).
+- **A map could be collected early, as `[]`.** When two of a map's
+  dependencies completed at the same moment, one DependencyWorker expanded
+  the map while another saw it "expanded" with no instances committed yet -
+  an empty join is met - and completed it with `[]`; its dependents ran
+  without its result. An expanded map / loop without instances now waits.
+- A crash between "expand / step / collect once" and doing it left the
+  guard set: the redelivered message skipped it and the map or loop waited
+  forever. The guard is released when the work fails.
 
 ### Added
+
+- **Nesting:** maps and loops inside map bodies and loop bodies, up to 3
+  levels - a loop per item (`grow[0]#2`), a map per iteration (`fan#2[1]`),
+  a loop in a loop (`inc#1#3`). Each level keeps its own `${item}` /
+  `${previous}` / `${iteration}`; a nested loop's `until` uses the names as
+  written; inputs from the same item / iteration appear under the written
+  name (`inputs["fan"]`). Every node's `scope` lists all levels; a failure
+  deep inside a tolerant map's item stays in that item. The first instance
+  of every level is validated at submit.
 
 - **Several tasks per map item:** `map:` with `tasks:` (a body) instead of
   one task - `research[0]` -> `write[0]`, ... per item; the item's result is

@@ -100,13 +100,24 @@ async def resolve_task_parameters(redis, task: Dict, workflow_id: str) -> Dict:
         inputs = task['params'].get('inputs', {})
         explicit = set(inputs) if isinstance(inputs, dict) else set()
         id_to_key = {v: k for k, v in (await task_keys(redis, workflow_id)).items()}
+        # a dependency from the same map item / loop iteration appears under the
+        # name the author wrote in the body (inputs["research"], not "research[0]")
+        from . import run_graph, scopes
+        graph = await run_graph.load(redis, workflow_id)
+        me_scope = task.get('scope')
+
+        def input_name(dep_id):
+            dep = graph.task(dep_id) if graph else None
+            if dep and me_scope and dep.get('scope') == me_scope:
+                return scopes.author_name(dep)
+            return id_to_key.get(dep_id, dep_id)
 
         # with a join rule: which dependencies completed, failed, were skipped...
         join_summary: Dict[str, list] = {}
 
         # Fetch results from each dependency (only completed ones have a result to pass on)
         for dep_id in dependencies:
-            dep_key = id_to_key.get(dep_id, dep_id)
+            dep_key = input_name(dep_id)
             task_status = await redis.hgetall(
                 default_sharding.get_task_key(dep_id, workflow_id).encode()
             )

@@ -43,3 +43,34 @@ def test_map_and_loop_rewrite_as_before():
         {"t": {"v": "hi"}, "s": "is hi"}
     with pytest.raises(loops.LoopError, match="no 'x'"):
         loops.rewrite("${previous.x}", 1, local, {})
+
+
+def test_an_outer_level_rewrites_a_nested_body_but_leaves_its_own_placeholders():
+    loop_task = {"key": "polish", "type": "loop", "dependencies": ["draft"], "loop": {
+        "start": "${draft}", "max_iterations": 3,
+        "tasks": [{"key": "grow", "dependencies": [], "params": {
+            "p": "${previous}", "d": "${draft.text}", "i": "${item}", "n": "${iteration}"}}]}}
+    out = scopes.instance(loop_task, ids={"draft": "id-d", "polish": "id-p"}, suffix="[0]",
+                          values={"item": "a", "item_index": 0}, fields=["item"])
+    assert out["dependencies"] == ["id-d"]
+    spec = out["loop"]
+    assert spec["start"] == "${draft[0]}" and spec["start_task"] == "id-d"
+    body = spec["tasks"][0]
+    assert body["key"] == "grow[0]" and body["base_key"] == "grow"
+    # the map's ${item} is filled in, the loop's own ${previous} / ${iteration} stay
+    assert body["params"] == {"p": "${previous}", "d": "${draft[0].text}", "i": "a", "n": "${iteration}"}
+
+
+def test_a_nested_map_keeps_its_item():
+    map_task = {"key": "fan", "map": "${previous.items}", "dependencies": [],
+                "params": {"x": "${item}", "p": "${previous}"}}
+    out = scopes.instance(map_task, ids={"fan": "id-f"}, suffix="#2",
+                          values={"iteration": 2}, references={"previous": "total#1"}, fields=["previous"])
+    assert out["map"] == "${total#1.items}"                       # the item list: the loop's scope
+    assert out["params"] == {"x": "${item}", "p": "${total#1}"}   # its own ${item} stays
+
+
+def test_depth():
+    assert scopes.depth({"key": "x"}) == 0
+    inner = {"key": "l", "loop": {"tasks": [{"key": "a"}]}}
+    assert scopes.depth({"map": [1], "tasks": [inner]}) == 2
