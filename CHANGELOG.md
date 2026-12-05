@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
+
+Agents and models: an agent loop in Python (`gz.agent`) with native tool
+calling, an OpenAI-compatible handler for Gemini / Gemma, OpenAI, vLLM and
+others, the planner pattern, and every agentic example also for a local
+model. A loop with branches in its body - the shape of an agent loop - no
+longer skips itself. The README and the Python API doc are reworked.
+
+**Upgrading:** a validation task's `on_failure` other than `skip`, `block`,
+`fail` or `continue` is an error at submit (a typo let the dependents run).
+Every LLM result has its text in `.response` (Ollama and vLLM chat results
+gained it; `.message` / `.text` are still there). `examples/agentic/07_planner`
+is now plan + map; the example that adds tasks at run time is
+`09_dynamic_planner`.
 
 ### Added
 
