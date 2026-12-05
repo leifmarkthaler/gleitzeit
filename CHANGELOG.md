@@ -8,9 +8,16 @@
   items)` takes any function adding tasks for one element (`research(q)` ->
   `write(notes)`), including a `gz.loop` or `gz.map` - a map with a body;
   `gz.loop` bodies may hold maps and loops (up to 3 levels).
-- `gz.item` (a map's element in Python; documented, but not exported).
+- `gz.item` - a map's element in Python (it was documented but missing).
 - `GLEITZEIT_NODE_ID`: this machine's name in worker ids (default: the host
   name).
+- **Documentation rewritten** and checked against the code: an index
+  (docs/README.md), a workflow definition reference (docs/workflows.md), the
+  CLI, the HTTP API and configuration (docs/cli.md, api.md,
+  configuration.md), branching (docs/patterns/branching.md), events, one page
+  per handler, and a new architecture overview. Outdated analyses moved to
+  docs/archive/0.1/. A test (tests/test_docs.py) keeps links, workflow
+  snippets and examples valid.
 
 ### Changed
 
@@ -49,6 +56,23 @@
 - Archiving left a map's or loop's once-guards (`tasks:expanded`,
   `tasks:loop_steps`, `tasks:collected`) in Redis.
 - Archiving left a run's retry-budget refill key in Redis.
+- **A map nested in a map body never finished** when it was not the body's
+  last task: its instances inherited the collector's "not the item's final
+  task" mark and were not counted.
+- A failed `validation/assert` (or an invalid condition) was retried 3 times;
+  it now fails at once (`[TASK_VALIDATION_FAILED]`).
+- HTTP: a status outside `expected_status` was retried even when it was a
+  4xx; it is now reported as `HTTP <status> from <url>` and decided like any
+  HTTP status (4xx fails at once, 5xx is retried).
+- Ollama / vLLM: with the circuit breaker open, a task raised an internal
+  error instead of failing with `[PROVIDER_NOT_AVAILABLE]` (retried later).
+- `retry: {jitter: false}` was ignored. Keys and values inside `retry:` are
+  checked at submit (`max_atempts` -> did you mean `max_attempts`?).
+- A fractional `timeout` was cut off (2.5 -> 2); it is rounded up. A
+  workflow without `name:` is an error (it became `unnamed`).
+- The shipped configs had settings nothing reads: `handlers.http.config`
+  (`allowed_hosts` did not restrict anything), `default_model` (`model` is a
+  required parameter), the Ollama `circuit_breaker.enabled` (always on).
 - The shipped configs set per-worker handler timeouts
   (`workers: - task_execution: handler_configs: python/v1: default_timeout`)
   that never applied - a task's timeout is decided when its workflow loads,
