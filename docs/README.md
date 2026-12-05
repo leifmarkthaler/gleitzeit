@@ -22,7 +22,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 
 ## Python
 
-- [PYTHON_API.md](PYTHON_API.md) - workflows as Python functions: `@gleitzeit.task`, `gz.map`, `gz.loop`, combinators, run results
+- [PYTHON_API.md](PYTHON_API.md) - workflows in Python: `@gz.task`, `gz.map`, `gz.loop`, combinators, run results, auditing a run
 - [CLIENT_GUIDE.md](CLIENT_GUIDE.md) - `GleitzeitClient`: every method, live events
 
 ## Running Gleitzeit

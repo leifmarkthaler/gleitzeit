@@ -1,69 +1,66 @@
-# Using Gleitzeit from Python
+# Workflows in Python
 
-Two levels, both through the API (with the API token):
-
-- **Workflows as Python functions** - `@gleitzeit.task`, `@gleitzeit.workflow`
-  and task helpers (`shell`, `http`, ...). For writing and running workflows.
-- **`GleitzeitClient`** - the complete API: submit definitions, status, events,
-  cancel, resume, replay, lineage, metrics. See [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
-
-Both produce and run the same thing as a YAML file
-([workflows.md](workflows.md)). `import gleitzeit` and `import gleitzeit as gz`
-are the same module; the examples use both.
-
-## Workflows as functions
+Write a workflow as Python functions: tasks are functions, passing one
+task's result to another makes a dependency. It becomes the same definition
+as a YAML file ([workflows.md](workflows.md)) and runs the same way - on the
+workers, with retries, in the UI, recorded, archived, replayable.
 
 ```python
-import gleitzeit
-from gleitzeit import shell
+import gleitzeit as gz
+```
 
-@gleitzeit.task
-def load():
-    return {"rows": [1, 2, 3]}
+For the complete API (submit any definition, status, events, cancel, replay,
+lineage, metrics) there is [GleitzeitClient](CLIENT_GUIDE.md).
 
-@gleitzeit.task
-def total(data, factor=1):
-    return sum(data["rows"]) * factor
+## A first workflow
 
-@gleitzeit.workflow
-def report(factor=2):
-    t = total(load(), factor=factor)          # load's result goes into total
-    shell("echo", f"total: {t}", name="say")    # ... and total's into the command
+```python
+import gleitzeit as gz
 
-run = report.run(factor=3)                    # submit, wait, collect
-print(run["total"])                           # 18
-print(run["say"].stdout)                      # total: 18
+@gz.task
+def numbers():
+    return list(range(10))
+
+@gz.task
+def total(values):
+    return sum(values)
+
+@gz.workflow
+def hello():
+    return total(numbers())       # numbers' result goes into total
+
+run = hello.run()                 # submit, wait, collect
+print(run.result)                 # 45 - the result of what the workflow returned
+print(run["numbers"])             # [0, 1, ..., 9] - any task's result by name
 ```
 
 ### How it works
 
-`report.run()` calls the workflow function **once, locally**, only to record
+`hello.run()` calls the workflow function **once, locally**, only to record
 which tasks exist. Calling a task there does not run it - it returns a
-**reference** to its future result (`${load}`). Passing a reference to another
-task, or putting it into a string, makes that task depend on it. The recorded
-graph is an ordinary workflow definition:
+**reference** to its future result (`${numbers}`). Passing a reference to
+another task, or putting it into a string, makes that task depend on it. The
+recorded graph is an ordinary workflow definition:
 
 ```python
-report.to_dict(factor=3)    # {"name": "report", "tasks": [{"name": "load", ...}, ...]}
-report.to_yaml(factor=3)    # the same as YAML - `gleitzeit submit` runs it
+hello.to_dict()     # {"name": "hello", "tasks": [{"name": "numbers", ...}, {"name": "total", ...}]}
+hello.to_yaml()     # the same as YAML - `gleitzeit submit` runs it
 ```
 
-Gleitzeit then runs it like any other workflow: on the workers, with retries,
-in the UI, archived, replayable.
-
 The workflow's name is the function's name and its docstring the
-description; `@gleitzeit.workflow(name="nightly-report", description="...")`
-sets them.
+description; `@gz.workflow(name="nightly-report", description="...")` sets
+them. A workflow function may take arguments: `report.run(3)` passes them on.
 
 ### The one rule
 
 Inside a workflow function results are references, not values - nothing has
-run yet. So `if total(data) > 10:` or `for row in load():` cannot work (you get
-a `DefinitionError` saying so). Decide inside a task instead. Plain Python
-values are fine: loops over arguments of the workflow build tasks dynamically:
+run yet. So `if total(data) > 10:` or `for row in load():` cannot work (you
+get a `DefinitionError` saying so). Decide inside a task, with
+[`gz.when`](#combinators), or let a [map](#map) go over the items. Plain Python
+values are fine - loops over the workflow's arguments build tasks:
 
 ```python
-@gleitzeit.workflow
+@gz.workflow
 def word_counts(texts):
     for i, text in enumerate(texts):
         word_count(text, name=f"count_{i}")
@@ -71,10 +68,10 @@ def word_counts(texts):
 
 ## Tasks
 
-### `@gleitzeit.task` - a Python function
+### `@gz.task` - a Python function
 
 ```python
-@gleitzeit.task(timeout=120, retry=2, env={"MODE": "fast"})
+@gz.task(timeout=120, retry=2, env={"MODE": "fast"})
 def total(data, factor=1):
     return sum(data["rows"]) * factor
 ```
@@ -90,18 +87,18 @@ function - for tests, no Gleitzeit needed.
 
 A task's name is its function name (`count`, `count_2`, ... when used several
 times); pass `name=` to choose: `total(data, name="sum_a")`, or set a default
-with `@gleitzeit.task(name=...)`. Two tasks with the same explicit name are a
+with `@gz.task(name=...)`. Two tasks with the same explicit name are a
 `DefinitionError`.
 
 ### Other task types
 
 | | Task type | Result |
 |---|---|---|
-| `shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
-| `http(url, method="get", headers=, json=, ...)` | an HTTP request ([http](handlers/http.md)) | the response |
-| `ollama(prompt, model, ...)` | a local LLM ([ollama](handlers/ollama.md)) | `.response` |
-| `python(code, env=, **inputs)` | Python code as text ([python](handlers/python.md)); keyword arguments arrive in `inputs` | `result` |
-| `custom(type, method=, **params)` | any task type, e.g. `custom("timer", method="timer/sleep", duration=5)` or `custom("vllm", ...)` | |
+| `gz.shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
+| `gz.http(url, method="get", headers=, json=, ...)` | an HTTP request ([http](handlers/http.md)) | the response |
+| `gz.ollama(prompt, model, think=, ...)` | a local model through Ollama ([ollama](handlers/ollama.md)) | `.response` |
+| `gz.python(code, env=, **inputs)` | Python code as text ([python](handlers/python.md)); keyword arguments arrive in `inputs` | `result` |
+| `gz.custom(type, method=, **params)` | any task type, e.g. `gz.custom("timer", method="timer/sleep", duration=5)` | |
 
 All of them, and task functions, accept `name=`, `depends_on=[...]` (order
 without passing data) and `join=`, `optional=`, `cancel_remaining=`
@@ -109,6 +106,14 @@ without passing data) and `join=`, `optional=`, `cancel_remaining=`
 (seconds, 1-3600; default: the handler's configured default, else 300) and
 `retry=` (the number of retries of transient errors) - for task functions
 these go on the decorator.
+
+A model call you use often is best a helper of your own - it only adds a task,
+so it reads like a task type:
+
+```python
+def ask(prompt):
+    return gz.ollama(prompt, "qwen3.5:4b", think=False, timeout=180, retry=2)
+```
 
 ### References
 
@@ -129,39 +134,67 @@ the `${...}` text.
 of the workflow; otherwise it stays text - an f-string like `f"${price}"` in
 Python code stays Python, `${HOME}` in a shell script stays a shell variable.
 `$${...}` is always the literal text `${...}`. `${workflow.id}` and
-`${workflow.name}` are filled in at run time, as in YAML - e.g. for a planner
-task that adds tasks to its own run with `client.add_tasks`.
+`${workflow.name}` are filled in at run time, as in YAML.
 
-## Map, loops and join rules
+## Patterns
 
-The same as in YAML ([map](patterns/map.md), [loops](patterns/loop.md),
-[join rules](patterns/join_rules.md)), as functions - `import gleitzeit as gz`:
+The same patterns as in YAML ([map](patterns/map.md), [loops](patterns/loop.md),
+[join rules](patterns/join_rules.md), [branching](patterns/branching.md)), as
+functions.
+They nest, up to 3 levels.
 
 ```python
-import gleitzeit as gz
-
 @gz.workflow
 def research(topic):
     questions = decompose(topic)
-    findings = gz.map(investigate, questions)          # one task per question, results in order
+    findings = gz.map(investigate, questions)           # one task per question, results in order
     report = synthesize(findings)
-
-    return gz.loop(review, start=report,               # review(report), review(...) ...
-                   until="approved == True",          # a field of review's result
+    return gz.loop(review, start=report,                # review(report), review(...) ...
+                   until="approved == True",           # a field of review's result
                    max_iterations=3)
-
-run = research.run("Spinal infections")
-print(run.result)                                      # what the workflow returned
 ```
 
-| | |
-|---|---|
-| `gz.map(fn, items, ...)` | one task per element of `items` (a result, a field of it, or a list), in parallel; the result is the list of results, in order. `fn` is a `@gz.task` (the element goes to its first parameter not given) or any function adding tasks for one element and returning its last: `gz.map(lambda doc: gz.shell("claude", "-p", f"Summarise {doc}"), docs)`, several tasks, or a `gz.loop` / `gz.map` (nesting). Other arguments are the same for every element; `gz.item_index` is the position. `max_items=` (default 100, up to 1000), `join=`, `cancel_remaining=`, `name=` |
-| `gz.loop(body, start=, until=, max_iterations=, on_limit=, name=)` | `body` is a `@gz.task` (called with the previous result) or a function that adds the iteration's tasks and returns its last one; `previous` is its argument (iteration 1: `start`), `gz.iteration` the number. `until` is an expression over the iteration's result fields (`approved == True`) or its tasks by name (`critique.approved == True`); the loop's result is the last iteration's |
-| `join=`, `optional=`, `cancel_remaining=` | on every task. With a rule that lets a task run without all of its dependencies (`all_done`, `any_succeeded`, ...), an argument that is another task's result is `None` if that task did not complete |
-| `return` in the workflow function | `run.result` is that task's result |
+### Map
 
-A loop body with several tasks:
+`gz.map(fn, items)` runs `fn` once per element of `items` - a task's result, a
+field of it, or a list - in parallel; its result is the list of the elements'
+results, in order.
+
+- `fn` is a `@gz.task` (the element goes to its first parameter not given -
+  `gz.map(total, rows, factor=2)`) or any function adding tasks for one
+  element and returning its last: one task
+  (`lambda doc: ask(f"Summarise {doc}")`), several, or a `gz.loop` / `gz.map`.
+- Each element's tasks are named with the position: `investigate[0]`,
+  `investigate[1]`, ...; the map's own name holds the list. Tasks inside a
+  map are not visible outside it - use the map's result.
+- `gz.item` is the element (a placeholder, filled in per element),
+  `gz.item_index` its position. In a map nested inside `fn` they are the inner
+  map's; to use the outer element there, make it a task's result first.
+- `max_items=` (default 100, up to 1000) - a longer list fails the map task;
+  `join=` / `cancel_remaining=` apply to the elements: with
+  `join="all_done"` a failure stays in its element (`None` in the list).
+
+```python
+def answer(question):                                   # several tasks per element
+    return write_up(notes_on(question))                 # the element's result: its last task
+answers = gz.map(answer, questions, join="all_done")
+```
+
+### Loops
+
+`gz.loop(body, start=, until=, max_iterations=, on_limit=)` repeats `body`
+until `until` holds, at most `max_iterations` times; its result is the last
+iteration's.
+
+- `body(previous)` adds one iteration's tasks and returns the last one;
+  `previous` is the previous iteration's result (in the first: `start`),
+  `gz.iteration` its number. A `@gz.task` works as a body too.
+- `until` is an expression over the iteration's result fields
+  (`"approved == True"`) or its tasks by name
+  (`"critique.approved == True"`). Without it the loop runs
+  `max_iterations` times.
+- Iterations are named `critique#1`, `critique#2`, ...; in a map
+  `revise[0]#2` (iteration 2 for element 0).
 
 ```python
 def improve(previous):
@@ -171,57 +204,29 @@ def improve(previous):
 final = gz.loop(improve, start=draft(), until="critique.approved == True", max_iterations=3)
 ```
 
-Several tasks per element, and maps and loops inside each other (up to 3
-levels):
+### Join rules
 
-```python
-def investigate(q):
-    return write_up(notes_on(topic, q))     # the element's result: its last task
-answers = gz.map(investigate, questions, join="all_done")   # a failure stays in its element
-
-def rnd(previous):
-    return merge(gz.map(ask, models), previous)      # a map in every iteration
-final = gz.loop(rnd, start="", max_iterations=3)
-```
-
-Each element's tasks get the element's position as a suffix: `write_up[0]`,
-`write_up[1]`, ...; loop iterations `critique#1`, `critique#2`; nested ones
-combine both (`revise[0]#2`: iteration 2 of the loop for element 0). These names show up in the UI, in `run.tasks` and in
-`run.results`; the map's own name (`investigate`) holds the list. Tasks inside
-a body are not visible outside it - use the map's / loop's result.
-
-The element is a placeholder (`${item}`), filled in per element - and
-`gz.item` is the same placeholder, `gz.item_index` the position. In a map
-nested inside `fn` it means the inner map's element, also where you pass the
-outer function's argument. To use the outer element in an inner map, make it
-a task's result first:
-
-```python
-def per_question(q):
-    question = keep(q)                                    # the outer element, as a result
-    return gz.map(lambda m: ask(question, m), models)     # ask(q, m) would get m twice
-answers = gz.map(per_question, questions)                 # [[q1 x each model], [q2 x ...]]
-```
-
-A map is limited to `max_items` elements (default 100, up to 1000); a longer
-list fails the map task, naming the number. A map with a body is the same as
-`map:` with `tasks:` in YAML ([map.md](patterns/map.md#several-tasks-per-item));
-`to_yaml()` shows it.
+When a task may run, given how its dependencies ended - `join="all_done"`
+(after all, however they ended), `"any_succeeded"`, `"first_succeeded"`,
+`{"min_succeeded": 2}`; `optional=True` (its failure does not fail the run);
+`cancel_remaining=True` (stop the others once the join is met). With a rule
+that lets a task run without all of its dependencies, an argument that is
+another task's result is `None` if that task did not complete. See
+[join rules](patterns/join_rules.md).
 
 ### Combinators
 
 Common multi-agent patterns as functions - each returns a result you pass on
 like any other, and each is built from the pieces above (map, join rules,
-validation, signals), so YAML can do the same:
+validation, signals, loops), so YAML can do the same:
 
 ```python
-answer   = gz.first(ask, ["haiku", "sonnet"])          # a race: the first answer, the others stop
-answer   = gz.first(ask_claude(q), ask_local(q))       # ... also between different tasks
-verdicts = gz.quorum(2, judge, [draft, draft, draft])  # the first 2 of 3 judgements
-results  = gz.all(a(), b(), c(), tolerate=True)        # all of them; a failed one is None
-decision = gz.approval("publish-post", after=draft)    # waits for: gleitzeit signal send <run> publish-post
-reply    = gz.when("category == 'bug'", ticket,        # decided at run time
-                   then=file_bug, otherwise=answer)
+answer   = gz.first(ask, ["first prompt", "second prompt"])   # a race: the first answer, the others stop
+verdicts = gz.quorum(2, judge, [draft, draft, draft])         # the first 2 of 3 judgements
+results  = gz.all(a(), b(), c(), tolerate=True)               # all of them; a failed one is None
+decision = gz.approval("publish-post", after=draft)           # waits for: gleitzeit signal send <run> publish-post
+reply    = gz.when("category == 'bug'", ticket,               # decided at run time
+                   then=file_bug, otherwise=answer_it)
 ```
 
 | | result | built from |
@@ -235,7 +240,7 @@ reply    = gz.when("category == 'bug'", ticket,        # decided at run time
 `then` / `otherwise` are a `@gz.task` (called with the value) or a function
 that adds tasks and returns the branch's result.
 
-## Running
+## Running and results
 
 ```python
 run = report.run(api_url="http://server:8000", api_key="...", timeout=600)
@@ -244,8 +249,8 @@ workflow_id = report.submit()             # don't wait (submit_async in async co
 
 run.status                                # "completed", "completed_with_skips", "failed", ... ("timeout")
 run.ok                                    # finished without failure (completed, also with skips)
-run["say"]                                # a result; TaskFailed if that task did not complete
 run.result                                # the result of what the workflow function returned
+run["say"]                                # a task's result; TaskFailed if that task did not complete
 run.results                               # {task name: result} of the completed tasks
 run.errors                                # {task name: error}
 run.tasks                                 # {task name: its status, error, times, ...}
@@ -255,7 +260,7 @@ run.workflow_id                           # for the UI, the client, replay
 `run()` submits, waits up to `timeout` seconds (default 300) and collects the
 results. A run that is still going then has the status `"timeout"` - it goes
 on running; look at it later in the UI or with the client. The statuses a run
-can end in: `completed`, `completed_with_skips` (a check skipped a branch),
+can end in: `completed`, `completed_with_skips` (a branch was skipped),
 `completed_with_failures` (a join rule tolerated a failure), `failed`,
 `cancelled`.
 
@@ -268,17 +273,48 @@ the token is found as for the client (`GLEITZEIT_API_TOKEN`, `auth.token` in
 Workflow files (YAML or JSON) run the same way and return the same `Run`:
 
 ```python
-run = gleitzeit.run_file("examples/claude_text_workflow.yaml", timeout=600)
-print(run["edit"].stdout)
-run = await gleitzeit.run_file_async("hello.yaml")      # in async code
+run = gz.run_file("examples/claude_text_workflow.yaml", timeout=600)
+run = await gz.run_file_async("hello.yaml")      # in async code
 ```
+
+## Auditing a run
+
+Every run records its graph as a hash-chained history: the workflow as
+submitted, then each map expansion, loop iteration and task added at run time,
+with its cause. The client reads it, checks it, and replays or resumes runs:
+
+```python
+import asyncio
+from gleitzeit.client import GleitzeitClient
+
+async def audit(workflow_id):
+    async with GleitzeitClient() as client:
+        history = await client.get_workflow_history(workflow_id, verify=True)
+        print("verified:", history["verified"])          # re-hashed: nothing was changed
+        for version in history["versions"]:
+            print(version["version"], version["cause"], version["tasks"])
+        # 0 {'kind': 'submitted'} ['numbers', 'total']
+
+asyncio.run(audit(run.workflow_id))
+```
+
+| | |
+|---|---|
+| `client.get_workflow_history(id, verify=True)` | the versions of the run's graph, each with its cause, tasks and content hash; `verified` |
+| `client.get_workflow_graph(id, version=)` | the graph at a version: tasks, dependencies, which version added each |
+| `client.replay_workflow(id, from_task=, workflow=)` | a new run linked to this one: `from_task` and everything after it runs again (or what changed in a corrected `workflow`); the rest reuses this run's results |
+| `client.retry_workflow(id)` | resume a failed run after fixing the cause: its failed tasks run again, then the ones they blocked; completed tasks are not run again |
+| `client.get_lineage(id)` | where the run comes from (the runs it was replayed from) and its replays |
+
+The same is in the web UI (each run's History section) and in the
+[run history](features/run_history.md) and [replay](features/replay.md) docs.
 
 ## Errors
 
 | | raised | when |
 |---|---|---|
-| `gleitzeit.DefinitionError` | while building (`run()`, `to_dict()`, ...), before anything is submitted | the workflow cannot be built as written: a result used as a value (`if total(x) > 3`), a task function using a variable of your script, a name used twice, a body that does not return its last task, a workflow without tasks |
-| `gleitzeit.TaskFailed` | reading `run["name"]` or `run.result` | that task did not complete (failed, skipped, cancelled, ...); the message has its status and error |
+| `gz.DefinitionError` | while building (`run()`, `to_dict()`, ...), before anything is submitted | the workflow cannot be built as written: a result used as a value (`if total(x) > 3`), a task function using a variable of your script, a name used twice, a body that does not return its last task, a workflow without tasks |
+| `gz.TaskFailed` | reading `run["name"]` or `run.result` | that task did not complete (failed, skipped, cancelled, ...); the message has its status and error |
 
 A task that fails does not raise by itself: `run()` returns, `run.ok` is
 False and `run.errors` says what went wrong:
@@ -289,70 +325,66 @@ if not run.ok:
     print(run.status, run.errors)   # failed {'total': '[TASK_EXECUTION_FAILED] Python execution failed: ...'}
 ```
 
-A definition the server refuses (an unknown parameter in a `custom(...)`
+A definition the server refuses (an unknown parameter in a `gz.custom(...)`
 task, a `timeout` above 3600) also ends the run `failed`, with the reason in
 `run.errors["(workflow)"]`.
 
 ## Walkthrough: an LLM pipeline
 
-Fetch posts, summarise each one with Claude - all in parallel - and combine
-the summaries. It uses the Claude Code CLI through `shell` (installed and logged
-in); `ollama(...)` works the same way with a local model.
+Fetch posts, summarise each one with a local model - all in parallel - and
+combine the summaries:
 
 ```python
-import gleitzeit
-from gleitzeit import http, shell
+import gleitzeit as gz
 
 
-def claude(prompt, name):
-    """A helper that adds a task: one Claude Code CLI call, text only."""
-    return shell("claude", "-p", prompt, "--model", "haiku", "--tools", "",
-                 name=name, timeout=180, retry=2)
+def ask(prompt):
+    """A helper that adds a task: one call to the local model."""
+    return gz.ollama(prompt, "qwen3.5:4b", think=False, timeout=180, retry=2)
 
 
-@gleitzeit.task
+@gz.task
 def pick(posts, count):
     return [{"title": p["title"], "body": p["body"]} for p in posts[:count]]
 
 
-@gleitzeit.task
+@gz.task
 def report(summaries):
-    return "\n".join(f"- {s['stdout']}" for s in summaries)
+    return "\n".join(f"- {s['response'].strip()}" for s in summaries)
 
 
-@gleitzeit.workflow
+@gz.workflow
 def digest(count=3):
-    """Fetch posts, summarise each with Claude in parallel, combine."""
-    posts = pick(http("https://jsonplaceholder.typicode.com/posts"), count)
-    summaries = [
-        claude(f"Summarise this post in one sentence:\n\n{posts[i]}", name=f"summary_{i}")
-        for i in range(count)
-    ]
-    report(summaries)
+    """Fetch posts, summarise each in parallel, combine."""
+    posts = pick(gz.http("https://jsonplaceholder.typicode.com/posts"), count)
+    summaries = gz.map(lambda post: ask(f"Summarise this post in one sentence:\n\n{post}"), posts)
+    return report(summaries)
 
 
 run = digest.run(count=3)
-print(run["report"])
+print(run.result)
 ```
 
 What happens:
 
-- **The graph:** `http` -> `pick` -> `summary_0`, `summary_1`, `summary_2` (in
+- **The graph:** `http` -> `pick` -> `ollama[0]`, `ollama[1]`, `ollama[2]` (in
   parallel) -> `report`. Nobody wrote `depends_on` - it follows from what is
-  passed where.
-- **`claude()` is a plain helper function**, not a task: it only calls
-  `shell(...)`, so it can be used like a task type of its own.
-- **`posts[i]`** is `${pick.0}`, `${pick.1}`, ... - one post each. The loop runs
-  while the graph is built; `count` is an ordinary value.
-- **`report(summaries)`** gets a list of three references and receives three
-  results.
+  passed where. How many summaries there are is decided when `pick` has run.
+- **`ask()` is a plain helper function**, not a task: it only adds an
+  `ollama` task, so it reads like a task type of its own. For another model,
+  change only the helper - e.g. the Claude Code CLI through
+  `gz.shell("claude", "-p", prompt, ...)`.
 - **Retries:** `retry=2` repeats a summary that fails transiently (e.g. a
   timeout); a failing `pick` (an error in the code) fails at once.
-- **Afterwards:** the run is in the UI with each step's input and output. A
-  summary can be replayed alone, or the run re-run from `pick` with a changed
-  prompt - the fetched posts are reused (see [features/replay.md](features/replay.md)).
+- **Afterwards:** the run is in the UI with each step's input and output, and
+  its history shows the map adding the three summaries after `pick`. The run
+  can be replayed from `report` with a changed format - the posts and the
+  summaries are reused (`client.replay_workflow(run.workflow_id,
+  from_task="report")`).
 
 ## More examples
 
-[examples/11_python_workflows.py](../examples/11_python_workflows.py):
-sequential and parallel tasks, dynamic workflows, shell tasks, failures, YAML.
+- [examples/11_python_workflows.py](../examples/11_python_workflows.py):
+  sequential and parallel tasks, dynamic workflows, shell tasks, failures, YAML.
+- [examples/agentic/](../examples/agentic/README.md): agentic patterns - fan-out,
+  race, vote, reflection, router, approval, planner.
