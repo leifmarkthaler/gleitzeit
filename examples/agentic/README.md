@@ -15,6 +15,7 @@ CLI (shell handler) and a local model via Ollama.
 | [05_router.yaml](05_router.yaml) | classify, run only the matching branch, merge | validation `on_failure: skip`, `any_succeeded` | `gz.when` |
 | [06_human_approval.yaml](06_human_approval.yaml) | a person approves before it continues | `signal/wait`, `gleitzeit signal send` | `gz.approval` |
 | [07_planner.yaml](07_planner.yaml) | an agent decides the steps; the run grows | `${workflow.id}`, `client.add_tasks` | - |
+| [08_answer_and_review.yaml](08_answer_and_review.yaml) | per question a draft, then critique and revise until approved - several steps and a loop per item | `map` with `tasks:`, a `loop` in the body | `gz.map(fn)` with `gz.loop` inside - [08_answer_and_review.py](08_answer_and_review.py) |
 
 The Python column names the function that builds the same pattern
 ([PYTHON_API.md](../../docs/PYTHON_API.md)); the examples themselves are YAML.

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- examples/agentic/08_answer_and_review (YAML and Python): per question a draft,
+  then critique and revise until approved - several steps and a loop per map item.
+
 ### Fixed
 
 - A validation task's `on_failure` was not checked: a typo (`skp`) let its

@@ -1,0 +1,88 @@
+# Several steps per item, with a loop inside each item (map body + nesting):
+# per question a draft answer, then critique and revise until a reviewer
+# approves it - at most 2 rounds. Questions run in parallel; a question whose
+# calls fail ends as None, the others are kept.
+#
+#   gleitzeit submit --show-result examples/agentic/08_answer_and_review.yaml
+#
+# Needs: Claude Code CLI. Per question 1 + up to 4 calls with Haiku.
+#
+# Tasks per question: draft[0] -> polish[0] -> critique[0]#1, revise[0]#1, ...
+# Inside the loop ${previous} is the loop's (the last revision), ${item} the
+# map's (the question).
+
+name: agentic-answer-and-review
+tasks:
+  - name: questions
+    type: python
+    params:
+      code: |
+        result = ["What is a consumer group in Redis Streams?",
+                  "Why does content addressing make a history tamper-evident?"]
+
+  - name: per_question
+    depends_on: [questions]
+    map: ${questions}
+    max_items: 10
+    join: all_done                    # a failed question gives None, the rest is kept
+    tasks:
+      - name: draft
+        type: shell
+        timeout: 180
+        params:
+          command: claude
+          args: [-p, "Answer in two sentences for a beginner: ${item} Answer with the text only.",
+                 --model, haiku, --tools, ""]
+
+      - name: polish                  # the question's result: the last revision
+        depends_on: [draft]
+        loop:
+          start: ${draft}
+          tasks:
+            - name: critique
+              type: shell
+              timeout: 180
+              params:
+                command: claude
+                args:
+                  - -p
+                  - |
+                    Question: ${item}
+
+                    Review the answer below. If it answers the question correctly, clearly and
+                    in under 60 words, answer only APPROVED. Otherwise list at most two fixes.
+
+                    ${previous.stdout}
+                  - --model
+                  - haiku
+                  - --tools
+                  - ""
+            - name: revise
+              depends_on: [critique]
+              type: shell
+              timeout: 180
+              params:
+                command: claude
+                args:
+                  - -p
+                  - |
+                    Review: ${critique.stdout}
+
+                    If the review is APPROVED, return the answer below unchanged. Otherwise
+                    rewrite it applying the fixes. Answer with the text only.
+
+                    ${previous.stdout}
+                  - --model
+                  - haiku
+                  - --tools
+                  - ""
+          until: 'critique.stdout.strip().upper() == "APPROVED"'
+          max_iterations: 2
+
+  - name: faq
+    depends_on: [questions, per_question]
+    type: python
+    params:
+      code: |
+        result = {q: (a or {}).get("stdout", "(failed)").strip()
+                  for q, a in zip(inputs["questions"], inputs["per_question"])}
