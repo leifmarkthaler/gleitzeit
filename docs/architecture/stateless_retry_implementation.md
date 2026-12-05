@@ -134,7 +134,7 @@ TaskExecutionWorker no longer exist.
 ### Per-Task Configuration (the usual way)
 ```yaml
 tasks:
-  - id: fetch
+  - name: fetch
     type: http
     method: http/get
     params:

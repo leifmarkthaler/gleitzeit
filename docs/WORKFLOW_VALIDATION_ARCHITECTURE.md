@@ -40,7 +40,7 @@ Returns validation result to user
 ```yaml
 name: Simple Python Task
 tasks:
-  - id: hello
+  - name: hello
     type: python
     params:
       code: |
@@ -211,7 +211,7 @@ async def validate_workflow(request: WorkflowValidateRequest):
 ```bash
 curl -X POST http://localhost:8000/workflows/validate \
   -H "X-API-Key: $(gleitzeit token)" -H "Content-Type: application/json" \
-  -d '{"workflow": {"name": "Simple", "tasks": [{"id": "hello", "type": "python", "params": {"code": "result = 1"}}]}}'
+  -d '{"workflow": {"name": "Simple", "tasks": [{"name": "hello", "type": "python", "params": {"code": "result = 1"}}]}}'
 ```
 
 `POST /workflows/submit` does not run this check itself - the WorkflowLoader runs the same transform + validation when it picks up the workflow; a run that fails it gets status `failed` with the errors in `error`.

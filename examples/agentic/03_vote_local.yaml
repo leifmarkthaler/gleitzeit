@@ -7,7 +7,7 @@
 
 name: agentic-vote-local
 tasks:
-  - id: judge
+  - name: judge
     map: [1, 2, 3]                    # three samples of the same question
     max_items: 5
     join: {min_succeeded: 2}          # two answers are enough for a majority
@@ -21,7 +21,7 @@ tasks:
         Review: "The setup took two minutes and the docs answered every question."
         Is this review positive? Answer with one word: yes or no.
 
-  - id: verdict
+  - name: verdict
     depends_on: [judge]
     type: python
     params:

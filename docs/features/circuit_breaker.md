@@ -233,7 +233,7 @@ elif breaker.is_closed():
 ```yaml
 name: llm-workflow-with-circuit-breaker
 tasks:
-  - id: generate_summary
+  - name: generate_summary
     type: ollama
     method: ollama/generate
     params:

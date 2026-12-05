@@ -22,7 +22,7 @@ async def main():
             'tasks': [
                 # These three tasks run in parallel
                 {
-                    'id': 'task_a',
+                    'name': 'task_a',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -34,7 +34,7 @@ print(f"Task A completed: {result}")
                     }
                 },
                 {
-                    'id': 'task_b',
+                    'name': 'task_b',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -46,7 +46,7 @@ print(f"Task B completed: {result}")
                     }
                 },
                 {
-                    'id': 'task_c',
+                    'name': 'task_c',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -59,7 +59,7 @@ print(f"Task C completed: {result}")
                 },
                 # This task waits for all three to complete
                 {
-                    'id': 'combine',
+                    'name': 'combine',
                     'type': 'python',
                     'depends_on': ['task_a', 'task_b', 'task_c'],
                     'params': {

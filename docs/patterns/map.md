@@ -5,14 +5,14 @@ request per customer - in parallel, and collect the results in order.
 
 ```yaml
 tasks:
-  - id: find_documents
+  - name: find_documents
     type: python
     params:
       code: |
         import pathlib
         result = sorted(str(p) for p in pathlib.Path("docs").glob("*.md"))
 
-  - id: summarise                       # one task per document
+  - name: summarise                       # one task per document
     depends_on: [find_documents]
     map: ${find_documents}              # the list (or ${task.field}, or a literal list)
     max_items: 50                       # required: a run stays bounded
@@ -21,7 +21,7 @@ tasks:
       command: claude
       args: [-p, "Summarise ${item}", --tools, ""]
 
-  - id: index                           # waits for all of them
+  - name: index                           # waits for all of them
     depends_on: [summarise]
     type: python
     params:
@@ -48,7 +48,7 @@ timeout, and its dependencies (so they get the same `inputs`).
 In Python tasks pass the element through `inputs` - not into the code text:
 
 ```yaml
-  - id: score
+  - name: score
     depends_on: [customers]
     map: ${customers}
     max_items: 200
@@ -74,7 +74,7 @@ items still running once the map has what it needs (e.g. ask three models,
 take the first answer):
 
 ```yaml
-  - id: answer
+  - name: answer
     map: [model-a, model-b, model-c]
     max_items: 3
     join: first_succeeded
@@ -91,7 +91,7 @@ take the first answer):
 - Items are part of the run's history (each instance's parameters are
   recorded with the item put in) - keep them small: pass paths or ids, not
   whole documents.
-- Instance ids end in `[n]`; `[` and `#` are reserved in task ids.
+- Instance names end in `[n]`; `[` and `#` are reserved in task names.
 
 ## Not yet
 

@@ -42,7 +42,7 @@ TaskExecutionWorker then stores the timer (`schedule_timer` in `core/timers.py`)
 
 **Example Task:**
 ```yaml
-- id: wait_5_seconds
+- name: wait_5_seconds
   type: timer
   method: timer/sleep
   params:
@@ -191,20 +191,20 @@ Created by `timer/sleep` method for workflow delays.
 **Example:**
 ```yaml
 tasks:
-  - id: step1
+  - name: step1
     type: python
     params:
       code: |
         result = {"processed": True}
 
-  - id: wait_30s
+  - name: wait_30s
     type: timer
     method: timer/sleep
     params:
       duration: 30
     depends_on: [step1]
 
-  - id: step2
+  - name: step2
     type: python
     params:
       code: |
@@ -221,7 +221,7 @@ Created by RetryWorker for automatic task retry with exponential backoff.
 **Retry Policy Example:**
 ```yaml
 tasks:
-  - id: flaky_api_call
+  - name: flaky_api_call
     type: http
     method: http/get
     params:
@@ -403,7 +403,7 @@ redis-cli SREM "{shard:N}:timer:pending:{workflow_id}" "{task_id}"
 **Example - Timer:**
 ```yaml
 # Wait exactly 60 seconds between API calls
-- id: rate_limit_wait
+- name: rate_limit_wait
   type: timer
   method: timer/sleep
   params:
@@ -413,7 +413,7 @@ redis-cli SREM "{shard:N}:timer:pending:{workflow_id}" "{task_id}"
 **Example - Signal:**
 ```yaml
 # Wait for webhook callback (indefinite)
-- id: wait_for_payment
+- name: wait_for_payment
   type: signal
   method: signal/wait
   params:
@@ -542,20 +542,20 @@ done
 ```yaml
 name: delayed_notification
 tasks:
-  - id: process
+  - name: process
     type: python
     params:
       code: |
         result = {"processed": True}
 
-  - id: wait
+  - name: wait
     type: timer
     method: timer/sleep
     params:
       duration: 300  # 5 minutes
     depends_on: [process]
 
-  - id: notify
+  - name: notify
     type: http
     method: http/post
     params:
@@ -568,34 +568,34 @@ tasks:
 ```yaml
 name: api_batch_with_rate_limit
 tasks:
-  - id: call_1
+  - name: call_1
     type: http
     method: http/post
     params:
       url: https://api.example.com/batch/1
 
-  - id: wait_1
+  - name: wait_1
     type: timer
     method: timer/sleep
     params:
       duration: 2  # 2 seconds between calls
     depends_on: [call_1]
 
-  - id: call_2
+  - name: call_2
     type: http
     method: http/post
     params:
       url: https://api.example.com/batch/2
     depends_on: [wait_1]
 
-  - id: wait_2
+  - name: wait_2
     type: timer
     method: timer/sleep
     params:
       duration: 2
     depends_on: [call_2]
 
-  - id: call_3
+  - name: call_3
     type: http
     method: http/post
     params:
@@ -608,7 +608,7 @@ tasks:
 ```yaml
 name: resilient_api_call
 tasks:
-  - id: api_call
+  - name: api_call
     type: http
     method: http/get
     params:
@@ -634,41 +634,41 @@ are randomized between 0 and the value shown - full jitter):
 ```yaml
 name: parallel_delays
 tasks:
-  - id: start
+  - name: start
     type: python
     params:
       code: |
         result = {"step": "initialize"}
 
-  - id: wait_short
+  - name: wait_short
     type: timer
     method: timer/sleep
     params:
       duration: 5
     depends_on: [start]
 
-  - id: wait_long
+  - name: wait_long
     type: timer
     method: timer/sleep
     params:
       duration: 30
     depends_on: [start]
 
-  - id: after_short
+  - name: after_short
     type: python
     params:
       code: |
         result = {"step": "handle_short"}
     depends_on: [wait_short]
 
-  - id: after_long
+  - name: after_long
     type: python
     params:
       code: |
         result = {"step": "handle_long"}
     depends_on: [wait_long]
 
-  - id: combine
+  - name: combine
     type: python
     params:
       code: |

@@ -5,19 +5,19 @@ ended. Without `join` nothing changes: every dependency must complete.
 
 ```yaml
 tasks:
-  - id: tally                       # quorum: 3 of 5 agents are enough
+  - name: tally                       # quorum: 3 of 5 agents are enough
     depends_on: [agent_0, agent_1, agent_2, agent_3, agent_4]
     join: {min_succeeded: 3}
 
-  - id: invoice                     # merge after an exclusive choice (validation skip)
+  - name: invoice                     # merge after an exclusive choice (validation skip)
     depends_on: [ship_express, ship_standard]
     join: any_succeeded
 
-  - id: report                      # runs whatever happened to a, b and c
+  - name: report                      # runs whatever happened to a, b and c
     depends_on: [a, b, c]
     join: all_done
 
-  - id: notify                      # best effort: its failure does not fail the run
+  - name: notify                      # best effort: its failure does not fail the run
     optional: true
 ```
 
@@ -41,7 +41,7 @@ the dependencies still open once the join fires - the other agents stop
 (running ones within a second):
 
 ```yaml
-  - id: answer
+  - name: answer
     depends_on: [model_a, model_b, model_c]
     join: first_succeeded
     cancel_remaining: true

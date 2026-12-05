@@ -25,7 +25,7 @@ async def main():
             workflows.append({
                 'name': f'Batch Workflow {i+1}',
                 'tasks': [{
-                    'id': 'calculate',
+                    'name': 'calculate',
                     'type': 'python',
                     'params': {
                         'code': f'''

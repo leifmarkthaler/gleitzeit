@@ -23,11 +23,11 @@ from gleitzeit.core.statuses import WORKFLOW_FINAL as FINAL
 
 
 def py(id_, code, deps=(), **extra):
-    return {"id": id_, "type": "python", "depends_on": list(deps), "params": {"code": code}, **extra}
+    return {"name": id_, "type": "python", "depends_on": list(deps), "params": {"code": code}, **extra}
 
 
 def sig(id_, method, deps=(), **params):
-    return {"id": id_, "type": "signal", "method": method, "depends_on": list(deps), "params": params}
+    return {"name": id_, "type": "signal", "method": method, "depends_on": list(deps), "params": params}
 
 
 async def run(tasks, timeout=60):
@@ -60,7 +60,7 @@ async def test_results_flow_by_task_id():
     status, tasks = await run([
         py("gen", "result = {'n': 21}"),
         py("double", "result = inputs['gen']['n'] * 2", deps=["gen"]),
-        {"id": "ref", "type": "python", "depends_on": ["gen"],
+        {"name": "ref", "type": "python", "depends_on": ["gen"],
          "params": {"code": "result = inputs['n'] + 1", "inputs": {"n": "${gen.n}"}}},
         py("falsy", "result = 0"),
     ])
@@ -83,7 +83,7 @@ async def test_fan_in_runs_once():
 async def test_skipped_validation_skips_downstream():
     status, tasks = await run([
         py("data", "result = {'v': 10}"),
-        {"id": "check", "protocol": "validation/v1", "method": "validation/evaluate", "depends_on": ["data"],
+        {"name": "check", "protocol": "validation/v1", "method": "validation/evaluate", "depends_on": ["data"],
          "params": {"conditions": [{"expression": "v > 50", "name": "big"}], "mode": "all",
                     "on_failure": "skip", "context": {"v": "${data.v}"}}},
         py("s1", "result = 1", deps=["check"]), py("s2", "result = 2", deps=["s1"]),
@@ -136,7 +136,7 @@ async def test_transient_http_errors_are_retried(flaky_server):
     url, hits = flaky_server
     status, tasks = await run([
         py("make", "result = {'n': 1}"),
-        {"id": "fetch", "type": "http", "depends_on": ["make"], "retry": {"max_attempts": 4, "delay": 0.2},
+        {"name": "fetch", "type": "http", "depends_on": ["make"], "retry": {"max_attempts": 4, "delay": 0.2},
          "params": {"url": f"{url}/flaky"}},
         py("use", "result = inputs['fetch']['attempt']", deps=["fetch"]),
     ])
@@ -314,7 +314,7 @@ async def test_string_results_keep_their_type():
 async def test_references_index_lists():
     status, t = await run([
         py("items", "result = {'rows': [{'name': 'a'}, {'name': 'b'}], 'list': [10, 20, 30]}"),
-        {"id": "pick", "type": "python", "depends_on": ["items"],
+        {"name": "pick", "type": "python", "depends_on": ["items"],
          "params": {"inputs": {"first": "${items.rows.0.name}", "last": "${items.list.-1}"},
                     "code": "result = [inputs['first'], inputs['last']]"}},
     ])
@@ -325,7 +325,7 @@ async def test_references_index_lists():
 async def test_unresolvable_reference_fails_the_task():
     status, t = await run([
         py("a", "result = {'x': 1}"),
-        {"id": "b", "type": "shell", "depends_on": ["a"],
+        {"name": "b", "type": "shell", "depends_on": ["a"],
          "params": {"command": "echo", "args": ["${a.y}"]}},
     ])
     assert status == "failed" and t["b"]["status"] == "failed"
@@ -336,9 +336,9 @@ async def test_unresolvable_reference_fails_the_task():
 async def test_none_result_resolves_and_literal_dollar_braces():
     status, t = await run([
         py("a", "result = None"),
-        {"id": "b", "type": "python", "depends_on": ["a"],
+        {"name": "b", "type": "python", "depends_on": ["a"],
          "params": {"inputs": {"v": "${a}"}, "code": "result = inputs['v'] is None"}},
-        {"id": "c", "type": "shell", "params": {"command": "echo", "args": ["$${HOME} stays"]}},
+        {"name": "c", "type": "shell", "params": {"command": "echo", "args": ["$${HOME} stays"]}},
     ])
     assert status == "completed", t
     assert t["b"]["result"] is True and t["c"]["result"]["stdout"] == "${HOME} stays"
@@ -351,7 +351,7 @@ async def test_dollar_braces_of_no_task_are_text():
     assert status == "completed" and t["price"]["result"] == "$5"
     async with GleitzeitClient(API_URL) as c:
         r = await c._request("POST", "/workflows/validate", json_data={"workflow": {"name": "x", "tasks": [
-            {"id": "a", "type": "shell", "params": {"command": "echo", "args": ["${ghost.stdout}"]}}]}})
+            {"name": "a", "type": "shell", "params": {"command": "echo", "args": ["${ghost.stdout}"]}}]}})
     assert r["valid"] and "'ghost' is no task" in r["warnings"][0]
 
 
@@ -359,8 +359,8 @@ async def test_dollar_braces_of_no_task_are_text():
 async def test_invalid_workflow_is_rejected_with_reasons():
     async with GleitzeitClient(API_URL) as c:
         r = await c._request("POST", "/workflows/validate", json_data={"workflow": {"name": "x", "tasks": [
-            {"id": "a", "type": "http", "params": {"url": "http://x", "method": "POST"}},
-            {"id": "b", "type": "shell", "params": {"command": "echo", "args": ["${a.status}"]}}]}})
+            {"name": "a", "type": "http", "params": {"url": "http://x", "method": "POST"}},
+            {"name": "b", "type": "shell", "params": {"command": "echo", "args": ["${a.status}"]}}]}})
     assert not r["valid"]
     assert any("the HTTP method is the task's method" in e for e in r["errors"])
     assert any("does not depend on 'a'" in e for e in r["errors"])
@@ -388,8 +388,8 @@ def json_server():
 @pytest.mark.asyncio
 async def test_http_extract_path(json_server):
     status, t = await run([
-        {"id": "title", "type": "http", "params": {"url": json_server, "extract_path": "$.show.slides[1].title"}},
-        {"id": "missing", "type": "http", "params": {"url": json_server, "extract_path": "$.nope"}},
+        {"name": "title", "type": "http", "params": {"url": json_server, "extract_path": "$.show.slides[1].title"}},
+        {"name": "missing", "type": "http", "params": {"url": json_server, "extract_path": "$.nope"}},
     ])
     assert t["title"]["result"] == "Two"
     assert t["missing"]["status"] == "failed" and "JSONPath '$.nope' not found" in t["missing"]["error"]
@@ -485,7 +485,7 @@ async def test_resume_evaluates_validations_again(tmp_path):
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "resume-validation", "tasks": [
             py("data", "result = {'v': 1}"),
-            {"id": "check", "type": "validation", "method": "validation/evaluate", "depends_on": ["data"],
+            {"name": "check", "type": "validation", "method": "validation/evaluate", "depends_on": ["data"],
              "params": {"conditions": [{"expression": "v > 5", "name": "big"}], "mode": "all",
                         "on_failure": "fail", "context": {"v": "${data.v}"}}},
             py("guarded", f"import pathlib\npathlib.Path({str(ran)!r}).write_text('x')\nresult = 1",
@@ -519,7 +519,7 @@ async def test_in_flight_counters_follow_the_tasks():
             sig("wait", "signal/wait", signal_name="counter-go", timeout=30),
             py("slow", "import time; time.sleep(3); result = 1"),
             sig("send", "signal/send", ["slow"], signal_name="counter-go"),
-            {"id": "nap", "type": "timer", "method": "timer/sleep", "depends_on": ["wait"],
+            {"name": "nap", "type": "timer", "method": "timer/sleep", "depends_on": ["wait"],
              "params": {"duration": 1}}]})).workflow_id
         r = aioredis.from_url(REDIS_URL)
         state_key = sh.get_workflow_key("state", wf).encode()
@@ -549,7 +549,7 @@ async def test_finished_runs_and_tasks_cannot_be_cancelled():
 async def test_explicit_inputs_are_not_overwritten_by_a_dependency_of_the_same_name():
     status, tasks = await run([
         py("plan", "result = {'text': 'a\\nb'}"),
-        {"id": "use", "type": "python", "depends_on": ["plan", "other"],
+        {"name": "use", "type": "python", "depends_on": ["plan", "other"],
          "params": {"inputs": {"plan": "${plan.text}"}, "code": "result = [inputs['plan'], inputs['other']]"}},
         py("other", "result = 2"),
     ])

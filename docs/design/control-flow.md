@@ -56,15 +56,15 @@ explicit termination (43). Rare in practice, costly in an event-driven engine.
 A task says when it may run, based on the outcome of its dependencies:
 
 ```yaml
-- id: tally
+- name: tally
   depends_on: [agent_0, agent_1, agent_2, agent_3, agent_4]
   join: {min_succeeded: 3}          # quorum
 
-- id: invoice                       # merge after an exclusive choice
+- name: invoice                       # merge after an exclusive choice
   depends_on: [ship_express, ship_standard]
   join: any_succeeded
 
-- id: report
+- name: report
   depends_on: [a, b, c]
   join: all_done                    # whatever happened to them
 ```
@@ -188,7 +188,7 @@ commit - noise, and a conflict between workers.
 | definition | the workflow as submitted (normalised) | the root commit of a run |
 
 **Node ids** come from the template and position: `summarise[3]` (map item
-3), `critique#2` (loop iteration 2); added nodes keep their own `id` (unique in
+3), `critique#2` (loop iteration 2); added nodes keep their own `name` (unique in
 the run, without `[` or `#`).
 
 **Refs** - the only mutable things besides execution state:
@@ -329,14 +329,14 @@ with `join: {min_succeeded: 3}`).
 > `max_items` is 1-1000.
 
 ```yaml
-- id: find_documents
+- name: find_documents
   type: python
   params:
     code: |
       import pathlib
       result = sorted(str(p) for p in pathlib.Path("docs").glob("*.md"))
 
-- id: summarise                      # in v0: the template and its collector
+- name: summarise                      # in v0: the template and its collector
   depends_on: [find_documents]
   map: ${find_documents}             # a list from an upstream result
   max_items: 50                      # required: a run must stay bounded
@@ -345,7 +345,7 @@ with `join: {min_succeeded: 3}`).
     command: claude
     args: [-p, "Summarise ${item}", --tools, ""]
 
-- id: index
+- name: index
   depends_on: [summarise]            # the collector: waits for the instances
 ```
 
@@ -370,13 +370,13 @@ with `join: {min_succeeded: 3}`).
 > loop, join rules on a loop.
 
 ```yaml
-- id: improve
+- name: improve
   depends_on: [draft]
   loop:
     tasks:                            # the body, one iteration
-      - id: critique
+      - name: critique
         ...
-      - id: revise
+      - name: revise
         depends_on: [critique]
         ...
     until: ${critique.approved} == true

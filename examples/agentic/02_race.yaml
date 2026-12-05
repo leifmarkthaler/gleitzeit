@@ -7,7 +7,7 @@
 
 name: agentic-race
 tasks:
-  - id: answer
+  - name: answer
     map: [haiku, sonnet]
     max_items: 5
     join: first_succeeded
@@ -19,7 +19,7 @@ tasks:
       args: [-p, "In one sentence: why do workflow engines record task attempts?",
              --model, "${item}", --tools, ""]
 
-  - id: winner
+  - name: winner
     depends_on: [answer]
     type: python
     params:

@@ -78,7 +78,7 @@ Contains only the workflow definition (kept separate due to size):
 }
 ```
 
-The stored definition is the one produced by the WorkflowLoader: each task has an internal UUID as `id`, the id you wrote as `key`, its `params`, and `dependencies` (from `depends_on`) as internal ids. Per-task keys and task sets use the internal ids; results are exposed to other tasks under the user ids (`inputs["fetch"]`, `${fetch.field}`).
+The stored definition is the one produced by the WorkflowLoader: each task has an internal UUID as `id`, the name you wrote as `key` (and `name`), its `params`, and `dependencies` (from `depends_on`) as internal ids. Per-task keys and task sets use the internal ids; results are exposed to other tasks under the task names (`inputs["fetch"]`, `${fetch.field}`).
 
 ## State Transitions
 

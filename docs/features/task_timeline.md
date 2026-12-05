@@ -305,7 +305,7 @@ execution_events = [
 
 ### Task Comparison Across Workflows
 
-Compare the same task across different workflow runs. Every run gets new internal task ids, so look the task up by its `key` (the id you wrote) in each run's stored definition:
+Compare the same task across different workflow runs. Every run gets new internal task ids, so look the task up by its name (stored as `key` in each run's definition):
 
 ```python
 from gleitzeit.core.workflow_state import get_workflow_definition

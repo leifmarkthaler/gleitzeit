@@ -22,7 +22,7 @@ async def main():
             'tasks': [
                 # EXTRACT: Fetch raw data
                 {
-                    'id': 'extract',
+                    'name': 'extract',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -50,7 +50,7 @@ print(f"✓ Extracted {len(data)} records")
                 },
                 # TRANSFORM: Process and clean data
                 {
-                    'id': 'transform',
+                    'name': 'transform',
                     'type': 'python',
                     'depends_on': ['extract'],
                     'params': {
@@ -83,7 +83,7 @@ print(f"✓ Transformed {len(transformed)} records")
                 },
                 # VALIDATE: Check data quality
                 {
-                    'id': 'validate',
+                    'name': 'validate',
                     'type': 'python',
                     'depends_on': ['transform'],
                     'params': {
@@ -123,7 +123,7 @@ print(f"✓ Validation complete: {valid_count} valid, {len(errors)} errors")
                 },
                 # LOAD: Save to destination
                 {
-                    'id': 'load',
+                    'name': 'load',
                     'type': 'python',
                     'depends_on': ['transform', 'validate'],
                     'params': {

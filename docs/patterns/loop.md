@@ -5,21 +5,21 @@ retry a search with a refined query - at most N times.
 
 ```yaml
 tasks:
-  - id: draft
+  - name: draft
     type: python
     params: {code: "result = write_draft()"}
 
-  - id: improve
+  - name: improve
     depends_on: [draft]
     loop:
       start: ${draft}                     # ${previous} in iteration 1 (optional)
       tasks:                              # the body: one iteration
-        - id: critique
+        - name: critique
           type: python
           params:
             inputs: {text: "${previous}"}
             code: "result = review(inputs['text'])      # {'approved': ..., 'notes': ...}"
-        - id: revise
+        - name: revise
           depends_on: [critique]
           type: python
           params:
@@ -29,7 +29,7 @@ tasks:
       max_iterations: 3                   # required (1-100)
       on_limit: complete                  # or fail
 
-  - id: publish
+  - name: publish
     depends_on: [improve]                 # gets the last iteration's result
     type: python
     params: {code: "result = inputs['improve']"}
@@ -63,7 +63,7 @@ Without `until` the loop runs exactly `max_iterations` times.
 - The body needs exactly **one final task** (one no other body task depends
   on) - its result is the iteration's result.
 - Body tasks may depend on other body tasks and on tasks the loop depends on.
-- Body task ids are local to the loop, but must not repeat outside it;
+- Body task names are local to the loop, but must not repeat outside it;
   `previous` and `iteration` are reserved.
 
 Every iteration is new tasks: `critique#1` and `critique#2` each run once and

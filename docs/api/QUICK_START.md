@@ -40,7 +40,7 @@ TOKEN=$(gleitzeit token)
 curl -X POST http://localhost:8000/workflows/submit \
   -H "X-API-Key: $TOKEN" -H "Content-Type: application/json" \
   -d '{"workflow": {"name": "hello", "tasks": [
-        {"id": "greet", "type": "python", "params": {"code": "result = \"Hello, World!\""}}]}}'
+        {"name": "greet", "type": "python", "params": {"code": "result = \"Hello, World!\""}}]}}'
 
 curl -H "X-API-Key: $TOKEN" http://localhost:8000/workflows/<workflow_id>
 ```
@@ -79,8 +79,8 @@ async def main():
         response = await client.submit_workflow({
             "name": "pipeline",
             "tasks": [
-                {"id": "numbers", "type": "python", "params": {"code": "result = list(range(10))"}},
-                {"id": "total", "type": "python", "depends_on": ["numbers"],
+                {"name": "numbers", "type": "python", "params": {"code": "result = list(range(10))"}},
+                {"name": "total", "type": "python", "depends_on": ["numbers"],
                  "params": {"code": "result = sum(inputs['numbers'])"}},
             ],
         })
@@ -101,21 +101,21 @@ or via `${<task id>.<field>}` references in its params. More: [examples/](../../
 name: patterns
 tasks:
   # parallel: no depends_on -> a and b run at the same time
-  - id: a
+  - name: a
     type: python
     params: {code: "result = 1"}
-  - id: b
+  - name: b
     type: python
     params: {code: "result = 2"}
 
   # fan-in: runs once, after both
-  - id: combine
+  - name: combine
     type: python
     depends_on: [a, b]
     params: {code: "result = inputs['a'] + inputs['b']"}
 
   # transient failures (network, timeouts, HTTP 5xx) are retried; code errors fail at once
-  - id: fetch
+  - name: fetch
     type: http                 # GET; other methods on the task: method: http/post
     retry: {max_attempts: 4}
     params: {url: "https://example.com/data.json"}

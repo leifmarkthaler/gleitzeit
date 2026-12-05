@@ -49,7 +49,7 @@ async def main():
         workflow = {
             'name': 'ollama-haiku',
             'tasks': [{
-                'id': 'haiku',
+                'name': 'haiku',
                 'type': 'ollama',
                 'timeout': 120,
                 'params': {

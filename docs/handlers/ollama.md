@@ -184,8 +184,8 @@ name: ai-assistant
 version: 1.0.0
 
 tasks:
-  - id: generate-code
-    name: Generate Python Code
+  - name: generate-code
+    description: Generate Python Code
     protocol: ollama/v1
     method: ollama/generate
     params:
@@ -195,8 +195,8 @@ tasks:
         temperature: 0.3
         num_predict: 500
 
-  - id: explain-code
-    name: Explain Generated Code
+  - name: explain-code
+    description: Explain Generated Code
     protocol: ollama/v1
     method: ollama/chat
     params:

@@ -32,10 +32,10 @@ LLM, HTML/PDF output (a Markdown file can be converted by other tools).
 ```yaml
 name: claude-text
 tasks:
-  - id: draft
+  - name: draft
     type: shell
     params: {command: claude, args: [-p, "Write a paragraph about ...", --tools, ""]}
-  - id: edit
+  - name: edit
     type: shell
     depends_on: [draft]
     params: {command: claude, args: [-p, "Improve:\n\n${draft.stdout}", --tools, ""]}

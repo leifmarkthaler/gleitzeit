@@ -70,15 +70,15 @@ def math_pipeline(count=5):
 def word_counts(texts):
     """Built dynamically: one task per text (the loop runs while building)."""
     for i, text in enumerate(texts):
-        word_count(text, id=f"count_{i}")
+        word_count(text, name=f"count_{i}")
 
 
 @gleitzeit.workflow
 def with_programs():
     """Python tasks and command-line programs together."""
     data = summary(square(numbers(3)), cube(numbers(3)))
-    shell("echo", f"squares={data.squares} cubes={data.cubes}", id="say")   # fields: data.squares
-    shell("wc", "-c", stdin=as_text(data), id="size")                       # a result as stdin
+    shell("echo", f"squares={data.squares} cubes={data.cubes}", name="say")   # fields: data.squares
+    shell("wc", "-c", stdin=as_text(data), name="size")                       # a result as stdin
 
 
 @gleitzeit.workflow

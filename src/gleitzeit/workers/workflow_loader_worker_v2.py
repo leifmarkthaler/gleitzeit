@@ -501,14 +501,16 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         # First pass: transform tasks and build name-to-ID mapping
         name_to_id_map = {}
         transformed_tasks = []
+        self.naming_problems = ([], [])         # (errors, warnings) - reported by validate_workflow
 
-        for raw_task in raw_tasks:
+        for position, raw_task in enumerate(raw_tasks, start=1):
             task = await self.transform_task(raw_task, workflow_id)
             transformed_tasks.append(task)
-            # Map task id/name to generated ID
-            task_identifier = raw_task.get('id') or raw_task.get('name')
-            if task_identifier:
-                name_to_id_map[task_identifier] = task['id']
+            if task.get('key') == task['id']:
+                self.naming_problems[0].append(f"Task {position} needs a name (name: fetch, ...)")
+            # the task's name (core/naming.py) -> its generated ID
+            if task.get('key') and task['key'] != task['id']:
+                name_to_id_map[task['key']] = task['id']
 
         # Second pass: update dependencies to use IDs instead of names
         for task in transformed_tasks:
@@ -557,16 +559,16 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             )
 
         # Create protocol-based task structure
-        # The id the user gave the task ("fetch", "process", ...). Results are
-        # exposed under it: inputs["fetch"] and ${fetch.field}. Internally tasks
-        # are addressed by the generated UUID.
-        task_key = raw_task.get('id') or raw_task.get('name') or task_id
+        # The task's name ("fetch", "process", ...): results are exposed under it
+        # - inputs["fetch"] and ${fetch.field}. Internally tasks are addressed by
+        # the generated UUID.
+        task_key = self._task_name(raw_task) or task_id
 
         task = {
             'id': task_id,
             'key': task_key,
             'workflow_id': workflow_id,
-            'name': raw_task.get('name') or task_key,
+            'name': task_key,
             'description': raw_task.get('description', ''),
             'protocol': protocol,
             'method': self._get_method_for_task(raw_task, task_type),
@@ -590,11 +592,23 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         return task
 
+    def _task_name(self, raw_task: Dict) -> Optional[str]:
+        """The task's name (core/naming.py); naming errors and warnings are
+        collected for validate_workflow."""
+        from ..core import naming
+        name, errors, warnings = naming.resolve(raw_task)
+        problems = getattr(self, 'naming_problems', None)
+        if problems is None:
+            problems = self.naming_problems = ([], [])
+        problems[0].extend(e for e in errors if e not in problems[0])
+        problems[1].extend(w for w in warnings if w not in problems[1])
+        return name
+
     async def _transform_loop(self, raw_task: Dict, task_id: str, workflow_id: str) -> Dict:
         """A loop task (core/loops.py): the collector, with its body transformed
         like tasks (dependencies on other body tasks stay local keys; on outer
         tasks they are mapped to ids in transform_workflow)."""
-        key = raw_task.get('id') or raw_task.get('name') or task_id
+        key = self._task_name(raw_task) or task_id
         spec = {k: v for k, v in raw_task['loop'].items() if k != 'tasks'}
         body = []
         for raw in raw_task['loop'].get('tasks') or []:
@@ -602,7 +616,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 body.append(await self.transform_task(raw, workflow_id))
         spec['tasks'] = body
         task = {
-            'id': task_id, 'key': key, 'workflow_id': workflow_id, 'name': raw_task.get('name') or key,
+            'id': task_id, 'key': key, 'workflow_id': workflow_id, 'name': key,
             'description': raw_task.get('description', ''), 'type': 'loop',
             'dependencies': raw_task.get('depends_on', raw_task.get('dependencies', [])),
             'loop': spec,
@@ -742,6 +756,10 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
         errors += graph_errors
+        if not _nested:
+            naming_errors, naming_warnings = getattr(self, 'naming_problems', None) or ([], [])
+            errors += naming_errors
+            self.last_warnings += naming_warnings
         joins_errors, joins_warnings = self._check_joins(tasks, names)
         errors += joins_errors
         self.last_warnings += joins_warnings

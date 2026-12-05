@@ -144,5 +144,5 @@ def check(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
         errors.append(f"a map needs max_items: a whole number from 1 to {MAX_ITEMS_LIMIT}")
     key = task.get("key") or ""
     if "[" in key or "#" in key:
-        errors.append("'[' and '#' are reserved in task ids (map and loop instances)")
+        errors.append("'[' and '#' are reserved in task names (map and loop instances)")
     return errors

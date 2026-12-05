@@ -17,9 +17,9 @@ v2  tasks added by planner        report
 ```python
 async with GleitzeitClient() as client:
     added = await client.add_tasks(workflow_id, [
-        {"id": "summarise_a", "type": "python", "depends_on": ["find_sources"],
+        {"name": "summarise_a", "type": "python", "depends_on": ["find_sources"],
          "params": {"code": "result = summarise(inputs['find_sources'][0])"}},
-        {"id": "report", "type": "python", "depends_on": ["summarise_a"],
+        {"name": "report", "type": "python", "depends_on": ["summarise_a"],
          "params": {"code": "result = inputs['summarise_a']"}},
     ], author="planner")
     print(added["version"], added["tasks"])    # 1 [{'key': 'summarise_a', ...}, ...]

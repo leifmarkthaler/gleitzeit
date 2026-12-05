@@ -15,7 +15,7 @@ Writing workflows in Python.
     @gleitzeit.workflow
     def report():
         t = total(load())                     # passing a result = a dependency
-        shell("echo", f"total: {t}", id="say")
+        shell("echo", f"total: {t}", name="say")
 
     run = report.run()
     print(run["total"], run["say"].stdout)
@@ -110,7 +110,7 @@ class _Graph:
     def new_id(self, wanted: Optional[str], base: str, explicit: bool) -> str:
         if explicit and wanted:
             if wanted in self.ids:
-                raise DefinitionError(f"Task id '{wanted}' is used twice")
+                raise DefinitionError(f"Task name '{wanted}' is used twice")
             return wanted
         name, n = base, 1
         while name in self.ids:
@@ -119,9 +119,9 @@ class _Graph:
         return name
 
     def add(self, task: Dict[str, Any]) -> Ref:
-        self.ids.add(task["id"])
+        self.ids.add(task["name"])
         self.tasks.append(task)
-        return Ref(task["id"])
+        return Ref(task["name"])
 
 
 _current: contextvars.ContextVar[Optional[_Graph]] = contextvars.ContextVar("gleitzeit_graph", default=None)
@@ -160,19 +160,16 @@ def _references(value: Any) -> List[str]:
 
 
 def _add_task(graph: _Graph, task_id: str, task_type: str, params: Dict[str, Any], *,
-              method: Optional[str] = None, depends_on=None, timeout=None, retry=None,
-              name: Optional[str] = None) -> Ref:
+              method: Optional[str] = None, depends_on=None, timeout=None, retry=None) -> Ref:
     params = _plain(params, f"task '{task_id}'")
     explicit = [d._task if isinstance(d, Ref) else str(d) for d in (depends_on or [])]
     deps = []
     for dep in explicit + _references(params):
         if dep != task_id and dep not in deps:
             deps.append(dep)
-    task: Dict[str, Any] = {"id": task_id, "type": task_type}
+    task: Dict[str, Any] = {"name": task_id, "type": task_type}
     if explicit:
         task["_explicit"] = explicit
-    if name:
-        task["name"] = name
     if method:
         task["method"] = method
     if deps:
@@ -187,11 +184,23 @@ def _add_task(graph: _Graph, task_id: str, task_type: str, params: Dict[str, Any
 
 # ---------------------------------------------------------------- task types
 
-def _common(graph: _Graph, id: Optional[str], base: str):
-    return graph.new_id(id, base, explicit=id is not None)
+def _pick_name(name: Optional[str], id: Optional[str], where: str) -> Optional[str]:
+    """`name=` is a task's name; `id=` was the old spelling (still works, with a warning)."""
+    if id is None:
+        return name
+    import warnings
+    warnings.warn(f"{where}: write name= instead of id=", DeprecationWarning, stacklevel=3)
+    if name is not None and name != id:
+        raise DefinitionError(f"{where}: give the task one name (name=), not id= and name=")
+    return id
 
 
-def shell(command: str, *args, id: Optional[str] = None, stdin=None, env=None, cwd=None,
+def _common(graph: _Graph, name: Optional[str], base: str, id: Optional[str] = None, where: str = "task"):
+    name = _pick_name(name, id, where)
+    return graph.new_id(name, base, explicit=name is not None)
+
+
+def shell(command: str, *args, name: Optional[str] = None, id: Optional[str] = None, stdin=None, env=None, cwd=None,
           parse: Optional[str] = None, ok_exit_codes=None, timeout=None, retry=None,
           depends_on=None) -> Ref:
     """A command-line program (`type: shell`). Result: .stdout, .stderr, .exit_code."""
@@ -202,28 +211,31 @@ def shell(command: str, *args, id: Optional[str] = None, stdin=None, env=None, c
         if value is not None:
             params[key] = value
     base = re.sub(r"\W", "_", str(command).rsplit("/", 1)[-1]) or "shell"
-    return _add_task(graph, _common(graph, id, base), "shell", params,
+    return _add_task(graph, _common(graph, name, base, id, "shell()"), "shell", params,
                      depends_on=depends_on, timeout=timeout, retry=retry)
 
 
-def http(url: str, method: str = "get", *, id: Optional[str] = None, timeout=None, retry=None,
+def http(url: str, method: str = "get", *, name: Optional[str] = None, id: Optional[str] = None,
+         timeout=None, retry=None,
          depends_on=None, **params) -> Ref:
     """An HTTP request (`type: http`); params as in the HTTP handler (headers, json, ...)."""
     graph = _graph("http()")
-    return _add_task(graph, _common(graph, id, "http"), "http", {"url": url, **params},
+    return _add_task(graph, _common(graph, name, "http", id, "http()"), "http", {"url": url, **params},
                      method=f"http/{method.lower()}", depends_on=depends_on, timeout=timeout, retry=retry)
 
 
-def ollama(prompt, model: str, *, id: Optional[str] = None, timeout=None, retry=None,
+def ollama(prompt, model: str, *, name: Optional[str] = None, id: Optional[str] = None,
+           timeout=None, retry=None,
            depends_on=None, **params) -> Ref:
     """A prompt to a local Ollama model (`type: ollama`). Result: .response."""
     graph = _graph("ollama()")
-    return _add_task(graph, _common(graph, id, "ollama"), "ollama",
+    return _add_task(graph, _common(graph, name, "ollama", id, "ollama()"), "ollama",
                      {"prompt": prompt, "model": model, **params},
                      depends_on=depends_on, timeout=timeout, retry=retry)
 
 
-def python(code: str, *, id: Optional[str] = None, timeout=None, retry=None, depends_on=None,
+def python(code: str, *, name: Optional[str] = None, id: Optional[str] = None, timeout=None,
+           retry=None, depends_on=None,
            env=None, **inputs) -> Ref:
     """Python code as text (`type: python`); keyword arguments arrive in `inputs`."""
     graph = _graph("python()")
@@ -232,15 +244,16 @@ def python(code: str, *, id: Optional[str] = None, timeout=None, retry=None, dep
         params["inputs"] = inputs
     if env:
         params["env"] = env
-    return _add_task(graph, _common(graph, id, "python"), "python", params,
+    return _add_task(graph, _common(graph, name, "python", id, "python()"), "python", params,
                      depends_on=depends_on, timeout=timeout, retry=retry)
 
 
-def custom(task_type: str, *, id: Optional[str] = None, method: Optional[str] = None,
+def custom(task_type: str, *, name: Optional[str] = None, id: Optional[str] = None,
+           method: Optional[str] = None,
            timeout=None, retry=None, depends_on=None, **params) -> Ref:
     """Any task type, e.g. custom("timer", method="timer/sleep", duration=5)."""
     graph = _graph("custom()")
-    return _add_task(graph, _common(graph, id, task_type), task_type, params, method=method,
+    return _add_task(graph, _common(graph, name, task_type, id, "custom()"), task_type, params, method=method,
                      depends_on=depends_on, timeout=timeout, retry=retry)
 
 
@@ -249,12 +262,12 @@ def custom(task_type: str, *, id: Optional[str] = None, method: Optional[str] = 
 class TaskFunction:
     """A Python function that runs as a Gleitzeit task."""
 
-    def __init__(self, fn: Callable, id: Optional[str] = None, timeout=None, retry=None, env=None):
+    def __init__(self, fn: Callable, name: Optional[str] = None, timeout=None, retry=None, env=None):
         if inspect.iscoroutinefunction(fn) or inspect.isgeneratorfunction(fn):
             raise DefinitionError(f"@gleitzeit.task {fn.__name__}: use a plain function "
                                   "(not async, not a generator)")
         self.fn = fn
-        self.id, self.timeout, self.retry, self.env = id, timeout, retry, env
+        self.task_name, self.timeout, self.retry, self.env = name, timeout, retry, env
         self.signature = inspect.signature(fn)
         for p in self.signature.parameters.values():
             if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
@@ -310,14 +323,16 @@ class TaskFunction:
         return "\n".join(imports + ["", ast.unparse(node), "",
                                     f"result = {fn.__name__}(**inputs[{_ARGS!r}])", ""]).lstrip()
 
-    def __call__(self, *args, id: Optional[str] = None, depends_on=None, **kwargs) -> Ref:
+    def __call__(self, *args, name: Optional[str] = None, id: Optional[str] = None, depends_on=None,
+                 **kwargs) -> Ref:
         graph = _graph(f"{self.fn.__name__}()")
         try:
             bound = self.signature.bind(*args, **kwargs)
         except TypeError as e:
             raise DefinitionError(f"{self.fn.__name__}(): {e}")
         bound.apply_defaults()
-        task_id = graph.new_id(id or self.id, self.fn.__name__, explicit=(id or self.id) is not None)
+        wanted = _pick_name(name, id, f"{self.fn.__name__}()") or self.task_name
+        task_id = graph.new_id(wanted, self.fn.__name__, explicit=wanted is not None)
         params: Dict[str, Any] = {"code": self.code, "inputs": {_ARGS: dict(bound.arguments)}}
         if self.env:
             params["env"] = self.env
@@ -331,9 +346,11 @@ class TaskFunction:
 @overload
 def task(fn: Callable) -> TaskFunction: ...
 @overload
-def task(fn: None = None, *, id: Optional[str] = None, timeout: Optional[int] = None,
+def task(fn: None = None, *, name: Optional[str] = None, id: Optional[str] = None,
+         timeout: Optional[int] = None,
          retry: Optional[int] = None, env: Optional[Dict[str, str]] = None) -> Callable[[Callable], TaskFunction]: ...
-def task(fn: Optional[Callable] = None, *, id: Optional[str] = None, timeout: Optional[int] = None,
+def task(fn: Optional[Callable] = None, *, name: Optional[str] = None, id: Optional[str] = None,
+         timeout: Optional[int] = None,
          retry: Optional[int] = None, env: Optional[Dict[str, str]] = None
          ) -> Union[TaskFunction, Callable[[Callable], TaskFunction]]:
     """Make a function a Gleitzeit task: `@gleitzeit.task` or `@gleitzeit.task(timeout=60)`.
@@ -341,9 +358,10 @@ def task(fn: Optional[Callable] = None, *, id: Optional[str] = None, timeout: Op
     Called inside a workflow function it adds a Python task (its return value is
     the result); `.fn(...)` runs the plain function, e.g. in tests.
     """
+    name = _pick_name(name, id, "@gleitzeit.task")
     if fn is None:
-        return lambda f: TaskFunction(f, id=id, timeout=timeout, retry=retry, env=env)
-    return TaskFunction(fn, id=id, timeout=timeout, retry=retry, env=env)
+        return lambda f: TaskFunction(f, name=name, timeout=timeout, retry=retry, env=env)
+    return TaskFunction(fn, name=name, timeout=timeout, retry=retry, env=env)
 
 
 # ---------------------------------------------------------------- runs
@@ -405,7 +423,7 @@ async def _submit(definition: Dict[str, Any], api_url, api_key) -> str:
 
 
 async def _submit_and_collect(definition: Dict[str, Any], api_url, api_key, timeout) -> Run:
-    names = {t.get("name") or t["id"]: t["id"] for t in definition.get("tasks", [])}
+    names = {t["name"]: t["name"] for t in definition.get("tasks", [])}
     async with _client(api_url, api_key) as client:
         wf_id = (await client.submit_workflow(definition)).workflow_id
         try:
@@ -471,7 +489,7 @@ class Workflow:
             t_deps = [d for d in t.get("depends_on", []) if d in graph.ids or d in t.get("_explicit", ())]
             unknown = [d for d in t.pop("_explicit", ()) if d not in graph.ids]
             if unknown:
-                raise DefinitionError(f"Task '{t['id']}' depends on unknown task(s): {', '.join(unknown)}")
+                raise DefinitionError(f"Task '{t['name']}' depends on unknown task(s): {', '.join(unknown)}")
             if t_deps:
                 t["depends_on"] = t_deps
             else:

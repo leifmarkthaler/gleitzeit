@@ -7,9 +7,9 @@ description: "Example workflow showing HTTP/REST API calls"
 
 tasks:
   # Step 1: Simple GET request
-  - id: fetch_data
+  - name: fetch_data
     type: http
-    name: Fetch Public Data
+    description: Fetch Public Data
     method: http/get
     params:
       url: https://api.github.com/repos/anthropics/claude-code
@@ -17,9 +17,9 @@ tasks:
         Accept: application/vnd.github.v3+json
       timeout: 10
 
-  - id: process_github_data
+  - name: process_github_data
     type: python
-    name: Process GitHub Data
+    description: Process GitHub Data
     depends_on: [fetch_data]
     params:
       code: |
@@ -34,9 +34,9 @@ tasks:
         }
 
   # Step 2: POST request with JSON payload
-  - id: create_resource
+  - name: create_resource
     type: http
-    name: Create Resource
+    description: Create Resource
     method: http/post
     params:
       url: https://httpbin.org/post
@@ -50,9 +50,9 @@ tasks:
     depends_on: [process_github_data]
 
   # Step 3: Authenticated request
-  - id: auth_request
+  - name: auth_request
     type: http
-    name: Authenticated API Call
+    description: Authenticated API Call
     method: http/get
     params:
       url: https://httpbin.org/bearer
@@ -63,9 +63,9 @@ tasks:
     depends_on: [create_resource]
 
   # Step 4: Parallel API calls with different methods
-  - id: update_resource
+  - name: update_resource
     type: http
-    name: Update Resource
+    description: Update Resource
     method: http/put
     params:
       url: https://httpbin.org/put
@@ -74,9 +74,9 @@ tasks:
         status: updated
     depends_on: [auth_request]
 
-  - id: patch_resource
+  - name: patch_resource
     type: http
-    name: Patch Resource
+    description: Patch Resource
     method: http/patch
     params:
       url: https://httpbin.org/patch
@@ -85,9 +85,9 @@ tasks:
     depends_on: [auth_request]
 
   # Step 5: Delete operation
-  - id: cleanup_resource
+  - name: cleanup_resource
     type: http
-    name: Delete Resource
+    description: Delete Resource
     method: http/delete
     params:
       url: https://httpbin.org/delete
@@ -97,9 +97,9 @@ tasks:
     depends_on: [update_resource, patch_resource]
 
   # Step 6: Error handling example
-  - id: handle_404
+  - name: handle_404
     type: http
-    name: Handle Not Found
+    description: Handle Not Found
     method: http/get
     params:
       url: https://httpbin.org/status/404
@@ -107,9 +107,9 @@ tasks:
     depends_on: [cleanup_resource]
 
   # Step 7: Rate-limited request
-  - id: rate_limited_call
+  - name: rate_limited_call
     type: http
-    name: Rate Limited API Call
+    description: Rate Limited API Call
     method: http/get
     params:
       url: https://httpbin.org/delay/1
@@ -119,17 +119,17 @@ tasks:
     depends_on: [handle_404]
 
   # Step 8: Take parts of a response - with a python task
-  - id: fetch_slides
+  - name: fetch_slides
     type: http
-    name: Fetch JSON
+    description: Fetch JSON
     method: http/get
     params:
       url: https://httpbin.org/json
     depends_on: [rate_limited_call]
 
-  - id: extract_data
+  - name: extract_data
     type: python
-    name: Extract Specific Data
+    description: Extract Specific Data
     depends_on: [fetch_slides]
     params:
       code: |
@@ -137,9 +137,9 @@ tasks:
         result = {"slide_title": show["slides"][0]["title"], "author": show["author"]}
 
   # Step 9: Form data POST
-  - id: submit_form
+  - name: submit_form
     type: http
-    name: Submit Form Data
+    description: Submit Form Data
     method: http/post
     params:
       url: https://httpbin.org/post
@@ -152,9 +152,9 @@ tasks:
     depends_on: [extract_data]
 
   # Step 10: Final aggregation
-  - id: aggregate_results
+  - name: aggregate_results
     type: python
-    name: Aggregate All Results
+    description: Aggregate All Results
     depends_on: [submit_form]
     params:
       code: |

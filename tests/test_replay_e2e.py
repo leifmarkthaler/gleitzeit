@@ -147,7 +147,7 @@ async def test_large_input_is_reconstructed_not_copied():
     async with GleitzeitClient(API_URL) as c:
         wf, status, tasks = await submit_and_finish(c, {"name": "big-input", "tasks": [
             py("doc", f"result = {{'text': 'x' * {big}}}"),
-            {"id": "use", "type": "python", "depends_on": ["doc"], "params": {
+            {"name": "use", "type": "python", "depends_on": ["doc"], "params": {
                 "inputs": {"t": "${doc.text}"},
                 "code": "result = {'keys': sorted(inputs), 'len_t': len(inputs['t']), "
                         "'len_doc': len(inputs['doc']['text'])}"}},
@@ -186,7 +186,7 @@ async def test_large_results_are_stored_once_and_read_back():
         wf, status, tasks = await submit_and_finish(c, {"name": "blobs", "tasks": [
             py("doc", f"result = {{'text': 'x' * {big}}}"),
             py("same", f"result = {{'text': 'x' * {big}}}"),                  # identical content
-            {"id": "use", "type": "python", "depends_on": ["doc", "same"], "params": {
+            {"name": "use", "type": "python", "depends_on": ["doc", "same"], "params": {
                 "inputs": {"embedded": "len=${doc.text}"},
                 "code": "result = [len(inputs['doc']['text']), len(inputs['same']['text']), "
                         "inputs['embedded'][:4], len(inputs['embedded'])]"}},

@@ -32,7 +32,7 @@ def rooted(x):
 def report(topic="sums"):
     """Totals and a remark."""
     t = total(load(), factor=2)
-    shell("echo", f"{topic}: {t}", id="say")
+    shell("echo", f"{topic}: {t}", name="say")
 
 
 def run_code(code, args):
@@ -45,12 +45,12 @@ def run_code(code, args):
 def test_graph_from_data_flow():
     d = report.to_dict()
     assert d["name"] == "report" and d["description"] == "Totals and a remark."
-    tasks = {t["id"]: t for t in d["tasks"]}
+    tasks = {t["name"]: t for t in d["tasks"]}
     assert list(tasks) == ["load", "total", "say"]
     assert tasks["total"]["depends_on"] == ["load"]
     assert tasks["total"]["params"]["inputs"]["__args__"] == {"data": "${load}", "factor": 2}
     assert tasks["total"]["timeout"] == 60 and tasks["total"]["retry"] == {"max_attempts": 3}
-    assert tasks["say"] == {"id": "say", "type": "shell", "depends_on": ["total"],
+    assert tasks["say"] == {"name": "say", "type": "shell", "depends_on": ["total"],
                             "params": {"command": "echo", "args": ["sums: ${total}"]}}
 
 
@@ -62,11 +62,11 @@ def test_fields_and_explicit_order():
     @gleitzeit.workflow
     def wf():
         a = shell("date")
-        b = shell("echo", a.stdout, id="echo_a")
+        b = shell("echo", a.stdout, name="echo_a")
         python("result = 1", depends_on=[b])
         shell("echo", a["exit_code"])
     tasks = wf.to_dict()["tasks"]
-    assert [t["id"] for t in tasks] == ["date", "echo_a", "python", "echo"]
+    assert [t["name"] for t in tasks] == ["date", "echo_a", "python", "echo"]
     assert tasks[1]["params"]["args"] == ["${date.stdout}"] and tasks[1]["depends_on"] == ["date"]
     assert tasks[2]["depends_on"] == ["echo_a"]
     assert tasks[3]["params"]["args"] == ["${date.exit_code}"]
@@ -134,14 +134,14 @@ def test_closures_are_refused():
 def test_duplicate_and_unknown_ids():
     @gleitzeit.workflow
     def dup():
-        shell("echo", id="a")
-        shell("echo", id="a")
+        shell("echo", name="a")
+        shell("echo", name="a")
     with pytest.raises(DefinitionError, match="used twice"):
         dup.to_dict()
 
     @gleitzeit.workflow
     def unknown():
-        shell("echo", id="a", depends_on=["ghost"])
+        shell("echo", name="a", depends_on=["ghost"])
     with pytest.raises(DefinitionError, match="unknown task"):
         unknown.to_dict()
 
@@ -150,9 +150,9 @@ def test_dollar_braces_of_no_task_are_text():
     @gleitzeit.workflow
     def wf():
         a = shell("date")
-        python('print(f"${amount}")', id="price")             # an f-string, not a reference
-        shell("sh", "-c", "echo ${HOME} $${a}", f"{a}", id="mixed")
-    tasks = {t["id"]: t for t in wf.to_dict()["tasks"]}
+        python('print(f"${amount}")', name="price")             # an f-string, not a reference
+        shell("sh", "-c", "echo ${HOME} $${a}", f"{a}", name="mixed")
+    tasks = {t["name"]: t for t in wf.to_dict()["tasks"]}
     assert "depends_on" not in tasks["price"]
     assert tasks["mixed"]["depends_on"] == ["date"]           # only the real reference
 

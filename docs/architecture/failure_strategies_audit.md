@@ -163,9 +163,9 @@ class CircuitBreaker:
 
 ```yaml
 tasks:
-  - id: charge_payment
+  - name: charge_payment
     compensation: refund_payment  # Run if workflow fails later
-  - id: update_inventory
+  - name: update_inventory
     compensation: restore_inventory
 ```
 
@@ -177,7 +177,7 @@ tasks:
 
 ```yaml
 tasks:
-  - id: primary_payment
+  - name: primary_payment
     fallback: backup_payment_provider
     fallback_condition: "error.type == 'gateway_timeout'"
 ```

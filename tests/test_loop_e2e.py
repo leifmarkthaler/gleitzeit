@@ -12,7 +12,7 @@ pytestmark = pytest.mark.api
 
 
 def body_py(id_, code, deps=(), **inputs):
-    return {"id": id_, "type": "python", "depends_on": list(deps), "params": {"code": code, "inputs": inputs}}
+    return {"name": id_, "type": "python", "depends_on": list(deps), "params": {"code": code, "inputs": inputs}}
 
 
 def improve_loop(until="critique.approved == True", max_iterations=5, on_limit=None, approve_at=3):
@@ -23,7 +23,7 @@ def improve_loop(until="critique.approved == True", max_iterations=5, on_limit=N
     ]}
     if on_limit:
         loop["on_limit"] = on_limit
-    return {"id": "improve", "depends_on": ["draft"], "loop": loop}
+    return {"name": "improve", "depends_on": ["draft"], "loop": loop}
 
 
 @pytest.mark.asyncio
@@ -64,7 +64,7 @@ async def test_the_limit(on_limit, expected):
 @pytest.mark.asyncio
 async def test_a_literal_start_and_no_until():
     status, tasks = await run([
-        {"id": "count", "loop": {"start": 10, "max_iterations": 3, "tasks": [
+        {"name": "count", "loop": {"start": 10, "max_iterations": 3, "tasks": [
             body_py("step", "result = inputs['v'] + inputs['i']", v="${previous}", i="${iteration}")]}},
     ], timeout=60)
     assert status == "completed"
@@ -74,7 +74,7 @@ async def test_a_literal_start_and_no_until():
 @pytest.mark.asyncio
 async def test_a_failure_in_the_body_fails_the_run():
     status, tasks = await run([
-        {"id": "l", "loop": {"max_iterations": 3, "tasks": [
+        {"name": "l", "loop": {"max_iterations": 3, "tasks": [
             body_py("step", "if inputs['i'] == 2: raise ValueError('no')\nresult = 1", i="${iteration}")]}},
         py("after", "result = 1", deps=["l"]),
     ], timeout=60)
@@ -86,7 +86,7 @@ async def test_a_failure_in_the_body_fails_the_run():
 @pytest.mark.asyncio
 async def test_an_until_that_cannot_be_evaluated_fails_the_loop():
     status, tasks = await run([
-        {"id": "l", "loop": {"max_iterations": 3, "until": "nope.x == 1", "tasks": [body_py("step", "result = 1")]}},
+        {"name": "l", "loop": {"max_iterations": 3, "until": "nope.x == 1", "tasks": [body_py("step", "result = 1")]}},
     ], timeout=60)
     assert status == "failed" and "could not be evaluated" in tasks["l"]["error"]
 
@@ -96,7 +96,7 @@ async def test_an_until_that_cannot_be_evaluated_fails_the_loop():
     (lambda l: l["loop"]["tasks"].append(body_py("extra", "result = 1")), "exactly one final task"),
     (lambda l: l.update(depends_on=[]), "add depends_on: [draft]"),
     (lambda l: l["loop"].update(on_limit="explode"), "on_limit must be"),
-    (lambda l: l["loop"]["tasks"][0].update(id="draft"), "has a task 'draft' already"),
+    (lambda l: l["loop"]["tasks"][0].update(name="draft"), "has a task 'draft' already"),
     (lambda l: l["loop"]["tasks"][0]["params"].update(code="result = ${revise}"), "does not depend on"),
     (lambda l: l.update(join="all_done"), "join is not supported"),
 ])
@@ -121,7 +121,7 @@ async def test_resume_retries_a_failed_iteration_and_continues(tmp_path):
     marker = tmp_path / "ready"
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "loop-resume", "tasks": [
-            {"id": "l", "loop": {"start": 0, "max_iterations": 3, "tasks": [
+            {"name": "l", "loop": {"start": 0, "max_iterations": 3, "tasks": [
                 body_py("step", f"import pathlib\nif inputs['i'] == 2 and not pathlib.Path({str(marker)!r}).exists():"
                                 f"\n    raise ValueError('not yet')\nresult = inputs['v'] + 1",
                         v="${previous}", i="${iteration}")]}},

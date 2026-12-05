@@ -14,7 +14,7 @@ FAIL = "raise ValueError('no')"
 
 
 def check(id_, dep, expression):
-    return {"id": id_, "type": "validation", "method": "validation/evaluate", "depends_on": [dep],
+    return {"name": id_, "type": "validation", "method": "validation/evaluate", "depends_on": [dep],
             "params": {"conditions": [{"expression": expression, "name": id_}], "mode": "all",
                        "on_failure": "skip", "context": {"v": "${" + dep + ".v}"}}}
 
@@ -133,7 +133,7 @@ def test_a_result_reference_under_a_tolerant_join_warns():
     from gleitzeit.api.routes.workflows import _check_workflow
     _, errors, warnings = asyncio.run(_check_workflow({"name": "w", "tasks": [
         py("a", "result = {'v': 1}"), py("b", "result = 1"),
-        {"id": "m", "type": "python", "depends_on": ["a", "b"], "join": "any_succeeded",
+        {"name": "m", "type": "python", "depends_on": ["a", "b"], "join": "any_succeeded",
          "params": {"code": "result = v", "v": "${a.v}"}}]}))
     assert any("inputs['_join']" in w for w in warnings), (errors, warnings)
 

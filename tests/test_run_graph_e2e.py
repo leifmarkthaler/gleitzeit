@@ -33,7 +33,7 @@ async def test_tasks_added_to_a_running_run_run_and_are_recorded():
             py("after_gate", "result = inputs['gate'] + '!'", deps=["gate"]),  # runs when gate completes
             py("chain", "result = inputs['double'] + 1", deps=["double"]),    # on another new task
         ], author="planner")
-        assert added["version"] == 1 and [t["key"] for t in added["tasks"]] == ["double", "after_gate", "chain"]
+        assert added["version"] == 1 and [t["name"] for t in added["tasks"]] == ["double", "after_gate", "chain"]
         tasks = await _wait_for(c, wf, "double", timeout=5)
         assert tasks["gate"]["status"] != "completed"                         # it did not wait for the gate
         status, tasks = await finish(c, wf, timeout=30)
@@ -49,8 +49,8 @@ async def test_tasks_added_to_a_running_run_run_and_are_recorded():
     assert versions[0]["cause"]["kind"] == "submitted" and sorted(versions[0]["tasks"]) == ["a", "gate"]
     assert versions[1]["cause"] == {"kind": "added", "author": "planner"}
     assert versions[1]["tasks"] == ["double", "after_gate", "chain"] and versions[1]["parent"] == versions[0]["commit"]
-    assert [t["key"] for t in v0["tasks"]] == ["a", "gate"]
-    by_key = {t["key"]: t for t in head["tasks"]}
+    assert [t["name"] for t in v0["tasks"]] == ["a", "gate"]
+    by_key = {t["name"]: t for t in head["tasks"]}
     assert by_key["chain"]["depends_on"] == ["double"] and by_key["chain"]["origin"] == "added"
     assert by_key["chain"]["version"] == 1 and by_key["a"]["origin"] == "definition"
 
@@ -82,8 +82,8 @@ async def test_invalid_additions_are_refused_and_change_nothing():
             ([py("x", "result = 1", deps=["nope"])], "unknown task 'nope'"),
             ([py("x[1]", "result = 1")], "reserved"),
             ([py("x", "result = 1"), py("x", "result = 2")], "given twice"),
-            ([{"id": "x", "type": "teleport", "params": {}}], "teleport"),
-            ([{"id": "x", "type": "python", "params": {"code": "result = ${a}"}}], "does not depend on 'a'"),
+            ([{"name": "x", "type": "teleport", "params": {}}], "teleport"),
+            ([{"name": "x", "type": "python", "params": {"code": "result = ${a}"}}], "does not depend on 'a'"),
             ([], "at least one task"),
         ]:
             with pytest.raises(Exception, match=error):
@@ -124,8 +124,8 @@ import asyncio
 from gleitzeit.client import GleitzeitClient
 
 steps = inputs['topics']                     # the plan: one task per topic, then a summary
-tasks = [{"id": f"research_{t}", "type": "python", "params": {"code": f"result = '{t}: done'"}} for t in steps]
-tasks.append({"id": "summary", "type": "python", "depends_on": [f"research_{t}" for t in steps],
+tasks = [{"name": f"research_{t}", "type": "python", "params": {"code": f"result = '{t}: done'"}} for t in steps]
+tasks.append({"name": "summary", "type": "python", "depends_on": [f"research_{t}" for t in steps],
               "params": {"code": "result = sorted(v for k, v in inputs.items() if k.startswith('research_'))"}})
 
 async def add():
@@ -133,7 +133,7 @@ async def add():
         return await client.add_tasks(inputs['run'], tasks, author="planner")
 
 added = asyncio.run(add())
-result = [t["key"] for t in added["tasks"]]
+result = [t["name"] for t in added["tasks"]]
 """
 
 
@@ -141,7 +141,7 @@ result = [t["key"] for t in added["tasks"]]
 async def test_a_planner_task_extends_its_own_run():
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "planner", "tasks": [
-            {"id": "plan", "type": "python",
+            {"name": "plan", "type": "python",
              "params": {"code": PLANNER, "inputs": {"run": "${workflow.id}", "topics": ["a", "b"]}}},
         ]})).workflow_id
         status, tasks = await finish(c, wf, timeout=40)
@@ -156,7 +156,7 @@ async def test_a_planner_task_extends_its_own_run():
 async def test_workflow_id_and_name_in_parameters():
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "who-am-i", "tasks": [
-            {"id": "me", "type": "shell", "params": {"command": "echo", "args": ["${workflow.id} ${workflow.name}"]}}]})).workflow_id
+            {"name": "me", "type": "shell", "params": {"command": "echo", "args": ["${workflow.id} ${workflow.name}"]}}]})).workflow_id
         status, tasks = await finish(c, wf, timeout=20)
     assert status == "completed" and tasks["me"]["result"]["stdout"].strip() == f"{wf} who-am-i"
 
@@ -164,6 +164,6 @@ async def test_workflow_id_and_name_in_parameters():
 def test_unknown_workflow_fields_are_rejected():
     from gleitzeit.api.routes.workflows import _check_workflow
     _, errors, warnings = asyncio.run(_check_workflow({"name": "w", "tasks": [
-        {"id": "a", "type": "shell", "params": {"command": "echo", "args": ["${workflow.owner}"]}},
-        {"id": "b", "type": "shell", "params": {"command": "echo", "args": ["${workflow.id}"]}}]}))
+        {"name": "a", "type": "shell", "params": {"command": "echo", "args": ["${workflow.owner}"]}},
+        {"name": "b", "type": "shell", "params": {"command": "echo", "args": ["${workflow.id}"]}}]}))
     assert any("${workflow.owner}" in e for e in errors) and not warnings, (errors, warnings)

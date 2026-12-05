@@ -149,7 +149,7 @@ timeline = await event_store.get_timeline(
     event_types=[EventType.TASK_FAILED, EventType.TASK_SKIPPED]
 )
 
-# Get execution order (internal task ids; the user ids are the tasks' `key`
+# Get execution order (internal task ids; the task names are the tasks' `key`
 # in the stored definition)
 task_order = await event_store.get_task_execution_order('payment_flow_123')
 

@@ -26,7 +26,7 @@ def total(data, factor=1):
 @gleitzeit.workflow
 def report(factor=2):
     t = total(load(), factor=factor)          # load's result goes into total
-    shell("echo", f"total: {t}", id="say")    # ... and total's into the command
+    shell("echo", f"total: {t}", name="say")    # ... and total's into the command
 
 run = report.run(factor=3)                    # submit, wait, collect
 print(run["total"])                           # 18
@@ -42,7 +42,7 @@ task, or putting it into a string, makes that task depend on it. The recorded
 graph is an ordinary workflow definition:
 
 ```python
-report.to_dict(factor=3)    # {"name": "report", "tasks": [{"id": "load", ...}, ...]}
+report.to_dict(factor=3)    # {"name": "report", "tasks": [{"name": "load", ...}, ...]}
 report.to_yaml(factor=3)    # the same as YAML - `gleitzeit submit` runs it
 ```
 
@@ -60,7 +60,7 @@ values are fine: loops over arguments of the workflow build tasks dynamically:
 @gleitzeit.workflow
 def word_counts(texts):
     for i, text in enumerate(texts):
-        word_count(text, id=f"count_{i}")
+        word_count(text, name=f"count_{i}")
 ```
 
 ## Tasks
@@ -83,7 +83,7 @@ Arguments are JSON values or references. `total.fn(...)` calls the plain
 function - for tests, no Gleitzeit needed.
 
 A task's id is its function name (`count`, `count_2`, ... when used several
-times); pass `id=` to choose: `total(data, id="sum_a")`.
+times); pass `name=` to choose: `total(data, name="sum_a")`.
 
 ### Other task types
 
@@ -95,7 +95,7 @@ times); pass `id=` to choose: `total(data, id="sum_a")`.
 | `python(code, **inputs)` | Python code as text | `result` |
 | `custom(type, method=, **params)` | any task type, e.g. `custom("timer", method="timer/sleep", duration=5)` | |
 
-All accept `id=`, `timeout=`, `retry=` (number of retries of transient
+All accept `name=`, `timeout=`, `retry=` (number of retries of transient
 errors) and `depends_on=[...]` (order without passing data).
 
 ### References
@@ -128,8 +128,8 @@ workflow_id = report.submit()             # don't wait
 run.status                                # "completed", "completed_with_skips", "failed", ... ("timeout")
 run.ok                                    # finished without failure (completed, also with skips)
 run["say"]                                # a result; TaskFailed if that task did not complete
-run.results                               # {task id: result}
-run.errors                                # {task id: error}
+run.results                               # {task name: result}
+run.errors                                # {task name: error}
 run.workflow_id                           # for the UI, the client, replay
 ```
 
@@ -155,10 +155,10 @@ import gleitzeit
 from gleitzeit import http, shell
 
 
-def claude(prompt, id):
+def claude(prompt, name):
     """A helper that adds a task: one Claude Code CLI call, text only."""
     return shell("claude", "-p", prompt, "--model", "haiku", "--tools", "",
-                 id=id, timeout=180, retry=2)
+                 name=name, timeout=180, retry=2)
 
 
 @gleitzeit.task
@@ -176,7 +176,7 @@ def digest(count=3):
     """Fetch posts, summarise each with Claude in parallel, combine."""
     posts = pick(http("https://jsonplaceholder.typicode.com/posts"), count)
     summaries = [
-        claude(f"Summarise this post in one sentence:\n\n{posts[i]}", id=f"summary_{i}")
+        claude(f"Summarise this post in one sentence:\n\n{posts[i]}", name=f"summary_{i}")
         for i in range(count)
     ]
     report(summaries)

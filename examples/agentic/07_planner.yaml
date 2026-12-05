@@ -15,7 +15,7 @@
 
 name: agentic-planner
 tasks:
-  - id: plan
+  - name: plan
     type: shell
     timeout: 180
     params:
@@ -23,7 +23,7 @@ tasks:
       args: [-p, "List 3 subtopics for a short explainer on workflow orchestration. One per line, no numbering, nothing else.",
              --model, haiku, --tools, ""]
 
-  - id: dispatch
+  - name: dispatch
     depends_on: [plan]
     type: python
     params:
@@ -34,17 +34,17 @@ tasks:
 
         topics = [line.strip(" -*") for line in inputs["plan"].splitlines() if line.strip()][:5]
         claude = ["--model", "haiku", "--tools", ""]
-        tasks = [{"id": f"research_{i}", "type": "shell", "timeout": 180,
+        tasks = [{"name": f"research_{i}", "type": "shell", "timeout": 180,
                   "params": {"command": "claude",
                              "args": ["-p", f"Explain '{t}' in two sentences.", *claude]}}
                  for i, t in enumerate(topics)]
-        tasks.append({"id": "summary", "type": "shell", "timeout": 180,
-                      "depends_on": [t["id"] for t in tasks],
+        tasks.append({"name": "summary", "type": "shell", "timeout": 180,
+                      "depends_on": [t["name"] for t in tasks],
                       "params": {"command": "claude", "args": [
                           "-p", "Below are short texts about workflow orchestration, one per subtopic. "
                                 "Combine them into one paragraph of at most 100 words. "
                                 "Answer with the paragraph only.\n\n"
-                                + "\n\n".join(f"Text {i + 1}: $${{%s.stdout}}" % t["id"]
+                                + "\n\n".join(f"Text {i + 1}: $${{%s.stdout}}" % t["name"]
                                                 for i, t in enumerate(tasks)), *claude]}})
 
         async def add():
@@ -52,4 +52,4 @@ tasks:
                 return await client.add_tasks(inputs["run"], tasks, author="planner")
 
         added = asyncio.run(add())
-        result = {"topics": topics, "added": [t["key"] for t in added["tasks"]], "version": added["version"]}
+        result = {"topics": topics, "added": [t["name"] for t in added["tasks"]], "version": added["version"]}

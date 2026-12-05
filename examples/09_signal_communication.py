@@ -30,7 +30,7 @@ async def main():
             'tasks': [
                 # Step 1: Initialize
                 {
-                    'id': 'initialize',
+                    'name': 'initialize',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -45,7 +45,7 @@ print("Workflow initialized")
                 },
                 # Step 2: Process data
                 {
-                    'id': 'process_data',
+                    'name': 'process_data',
                     'type': 'python',
                     'depends_on': ['initialize'],
                     'params': {
@@ -57,7 +57,7 @@ result = {"processed_items": 100, "status": "completed"}
                 },
                 # Step 3: Send completion signal
                 {
-                    'id': 'send_signal',
+                    'name': 'send_signal',
                     'type': 'signal',
                     'method': 'signal/send',
                     'depends_on': ['process_data'],
@@ -71,7 +71,7 @@ result = {"processed_items": 100, "status": "completed"}
                 },
                 # Step 4: Broadcast to all workflows
                 {
-                    'id': 'broadcast_completion',
+                    'name': 'broadcast_completion',
                     'type': 'signal',
                     'method': 'signal/broadcast',
                     'depends_on': ['send_signal'],

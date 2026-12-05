@@ -6,12 +6,12 @@
 
 name: agentic-fan-out
 tasks:
-  - id: topics
+  - name: topics
     type: python
     params:
       code: result = ["Redis Streams", "content-addressed storage", "consumer groups"]
 
-  - id: explain                       # explain[0], explain[1], explain[2] - in parallel
+  - name: explain                       # explain[0], explain[1], explain[2] - in parallel
     depends_on: [topics]
     map: ${topics}
     max_items: 10
@@ -23,7 +23,7 @@ tasks:
       args: [-p, "Explain ${item} in one sentence. Answer with the sentence only.",
              --model, haiku, --tools, ""]
 
-  - id: glossary
+  - name: glossary
     depends_on: [topics, explain]
     type: python
     params:

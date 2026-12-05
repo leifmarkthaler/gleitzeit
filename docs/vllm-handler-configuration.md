@@ -83,7 +83,7 @@ Generate text from a prompt.
 
 ```yaml
 tasks:
-  - id: generate_text
+  - name: generate_text
     type: vllm
     method: vllm/completions
     params:
@@ -123,7 +123,7 @@ Same as completions (except `echo`, `best_of`)
 
 ```yaml
 tasks:
-  - id: chat_task
+  - name: chat_task
     type: vllm
     method: vllm/chat
     params:
@@ -147,7 +147,7 @@ Get available models from the vLLM server.
 
 ```yaml
 tasks:
-  - id: list_models
+  - name: list_models
     type: vllm
     method: vllm/models
     params: {}
@@ -210,7 +210,7 @@ result (there is no live output):
 ```yaml
 name: vllm-text-generation
 tasks:
-  - id: generate
+  - name: generate
     type: vllm
     method: vllm/completions
     params:
@@ -226,7 +226,7 @@ tasks:
 ```yaml
 name: vllm-conversation
 tasks:
-  - id: greet
+  - name: greet
     type: vllm
     method: vllm/chat
     params:
@@ -238,7 +238,7 @@ tasks:
           content: "Hi there!"
       max_tokens: 100
 
-  - id: follow_up
+  - name: follow_up
     type: vllm
     method: vllm/chat
     params:
@@ -257,7 +257,7 @@ tasks:
 ```yaml
 name: vllm-streaming
 tasks:
-  - id: stream_story
+  - name: stream_story
     type: vllm
     method: vllm/completions
     params:
@@ -326,7 +326,7 @@ handlers:
 # Workflow
 name: production-vllm-workflow
 tasks:
-  - id: classify
+  - name: classify
     type: vllm
     method: vllm/chat
     params:
@@ -340,7 +340,7 @@ tasks:
       temperature: 0.1
     timeout: 30
 
-  - id: generate_response
+  - name: generate_response
     type: vllm
     method: vllm/completions
     params:

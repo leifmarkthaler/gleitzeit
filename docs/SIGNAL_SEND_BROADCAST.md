@@ -20,7 +20,7 @@ signal(s) arrive; it then completes and its dependents run.
 
 #### `signal/wait` - Wait for a single signal
 ```yaml
-- id: wait_for_approval
+- name: wait_for_approval
   type: signal
   method: signal/wait
   params:
@@ -32,7 +32,7 @@ Result: `{"signal_received": true, "signal_name": "approval-signal", "payload": 
 
 #### `signal/wait_any` - Wait for any of multiple signals
 ```yaml
-- id: wait_for_any
+- name: wait_for_any
   type: signal
   method: signal/wait_any
   params:
@@ -45,7 +45,7 @@ The first of the signals to arrive completes the task. Result as for `signal/wai
 
 #### `signal/wait_all` - Wait for all specified signals
 ```yaml
-- id: wait_for_all
+- name: wait_for_all
   type: signal
   method: signal/wait_all
   params:
@@ -71,7 +71,7 @@ Send a signal to the current workflow or specific target workflows.
 
 #### Send to Current Workflow (Default)
 ```yaml
-- id: send_internal
+- name: send_internal
   type: signal
   method: signal/send
   params:
@@ -84,7 +84,7 @@ Send a signal to the current workflow or specific target workflows.
 
 #### Send to Specific Workflows
 ```yaml
-- id: notify_others
+- name: notify_others
   type: signal
   method: signal/send
   params:
@@ -107,7 +107,7 @@ Each sent signal wakes the tasks waiting for it once.
 Deliver a signal to every workflow that has a task waiting for this signal name.
 
 ```yaml
-- id: system_announcement
+- name: system_announcement
   type: signal
   method: signal/broadcast
   params:
@@ -177,20 +177,20 @@ index (a re-index every 5 minutes is a safety net).
 ```yaml
 name: data-processing
 tasks:
-  - id: process_data
+  - name: process_data
     type: python
     params:
       code: |
         result = {"processed": True}
 
-  - id: signal_complete
+  - name: signal_complete
     type: signal
     method: signal/send
     depends_on: [process_data]
     params:
       signal_name: processing-done
 
-  - id: cleanup_task
+  - name: cleanup_task
     type: signal
     method: signal/wait
     depends_on: [signal_complete]
@@ -198,7 +198,7 @@ tasks:
       signal_name: processing-done
       timeout: 30
 
-  - id: final_cleanup
+  - name: final_cleanup
     type: python
     depends_on: [cleanup_task]
     params:
@@ -211,14 +211,14 @@ tasks:
 # Consumer workflow - submit it first
 name: data-consumer
 tasks:
-  - id: wait_for_data
+  - name: wait_for_data
     type: signal
     method: signal/wait
     params:
       signal_name: data-available
       timeout: 300
 
-  - id: process_data
+  - name: process_data
     type: python
     depends_on: [wait_for_data]
     params:
@@ -231,13 +231,13 @@ tasks:
 # Producer workflow
 name: data-producer
 tasks:
-  - id: generate_data
+  - name: generate_data
     type: python
     params:
       code: |
         result = {"data_id": "12345"}
 
-  - id: notify_consumers
+  - name: notify_consumers
     type: signal
     method: signal/send
     depends_on: [generate_data]
@@ -257,13 +257,13 @@ If the consumer's workflow id is not known to the producer, use
 # Worker workflow (multiple instances, submitted first)
 name: worker
 tasks:
-  - id: monitor_system
+  - name: monitor_system
     type: signal
     method: signal/wait
     params:
       signal_name: system-maintenance
 
-  - id: graceful_shutdown
+  - name: graceful_shutdown
     type: python
     depends_on: [monitor_system]
     params:
@@ -275,7 +275,7 @@ tasks:
 # Admin workflow
 name: admin-operations
 tasks:
-  - id: announce_maintenance
+  - name: announce_maintenance
     type: signal
     method: signal/broadcast
     params:
@@ -342,7 +342,7 @@ params:
 ### For Current Workflow
 Simply omit the `target_workflows` parameter:
 ```yaml
-- id: send
+- name: send
   type: signal
   method: signal/send
   params:

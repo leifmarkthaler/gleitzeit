@@ -23,7 +23,7 @@ async def main():
             'name': 'Data Processing Pipeline',
             'tasks': [
                 {
-                    'id': 'fetch_data',
+                    'name': 'fetch_data',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -38,7 +38,7 @@ print(f"Fetched {len(data)} items")
                     }
                 },
                 {
-                    'id': 'process_data',
+                    'name': 'process_data',
                     'type': 'python',
                     'depends_on': ['fetch_data'],  # Wait for fetch_data to complete
                     'params': {
@@ -60,7 +60,7 @@ print(f"Processed {len(processed)} items, sum: {sum(processed)}")
                     }
                 },
                 {
-                    'id': 'save_results',
+                    'name': 'save_results',
                     'type': 'python',
                     'depends_on': ['process_data'],  # Wait for process_data to complete
                     'params': {

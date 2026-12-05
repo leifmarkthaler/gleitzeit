@@ -133,16 +133,16 @@ The same as YAML (`gleitzeit submit --show-result pipeline.yaml`):
 ```yaml
 name: pipeline
 tasks:
-  - id: fetch
+  - name: fetch
     type: http
     params: {url: "https://jsonplaceholder.typicode.com/posts"}
-  - id: count
+  - name: count
     type: python
     depends_on: [fetch]
     params:
       code: |
         result = {"processed": len(inputs["fetch"])}
-  - id: save
+  - name: save
     type: http
     method: http/post
     depends_on: [count]

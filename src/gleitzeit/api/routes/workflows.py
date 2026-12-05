@@ -501,17 +501,21 @@ async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any):
     errors: List[str] = []
     new_keys: Dict[str, str] = {}
     added = []
+    from ...core import naming
+    warnings: List[str] = []
     for idx, raw in enumerate(raw_tasks):
-        key = raw.get("id") or raw.get("name") if isinstance(raw, dict) else None
+        key, naming_errors, naming_warnings = naming.resolve(raw)
+        errors += naming_errors
+        warnings += naming_warnings
         if not isinstance(key, str) or not key:
-            errors.append(f"Task at index {idx} needs an 'id'")
+            errors.append(f"Task at index {idx} needs a name")
             continue
         if key in existing:
             errors.append(f"Task {key}: the workflow has a task '{key}' already")
         elif key in new_keys:
             errors.append(f"Task {key}: given twice")
         elif "[" in key or "#" in key:
-            errors.append(f"Task {key}: '[' and '#' are reserved in task ids (map and loop instances)")
+            errors.append(f"Task {key}: '[' and '#' are reserved in task names (map and loop instances)")
         try:
             task = await worker.transform_task(copy.deepcopy(raw), workflow_id)
         except Exception as e:                              # unknown type, ...
@@ -537,7 +541,7 @@ async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any):
         return [], errors, []
     errors = worker.validate_workflow({"name": graph.definition.get("name") or "workflow",
                                        "tasks": list(graph.tasks) + added})
-    return added, errors, worker.last_warnings
+    return added, errors, warnings + worker.last_warnings
 
 
 @router.post("/{workflow_id}/tasks")
@@ -595,7 +599,7 @@ async def add_tasks(
         "workflow_id": workflow_id,
         "version": version,
         "commit": address,
-        "tasks": [{"key": t["key"], "task_id": t["id"]} for t in tasks],
+        "tasks": [{"name": t["key"], "task_id": t["id"]} for t in tasks],
         "warnings": warnings,
     }
 
@@ -698,7 +702,7 @@ async def get_workflow_graph(
     if graph is None:
         raise HTTPException(status_code=404, detail=f"No version {version}")
     keys = {t["id"]: t.get("key") or t["id"] for t in graph["tasks"]}
-    graph["tasks"] = [{"key": keys[t["id"]], "task_id": t["id"], "type": t.get("type"), "method": t.get("method"),
+    graph["tasks"] = [{"name": keys[t["id"]], "task_id": t["id"], "type": t.get("type"), "method": t.get("method"),
                        "depends_on": [keys.get(d, d) for d in t.get("dependencies") or []],
                        **({"join": t["join"]} if "join" in t else {}),
                        **({"map": t["map"], "max_items": t.get("max_items")} if "map" in t else {}),

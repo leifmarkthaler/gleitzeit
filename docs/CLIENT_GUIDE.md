@@ -5,7 +5,7 @@
 Complete guide for using the Gleitzeit Python Client SDK.
 
 > To **write and run workflows** in Python, the simpler way is workflows as
-> functions (`@gleitzeit.task`, `@gleitzeit.workflow`, results by task id):
+> functions (`@gleitzeit.task`, `@gleitzeit.workflow`, results by task name):
 > [PYTHON_API.md](PYTHON_API.md). This guide covers the full client underneath -
 > status, events, cancel, resume, replay, lineage, lists, metrics.
 
@@ -199,7 +199,7 @@ print(f"Cancelled: {result}")
 
 ```python
 added = await client.add_tasks(workflow_id, [
-    {"id": "report", "type": "python", "depends_on": ["fetch"],
+    {"name": "report", "type": "python", "depends_on": ["fetch"],
      "params": {"code": "result = len(inputs['fetch'])"}},
 ], author="planner")
 history = await client.get_workflow_history(workflow_id)    # v0, v1 (added by planner)
@@ -230,7 +230,7 @@ for wf in workflows:
 ### Get Task Details
 
 Task endpoints use the task's internal ID (`task_id`). Get it from
-`get_workflow_tasks()`, where `name` is the id you gave the task:
+`get_workflow_tasks()`, where `name` is the task's name:
 
 ```python
 tasks = await client.get_workflow_tasks(workflow_id)

@@ -20,7 +20,7 @@ async def main():
         workflow = {
             'name': 'Hello World',
             'tasks': [{
-                'id': 'greeting',
+                'name': 'greeting',
                 'type': 'python',
                 'params': {
                     'code': '''

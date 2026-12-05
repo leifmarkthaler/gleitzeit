@@ -112,7 +112,7 @@ The usual way to configure retries is on the task itself:
 
 ```yaml
 tasks:
-  - id: fetch
+  - name: fetch
     type: http
     retry:
       max_attempts: 4      # 1 run + up to 3 retries (or: max_retries: 3)
@@ -566,23 +566,23 @@ Tasks can be in the following states related to failure and blocking:
 ```yaml
 # Workflow with dependencies
 tasks:
-  - id: task1
-    name: "Fetch Data"
+  - name: task1
+    description: "Fetch Data"
     type: http
     method: http/get
     params:
       url: https://api.example.com/data
     retry:
       max_retries: 2
-  - id: task2
-    name: "Process Data"
+  - name: task2
+    description: "Process Data"
     type: python
     depends_on: [task1]
     params:
       code: |
         result = {"rows": len(inputs["task1"])}
-  - id: task3
-    name: "Store Data"
+  - name: task3
+    description: "Store Data"
     type: python
     depends_on: [task2]
     params:
@@ -618,7 +618,7 @@ blocked_reason = task_data.get(b'blocked_reason')
 
 ```yaml
 tasks:
-  - id: fetch
+  - name: fetch
     type: http
     method: http/get
     params:
@@ -648,7 +648,7 @@ error = "HTTP client error: Cannot connect to host api.example.com:443"
 
 ```yaml
 # Python task with division by zero
-- id: calculate_average
+- name: calculate_average
   type: python
   retry:
     max_attempts: 5        # has no effect for this error
@@ -671,7 +671,7 @@ error = "HTTP client error: Cannot connect to host api.example.com:443"
 ### Example 4: Disabling Retries for a Task
 
 ```yaml
-- id: send_payment
+- name: send_payment
   type: http
   method: http/post
   params:

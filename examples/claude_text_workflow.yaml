@@ -12,7 +12,7 @@ name: claude-text
 description: "Write and edit a paragraph with the Claude Code CLI"
 
 tasks:
-  - id: draft
+  - name: draft
     type: shell
     timeout: 180
     params:
@@ -27,7 +27,7 @@ tasks:
         - --tools
         - ""
 
-  - id: edit
+  - name: edit
     type: shell
     depends_on: [draft]
     timeout: 180

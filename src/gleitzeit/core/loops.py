@@ -200,12 +200,12 @@ def check(task: Dict[str, Any], dependency_keys: List[str], outer_keys: List[str
         return ["loop needs tasks: the body, one iteration"]
     keys = [t.get("key") or t.get("id") for t in body]
     if len(set(keys)) != len(keys) or not all(keys):
-        errors.append("loop tasks need unique ids")
+        errors.append("loop tasks need unique names")
     for k in keys:
         if k and ("[" in k or "#" in k):
-            errors.append(f"loop task {k}: '[' and '#' are reserved in task ids")
+            errors.append(f"loop task {k}: '[' and '#' are reserved in task names")
         if k in outer_keys:
-            errors.append(f"loop task {k}: the workflow has a task '{k}' already (loop task ids are "
+            errors.append(f"loop task {k}: the workflow has a task '{k}' already (loop task names are "
                           f"local to the loop, but must not repeat outside it)")
         if k in (PREVIOUS, ITERATION):
             errors.append(f"loop task {k}: '{k}' is reserved in a loop")

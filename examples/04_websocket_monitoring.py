@@ -21,7 +21,7 @@ async def main():
             'name': 'WebSocket Monitoring Demo',
             'tasks': [
                 {
-                    'id': 'step1',
+                    'name': 'step1',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -34,7 +34,7 @@ print("Step 1: Done!")
                     }
                 },
                 {
-                    'id': 'step2',
+                    'name': 'step2',
                     'type': 'python',
                     'depends_on': ['step1'],
                     'params': {

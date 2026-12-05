@@ -8,7 +8,7 @@
 
 name: agentic-human-approval
 tasks:
-  - id: draft
+  - name: draft
     type: shell
     timeout: 180
     params:
@@ -16,7 +16,7 @@ tasks:
       args: [-p, "Write a one-sentence release note for a workflow engine that added loops.",
              --model, haiku, --tools, ""]
 
-  - id: approval
+  - name: approval
     depends_on: [draft]
     type: signal
     method: signal/wait
@@ -24,7 +24,7 @@ tasks:
       signal_name: approve-post
       timeout: 86400                  # a day; then the task fails
 
-  - id: publish
+  - name: publish
     depends_on: [draft, approval]
     type: python
     params:

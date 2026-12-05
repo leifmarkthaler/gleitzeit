@@ -30,7 +30,7 @@ async def main():
             'name': 'timer-example',
             'tasks': [
                 {
-                    'id': 'init_task',
+                    'name': 'init_task',
                     'type': 'python',
                     'params': {
                         'code': '''
@@ -41,7 +41,7 @@ result = {"start_time": time.time()}
                     }
                 },
                 {
-                    'id': 'timer_task',
+                    'name': 'timer_task',
                     'type': 'timer',
                     'depends_on': ['init_task'],
                     'params': {
@@ -49,7 +49,7 @@ result = {"start_time": time.time()}
                     }
                 },
                 {
-                    'id': 'final_task',
+                    'name': 'final_task',
                     'type': 'python',
                     'depends_on': ['timer_task'],
                     'params': {

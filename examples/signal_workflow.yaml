@@ -12,7 +12,7 @@ name: signal-producer-example
 description: Sends signals within the workflow and to other workflows
 
 tasks:
-  - id: initialize
+  - name: initialize
     type: python
     params:
       code: |
@@ -20,7 +20,7 @@ tasks:
         result = {"started_at": datetime.now(timezone.utc).isoformat()}
 
   # Signals inside the same workflow: send, then wait for it
-  - id: send_internal_signal
+  - name: send_internal_signal
     type: signal
     method: signal/send
     depends_on: [initialize]
@@ -29,7 +29,7 @@ tasks:
       payload:
         stage: initialization
 
-  - id: wait_internal
+  - name: wait_internal
     type: signal
     method: signal/wait
     depends_on: [send_internal_signal]
@@ -37,7 +37,7 @@ tasks:
       signal_name: internal-ready
       timeout: 30
 
-  - id: process_data
+  - name: process_data
     type: python
     depends_on: [wait_internal]
     params:
@@ -45,7 +45,7 @@ tasks:
         result = {"processed_items": 100}
 
   # Signals between workflows: every workflow waiting for "data-processed" wakes up
-  - id: broadcast_data
+  - name: broadcast_data
     type: signal
     method: signal/broadcast
     depends_on: [process_data]
@@ -55,7 +55,7 @@ tasks:
         items: 100
 
   # Wait for the consumer's reply (or give up after 60s)
-  - id: wait_for_acknowledgment
+  - name: wait_for_acknowledgment
     type: signal
     method: signal/wait_any
     depends_on: [broadcast_data]
@@ -63,7 +63,7 @@ tasks:
       signal_names: [ack-from-consumer]
       timeout: 60
 
-  - id: done
+  - name: done
     type: python
     depends_on: [wait_for_acknowledgment]
     params:

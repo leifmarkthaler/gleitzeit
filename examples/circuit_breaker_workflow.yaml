@@ -17,7 +17,7 @@ description: Demonstrates the circuit breaker protecting calls to Ollama
 
 tasks:
   # This task is protected by the circuit breaker
-  - id: generate_text_1
+  - name: generate_text_1
     type: ollama
     method: ollama/generate
     params:
@@ -27,7 +27,7 @@ tasks:
         temperature: 0.7
 
   # Fails fast if the circuit is open
-  - id: generate_text_2
+  - name: generate_text_2
     type: ollama
     method: ollama/generate
     depends_on: [generate_text_1]
@@ -35,7 +35,7 @@ tasks:
       model: llama3.2
       prompt: "Explain what a circuit breaker pattern is, in two sentences"
 
-  - id: generate_text_3
+  - name: generate_text_3
     type: ollama
     method: ollama/generate
     depends_on: [generate_text_2]
@@ -44,7 +44,7 @@ tasks:
       prompt: "Why use circuit breakers? One sentence."
 
   # Collect the results
-  - id: log_results
+  - name: log_results
     type: python
     depends_on: [generate_text_1, generate_text_2, generate_text_3]
     params:

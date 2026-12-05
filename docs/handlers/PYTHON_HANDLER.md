@@ -4,13 +4,13 @@ Runs Python code as a task (`type: python`).
 
 ```yaml
 tasks:
-  - id: load
+  - name: load
     type: python
     params:
       code: |
         result = {"rows": [1, 2, 3]}
 
-  - id: total
+  - name: total
     type: python
     depends_on: [load]
     params:
@@ -24,7 +24,7 @@ tasks:
 ## What the code sees and returns
 
 - `inputs` - a dict with the results of the task's dependencies, keyed by their
-  task `id` (`inputs["load"]`).
+  task name (`inputs["load"]`).
 - The task's result is the value of the variable `result` (or `output`); if
   neither is set, the result is `None`. Any JSON-serializable value works,
   including `0`, `False` and `[]`.

@@ -37,7 +37,7 @@ def explode():
 def report(factor=2):
     t = total(load(), factor=factor)
     as_json(t)
-    shell("echo", f"total: {t}", id="say")
+    shell("echo", f"total: {t}", name="say")
 
 
 def test_run_returns_results_by_task_id():
@@ -73,7 +73,7 @@ def test_run_file(tmp_path):
 
 async def test_duplicate_workflow_id_is_rejected():
     wf_id = f"dup-{uuid.uuid4().hex[:8]}"
-    definition = {"name": "dup", "tasks": [{"id": "a", "type": "python", "params": {"code": "result = 1"}}]}
+    definition = {"name": "dup", "tasks": [{"name": "a", "type": "python", "params": {"code": "result = 1"}}]}
     async with GleitzeitClient(API_URL) as c:
         await c.submit_workflow(definition, workflow_id=wf_id)
         with pytest.raises(Exception, match="409|already used"):
@@ -90,11 +90,11 @@ def test_run_with_skipped_branch_finishes():
 
     @gleitzeit.workflow
     def with_skip():
-        data = python("result = {'v': 1}", id="data")
-        check = custom("validation", id="check", method="validation/evaluate", depends_on=[data],
+        data = python("result = {'v': 1}", name="data")
+        check = custom("validation", name="check", method="validation/evaluate", depends_on=[data],
                        conditions=[{"expression": "v > 5", "name": "big"}], mode="all",
                        on_failure="skip", context={"v": "${data.v}"})
-        python("result = 'never'", id="big_only", depends_on=[check])
+        python("result = 'never'", name="big_only", depends_on=[check])
 
     start = time.time()
     run = with_skip.run(api_url=API_URL, timeout=60)

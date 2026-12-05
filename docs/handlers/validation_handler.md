@@ -159,11 +159,11 @@ The ValidationHandler uses SimpleEval for safe expression evaluation.
 
 ### Basic Validation
 
-Tasks are referenced by the ids you wrote (`id:`, or `name:` if there is no `id`): in `depends_on` and in `${task.field}`, where `field` is a key of that task's result (`${task}` is the whole result).
+Tasks are referenced by their `name:` in `depends_on` and in `${task.field}`, where `field` is a key of that task's result (`${task}` is the whole result).
 
 ```yaml
 tasks:
-  - id: fetch_data
+  - name: fetch_data
     protocol: http/v1
     method: http/get
     params:
@@ -171,7 +171,7 @@ tasks:
     # result: the parsed response body, e.g. {"items": [...]}
     # (HTTP 5xx fails the task and is retried)
 
-  - id: validate_response
+  - name: validate_response
     protocol: validation/v1
     method: validation/evaluate
     depends_on: [fetch_data]
@@ -183,7 +183,7 @@ tasks:
       context:
         items: "${fetch_data.items}"
 
-  - id: process_data
+  - name: process_data
     protocol: python/v1
     depends_on: [fetch_data, validate_response]
     params:

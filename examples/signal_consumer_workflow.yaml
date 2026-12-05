@@ -8,14 +8,14 @@ name: signal-consumer-example
 description: Receives a signal from another workflow and replies
 
 tasks:
-  - id: wait_for_data
+  - name: wait_for_data
     type: signal
     method: signal/wait
     params:
       signal_name: data-processed
       timeout: 120
 
-  - id: process_received_data
+  - name: process_received_data
     type: python
     depends_on: [wait_for_data]
     params:
@@ -25,7 +25,7 @@ tasks:
         print(f"Received: {received}")
         result = {"received": received}
 
-  - id: send_ack
+  - name: send_ack
     type: signal
     method: signal/broadcast
     depends_on: [process_received_data]

@@ -13,7 +13,7 @@ pytestmark = pytest.mark.api
 
 def mapped(id_, code, deps=(), items=None, max_items=10, **extra):
     """A python map task; the element arrives as inputs['item'], its position as inputs['index']."""
-    return {"id": id_, "type": "python", "depends_on": list(deps), "map": items, "max_items": max_items,
+    return {"name": id_, "type": "python", "depends_on": list(deps), "map": items, "max_items": max_items,
             "params": {"code": code, "inputs": {"item": "${item}", "index": "${item_index}"}}, **extra}
 
 
@@ -41,7 +41,7 @@ async def test_one_task_per_item_and_a_collector():
 async def test_a_field_of_a_result_and_text_in_a_shell_command():
     status, tasks = await run([
         py("find", "result = {'docs': ['alpha', 'beta']}"),
-        {"id": "shout", "type": "shell", "depends_on": ["find"], "map": "${find.docs}", "max_items": 5,
+        {"name": "shout", "type": "shell", "depends_on": ["find"], "map": "${find.docs}", "max_items": 5,
          "params": {"command": "echo", "args": ["Summarise ${item} (#${item_index})"]}},
     ], timeout=40)
     assert status == "completed"
@@ -95,11 +95,11 @@ async def test_first_succeeded_map_stops_the_other_items():
 
 
 @pytest.mark.parametrize("task,error", [
-    ({"id": "m", "type": "python", "map": [1], "params": {"code": "result = 1"}}, "needs max_items"),
-    ({"id": "m", "type": "python", "map": "${a}", "max_items": 3, "params": {"code": "result = 1"}}, "add depends_on: [a]"),
-    ({"id": "m", "type": "python", "map": "a", "max_items": 3, "params": {"code": "result = 1"}}, "map must be a reference"),
-    ({"id": "m", "type": "python", "map": [1, 2, 3], "max_items": 2, "params": {"code": "result = 1"}}, "3 items, max_items is 2"),
-    ({"id": "m[1]", "type": "python", "map": [1], "max_items": 2, "params": {"code": "result = 1"}}, "reserved"),
+    ({"name": "m", "type": "python", "map": [1], "params": {"code": "result = 1"}}, "needs max_items"),
+    ({"name": "m", "type": "python", "map": "${a}", "max_items": 3, "params": {"code": "result = 1"}}, "add depends_on: [a]"),
+    ({"name": "m", "type": "python", "map": "a", "max_items": 3, "params": {"code": "result = 1"}}, "map must be a reference"),
+    ({"name": "m", "type": "python", "map": [1, 2, 3], "max_items": 2, "params": {"code": "result = 1"}}, "3 items, max_items is 2"),
+    ({"name": "m[1]", "type": "python", "map": [1], "max_items": 2, "params": {"code": "result = 1"}}, "reserved"),
 ])
 def test_invalid_maps_are_rejected(task, error):
     from gleitzeit.api.routes.workflows import _check_workflow
@@ -111,7 +111,7 @@ def test_item_references_in_a_map_are_not_flagged():
     from gleitzeit.api.routes.workflows import _check_workflow
     _, errors, warnings = asyncio.run(_check_workflow({"name": "ok-map", "tasks": [
         py("a", "result = [1]"),
-        {"id": "m", "type": "shell", "depends_on": ["a"], "map": "${a}", "max_items": 3,
+        {"name": "m", "type": "shell", "depends_on": ["a"], "map": "${a}", "max_items": 3,
          "params": {"command": "echo", "args": ["${item} ${item_index} ${item.x}"]}}]}))
     assert not errors and not warnings, (errors, warnings)
 

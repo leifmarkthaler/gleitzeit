@@ -44,22 +44,22 @@ gleitzeit submit --show-result examples/claude_text_workflow.yaml   # also print
 
 ```yaml
 tasks:
-  - id: fetch                 # your name for the task
+  - name: fetch               # your name for the task
     type: http
     retry: {max_attempts: 3}  # transient errors (network, 5xx) are retried
     params:
       url: https://api.example.com/data
 
-  - id: process
+  - name: process
     type: python
     depends_on: [fetch]
     params:
       code: |
-        data = inputs["fetch"]          # results of dependencies, by task id
+        data = inputs["fetch"]          # results of dependencies, by task name
         result = {"count": len(data)}   # the task's result
 ```
 
-- Results of dependencies arrive in `inputs`, keyed by task `id`.
+- Results of dependencies arrive in `inputs`, keyed by task name.
 - Anywhere in `params` (also inside code and arguments), `${fetch.field}`
   inserts a value from another task's result: `${fetch}` is the whole result,
   `${fetch.rows.0}` an element of a list. The task must depend on `fetch`

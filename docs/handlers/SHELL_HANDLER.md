@@ -4,13 +4,13 @@ Runs a command-line program as a task (`type: shell`; also `cli`, `command`).
 
 ```yaml
 tasks:
-  - id: draft
+  - name: draft
     type: shell
     params:
       command: claude
       args: [-p, "Write a haiku about Redis. Answer with the haiku only.", --tools, ""]
 
-  - id: count
+  - name: count
     type: shell
     depends_on: [draft]
     params:
@@ -97,7 +97,7 @@ Gleitzeit.
 ## Example: Python with dependencies via uv
 
 ```yaml
-  - id: report
+  - name: report
     type: shell
     params:
       command: uv

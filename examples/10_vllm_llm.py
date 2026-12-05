@@ -36,7 +36,7 @@ async def example_vllm_completion():
         'name': 'vllm-completion-example',
         'tasks': [
             {
-                'id': 'generate_story',
+                'name': 'generate_story',
                 'type': 'vllm',
                 'method': 'vllm/completions',
                 'params': {
@@ -83,7 +83,7 @@ async def example_vllm_chat():
         'name': 'vllm-chat-example',
         'tasks': [
             {
-                'id': 'chat_conversation',
+                'name': 'chat_conversation',
                 'type': 'vllm',
                 'method': 'vllm/chat',
                 'params': {
@@ -137,7 +137,7 @@ async def example_vllm_streaming():
         'name': 'vllm-streaming-example',
         'tasks': [
             {
-                'id': 'stream_story',
+                'name': 'stream_story',
                 'type': 'vllm',
                 'method': 'vllm/completions',
                 'params': {
@@ -181,7 +181,7 @@ async def example_list_models():
         'name': 'vllm-list-models',
         'tasks': [
             {
-                'id': 'list_models',
+                'name': 'list_models',
                 'type': 'vllm',
                 'method': 'vllm/models',
                 'params': {},
@@ -219,7 +219,7 @@ async def example_multi_step_conversation():
         'name': 'vllm-multi-step',
         'tasks': [
             {
-                'id': 'ask_question',
+                'name': 'ask_question',
                 'type': 'vllm',
                 'method': 'vllm/chat',
                 'params': {
@@ -233,7 +233,7 @@ async def example_multi_step_conversation():
                 'timeout': 60
             },
             {
-                'id': 'follow_up',
+                'name': 'follow_up',
                 'type': 'vllm',
                 'method': 'vllm/chat',
                 'params': {
