@@ -19,22 +19,51 @@ S3-compatible storage for persistence.
 
 ## What it does
 
-- **Workflows as data.** A YAML file or a decorated Python function becomes the
-  same definition: tasks (Python code, shell commands, HTTP requests, LLM
-  calls, timers, signals, checks) and their dependencies. Tasks without a
-  dependency between them run in parallel.
-- **Join rules** decide when a task may run: after all of its dependencies,
-  after any one, after N of them (a quorum), after the first (a race).
-- **Map and loops:** one task - or a chain of tasks - per item of a list; a
-  few steps repeated until a condition holds, at most N times. Both nest.
-- **Signals and approvals:** a run waits for a person or another system.
-- **Run history, replay, archive:** every run records its graph (also tasks
-  added while it runs), each task's input and output, and each attempt. A
-  failed run can be resumed after fixing the cause, any finished run replayed
-  from a chosen task; finished runs are archived.
+You describe a workflow - its tasks and what they depend on - in YAML or as
+Python functions. Gleitzeit runs it on its workers and keeps a complete record
+of the run.
 
-Workers keep no state of their own - it all lives in Redis - so more workers,
-also on other machines, means more throughput.
+**Build** conventional pipelines and agentic systems from the same parts:
+
+- tasks that run Python, shell commands, HTTP requests, checks, timers - and
+  language models, local (Ollama) or any OpenAI-compatible service;
+- parallel by default, with join rules: wait for all, for any, for the first
+  (a race) or for N of them (a quorum);
+- map (one task, or a chain of tasks, per item), loops with a limit
+  (critique and revise), branching, approval by a person, and agent loops in
+  which the model calls tools - all of them nest.
+
+**Run** them reliably: workers keep no state of their own, so more workers -
+also on more machines - mean more throughput; temporary errors are retried, the
+work of a crashed worker is picked up, model servers sit behind circuit
+breakers.
+
+**Audit** every run: its graph is a git-like, hash-chained history - each task
+with its input, output and attempts, and for every map item, loop iteration or
+task added at run time the reason it exists. Verify it, resume a failed run,
+replay any run from any task; finished runs go to S3-compatible storage.
+
+An agentic workflow - per question a draft from a local model, then two rounds
+of improvement, all questions in parallel:
+
+```python
+import gleitzeit as gz
+
+def ask(prompt):
+    return gz.ollama(prompt, "qwen3.5:4b", think=False)
+
+@gz.workflow
+def answers(questions):
+    def answer(question):
+        draft = ask(f"Answer in two sentences: {question}")
+        return gz.loop(lambda previous: ask("Make this answer clearer. Answer with the improved "
+                                            f"answer only: {previous.response}"),
+                       start=draft, max_iterations=2)
+    return gz.map(answer, questions)
+
+run = answers.run(["What is a message queue?", "Why hash a history?"])
+print([r.response for r in run.result])
+```
 
 ## Install
 
@@ -42,7 +71,6 @@ With pip (Python 3.11+ and a running Redis):
 
 ```bash
 pip install gleitzeit
-gleitzeit serve              # API on :8000, web UI on :8004, all workers
 ```
 
 With Docker only (no Python needed) - Gleitzeit, Redis and RustFS (the
@@ -59,7 +87,13 @@ into `./gleitzeit-docker` and starts it. From source: `pip install -e .` (or
 
 ## Quick start
 
-`hello.yaml`:
+**1. Start Gleitzeit** (installed as above, with a Redis running):
+
+```bash
+gleitzeit serve                  # API on :8000, web UI on :8004, all workers
+```
+
+**2. A workflow in YAML** - `hello.yaml`:
 
 ```yaml
 name: hello
@@ -74,32 +108,62 @@ tasks:
 ```
 
 ```bash
-gleitzeit submit --show-result hello.yaml        # prints 45
+gleitzeit submit --show-result hello.yaml        # runs it, prints the result: 45
 ```
 
-The same in Python:
+**3. The same in Python** - functions become tasks, passing a result makes a
+dependency:
 
 ```python
-import gleitzeit
+import gleitzeit as gz
 
-@gleitzeit.task
+@gz.task
 def numbers():
     return list(range(10))
 
-@gleitzeit.task
+@gz.task
 def total(values):
     return sum(values)
 
-@gleitzeit.workflow
+@gz.workflow
 def hello():
-    total(numbers())            # numbers' result goes into total
+    return total(numbers())
 
-run = hello.run()               # submit, wait, collect
-print(run["total"])             # 45
+print(hello.run().result)        # 45
 ```
 
-Every run shows up in the web UI at http://localhost:8004 (log in with the
-token `gleitzeit token` prints). More: [docs/getting-started.md](docs/getting-started.md).
+**4. With a language model** - one call per city, in parallel (needs
+[Ollama](https://ollama.com) and `ollama pull qwen3.5:4b`):
+
+```python
+@gz.workflow
+def facts(cities):
+    return gz.map(lambda city: gz.ollama(f"One fun fact about {city}, in one sentence.",
+                                         "qwen3.5:4b", think=False),
+                  cities)
+
+for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
+    print(fact.response)
+```
+
+**5. See what was recorded** - every run is in the web UI
+(http://localhost:8004, log in with the token `gleitzeit token` prints), and
+on the command line:
+
+```bash
+gleitzeit workflow list                          # recent runs
+gleitzeit workflow status <run id>               # one run, task by task
+curl -H "X-API-Key: $(gleitzeit token)" \
+     "http://localhost:8000/workflows/<run id>/history?verify=true"
+```
+
+The history shows each version of the run's graph and why it was made - for
+`facts`: the submitted workflow, then the map adding `ollama[0]`, `ollama[1]`,
+`ollama[2]` - each with its content hash, and `"verified": true`.
+
+More: [docs/getting-started.md](docs/getting-started.md); the agentic patterns
+with Claude, with a local model or with Gemma 4:
+[examples/agentic/](examples/agentic/README.md).
 
 ## Features
 
