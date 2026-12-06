@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from ...core.sharding import default_sharding
 from ...core import replay
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
-from ...core.run_index import archived_index_key, list_runs
+from ...core.run_index import archived_index_key, list_runs, live_index_key
 from ...core.statuses import TASK_FINAL
 from ...core import run_graph
 from ...core.event_store import EventLevel, EventStore
@@ -213,14 +213,19 @@ async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
             or not await redis.hsetnx(state_key, b"workflow_id", workflow_id.encode()):
         raise DuplicateWorkflowId(workflow_id)
     stream_key = default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id)
-    # One transaction (both keys are on the workflow's shard): the state never
+    # One transaction (all keys are on the workflow's shard): the state never
     # says "submitted" without the stream entry the loader needs (a crash in
     # between left runs "submitted" forever), and is written before the loader
-    # can set a newer status
+    # can set a newer status. The run is in the run index (the lists) from now
+    # on - not only once loaded: a run the loader has not taken (busy, stuck,
+    # down) was in no list
+    name = workflow.get("name") if isinstance(workflow, dict) else None
     async with redis.pipeline(transaction=True) as tx:
         tx.hset(state_key, mapping={b"workflow_id": workflow_id.encode(), b"status": b"submitted",
                                     b"submitted_at": now,
+                                    **({b"name": str(name)[:255].encode()} if name else {}),
                                     **({b"labels": json.dumps(labels).encode()} if labels else {})})
+        tx.zadd(live_index_key(shard), {workflow_id.encode(): time.time()}, nx=True)
         tx.xadd(stream_key.encode(), {
             b"workflow_id": workflow_id.encode(),
             b"workflow": json.dumps(workflow).encode(),
@@ -228,7 +233,7 @@ async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
             b"submitted_at": now,
             b"source": b"api",
         })
-        _, message_id = await tx.execute()
+        message_id = (await tx.execute())[-1]          # the stream entry's id (state, index, entry)
     await redis.hset(state_key, b"stream_message_id", message_id)
     return stream_key
 

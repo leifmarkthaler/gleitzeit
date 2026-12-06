@@ -11,6 +11,9 @@
   the UI's lists; `run()` waited until its timeout. Whatever goes wrong while
   transforming and checking a definition now refuses the run, with the
   reason kept (failed, listed, with a report).
+- **A submitted run is listed at once** - with its name, status
+  "submitted", the time counting up - not only once the loader has taken it:
+  a run the loader had not loaded (busy, stuck, down) was in no list.
 - **A loop in a map body and a task in that loop's body with the same name**
   were not caught: both became one instance name and the loop broke ("needs
   exactly one final task, it has 2") - the error above. Now refused: "body

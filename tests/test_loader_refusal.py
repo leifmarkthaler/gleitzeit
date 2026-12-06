@@ -70,3 +70,22 @@ async def test_whatever_fails_while_checking_refuses_the_run(monkeypatch):
     assert acked is True                                            # not left for a retry
     assert state["status"] == "failed" and state["name"] == "edge"
     assert "the definition could not be checked: an edge case nobody thought of" in state["error"]
+
+
+@pytest.mark.redis
+async def test_a_submitted_run_is_listed_before_it_is_loaded():
+    """In the run index (the lists) from the moment it is submitted, with its name:
+    a run the loader has not taken yet (busy, stuck, down) was in no list."""
+    from gleitzeit.api.routes.workflows import _enqueue
+    from gleitzeit.core import run_index as RI
+    r = aioredis.from_url(REDIS_URL, db=15)                        # no loader reads database 15
+    await r.flushdb()
+    try:
+        await _enqueue(r, {"name": "waiting", "tasks": [py("a", "result = 1")]}, "workflow-not-loaded-yet",
+                       labels=["x"])
+        runs, total = await RI.list_runs(r, 10)
+    finally:
+        await r.flushdb()
+        await r.aclose()
+    (run,) = [w for w in runs if w["workflow_id"] == "workflow-not-loaded-yet"]
+    assert (run["status"], run["name"], run["labels"]) == ("submitted", "waiting", ["x"]) and total == 1
