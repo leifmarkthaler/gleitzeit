@@ -80,6 +80,10 @@ def critique(p, phrases):
   `.response`).
 - Provider options (`timeout`, `retry`, `system`, `temperature`, `think`)
   on `gz.model(...)` or per prompt.
+- `model.use("ollama:qwen3.5:4b")` before building switches what the prompts
+  run on - e.g. from a command-line flag - without touching them.
+- `workflow.run(..., labels=[...])` - labels per run in Python (today only
+  through `GLEITZEIT_LABELS` or the client).
 - Underneath: the existing task types (`shell`, `ollama`, `openai`) with a
   new `extract: json` parameter on their results - so a YAML definition gets
   the same: `type: ollama ... extract: json`.
