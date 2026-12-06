@@ -295,3 +295,23 @@ async def test_routing_inside_a_map_item():
     ], timeout=30)
     assert status == "completed_with_skips" and tasks["work"]["result"] == [10, 200]
     assert tasks["do_b[0]"]["status"] == "skipped" and tasks["do_a[1]"]["status"] == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_a_nested_map_over_the_outer_item():
+    """`map: ${item}` in a map's body: the outer element (a list) is the nested
+    map's list - also a field of it (`${item.words}`). It used to be refused at
+    submit ("map takes its items from 'item' - add depends_on: [item]")."""
+    status, tasks = await run([
+        py("groups", "result = [{'words': ['a', 'b']}, {'words': ['c']}]"),
+        {"name": "outer", "depends_on": ["groups"], "map": "${groups}", "max_items": 5, "tasks": [
+            {"name": "inner", "map": "${item.words}", "max_items": 5, "type": "python",
+             "params": {"code": "result = inputs['w'].upper()", "inputs": {"w": "${item}"}}}]},
+        py("lists", "result = [[1, 2], [3]]"),
+        {"name": "sums", "depends_on": ["lists"], "map": "${lists}", "max_items": 5, "tasks": [
+            {"name": "each", "map": "${item}", "max_items": 5, "type": "python",
+             "params": {"code": "result = inputs['n'] * 10", "inputs": {"n": "${item}"}}}]},
+    ], timeout=60)
+    assert status == "completed", {k: v.get("error") for k, v in tasks.items() if v.get("error")}
+    assert tasks["outer"]["result"] == [["A", "B"], ["C"]]
+    assert tasks["sums"]["result"] == [[10, 20], [30]]

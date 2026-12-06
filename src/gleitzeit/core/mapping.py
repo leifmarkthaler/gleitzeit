@@ -189,8 +189,15 @@ def check(task: Dict[str, Any], dependency_keys: List[str]) -> List[str]:
             errors.append(f"map has {len(spec)} items, max_items is {limit}")
     else:
         source = source_task(spec)
+        in_map_body = any(s.get("kind") == "map" for s in task.get("scope") or [])
         if source is None:
             errors.append("map must be a reference to an upstream result (${task} or ${task.field}) or a list")
+        elif source == ITEM:
+            # ${item} / ${item.field}: the outer map's element - put in per item, so the
+            # nested map gets it as its list (it used to be refused: "add depends_on: [item]")
+            if not in_map_body:
+                errors.append("map: ${item} is the element of a map - it is only defined in a map's "
+                              "body (tasks:); here, take the list from a task (${task} or ${task.field})")
         elif source not in dependency_keys:
             errors.append(f"map takes its items from '{source}' - add depends_on: [{source}]")
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= MAX_ITEMS_LIMIT:

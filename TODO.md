@@ -42,10 +42,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   gleitzeit.yaml is fixed).
 - Per-completion reads that grow with the run's size (outcome sets).
 - Log noise when a WebSocket closes.
-- **A nested map over the outer item** (`map: ${item}` in a map body, the
-  item being a list) is refused at submit with a misleading message ("map
-  takes its items from 'item' - add depends_on: [item]"). Support it, or say
-  that it is not supported (a literal list `["${item}", ...]` works).
 - The shipped gleitzeit.yaml still has keys nothing reads (listed under "Not
   read" in docs/configuration.md) - remove them or make them work.
 

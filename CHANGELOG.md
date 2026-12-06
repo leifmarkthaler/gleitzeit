@@ -33,6 +33,10 @@
   old PID - which may belong to another process by then, e.g. another worker
   (each leads its own group). Now a group is only signalled while the PID is
   free - then it holds only the worker's leftovers.
+- **A nested map over the outer element** (`map: ${item}` or
+  `map: ${item.field}` in a map's body) was refused at submit with a
+  misleading message ("add depends_on: [item]"). It works now; at the top
+  level the message says that `${item}` is only defined in a map's body.
 - `restart_process` (process manager) restarted a process without the
   environment and working directory it was started with (unused by Gleitzeit
   itself - workers are restarted with their full settings).

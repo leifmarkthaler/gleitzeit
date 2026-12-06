@@ -152,6 +152,10 @@ item (`grow[0]#2`), a map per loop iteration (`fan#2[1]`), a loop in a loop
 `${iteration}` are the inner loop's. A nested loop's `until` uses the names as
 written. Every task's `scope` (in the run graph) lists the levels it sits in.
 
+A nested map can take its list from the outer element: `map: ${item}` (the
+element is a list) or `map: ${item.words}` (a field of it). Outside a map's
+body, `${item}` is not defined - there a map takes its list from a task.
+
 ### Larger systems
 
 Three levels hold most designs: per item, a loop, and inside it a map. When
