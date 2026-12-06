@@ -67,6 +67,3 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   join rule sees only how tasks ended; consensus is computed in a task after
   `all_done`).
 - Run reports (docs/design/reports.md) - a design draft only.
-- The Claude reflection examples (agentic/04, 08) still let the model decide
-  "keep the text if approved"; the local twins decide it in the workflow,
-  which is more robust.

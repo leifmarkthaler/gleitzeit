@@ -57,8 +57,35 @@ tasks:
                   - haiku
                   - --tools
                   - ""
-            - name: revise
+            - name: verdict           # the workflow decides, not the model
               depends_on: [critique]
+              type: python
+              params:
+                code: |
+                  # exact answer, not a substring: "Not APPROVED" contains "APPROVED"
+                  result = {"approved": inputs["critique"]["stdout"].strip().upper().rstrip(".") == "APPROVED"}
+            - name: approved
+              depends_on: [verdict]
+              type: validation
+              params:
+                conditions: [{name: approved, expression: "approved == True"}]
+                context: ${verdict}
+                on_failure: skip
+            - name: not_approved
+              depends_on: [verdict]
+              type: validation
+              params:
+                conditions: [{name: fixes, expression: "approved == False"}]
+                context: ${verdict}
+                on_failure: skip
+            - name: keep              # approved: the answer as it is
+              depends_on: [approved]
+              type: python
+              params:
+                inputs: {text: "${previous}"}
+                code: result = inputs["text"]
+            - name: revise            # fixes: a new answer
+              depends_on: [not_approved]
               type: shell
               timeout: 180
               params:
@@ -66,17 +93,22 @@ tasks:
                 args:
                   - -p
                   - |
-                    Review: ${critique.stdout}
+                    Apply these fixes: ${critique.stdout}
 
-                    If the review is APPROVED, return the answer below unchanged. Otherwise
-                    rewrite it applying the fixes. Answer with the text only.
+                    Answer with the revised answer only.
 
                     ${previous.stdout}
                   - --model
                   - haiku
                   - --tools
                   - ""
-          until: 'critique.stdout.strip().upper() == "APPROVED"'
+            - name: next              # the round's answer: kept or revised
+              depends_on: [keep, revise]
+              join: any_succeeded
+              type: python
+              params:
+                code: result = inputs.get("revise") or inputs["keep"]
+          until: "verdict.approved == True"
           max_iterations: 2
 
   - name: faq

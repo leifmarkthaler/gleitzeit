@@ -11,7 +11,7 @@ CLI (shell handler) and a local model via Ollama.
 | [01_fan_out.yaml](01_fan_out.yaml) | one agent per item, results in order | `map`, `join: all_done` | `gz.map` |
 | [02_race.yaml](02_race.yaml) | ask several models, first answer wins, stop the rest | `map`, `first_succeeded`, `cancel_remaining` | `gz.first` |
 | [03_vote_local.yaml](03_vote_local.yaml) | independent judgements, all counted, strict majority (local model) | `map`, `all_done`, a counting task | `gz.map` + a counting task (`local_models.py`) |
-| [04_reflection_loop.yaml](04_reflection_loop.yaml) | critique and revise until approved, at most 3 times | `loop`, `until` | `gz.loop` |
+| [04_reflection_loop.yaml](04_reflection_loop.yaml) | critique and revise until approved, at most 3 times - the workflow decides "approved?", keeps or revises | `loop` with a routed body, `until` | `gz.loop` + `gz.when` |
 | [05_router.yaml](05_router.yaml) | classify, run only the matching branch, merge | validation `on_failure: skip`, `any_succeeded` | `gz.when` |
 | [06_human_approval.yaml](06_human_approval.yaml) | a person approves before it continues | `signal/wait`, `gleitzeit signal send` | `gz.approval` |
 | [07_planner.yaml](07_planner.yaml) | an agent decides the subtasks, a worker agent per subtask, a summary | a plan task, `map` | `gz.map` - [07_planner.py](07_planner.py) |
@@ -63,8 +63,8 @@ python examples/agentic/local_models.py --model <model>      # another model
 
 Small models follow instructions less reliably, so the reflection loops decide
 "approved?" in the workflow (a task reads the critique, `gz.when` keeps or
-revises the text) instead of asking the model to return the text unchanged,
-and the agent uses the model's native tool calling (`tools`). With
+revises the text) instead of asking the model to return the text unchanged -
+since 0.3.2 the Claude examples (04, 08) do the same - and the agent uses the model's native tool calling (`tools`). With
 `qwen3.5:4b` every pattern runs in seconds, and the agent answered 5 of 5
 times correctly - against 1 of 5 when it wrote its actions as JSON text, where
 it guessed facts instead of looking them up.
@@ -109,6 +109,9 @@ tasks the dynamic planner added, with author and time, verified.
 - **Check exact answers, not substrings.** `"APPROVED" in critique.stdout`
   also matches "Not APPROVED". Ask for an exact answer and compare it:
   `critique.stdout.strip().upper() == "APPROVED"`.
+- **Let the workflow decide, not the model.** "If approved, return the text
+  unchanged" asks the model to copy a text exactly - it may still change it.
+  A task reads the verdict and the workflow keeps or revises (04, 08).
 - **Say what the input is.** "Combine into one paragraph:" followed by texts
   once got an answer about something else; naming the texts and the expected
   answer ("Text 1: ...", "Answer with the paragraph only") fixed it.

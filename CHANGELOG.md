@@ -48,6 +48,9 @@
   an example although a worker with it fails the task types it lacks (tasks
   are not routed by type) - the example is gone, a worker with it warns at
   start, and the docs say not to use it.
+- **The Claude reflection examples (04, 08) let the model decide** whether to
+  keep the text ("if approved, return it unchanged"). The workflow decides now
+  - a verdict task, then keep or revise (routed) - as the local versions do.
 - `restart_process` (process manager) restarted a process without the
   environment and working directory it was started with (unused by Gleitzeit
   itself - workers are restarted with their full settings).
