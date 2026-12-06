@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+The web UI, reworked page by page: *Results* is the start page (every run's
+result at a glance), runs, tasks and agents are lists whose rows open in
+place, a result shows as text or as a tree with copy and open-in-tab, the
+Agents tab and page show every model call and agent program, and *System*
+holds the workers, Redis and the archive (folder or S3) and the logs. Every
+run has a result and a report (`result:`, `GET /workflows/{id}/report`).
+**From this version Gleitzeit is licensed under the PolyForm Noncommercial
+License 1.0.0** (it was MIT) - see *License* below.
 
 ### License
 
@@ -26,12 +35,20 @@
   why it was refused. In the UI the workflow page shows the Result and the
   Definition (it showed neither). docs/features/reports.md.
 
-- **Embeddings report the model's exact version.** `ollama/embeddings` with
-  `input` (`gz.embed`) returns `model_digest` - asked from the same Ollama
-  that embedded; `null` when it cannot be found out (the embedding still
-  succeeds).
-- **examples/agentic/14_rag_simple.py** - RAG in a few lines, before the full
-  example.
+- **A large result in full.** `GET /workflows/{id}/result` gives the run's
+  result whole (the report has a preview above 64 KB; `?raw=true` only the
+  value, to open or save). In the UI: *Show all* below a preview, and *Open in
+  tab* - also for a single task (`/tasks/<id>/result`).
+
+- **Results** - a page of its own, first in the navigation: the newest
+  finished runs with a one-line preview of their result (or why there is
+  none), its size, when it finished ("3 seconds ago", kept current; the
+  exact time on hover - also in the workflow and task lists); a row opens the whole result in place
+  (text / tree, expand, copy, open in a tab). Search, test runs hidden,
+  chips. The previews come from `GET /workflows/{id}/result?preview=N` -
+  the list never loads a large result whole. It is the start page (`/`,
+  after logging in, the brand link).
+
 - **A new workflow page and list** (`/workflows`, `/workflows/<id>`): name,
   status and actions at the top, the errors of a failed run first, tabs for
   result, tasks (map and loop instances folded), timeline, definition,
@@ -40,39 +57,39 @@
   at once; ↗ opens the full page. They replace the old workflow pages
   (`/runs/...`, where they were compared, redirects).
 
-### Removed
+- **The workflow list shows Duration and Started** (like the task list); a
+  running run's duration counts up. The run list entries (`GET
+  /workflows/list`) carry `started_at`, `finished_at`, `duration_s` - one rule
+  with the report (`core/run_times.py`); archived runs too (older archive
+  summaries: from their tasks).
 
-- **The UI's submit page.** Workflows are submitted with `gleitzeit submit`,
-  the Python API or `POST /workflows/submit`; checked without submitting with
-  `POST /workflows/validate` (a refused run's report says why, too). The start
-  page is the workflow list.
-- **Labels on runs.** `labels` at submit (`client.submit_workflow(...,
-  labels=[...])`; the client adds those in `GLEITZEIT_LABELS`), kept with the
-  run, in the run list and the report, inherited by replays. The test suite
-  labels its runs `test`; the new run list hides them unless "Show test runs"
-  is ticked - they were most of the list.
+- **The workflow and result lists hide test runs on the server**
+  (`GET /workflows/list` has `exclude_label`): hidden in the browser among
+  the newest 1000, they pushed the other runs out - after a test suite run
+  the lists showed 13 of 124 runs.
+
 - **A new task page**, in the style of the workflow page: status, the run it
   belongs to (and its place in a map or loop), what went wrong, tabs Result /
   Input / Attempts / Definition / Events / Logs; Retry, Replay task, Replay run
   from here (for a map or loop instance: from its map or loop). New
   `GET /tasks/{id}/definition`.
-- **Long views stay short.** A long result (run and task) is shown at a set
-  height and scrolls inside; a slim header strip on top says what it holds
-  (where the result comes from, its kind and size, "Answer") and carries the
-  icons - text / tree, expand / collapse, copy (the whole value, also of a
-  large result shown as a preview), open in its own tab; it stays in sight
-  while the result is scrolled. Copying also works where the browser has no clipboard API
-  (plain http to another host).
-- **A result in its own tab, formatted** (`/workflows/<id>/result/view`,
-  `/tasks/<id>/result/view`): highlighted JSON - a text that is itself JSON
-  formatted too - as tall as the window, quick for large values (only the
-  lines in sight are drawn). JSON also as a **tree**, like a browser's
-  console: + / - per object and list, closed a short preview
-  (`{de: "…", region: Array(1), …}`), children built when opened, long lists
-  in steps of 200; on hover the path as a reference writes it
-  (`procedures.0.region`) and a copy icon for that part. At the start one
-  whole example is open: an object opens all its entries, a list its first
-  (the others show their preview) - at most 400 lines.
+
+- **Tasks open in place** on the workflow page: a row of the Tasks tab opens
+  the task's page inside the list (`+` / `−`, or a click on the row); a task
+  name in the Timeline or the error panel opens it there - an instance with
+  its map or loop opened first.
+
+- **The task list is new** - like the workflow list: search (task, run, id),
+  status chips, the test suite's runs hidden unless asked, a row opens the task
+  in place; each task with its run, type, duration and start (the same way
+  the report counts them). `GET /tasks/list` has `exclude_label`, and every
+  task its run's `labels`, `finished_at` and `duration_s`.
+
+- **From a task to its run in the list**: the run link of a task (task page,
+  task list) opens the workflow list with that run opened in it
+  (`/workflows?open=<id>`); the run and task pages have a link back to their
+  list.
+
 - **Agents** - a tab on the run page (when a run has agents): every model
   call and agent program (`claude`, `codex`, ... run by a shell task, also
   through `sh -c`) with model, prompt or conversation, answer, tokens, tool
@@ -81,6 +98,14 @@
   Derived from what the run recorded, nothing stored; what counts as an agent
   is configurable (`agents:` in gleitzeit.yaml - methods, programs, name
   patterns). `GET /workflows/{id}/agents`. docs/features/agents.md.
+
+- **An Agents page** in the navigation: the agent calls of the newest runs
+  (the same rules) - agent, run, via, model, status, duration, tokens,
+  started; a summary line (calls, failed, tokens, models); search, chips, a
+  row opens the agent in place. `GET /tasks/list?agents=true`,
+  `GET /tasks/{id}/agent`. Archive summaries keep method, program and model
+  per task, so archived runs' agents are found too.
+
 - **The System page is new** - slim, three tabs: *Overview* (lights for API,
   Redis, workers, archive, Ollama with its models; the last 24 hours: runs,
   tasks, agent calls, tokens, failures; the host's CPU, memory, disk),
@@ -93,10 +118,7 @@
   here. *Logs* is the System page's fourth tab now (out of the top bar;
   `/logs` leads there); a worker's "entries in Logs" opens it searched for
   that worker.
-- **The workflow and result lists hide test runs on the server**
-  (`GET /workflows/list` has `exclude_label`): hidden in the browser among
-  the newest 1000, they pushed the other runs out - after a test suite run
-  the lists showed 13 of 124 runs.
+
 - **The Logs page is new**, in the style of the other lists: levels as chips
   (All = errors, warnings and info; Debug on its own), one line per entry -
   time, level, component, message, the run by name and the task (links); a
@@ -105,68 +127,77 @@
   `exclude_label`), since they make up most entries; *Load older*. Each log
   entry from the API names its run (`workflow_name`). Switching levels
   quickly no longer shows a slower earlier answer.
-- **Lists read faster**: Results shows each run's status; times, sizes,
-  durations and tokens are gray and smaller; short formats everywhere -
-  durations `0.4s`, `13s`, `2m 1s`, `1h 3m`, times `12s ago`, `5m ago`,
-  `3h ago`, `3d ago`, sizes `295 B`, `16 KB`. A result's icons take their own
-  line above it (they covered the first line); in the tree a key keeps its
-  width beside a long value (it was squeezed to one letter per line).
-- **An Agents page** in the navigation: the agent calls of the newest runs
-  (the same rules) - agent, run, via, model, status, duration, tokens,
-  started; a summary line (calls, failed, tokens, models); search, chips, a
-  row opens the agent in place. `GET /tasks/list?agents=true`,
-  `GET /tasks/{id}/agent`. Archive summaries keep method, program and model
-  per task, so archived runs' agents are found too.
-- **Results** - a page of its own, first in the navigation: the newest
-  finished runs with a one-line preview of their result (or why there is
-  none), its size, when it finished ("3 seconds ago", kept current; the
-  exact time on hover - also in the workflow and task lists); a row opens the whole result in place
-  (text / tree, expand, copy, open in a tab). Search, test runs hidden,
-  chips. The previews come from `GET /workflows/{id}/result?preview=N` -
-  the list never loads a large result whole. It is the start page (`/`,
-  after logging in, the brand link).
+
+- **Long views stay short.** A long result (run and task) is shown at a set
+  height and scrolls inside; a slim header strip on top says what it holds
+  (where the result comes from, its kind and size, "Answer") and carries the
+  icons - text / tree, expand / collapse, copy (the whole value, also of a
+  large result shown as a preview), open in its own tab; it stays in sight
+  while the result is scrolled. Copying also works where the browser has no clipboard API
+  (plain http to another host).
+
+- **A result in its own tab, formatted** (`/workflows/<id>/result/view`,
+  `/tasks/<id>/result/view`): highlighted JSON - a text that is itself JSON
+  formatted too - as tall as the window, quick for large values (only the
+  lines in sight are drawn). JSON also as a **tree**, like a browser's
+  console: + / - per object and list, closed a short preview
+  (`{de: "…", region: Array(1), …}`), children built when opened, long lists
+  in steps of 200; on hover the path as a reference writes it
+  (`procedures.0.region`) and a copy icon for that part. At the start one
+  whole example is open: an object opens all its entries, a list its first
+  (the others show their preview) - at most 400 lines.
+
 - **The same icons on every result**: on the run and task pages text / tree,
   expand / collapse, copy, open in a tab; on the result page text / tree,
   copy, raw. Text and tree are two icons side by side, the one shown
   highlighted. Text first; a tree chosen in one place is the view everywhere
   (kept in the browser). A text that is itself JSON gets the tree too. Logs, the timeline and
   a task's events scroll in their own box, the header stays.
-- **From a task to its run in the list**: the run link of a task (task page,
-  task list) opens the workflow list with that run opened in it
-  (`/workflows?open=<id>`); the run and task pages have a link back to their
-  list.
-- **The workflow list shows Duration and Started** (like the task list); a
-  running run's duration counts up. The run list entries (`GET
-  /workflows/list`) carry `started_at`, `finished_at`, `duration_s` - one rule
-  with the report (`core/run_times.py`); archived runs too (older archive
-  summaries: from their tasks).
-- **The task list is new** - like the workflow list: search (task, run, id),
-  status chips, the test suite's runs hidden unless asked, a row opens the task
-  in place; each task with its run, type, duration and start (the same way
-  the report counts them). `GET /tasks/list` has `exclude_label`, and every
-  task its run's `labels`, `finished_at` and `duration_s`.
-- **Tasks open in place** on the workflow page: a row of the Tasks tab opens
-  the task's page inside the list (`+` / `−`, or a click on the row); a task
-  name in the Timeline or the error panel opens it there - an instance with
-  its map or loop opened first.
-- **A large result in full.** `GET /workflows/{id}/result` gives the run's
-  result whole (the report has a preview above 64 KB; `?raw=true` only the
-  value, to open or save). In the UI: *Show all* below a preview, and *Open in
-  tab* - also for a single task (`/tasks/<id>/result`).
+
 - **JSON is highlighted everywhere in the UI** - task configuration, input,
   result and errors, log details, both workflow pages (keys and values in
   their own colours, line numbers, full length). JSON inside a text - an
   agent's `stdout` with a ```json block - is shown as JSON below the raw text.
+
+- **Lists read faster**: Results shows each run's status; times, sizes,
+  durations and tokens are gray and smaller; short formats everywhere -
+  durations `0.4s`, `13s`, `2m 1s`, `1h 3m`, times `12s ago`, `5m ago`,
+  `3h ago`, `3d ago`, sizes `295 B`, `16 KB`. A result's icons take their own
+  line above it (they covered the first line); in the tree a key keeps its
+  width beside a long value (it was squeezed to one letter per line).
+
+- **Labels on runs.** `labels` at submit (`client.submit_workflow(...,
+  labels=[...])`; the client adds those in `GLEITZEIT_LABELS`), kept with the
+  run, in the run list and the report, inherited by replays. The test suite
+  labels its runs `test`; the new run list hides them unless "Show test runs"
+  is ticked - they were most of the list.
+
+- **Embeddings report the model's exact version.** `ollama/embeddings` with
+  `input` (`gz.embed`) returns `model_digest` - asked from the same Ollama
+  that embedded; `null` when it cannot be found out (the embedding still
+  succeeds).
+
+- **examples/agentic/14_rag_simple.py** - RAG in a few lines, before the full
+  example.
+
+### Removed
+
+- **The UI's submit page.** Workflows are submitted with `gleitzeit submit`,
+  the Python API or `POST /workflows/submit`; checked without submitting with
+  `POST /workflows/validate` (a refused run's report says why, too). The start
+  page is the workflow list.
 
 ### Fixed
 
 - **Events did not say which task they belong to** - the events route dropped
   the `task_id` every stored event has; they carry `task_id` and `task_name`
   now.
+
 - **Log times were off by the machine's UTC offset** (an hour early in Central
   Europe; the UI showed 8:44 for an event at 9:44). `datetime.utcnow().timestamp()`
   reads UTC as local time; the same in the run-status and replay indexes
   (order only). Now `time.time()`; a test keeps the pattern out.
+
 - **The report's "definition as submitted"** was the loaded form converted
   back (`protocol: shell/v1` where the workflow said `type: shell`); it is the
   history's v0 object now - exactly what was submitted.

@@ -11,7 +11,7 @@ and transparency should enjoy using it.
 Built on Redis, with a git-like run graph for replay and audit, and
 S3-compatible storage for persistence.
 
-**Version:** 0.3.2
+**Version:** 0.4.0
 **Python:** 3.11+
 **License:** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use,
 research and noncommercial organisations; commercial use on request (see
@@ -91,7 +91,7 @@ archive) in containers, started and checked; it prints the URLs and the API
 token:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.3.2/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.4.0/scripts/install-docker.sh | sh
 ```
 
 With the package installed, `gleitzeit docker init --up` writes the same setup
@@ -290,4 +290,4 @@ instance, depends on who runs it) - ask the same way if in doubt.
 
 ---
 
-**Version 0.3.2**
+**Version 0.4.0**

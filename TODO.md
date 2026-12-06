@@ -109,10 +109,10 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - **Several tool calls per round.** A model may ask for several tools at once
   (e.g. both lookups); the agent runs the first and the model asks again.
   Running them all in one round would save rounds.
-- **A visual layer for the S3 endpoints** - the archive (S3 / RustFS / MinIO)
-  has no view in the UI yet: which endpoint and bucket are used, whether it is
-  reachable, what has been archived (runs, blobs, sizes), browsing archived
-  runs from there.
+- **Browsing the archive** - since 0.4.0 the System page's Storage tab shows
+  the archive (folder or S3: endpoint, bucket, reachable, runs, blobs and
+  sizes, retention, backup). Still to come: browsing the archived runs from
+  there (by date, label, status) and the archive's own clean-up runs.
 - **A consensus join** - "wait until N tasks gave the same answer" (today a
   join rule sees only how tasks ended; consensus is computed in a task after
   `all_done`).
