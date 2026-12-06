@@ -9,6 +9,11 @@
   `max_attempts` together with `max_retries` were accepted - and broke or
   silently changed the retry at run time. They are errors at submit now, as
   docs/features/retries.md already said.
+- **Processes starting together could fail on the token file.** The API
+  token file was created empty and written after; a process starting at that
+  moment (the API, the UI, a second `gleitzeit serve`) failed with "Token
+  file exists but is empty" - reproduced in 3 of 10 rounds of 40 processes.
+  The file now appears with its token in one step.
 
 ### Changed
 

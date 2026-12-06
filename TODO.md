@@ -48,11 +48,10 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   that it is not supported (a literal list `["${item}", ...]` works).
 - **Check the Claude Code review's findings** (examples/agentic/
   claude_code_review.py on src/gleitzeit/core): `restart_process` restarts a
-  worker without its original env / cwd; the API token file is created before
-  the token is written (a concurrent reader can see it empty); `put_ref` in
+  worker without its original env / cwd; `put_ref` in
   the archive does read-check-write without a lock; archive GC vs. a run
   being archived; `os.killpg` after the leader was reaped. Each: confirm,
-  then fix with a test. (`retry:` values: fixed in 0.3.2.)
+  then fix with a test. (`retry:` values and the token file: fixed in 0.3.2.)
 
 ## Configuration and docs
 

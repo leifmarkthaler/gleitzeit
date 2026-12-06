@@ -60,3 +60,37 @@ def test_token_matches():
     assert not t.token_matches("abd", "abc")
     assert not t.token_matches("", "abc")
     assert not t.token_matches("abc", None)   # an API without a token accepts nothing
+
+
+def _start_together(path, start, queue):
+    os.environ[t.TOKEN_FILE_ENV] = path
+    os.environ.pop(t.TOKEN_ENV, None)
+    import time
+    while time.time() < start:
+        pass
+    try:
+        queue.put(t.ensure_token({})[0])
+    except Exception as e:                              # noqa: BLE001 - reported below
+        queue.put(f"ERROR {e}")
+
+
+def test_processes_starting_together_get_one_token(tmp_path):
+    """The token file appears with its token in one step. It used to be created
+    empty and written after: a process starting at that moment failed with
+    "exists but is empty" (seen in 3 of 10 rounds of 40 processes)."""
+    import multiprocessing as mp
+    import time
+    ctx = mp.get_context("spawn")
+    for round_ in range(3):
+        path = tmp_path / f"r{round_}" / "api_token"
+        queue, start = ctx.Queue(), time.time() + 1.5
+        procs = [ctx.Process(target=_start_together, args=(str(path), start, queue)) for _ in range(24)]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(30)
+        got = [queue.get(timeout=5) for _ in procs]
+        assert not [g for g in got if g.startswith("ERROR")], got
+        assert len(set(got)) == 1 and path.read_text().strip() == got[0]
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+        assert sorted(p.name for p in path.parent.iterdir()) == ["api_token"]     # no temporary files left

@@ -63,8 +63,12 @@ def find_token(config: Optional[Dict[str, Any]] = None) -> Tuple[Optional[str], 
 def ensure_token(config: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
     """The token, creating the token file with a random one if none is configured.
 
-    Returns (token, where it came from). Creation is atomic (O_EXCL), so
-    processes starting at the same time end up with the same token.
+    Returns (token, where it came from). The file appears with its token in
+    one step - written to a temporary file, then linked to its name, which
+    fails if another process got there first - so processes starting at the
+    same time end up with the same token. (It used to be created empty and
+    written after: a process starting at that moment read it empty and
+    failed with "exists but is empty".)
     """
     token, source = find_token(config)
     if token:
@@ -73,16 +77,23 @@ def ensure_token(config: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
     path = token_file()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     new = secrets.token_urlsafe(32)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        token = path.read_text().strip()
-        if token:
-            return token, str(path)
-        raise RuntimeError(f"Token file {path} exists but is empty - delete it or set {TOKEN_ENV}")
-    with os.fdopen(fd, "w") as f:
-        f.write(new + "\n")
-    return new, f"{path} (new)"
+        with os.fdopen(fd, "w") as f:
+            f.write(new + "\n")
+        try:
+            os.link(tmp, path)                      # fails if the token file exists
+            return new, f"{path} (new)"
+        except FileExistsError:
+            pass
+    finally:
+        tmp.unlink(missing_ok=True)
+
+    token = path.read_text().strip()
+    if token:
+        return token, str(path)
+    raise RuntimeError(f"Token file {path} exists but is empty - delete it or set {TOKEN_ENV}")
 
 
 def token_matches(given: Optional[str], expected: Optional[str]) -> bool:
