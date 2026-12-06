@@ -57,7 +57,7 @@ run.report_markdown()      # the same as Markdown
 | `describes` | the history head the report was made from (`head`, `version`) |
 | `run` | id, name, status, submitted / started / finished, `duration_s`, `replay_of`; `rejected: true` for a run refused by validation |
 | `definition` | `as_submitted` (also for a refused run) and its content address |
-| `result` | `from` (`result` or `leaves`), `reference`, `available`, `value` - or, above 64 KB, `preview` and `size`; `reason` / `missing` when not available |
+| `result` | `from` (`result` or `leaves`), `reference`, `available`, `value` - or, above 64 KB, `preview` and `size` (the whole: `GET /workflows/{id}/result`); `reason` / `missing` when not available |
 | `outcome` | the number of tasks per status, attempts, `errors` (task, error - cut at 2,000 characters - attempts, retry decision) |
 | `tasks` | every task, also map and loop instances: name, `task_id`, type, status, `started_at`, `finished_at`, `duration_s`, attempts, `scope`, `added_by` (definition, map, loop, added) - without results (at most 1,000, then `tasks_omitted`) |
 | `history` | `versions`, `verified`, `problems`, `backup` (where there is an archive) |
@@ -73,7 +73,7 @@ A run refused by validation never started; its report has `rejected: true`,
 the validation error in `outcome.errors` and the definition as submitted -
 what was refused stays on record (a workflow an agent wrote, for instance).
 
-**In the UI** the workflow page shows the **Result** (with where it comes
+**In the UI** the workflow page shows the **Result** (a large one as a preview, with *Show all* and *Open raw*) (with where it comes
 from, the outcome in one line, a link to the Markdown report) and the
 **Definition** as submitted - for a refused run opened, with the reason.
 

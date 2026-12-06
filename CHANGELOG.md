@@ -40,6 +40,10 @@
   run, in the run list and the report, inherited by replays. The test suite
   labels its runs `test`; the new run list hides them unless "Show test runs"
   is ticked - they were most of the list.
+- **A large result in full.** `GET /workflows/{id}/result` gives the run's
+  result whole (the report has a preview above 64 KB; `?raw=true` only the
+  value, to open or save). In the UI: *Show all* below a preview, and *Open
+  raw* - also for a single task (`/tasks/<id>/result`).
 - **JSON is highlighted everywhere in the UI** - task configuration, input,
   result and errors, log details, both workflow pages (keys and values in
   their own colours, line numbers, full length). JSON inside a text - an

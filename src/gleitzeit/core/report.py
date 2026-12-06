@@ -52,14 +52,43 @@ def _sized(result: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _value_loader(reader, archive):
+    """How a result's value is read: a blob from Redis, else from the archive."""
+    from .blobs import blob_key, load
+
+    async def value_of(v):
+        if not is_ref(v):
+            return v
+        if archive is not None:
+            data = await reader.get(blob_key(v["run"], v["$blob"])) or await archive.get_blob(v["$blob"])
+            if data is not None:
+                return json.loads(data)
+        return await load(reader, v)
+    return value_of
+
+
+async def run_result_of(manifest: Dict[str, Any], reader=None, archive=None) -> Dict[str, Any]:
+    """The run's result in full - what the report shows (it cuts a large one to a
+    preview): {"from", "reference", "available", "value" | "reason" / "missing"}."""
+    from .archive import ManifestRedis
+    reader = reader or ManifestRedis(manifest)
+    state = manifest.get("state") or {}
+    definition = manifest.get("definition") or {}
+    if not definition.get("tasks"):          # refused by validation, not loaded yet
+        return {"from": None, "reference": None, "available": False,
+                "reason": "refused by validation" if state.get("error") else "not loaded yet"}
+    by_name = {e["key"]: e["state"] for e in manifest.get("tasks") or []}
+    spec = run_result.spec_of(definition)
+    result = await run_result.evaluate(spec["spec"], by_name, _value_loader(reader, archive))
+    return {"from": spec["from"], "reference": spec["spec"], **result}
+
+
 async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> Dict[str, Any]:
     """The report of a run, from its manifest. `reader`: where blob values are read
     (live Redis; by default a read-only view of the manifest - blobs then come
     from the archive)."""
     from . import commits, run_graph
     from .archive import ManifestRedis, backup_status
-    from .blobs import blob_key, load
-
     wf = manifest["workflow_id"]
     view = ManifestRedis(manifest)
     reader = reader or view
@@ -73,26 +102,9 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     graph = await run_graph.load(view, wf)
     nodes = {t["id"]: t for t in (graph.tasks if graph else definition.get("tasks", []))}
     entries = manifest.get("tasks") or []
-    by_name = {e["key"]: e["state"] for e in entries}
 
-    async def value_of(v):
-        """A result's value; a blob from Redis, else from this report's archive."""
-        if not is_ref(v):
-            return v
-        if archive is not None:
-            data = await reader.get(blob_key(v["run"], v["$blob"])) or await archive.get_blob(v["$blob"])
-            if data is not None:
-                return json.loads(data)
-        return await load(reader, v)
-
-    # the result - none without a definition (refused by validation, not loaded yet)
-    if definition.get("tasks"):
-        spec = run_result.spec_of(definition)
-        result = await run_result.evaluate(spec["spec"], by_name, value_of)
-        result = {"from": spec["from"], "reference": spec["spec"], **_sized(result)}
-    else:
-        result = {"from": None, "reference": None, "available": False,
-                  "reason": "refused by validation" if state.get("error") else "not loaded yet"}
+    # the result (run_result_of), a large one cut to a preview - GET .../result has it in full
+    result = _sized(await run_result_of(manifest, reader, archive))
 
     # the tasks and the outcome
     counts: Dict[str, int] = {}

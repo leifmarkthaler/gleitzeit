@@ -167,3 +167,39 @@ async def test_task_events_say_which_task():
     started = [e for e in events if e["type"] == "task:started"]
     assert sorted(e["task_name"] for e in started) == ["load", "parse"]
     assert all(e["task_id"] for e in started)
+
+
+@pytest.mark.api
+async def test_the_whole_result_where_the_report_has_a_preview():
+    """GET /workflows/{id}/result: the run's result in full; raw=true: only the
+    value - a text as text, anything else as JSON - to open or save."""
+    import aiohttp
+    from gleitzeit.core.api_token import load_token
+    wf, _, report, _ = await submit({"name": "large", "tasks": [py("text", "result = 'x' * 100000"),
+                                                                py("data", "result = {'n': list(range(3))}")],
+                                     "result": {"text": "${text}", "data": "${data}"}})
+    assert "preview" in report["result"]                           # the report: a preview
+    async with GleitzeitClient(API_URL) as c:
+        full = await c._request("GET", f"/workflows/{wf}/result")
+    assert full["available"] and full["value"]["text"] == "x" * 100000 and full["value"]["data"] == {"n": [0, 1, 2]}
+    headers = {"X-API-Key": load_token()}
+    async with aiohttp.ClientSession(headers=headers) as s:
+        async with s.get(f"{API_URL}/workflows/{wf}/result", params={"raw": "true"}) as r:
+            assert r.status == 200 and r.content_type == "application/json"
+            assert (await r.json())["text"] == "x" * 100000
+        async with s.get(f"{API_URL}/workflows/nope/result") as r:
+            assert r.status == 404
+
+
+@pytest.mark.api
+async def test_raw_text_and_a_result_that_is_not_there():
+    import aiohttp
+    from gleitzeit.core.api_token import load_token
+    ok, _, _, _ = await submit({"name": "text", "tasks": [py("t", "result = 'hello'")], "result": "${t}"})
+    bad, _, _, _ = await submit({"name": "fails", "tasks": [py("t", "raise ValueError('x')", retry={"max_attempts": 1})],
+                                 "result": "${t}"})
+    async with aiohttp.ClientSession(headers={"X-API-Key": load_token()}) as s:
+        async with s.get(f"{API_URL}/workflows/{ok}/result", params={"raw": "true"}) as r:
+            assert r.status == 200 and r.content_type == "text/plain" and await r.text() == "hello"
+        async with s.get(f"{API_URL}/workflows/{bad}/result", params={"raw": "true"}) as r:
+            assert r.status == 404 and "t failed" in await r.text()

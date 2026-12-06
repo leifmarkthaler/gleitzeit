@@ -684,6 +684,43 @@ async def _history_reader(redis, workflow_id: str):
     return ManifestRedis(manifest)
 
 
+async def _run_manifest(redis, workflow_id: str):
+    """(manifest, blob reader) of a run - live (built from Redis, also a run refused
+    by validation: only its state) or archived; 404 if there is no such run."""
+    from ...core.archive import build_manifest
+    live = (await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
+            or await redis.exists(default_sharding.get_workflow_key("state", workflow_id).encode()))
+    if live:
+        return await build_manifest(redis, workflow_id, events=False), redis
+    manifest = await archived_run(workflow_id)
+    if not manifest:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    return manifest, None
+
+
+@router.get("/{workflow_id}/result")
+async def get_workflow_result(
+    workflow_id: str,
+    raw: bool = False,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """The run's result in full (the report shows a preview above 64 KB):
+    {"from", "reference", "available", "value" | "reason" / "missing"}. `raw=true`
+    gives only the value - a text as text, anything else as JSON - to open or save."""
+    from ...core.report import run_result_of
+    manifest, reader = await _run_manifest(redis, workflow_id)
+    result = await run_result_of(manifest, reader=reader, archive=get_archive())
+    if not raw:
+        return result
+    if not result.get("available"):
+        raise HTTPException(status_code=404, detail=result.get("reason") or f"not available: {result.get('missing')}")
+    value = result["value"]
+    if isinstance(value, str):
+        return Response(content=value, media_type="text/plain; charset=utf-8")
+    return Response(content=json.dumps(value, ensure_ascii=False, indent=2, default=str),
+                    media_type="application/json; charset=utf-8")
+
+
 @router.get("/{workflow_id}/report")
 async def get_workflow_report(
     workflow_id: str,
@@ -693,20 +730,11 @@ async def get_workflow_report(
     """The run's report (docs/design/reports.md): what was submitted, the result,
     the outcome, every task, the history - computed from the run (live or
     archived). `format=markdown` gives it as Markdown."""
-    from ...core.archive import build_manifest
     from ...core.report import build_report, markdown
     if format not in ("json", "markdown"):
         raise HTTPException(status_code=400, detail="format must be json or markdown")
-    live = (await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
-            or await redis.exists(default_sharding.get_workflow_key("state", workflow_id).encode()))
-    if live:                             # also a run refused by validation: only its state
-        report = await build_report(await build_manifest(redis, workflow_id, events=False),
-                                    reader=redis, archive=get_archive())
-    else:
-        manifest = await archived_run(workflow_id)
-        if not manifest:
-            raise HTTPException(status_code=404, detail="Workflow not found")
-        report = await build_report(manifest, archive=get_archive())
+    manifest, reader = await _run_manifest(redis, workflow_id)
+    report = await build_report(manifest, reader=reader, archive=get_archive())
     if format == "markdown":
         return Response(content=markdown(report), media_type="text/markdown; charset=utf-8")
     return report

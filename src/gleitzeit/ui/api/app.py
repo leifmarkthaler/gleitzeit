@@ -748,6 +748,40 @@ async def api_workflow_report(workflow_id: str):
     return await _forward_get(f"/workflows/{workflow_id}/report")
 
 
+@app.get("/api/workflows/{workflow_id}/result")
+async def api_workflow_result(workflow_id: str):
+    """The run's result in full (the report has a preview of a large one)"""
+    return await _forward_get(f"/workflows/{workflow_id}/result")
+
+
+@app.get("/workflows/{workflow_id}/result")
+async def workflow_result_raw(workflow_id: str):
+    """The run's result, only the value - text as text, anything else as JSON -
+    in its own browser tab, to read or save in full"""
+    try:
+        response = await client.get(f"/workflows/{workflow_id}/result", params={"raw": "true"})
+    except Exception as e:
+        return Response(f"API not reachable: {e}", status_code=502, media_type="text/plain; charset=utf-8")
+    return Response(response.content, status_code=response.status_code,
+                    media_type=response.headers.get("content-type", "text/plain; charset=utf-8"))
+
+
+@app.get("/tasks/{task_id}/result")
+async def task_result_raw(task_id: str):
+    """A task's result in full, only the value (as /workflows/<id>/result)"""
+    try:
+        response = await client.get(f"/tasks/{task_id}/result")
+        data = response.json()
+    except Exception as e:
+        return Response(f"Result not available: {e}", status_code=502, media_type="text/plain; charset=utf-8")
+    if response.status_code != 200:
+        return Response(str(data.get("detail", data)), status_code=response.status_code, media_type="text/plain; charset=utf-8")
+    value = data.get("result")
+    if isinstance(value, str):
+        return Response(value, media_type="text/plain; charset=utf-8")
+    return Response(json.dumps(value, ensure_ascii=False, indent=2, default=str), media_type="application/json; charset=utf-8")
+
+
 @app.get("/workflows/{workflow_id}/report.md")
 async def workflow_report_markdown(workflow_id: str):
     """The run's report as Markdown - plain text in the browser, to read or save"""

@@ -116,6 +116,7 @@ body.embedded { background: transparent; }
 .rd-markdown ul { margin: 0.4rem 0 0.4rem 1.25rem; }
 .rd-markdown details { margin-top: 0.5rem; }
 .rd-markdown table { margin: 0.5rem 0; }
+.rd-full-actions { display: flex; gap: 1rem; align-items: center; margin-top: 0.5rem; }
 .rd-events td:first-child { white-space: nowrap; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 </style>
 
@@ -221,7 +222,15 @@ function renderResult(r) {
     else if (res.available && 'value' in res) {                     // a text - maybe with JSON in it
         body = `<pre class="code-block success scroll-block">${esc(pretty(res.value))}</pre><div id="rd-result-text-json"></div>`;
     }
-    else if (res.available) body = `<p class="rd-muted">Large result (${esc(res.size)} bytes) - the beginning:</p><pre class="code-block success scroll-block">${esc(res.preview)}</pre>`;
+    else if (res.available) {                                      // large: a preview, the whole on request
+        const tooBig = res.size > 5 * 1024 * 1024;
+        body = `<p class="rd-muted">Large result (${esc(sizeText(res.size))}) - the beginning:</p>
+                <div id="rd-result-full"><pre class="code-block success scroll-block">${esc(res.preview)}</pre></div>
+                <p class="rd-full-actions">
+                  ${tooBig ? '<span class="rd-muted">Too large to show here - </span>'
+                           : `<button class="btn btn-secondary btn-sm" onclick="showFullResult(this)">Show all (${esc(sizeText(res.size))})</button>`}
+                  <a href="/workflows/${esc(encodeURIComponent(RUN_ID))}/result" target="_blank">Open raw ↗</a></p>`;
+    }
     else {
         const why = res.missing ? Object.entries(res.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : res.reason;
         body = `<p>Not available: ${esc(why)}</p>`;
@@ -236,6 +245,24 @@ function renderResult(r) {
     holders.forEach(([id, value]) => jsonView(document.getElementById(id), value));
     const textAnchor = document.getElementById('rd-result-text-json');
     if (textAnchor) showEmbeddedJson(textAnchor, res.value);            // JSON inside a text result
+}
+
+const sizeText = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`;
+
+// the whole of a large result, in place of its preview
+async function showFullResult(button) {
+    button.disabled = true; button.textContent = 'Loading…';
+    try {
+        const response = await fetch(api('/result'));
+        const data = await response.json();
+        if (!response.ok || !data.available) throw new Error(data.detail || data.reason || response.statusText);
+        const box = document.getElementById('rd-result-full');
+        if (isData(data.value)) { box.innerHTML = ''; jsonView(box, data.value); }
+        else box.innerHTML = `<pre class="code-block success scroll-block">${esc(data.value)}</pre>`;
+        button.remove();
+    } catch (e) {
+        button.disabled = false; button.textContent = `Show all - failed: ${e.message}`;
+    }
 }
 
 function taskRow(t, errors, cls = '') {
