@@ -41,6 +41,13 @@
   WebSocket message: (1000, ...)" - code 1000 is a normal close). A client
   closing is logged at debug level now; a message that is not JSON is
   answered with an error and the connection stays (it used to end it).
+- **The shipped gleitzeit.yaml had settings that did nothing** - some
+  suggesting features that do not exist (`monitoring.auto_scale.enabled:
+  true`, `security.cors`, Redis health and shutdown behaviour, log sampling).
+  Removed; docs/configuration.md lists them. `enabled_task_types` was shown as
+  an example although a worker with it fails the task types it lacks (tasks
+  are not routed by type) - the example is gone, a worker with it warns at
+  start, and the docs say not to use it.
 - `restart_process` (process manager) restarted a process without the
   environment and working directory it was started with (unused by Gleitzeit
   itself - workers are restarted with their full settings).

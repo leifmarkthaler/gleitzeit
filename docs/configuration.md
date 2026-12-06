@@ -204,18 +204,19 @@ minimal one (PATH, HOME, USER, ...) plus what the task passes in `env`.
 
 ## Not read
 
-These keys are in the shipped file but have no effect:
+Keys that had no effect were removed from the shipped file in 0.3.2
+(`redis.health` / `shutdown`, `sharding`, `monitoring`, `security.cors`, the
+unread `logging` keys, `handlers.file.config`, `handlers.timer.config`, the
+unread `handlers.signal.config` keys). A file of your own may still have them -
+they are ignored. Two things to know:
 
-- `handlers.file.config`;
-  `handlers.timer.config.precision_ms` / `backend`;
-  `handlers.signal.config.delivery_mode` / `max_signals_per_workflow`;
-  `handlers.*.execution.mode` except for `python`.
-- `workers[].enabled_task_types`.
-- `redis.mode`, `redis.health`, `redis.shutdown`.
-- `sharding` - there are always 16 shards.
-- `logging.redis_logging_enabled`, `redis_log_level`, `sampling`,
-  `component_levels`, `limits`, `loki.retention_days`.
-- `monitoring` (all of it).
-- `security.cors` - the API adds no CORS headers.
-- `serve` - ports and hosts come from the `serve` options and the `api` / `ui`
-  entries in `workers:`.
+- `handlers.*.execution.mode` is read for `python` only (`subprocess` or
+  `container`); the other handlers run in the worker.
+- **`workers[].enabled_task_types` - do not use it.** It limits which handlers
+  a task execution worker loads, but tasks are not routed by type: every task
+  execution worker reads the same queue, so a limited worker takes tasks of
+  other types too - and fails them ("No handler available"). The worker warns
+  at start when it is set.
+
+Read, although it may look otherwise: `redis.mode` (must be `single`), and
+`serve.api` / `serve.ui` (host and port - the UI finds the API through them).

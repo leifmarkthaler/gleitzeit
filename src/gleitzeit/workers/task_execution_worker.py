@@ -46,6 +46,15 @@ class TaskExecutionWorker(BaseWorker):
         # Get enabled task types from config
         # Use the proper dataclass attribute
         self.enabled_types = config.enabled_task_types if hasattr(config, 'enabled_task_types') else ['all']
+        self.enabled_types = self.enabled_types or ['all']
+        if 'all' not in self.enabled_types:
+            # Tasks are not routed by type: every task execution worker reads the same
+            # queue. A worker with only some handlers takes the other tasks too - and
+            # fails them ("No handler available").
+            logger.warning(
+                f"enabled_task_types {self.enabled_types}: this worker loads only these handlers, "
+                f"but tasks are not routed by type - it will fail tasks of other types it takes "
+                f"from the queue. Remove enabled_task_types (docs/configuration.md).")
 
         # Load signal registry TTL from global config once (not on every signal emission)
         global_config = load_config()

@@ -7,20 +7,6 @@ redis:
     host: localhost
     port: 6379
 
-  # Redis Health Monitoring (per-instance)
-  health:
-    enabled: true
-    check_interval: 10              # Seconds between Redis health checks
-    warning_threshold: 3            # Consecutive failures before WARNING
-    critical_timeout: 120           # Seconds before CRITICAL state
-    shutdown_timeout: 300           # Seconds before SHUTDOWN
-
-  # Shutdown Behavior on Redis Failure
-  shutdown:
-    mode: graceful                  # "graceful" or "immediate"
-    grace_period: 30                # Seconds to wait for task completion
-    force_after: 60                 # Force shutdown after this many seconds
-
 # Handler Configuration Section
 handlers:
   # Python handler configuration
@@ -90,28 +76,17 @@ handlers:
   file:
     execution:
       mode: native
-    config:
-      base_directories:
-        input: /data/input
-        output: /data/output
-        temp: /tmp/gleitzeit
-      max_file_size_mb: 100
 
   # Timer handler configuration
   timer:
     execution:
       mode: native
-    config:
-      precision_ms: 100
-      backend: redis
 
   # Signal handler configuration
   signal:
     execution:
       mode: native
     config:
-      delivery_mode: at_least_once
-      max_signals_per_workflow: 1000
       signal_registry_ttl: 3600  # Seconds before orphaned signals expire (default: 1 hour)
 
   # Workflow handler configuration
@@ -166,17 +141,6 @@ workers:
     batch_size: 10
     block_timeout: 5000
 
-  # Specialized Python-only worker with custom config
-  # DISABLED: Causes issues with task routing - general task_execution workers handle all types
-  # - worker_type: python_specialist
-  #   worker_class: gleitzeit.workers.task_execution_worker.TaskExecutionWorker
-  #   count: 1
-  #   max_concurrent: 3
-  #   enabled_task_types: [python, script]  # Only handle Python tasks
-  #   handler_configs:
-  #     "python/v1":
-  #       default_timeout: 1800  # 30 minutes for long-running scripts
-
   # Other workers...
   - worker_type: retry
     worker_class: gleitzeit.workers.retry_worker.RetryWorker
@@ -223,30 +187,12 @@ workers:
   #   logging.loki.enabled: true/false
   # See AsyncProcessManager.start_loki_exporter() for implementation
 
-# Sharding configuration
-sharding:
-  num_shards: 16
-  rebalance_interval: 300
-
 # Logging Configuration
 logging:
-  # Enable Redis-backed queryable logging
-  redis_logging_enabled: true
-
   # Enable file-based logging (stdout/stderr to log files)
   # When disabled, only Redis logging is used
   # Useful for debugging or when Redis logging is not sufficient
   file_logging_enabled: true
-
-  # Minimum level to log to Redis (DEBUG, INFO, WARNING, ERROR)
-  redis_log_level: INFO
-
-  # Sampling rates (0.0 - 1.0) to control Redis memory usage
-  sampling:
-    debug: 0.1    # Only log 10% of DEBUG logs to Redis
-    info: 1.0     # Log all INFO logs
-    warning: 1.0  # Log all WARNING logs
-    error: 1.0    # Log all ERROR logs
 
   # TTL (time to live) in seconds for log retention in Redis
   # With Loki integration, Redis serves as hot storage for fast queries
@@ -257,76 +203,12 @@ logging:
     warning: 172800   # 48 hours (2 days)
     error: 172800     # 48 hours (2 days)
 
-  # Component-specific log levels
-  # Override redis_log_level for specific components
-  component_levels:
-    # Example: More verbose logging for specific components
-    # PythonHandler: DEBUG
-    # TaskExecutionWorker: INFO
-    # DependencyWorker: WARNING
-
-  # Performance limits to prevent Redis memory bloat
-  limits:
-    # Max logs per workflow (per level) before rotation
-    max_logs_per_workflow: 10000
-
-    # Max log message size (bytes)
-    max_message_size: 10240  # 10KB
-
-    # Batch size for bulk log operations
-    batch_size: 100
-
   # Loki Integration for long-term log storage
   loki:
     enabled: false              # Enable Loki exporter (needs a Loki server at url)
     url: http://localhost:3100  # Loki server URL
     batch_size: 100             # Number of logs to batch before pushing
     poll_interval: 5            # Seconds between polls for new logs
-    retention_days: 30          # How long Loki should retain logs
-
-# Monitoring Configuration
-monitoring:
-  # Worker Heartbeat and Metrics
-  worker:
-    heartbeat_interval: 30          # Seconds between worker heartbeats
-    heartbeat_timeout: 60           # Consider worker unhealthy after this
-    max_health_failures: 3          # Restart worker after this many failures
-    include_metrics: true           # Include worker metrics in heartbeat
-    include_system_stats: true      # Include CPU/memory in heartbeat
-
-    # Enhanced Health Thresholds
-    health_thresholds:
-      max_memory_mb: 2048           # Max memory before unhealthy
-      min_processing_rate: 0.1      # Min messages/sec
-      max_error_rate: 0.5           # Max error rate (0.0-1.0)
-      max_avg_processing_ms: 30000  # Max avg processing time
-
-  # Service Heartbeat
-  service:
-    heartbeat_interval: 30          # Seconds between service heartbeats
-    registration_ttl: 90            # TTL for service registrations
-    circuit_breaker:
-      enabled: true
-      failure_threshold: 10         # Open circuit after N failures
-      reset_timeout: 300            # Reset circuit after N seconds
-
-  # Component Health Monitoring
-  component:
-    health_check_interval: 10       # Seconds between health checks
-    enable_system_metrics: true     # Collect CPU/memory metrics
-    enable_queue_metrics: true      # Collect queue depth metrics
-
-  # Metrics Collection
-  metrics:
-    collection_interval: 60         # Seconds between metric collection
-    retention_period: 3600          # Seconds to retain metrics
-
-  # Auto-Scaling
-  auto_scale:
-    enabled: true
-    check_interval: 30              # Seconds between scaling checks
-    scale_up_threshold: 100         # Avg queue depth to scale up
-    scale_down_threshold: 10        # Avg queue depth to scale down
 
 # Authentication
 # Authentication: every API request needs the API token (X-API-Key header); the
@@ -361,14 +243,6 @@ archive:
   keep_in_archive_days: 0          # 0 = keep forever
   keep_stream_entries_days: 1      # fully processed work-stream entries
   interval_seconds: 60
-
-# Security
-security:
-  cors:
-    use_serve_config: true
-    allow_credentials: true
-    allow_methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
-    allow_headers: ["Content-Type", "Authorization"]
 
 # Serve configuration
 serve:

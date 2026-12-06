@@ -41,8 +41,13 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - Automatic scaling of worker processes (discussed, not built; `count` in
   gleitzeit.yaml is fixed).
 - Per-completion reads that grow with the run's size (outcome sets).
-- The shipped gleitzeit.yaml still has keys nothing reads (listed under "Not
-  read" in docs/configuration.md) - remove them or make them work.
+
+## Configuration and docs
+
+- **Route tasks by type** - so a worker can take only some task types
+  (`enabled_task_types`): today every task execution worker reads the same
+  queue, and a limited one fails the tasks it has no handler for (it warns at
+  start; docs/configuration.md says not to use it).
 
 ## Features
 
