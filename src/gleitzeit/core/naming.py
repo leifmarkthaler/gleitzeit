@@ -98,4 +98,29 @@ def unknown_fields(raw: Dict[str, Any], allowed=None, what: Optional[str] = None
             attempts = retry.get("max_attempts")
             if attempts is not None and (isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 1):
                 errors.append(f"{what} retry: max_attempts must be a whole number >= 1 (1: no retries)")
+            errors += _retry_values(retry, what)
+    return errors
+
+
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _retry_values(retry: Dict[str, Any], what: str) -> List[str]:
+    """The values of a `retry:` besides max_attempts and backoff: they used to be
+    accepted whatever they were - `delay: "ten"` broke the retry at run time."""
+    errors = []
+    retries = retry.get("max_retries")
+    if retries is not None and (isinstance(retries, bool) or not isinstance(retries, int) or retries < 0):
+        errors.append(f"{what} retry: max_retries must be a whole number >= 0 (0: no retries)")
+    for key in ("delay", "base_delay", "max_delay"):
+        if retry.get(key) is not None and not (_number(retry[key]) and retry[key] >= 0):
+            errors.append(f"{what} retry: {key} must be a number of seconds >= 0")
+    if retry.get("multiplier") is not None and not (_number(retry["multiplier"]) and retry["multiplier"] > 0):
+        errors.append(f"{what} retry: multiplier must be a number > 0")
+    if retry.get("jitter") is not None and not isinstance(retry["jitter"], bool):
+        errors.append(f"{what} retry: jitter must be true or false")
+    for one, other in (("max_attempts", "max_retries"), ("delay", "base_delay"), ("backoff", "strategy")):
+        if retry.get(one) is not None and retry.get(other) is not None:
+            errors.append(f"{what} retry: {one} and {other} say the same - use one of them")
     return errors

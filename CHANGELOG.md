@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`retry:` values were not checked.** Only `max_attempts` and `backoff`
+  were; `delay: "ten"`, a negative `max_delay`, `jitter: "yes"` or
+  `max_attempts` together with `max_retries` were accepted - and broke or
+  silently changed the retry at run time. They are errors at submit now, as
+  docs/features/retries.md already said.
+
 ### Changed
 
 - **examples/agentic/14_rag.py - auditable hybrid RAG** (after a review):

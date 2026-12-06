@@ -33,6 +33,13 @@ def test_a_name_twice_and_a_workflow_without_a_name_are_errors():
     ({"backoff": "exp"}, "backoff must be exponential, linear or fixed"),
     ({"max_attempts": 0}, "max_attempts must be a whole number >= 1"),
     (3, "retry must be a mapping"),
+    ({"delay": "ten"}, "delay must be a number of seconds >= 0"),
+    ({"max_delay": -5}, "max_delay must be a number of seconds >= 0"),
+    ({"multiplier": 0}, "multiplier must be a number > 0"),
+    ({"jitter": "yes"}, "jitter must be true or false"),
+    ({"max_retries": 2.5}, "max_retries must be a whole number >= 0"),
+    ({"max_attempts": 3, "max_retries": 5}, "max_attempts and max_retries say the same"),
+    ({"delay": 1, "base_delay": 2}, "delay and base_delay say the same"),
 ])
 def test_retry_settings_are_checked(retry, message):
     assert any(message in e for e in errors({"name": "w", "tasks": [py("a", retry=retry)]}))
@@ -61,3 +68,12 @@ def test_a_name_with_a_trailing_newline_is_refused():
     """`$` matches before a final newline - "build\\n" passed as a valid name
     (found by the Claude Code review example)."""
     assert any("a name may contain" in e for e in errors({"name": "w", "tasks": [py("build\n")]}))
+
+
+def test_good_retry_settings_and_the_stored_form_pass():
+    """What the docs show, and the form the loader stores (a replay submits it again)."""
+    from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
+    good = {"max_attempts": 5, "backoff": "exponential", "delay": 0.5, "max_delay": 60, "multiplier": 3, "jitter": False}
+    stored = WorkflowLoaderWorkerV2._create_retry_config(None, good)
+    for retry in (good, stored, {"max_retries": 0}, {"delay": 0}):
+        assert errors({"name": "w", "tasks": [py("a", retry=retry)]}) == [], retry
