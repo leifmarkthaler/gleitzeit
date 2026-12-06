@@ -90,23 +90,42 @@ def critique(p, phrases):
 
 **Solves 1, 2, 3.**
 
-## 2. Conditions as Python
+## 2. Conditions written on results - no strings, no lambdas
 
 ```python
-gz.when(review, lambda r: r.approved, then=..., otherwise=...)
-gz.loop(round, start=draft, until=lambda r: r.critique.approved, max_iterations=2)
+review = critique(p, phrases)
+gz.when(review.approved, then=phrases, otherwise=revise)
+gz.when(review.score > 0.8, ...)                  # comparisons too
+gz.stop_when(review.approved)                    # in a loop's body: end after this round
 ```
 
-- The lambda is translated at build time into the expression the server
-  evaluates (`approved == True`). Supported: attribute and item access,
-  comparisons, `and` / `or` / `not`, `len`, `in`, constants - what
-  validation expressions support today. Anything else (a function call, a
-  loop) is refused at build time: "gz.when: only comparisons of the result's
-  fields can be decided on the server - got a call to foo()".
-- `until` gets the round's results by task name (`r.critique`, as the string
-  form today) - a typo is an attribute error when the workflow is built, not
-  a run that never stops.
-- Strings stay allowed (YAML, existing code).
+- A comparison of references (`review.score > 0.8`, `review.label == "bug"`,
+  `review.approved` alone, `&` / `|` / `~` for and / or / not, `gz.len(x)`)
+  builds a **condition** - an object the builder turns into the expression
+  the server evaluates. Today such comparisons raise; then they build.
+- What stays forbidden is *using* a result as a value: `if review.approved:`
+  (Python asks for a bool - there is none yet) keeps failing at build time,
+  now with the way out: "decide with gz.when(review.approved, ...); end a
+  loop with gz.stop_when(...)".
+- `gz.stop_when(condition)` inside a loop's body says when the loop ends - next
+  to the result it is about, instead of an `until` that names a task of the
+  body. `until="..."` (a string) stays for YAML and existing code.
+- A branch that only passes a result on is that result (`then=phrases`); a
+  branch that must *do* something is a small named function, called only in
+  that branch:
+
+```python
+def revise():                                    # runs only when the review wants fixes
+    return fix(p, phrases, review.fixes)
+
+gz.when(review.approved, then=phrases, otherwise=revise)
+```
+
+  Named functions read better than lambdas, and a function (not a call) is
+  what tells the builder "only in this branch" - `otherwise=fix(...)` would
+  add the task unconditionally.
+- Lambdas are not needed for any of it; they could be accepted too
+  (`lambda r: r.approved`), but the documentation shows the forms above.
 
 **Solves 4.**
 
@@ -116,10 +135,13 @@ gz.loop(round, start=draft, until=lambda r: r.critique.approved, max_iterations=
 def per_procedure(p):
     def round(phrases):                               # the previous round's phrases
         review = critique(p, phrases)
-        return gz.when(review, lambda r: r.approved,
-                       then=lambda r: phrases,            # keep them
-                       otherwise=lambda r: fix(p, phrases, r.fixes))
-    final = gz.loop(round, start=write(p), until=lambda r: r.critique.approved, max_iterations=2)
+        gz.stop_when(review.approved)
+
+        def revise():
+            return fix(p, phrases, review.fixes)
+
+        return gz.when(review.approved, then=phrases, otherwise=revise)   # keep them - or fix
+    final = gz.loop(round, start=write(p), max_iterations=2)
     return check(final)
 ```
 
@@ -164,26 +186,33 @@ def phrases(procedures):
     def per_procedure(p):
         def round(phrases):
             review = critique(p, phrases)
-            return gz.when(review, lambda r: r.approved, then=lambda r: phrases,
-                           otherwise=lambda r: fix(p, phrases, r.fixes))
-        final = gz.loop(round, start=write(p), until=lambda r: r.critique.approved, max_iterations=2)
+            gz.stop_when(review.approved)
+
+            def revise():
+                return fix(p, phrases, review.fixes)
+
+            return gz.when(review.approved, then=phrases, otherwise=revise)
+        final = gz.loop(round, start=write(p), max_iterations=2)
         return check(final)
     return catalog(gz.map(per_procedure, procedures, join="all_done"))
 ```
 
 About 35 lines of orchestration instead of 70 - fewer than the CrewAI
 version, the control flow visible in one place, no string labels, no glue
-tasks, no `name=`. The definition it builds is the same shape as today's:
+tasks, no `name=`, no lambdas. The definition it builds is the same shape as today's:
 map → loop → when; every step recorded, replayable, on the workers.
 
 ## 5. Build-time checks that say what to write
 
 - A body task named like the loop / map around it (FINDINGS #8) - refused by
   the builder already, not only by the server.
-- A lambda that cannot run on the server; a `returns=` the provider cannot
+- A condition the server cannot evaluate (a call, `and` / `or` instead of
+  `&` / `|`); a branch given as a call (`otherwise=fix(...)` - a task added
+  unconditionally) instead of a function; a `returns=` the provider cannot
   give; a prompt function that returns no string.
 - The existing message for using a result as a value gets the alternatives:
-  "decide with gz.when(result, lambda r: ...), repeat with gz.loop(...)".
+  "decide with gz.when(review.approved, ...), end a loop with
+  gz.stop_when(...)".
 
 ## 6. Documentation
 
@@ -211,7 +240,8 @@ map → loop → when; every step recorded, replayable, on the workers.
    useful alone.
 2. `gz.model(...)` and `@model.prompt(returns=)` (Claude CLI, Ollama,
    OpenAI-compatible) - builder only.
-3. Lambda conditions for `gz.when` and `until` - builder only (an AST walk).
+3. Conditions on references (comparisons build conditions), `gz.stop_when`,
+   named branch functions - builder only.
 4. Branches that return an existing result (no pass-through task).
 5. The builder's own checks (section 5); the docs (section 6); step 2 and
    the examples rewritten with the new forms.
@@ -225,8 +255,11 @@ Each step is useful on its own and keeps today's API.
   record (its attempts) for the audit.
 - **Model ids as strings (`"ollama:qwen3.5:4b"`) or objects?** Strings for
   the common case, a provider object for options - both build the same.
-- **Lambdas: how much Python?** Only what the server's expressions support -
-  refused at build time otherwise. Growing the expression language is a
-  separate decision.
+- **Conditions: how much Python?** Comparisons, and / or / not, `gz.len`, `in`
+  - what the server's expressions support; anything else is refused at build
+  time. Growing the expression language is a separate decision.
+- **`&` / `|` instead of `and` / `or`** - Python's `and` / `or` cannot be
+  overloaded (they ask for a bool, which `if` would too). The message for
+  `review.approved and ...` says to use `&`.
 - **Where do prompt constants live?** Plain module constants, as now - no
   template system of Gleitzeit's own.
