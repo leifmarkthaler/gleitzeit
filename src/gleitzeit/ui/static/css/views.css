@@ -130,6 +130,9 @@ body.embedded { background: transparent; }
 
 /* a long view at a set height (app.js collapsible) */
 .gz-collapsible { position: relative; }
+/* inside it no view scrolls by itself (embedded code views and text blocks do elsewhere) - the collapse sets the height */
+.gz-collapsible .CodeMirror-scroll, .rd-embedded .gz-collapsible .CodeMirror-scroll,
+.gz-collapsible .scroll-block { max-height: none; }
 .gz-collapsible.gz-collapsed.gz-collapse-needed { max-height: var(--gz-collapse-h, 32rem); overflow: hidden; }
 .gz-collapse-fade { display: none; position: absolute; left: 0; right: 0; bottom: 0; height: 4.5rem; z-index: 5;
                     background: linear-gradient(to bottom, rgba(255, 255, 255, 0), var(--bg-primary, #fff) 80%);

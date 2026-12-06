@@ -260,7 +260,7 @@ function reportHeight(id) {
 // A long view (a result) at a set height: "Expand" below it - or a click on its
 // faded end - shows it whole, "Collapse" sets it back. `link`: an "Open in tab"
 // address shown beside it (always). Re-checks when its content changes size.
-function collapsible(box, {maxRem = 32, link = null} = {}) {
+function collapsible(box, {maxRem = document.body.classList.contains('embedded') ? 24 : 32, link = null} = {}) {
     if (!box || box.dataset.collapsible) return;
     box.dataset.collapsible = '1';
     box.classList.add('gz-collapsible', 'gz-collapsed');
