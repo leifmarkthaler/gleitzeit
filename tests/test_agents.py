@@ -175,21 +175,3 @@ async def test_tasks_added_while_running_are_changes_and_marked():
     (agent,) = view["agents"]
     assert agent["task"] == "summary_agent" and agent["added"] == {"version": 1, "author": "planner"}
     assert agent["answer"]["text"] == "all done"
-
-
-@pytest.mark.api
-@pytest.mark.xfail(strict=True, reason="TODO.md, Engine: adding tasks fails once a loop has expanded round 2 "
-                                        "(a round's indirect dependency on the previous round is refused)")
-async def test_tasks_can_be_added_while_a_loop_runs_its_second_round():
-    async with GleitzeitClient(API_URL) as c:
-        wf = (await c.submit_workflow({"name": "loop-add", "tasks": [
-            {"name": "work", "loop": {"start": {"n": 0}, "tasks": [
-                py("step", "import time; time.sleep(1); result = 1"),
-                py("next", "", ["step"], params={"inputs": {"state": "${previous}"},
-                                                  "code": "result = {'n': inputs['state']['n'] + 1}"}),
-             ], "until": "n >= 4", "max_iterations": 5}}]})).workflow_id
-        await asyncio.sleep(3)                                          # round 2 has been expanded
-        try:
-            await c.add_tasks(wf, [py("extra", "result = 1")], author="test")
-        finally:
-            await finish(c, wf, 60)

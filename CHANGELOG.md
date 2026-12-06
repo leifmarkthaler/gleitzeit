@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Tasks could not be added to a run whose loop had started** - `POST
+  /workflows/{id}/tasks` was refused with "Task next#2: uses ${next#1} but
+  does not depend on 'next#1'", so an agent loop could not be extended from
+  outside while it ran. To check a loop's body, the validation builds a first
+  round of it - in a running run beside the real rounds, with the same names
+  (`step#1`), and references resolved to the one a task did not depend on.
+  The run's own rounds are now left out of that check. (Maps were not
+  affected; a test guards them too.)
+
 ## 0.4.0
 
 The web UI, reworked page by page: *Results* is the start page (every run's

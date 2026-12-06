@@ -35,14 +35,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
-- **Adding tasks to a run whose loop has expanded round 2 fails.** The whole
-  graph is validated with the added tasks, and a loop round's tasks refer to
-  the previous round (`tool#2` uses `${next#1}`) through a dependency that is
-  only indirect (via `decide#2`) - the check of added tasks wants it direct
-  and refuses: "Task tool#2: uses ${next#1} but does not depend on 'next#1'".
-  An agent loop (examples/agentic/10_agent_loop.yaml) cannot be extended from
-  outside from round 2 on. Found by tests/test_agents.py (2026-12-06); the
-  check should accept what the loop expansion itself produces.
 - **Transient errors inside Python tasks are not retried.** An exception in a
   Python task counts as a code error (`TASK_EXECUTION_FAILED`, never retried) -
   also an API's "overloaded" (503) or rate limit (429) when a task calls an

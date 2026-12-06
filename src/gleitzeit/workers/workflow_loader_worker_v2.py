@@ -929,14 +929,20 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             first = (loops.iteration_tasks(task, 1) if kind == "loop"
                      else mapping.item_tasks(task, None, 0, validating=True))
             first_names = [t['key'] for t in first]
+            # A running run (tasks added through the API) has real instances of
+            # this loop / map already - `decide#1`, `research[0]`: left out here,
+            # else they and the made-up first instance share names, and references
+            # resolve to the one of them a task does not depend on
+            base = [t for t in context
+                    if not any(level.get('task') == me for level in t.get('scope') or [])]
             saved = self.last_warnings
-            nested = self.validate_workflow({**workflow, 'tasks': context + first}, _nested=True)
+            nested = self.validate_workflow({**workflow, 'tasks': base + first}, _nested=True)
             errors += [f"Task {me} ({kind}): {e}" for e in nested if any(n in e for n in first_names)]
             warnings += [f"Task {me} ({kind}): {w}" for w in self.last_warnings if any(n in w for n in first_names)]
             self.last_warnings = saved
             inner = [t for t in first if self._body_of(t) is not None]
             if inner:                                   # maps / loops in the body: their first instance too
-                more_errors, more_warnings = self._check_bodies(workflow, context + first, inner)
+                more_errors, more_warnings = self._check_bodies(workflow, base + first, inner)
                 errors += more_errors
                 warnings += more_warnings
         return errors, warnings

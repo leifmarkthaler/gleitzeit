@@ -167,3 +167,40 @@ def test_unknown_workflow_fields_are_rejected():
         {"name": "a", "type": "shell", "params": {"command": "echo", "args": ["${workflow.owner}"]}},
         {"name": "b", "type": "shell", "params": {"command": "echo", "args": ["${workflow.id}"]}}]}))
     assert any("${workflow.owner}" in e for e in errors) and not warnings, (errors, warnings)
+
+
+@pytest.mark.asyncio
+async def test_tasks_can_be_added_while_a_loop_runs():
+    """A running loop's instances (step#1, next#1, ...) are in the graph the added
+    tasks are validated with; checking the loop's body used to build a made-up
+    first round beside them - same names - and refused the tasks ("uses
+    ${next#1} but does not depend on 'next#1'"): an agent loop could not be
+    extended from outside."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "loop-add", "tasks": [
+            {"name": "work", "loop": {"start": {"n": 0}, "tasks": [
+                py("step", "import time; time.sleep(1); result = 1"),
+                py("next", "", ["step"], params={"inputs": {"state": "${previous}"},
+                                                  "code": "result = {'n': inputs['state']['n'] + 1}"}),
+             ], "until": "n >= 4", "max_iterations": 5}}]})).workflow_id
+        await asyncio.sleep(3)                                          # round 2 or 3 is running
+        added = await c.add_tasks(wf, [py("extra", "result = inputs['next#1']['n'] + 10", deps=["next#1"])],
+                                  author="test")
+        status, tasks = await finish(c, wf, 60)
+    assert added["version"] >= 1 and status == "completed"
+    assert tasks["extra"]["result"] == 11 and tasks["work"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_tasks_can_be_added_while_a_map_runs():
+    """The same for a map: its items (each[0], ...) exist while it runs."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "map-add", "tasks": [
+            py("items", "result = [1, 2, 3]"),
+            py("each", "import time; time.sleep(2); result = ${item} * 10", ["items"], map="${items}"),
+        ]})).workflow_id
+        await asyncio.sleep(1.5)                                        # the items are running
+        await c.add_tasks(wf, [py("total", "result = sum(inputs['each'])", deps=["each"])], author="test")
+        status, tasks = await finish(c, wf, 60)
+    assert status == "completed" and tasks["total"]["result"] == 60
+
