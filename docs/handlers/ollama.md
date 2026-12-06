@@ -38,7 +38,7 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 |---|---|---|---|
 | `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
 | `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format`, `tools` | `{response, message: {role, content}, model, created_at, ...durations and counts}` - `response` is the message's text |
-| `ollama/embeddings` | `model`, and `input` or `prompt` | `options`, `truncate`, `keep_alive` | `input` - a text or a list of texts, one call: `{embeddings: [[...], ...], model, dimensions}` (one vector per text, in order, normalised). `prompt` - one text: `{embedding: [...], model}` |
+| `ollama/embeddings` | `model`, and `input` or `prompt` | `options`, `truncate`, `keep_alive` | `input` - a text or a list of texts, one call: `{embeddings: [[...], ...], model, model_digest, dimensions}` (one vector per text, in order, normalised; `model_digest`: the exact model version, from the same Ollama - `null` when it cannot be found out). `prompt` - one text: `{embedding: [...], model}` |
 | `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
 | `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
 

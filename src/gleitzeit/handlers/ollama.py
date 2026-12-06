@@ -491,6 +491,7 @@ class OllamaHandler(BaseHandler):
                                              code=ErrorCode.PROVIDER_ERROR,
                                              data={'task_id': task.id, 'status': response.status})
                     result = await response.json()
+                digest = await self._model_digest(session, result.get('model', params['model']), timeout)
             except aiohttp.ClientError as e:
                 raise GleitzeitError(f"Failed to connect to Ollama server: {e}", code=ErrorCode.CONNECTION_REFUSED,
                                      data={'task_id': task.id, 'base_url': self.base_url})
@@ -500,7 +501,22 @@ class OllamaHandler(BaseHandler):
             raise GleitzeitError(f"Ollama returned {len(embeddings)} embeddings for {expected} texts",
                                  code=ErrorCode.PROVIDER_ERROR, data={'task_id': task.id})
         return {'embeddings': embeddings, 'model': result.get('model', params['model']),
-                'dimensions': len(embeddings[0]) if embeddings else 0}
+                'model_digest': digest, 'dimensions': len(embeddings[0]) if embeddings else 0}
+
+    async def _model_digest(self, session, model: str, timeout) -> Optional[str]:
+        """The digest of `model` on the Ollama that just embedded - the exact model
+        version, so an index can tell vectors of two versions apart. None when it
+        cannot be found out (the embedding itself is fine)."""
+        try:
+            async with session.get(f"{self.base_url}/api/tags",
+                                   timeout=aiohttp.ClientTimeout(total=min(timeout, 10))) as response:
+                if response.status != 200:
+                    return None
+                models = (await response.json()).get('models') or []
+        except Exception:                  # whatever goes wrong here: unknown, not a failed task
+            return None
+        names = {model} if ':' in model else {model, model + ':latest'}
+        return next((m.get('digest') for m in models if m.get('name') in names or m.get('model') in names), None)
 
     async def _list_models(self, task: Task) -> List[Dict[str, Any]]:
         """List available models"""

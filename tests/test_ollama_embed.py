@@ -18,8 +18,13 @@ def task(**params):
                 method="ollama/embeddings", params={"model": "nomic-embed-text", **params})
 
 
-def run(params, reply, status=200):
-    """Execute an embeddings task against a mocked Ollama; (result, the POST calls)."""
+TAGS = {"models": [{"name": "nomic-embed-text:latest", "model": "nomic-embed-text:latest",
+                   "digest": "0a109f42"}]}
+
+
+def run(params, reply, status=200, tags=TAGS, tags_status=200):
+    """Execute an embeddings task against a mocked Ollama; (result, the POST calls).
+    `tags`: what /api/tags answers (the model's digest), or an exception it raises."""
     response = AsyncMock()
     response.status = status
     response.json = AsyncMock(return_value=reply)
@@ -29,6 +34,13 @@ def run(params, reply, status=200):
     post_cm.__aexit__ = AsyncMock(return_value=None)
     session = AsyncMock()
     session.post = Mock(return_value=post_cm)
+    tags_response = AsyncMock()
+    tags_response.status = tags_status
+    tags_response.json = AsyncMock(return_value=tags)
+    get_cm = AsyncMock()
+    get_cm.__aenter__ = AsyncMock(side_effect=tags) if isinstance(tags, Exception) else AsyncMock(return_value=tags_response)
+    get_cm.__aexit__ = AsyncMock(return_value=None)
+    session.get = Mock(return_value=get_cm)
     session_cm = AsyncMock()
     session_cm.__aenter__ = AsyncMock(return_value=session)
     session_cm.__aexit__ = AsyncMock(return_value=None)
@@ -43,7 +55,7 @@ def test_a_list_of_texts_is_one_call_to_api_embed():
                         {"model": "nomic-embed-text", "embeddings": [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]]})
     assert result.status == TaskStatus.COMPLETED
     assert result.result == {"embeddings": [[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]],
-                             "model": "nomic-embed-text", "dimensions": 2}
+                             "model": "nomic-embed-text", "model_digest": "0a109f42", "dimensions": 2}
     assert len(calls) == 1
     assert calls[0].args[0] == "http://ollama:11434/api/embed"
     assert calls[0].kwargs["json"] == {"model": "nomic-embed-text", "input": ["a", "b", "c"]}
@@ -114,3 +126,23 @@ def test_submit_accepts_input_and_flags_a_typo():
             {"name": "e", "type": "ollama", "method": "ollama/embeddings", "params": params}]}))[1]
     assert check({"model": "m", "input": ["a", "b"]}) == []
     assert any("inputs" in e for e in check({"model": "m", "inputs": ["a"]}))
+
+
+@pytest.mark.parametrize("tags,tags_status", [
+    ({"models": [{"name": "other:latest", "digest": "x"}]}, 200),     # not there
+    ({}, 500),                                                        # Ollama says no
+    (RuntimeError("tags down"), 200),                                 # the request fails
+])
+def test_an_unknown_digest_is_none_and_the_embedding_still_succeeds(tags, tags_status):
+    result, _ = run({"input": ["a"]}, {"model": "nomic-embed-text", "embeddings": [[1.0]]},
+                    tags=tags, tags_status=tags_status)
+    assert result.status == TaskStatus.COMPLETED
+    assert result.result["model_digest"] is None and result.result["embeddings"] == [[1.0]]
+
+
+def test_the_digest_of_a_tagged_model():
+    tags = {"models": [{"name": "bge-m3:567m", "model": "bge-m3:567m", "digest": "d1"},
+                       {"name": "bge-m3:latest", "model": "bge-m3:latest", "digest": "d2"}]}
+    result, _ = run({"input": ["a"], "model": "bge-m3:567m"}, {"model": "bge-m3:567m", "embeddings": [[1.0]]},
+                    tags=tags)
+    assert result.result["model_digest"] == "d1"

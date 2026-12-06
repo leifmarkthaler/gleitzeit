@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Embeddings report the model's exact version.** `ollama/embeddings` with
+  `input` (`gz.embed`) returns `model_digest` - asked from the same Ollama
+  that embedded; `null` when it cannot be found out (the embedding still
+  succeeds).
+- **examples/agentic/14_rag_simple.py** - RAG in a few lines, before the full
+  example.
+
+### Changed
+
+- **examples/agentic/14_rag.py** (after a second review):
+  - an empty docs folder says so (it failed with an IndexError); the index
+    run checks that every batch was embedded, by one model in one version,
+    with one vector size; two index runs write their own temporary files;
+  - the model's version is compared, not only its name: an index built with
+    another version of the embedding model is refused - or the result says
+    the version is unknown;
+  - the answer's citations are checked (plain Python): each [n] must name a
+    piece of evidence;
+  - three separate signals: `grounded` (a model's assessment),
+    `citations_valid` (checked), `evidence_complete` (every passage found was
+    read) - none implies another.
+
 ## 0.3.2
 
 Fixes: the findings of a code review of the core (each reproduced, then fixed

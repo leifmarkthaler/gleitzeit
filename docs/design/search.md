@@ -169,7 +169,8 @@ Lessons from examples/agentic/14_rag.py (and a review of it):
   hash and character offsets. A helper for it (`gz.check_quotes`) is a
   candidate for 0.4.0.
 - **Lineage of an index.** An index records the run that built it, the
-  embedding model and its digest, and a hash per passage - so an answer
+  embedding model and its digest (since 0.3.3 reported by the embedding task
+  itself, from the Ollama it used - `model_digest`), and a hash per passage - so an answer
   leads to the exact text, the index, the run that built it and the model.
   The `file` format takes `built_by_run` and `model_digest`.
 - **Shared index storage.** A local file needs the workers on one machine.
