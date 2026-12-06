@@ -13,6 +13,10 @@
             <div class="rd-meta" id="rv-meta"></div>
         </div>
         <div class="rv-actions">
+            <span id="rv-fold" hidden>
+                <button class="btn btn-secondary btn-sm" id="rv-fold-all" title="The top level stays, everything below closes">Collapse all</button>
+                <button class="btn btn-secondary btn-sm" id="rv-unfold-all">Expand all</button>
+            </span>
             <button class="btn btn-secondary btn-sm" id="rv-copy" hidden>Copy</button>
             <a class="btn btn-secondary btn-sm" id="rv-raw" target="_blank" title="Only the value - to save or use elsewhere">Raw</a>
         </div>
@@ -24,7 +28,16 @@
 .rv { padding-top: 1.25rem; }
 .rv-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
 .rv-head h1 { margin: 0; font-size: 1.4rem; font-weight: 600; }
-.rv-actions { display: flex; gap: 0.5rem; }
+.rv-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+#rv-fold { display: inline-flex; gap: 0.5rem; }
+#rv-fold[hidden] { display: none; }
+/* folding: a marker beside each object and list; a closed one shows as {…} */
+#rv-body .CodeMirror-foldgutter { width: 1.1em; }
+#rv-body .CodeMirror-foldgutter-open, #rv-body .CodeMirror-foldgutter-folded { color: var(--text-tertiary, #94a3b8); cursor: pointer; }
+#rv-body .CodeMirror-foldgutter-open:hover, #rv-body .CodeMirror-foldgutter-folded:hover { color: var(--primary-color); }
+#rv-body .CodeMirror-foldgutter-folded { color: var(--primary-color); }
+#rv-body .CodeMirror-foldmarker { color: var(--primary-color); text-shadow: none; font-family: inherit; line-height: 1;
+                                  background: rgba(59, 130, 246, 0.1); border-radius: 0.25rem; padding: 0 0.3rem; margin: 0 0.15rem; }
 /* as tall as the window, scrolling inside - only the lines in sight are drawn, so a large value stays quick */
 #rv-body .CodeMirror { height: calc(100vh - 15rem); min-height: 20rem; border: 1px solid var(--border-color, #e2e8f0);
                        border-radius: 0.375rem; }
@@ -43,6 +56,22 @@ function asShown(value) {
         try { return {text: JSON.stringify(JSON.parse(t), null, 2), json: true, parsed: true}; } catch (e) { /* text */ }
     }
     return {text: value, json: false};
+}
+
+// close everything below the top level: each value of the outer object (or
+// item of the outer list) that is an object or a list - from the top, skipping
+// what a fold already hides, so a large value stays quick
+function foldBelowTop(cm) {
+    cm.operation(() => {
+        cm.execCommand('unfoldAll');
+        for (let line = 1; line < cm.lastLine(); line++) {
+            const range = CodeMirror.fold.brace(cm, CodeMirror.Pos(line, 0));
+            if (range && range.to.line > line) {
+                cm.foldCode(CodeMirror.Pos(line, 0), {rangeFinder: CodeMirror.fold.brace, widget: '…'}, 'fold');
+                line = range.to.line;
+            }
+        }
+    });
 }
 
 async function load() {
@@ -89,8 +118,16 @@ async function load() {
     if (typeof CodeMirror === 'undefined') {
         body.innerHTML = `<pre class="code-block">${esc(shown.text)}</pre>`;
     } else {
-        CodeMirror(body, {value: shown.text, mode: shown.json ? {name: 'javascript', json: true} : null,
-                          readOnly: true, lineNumbers: true, lineWrapping: true});
+        const folding = shown.json && CodeMirror.fold && CodeMirror.fold.brace;
+        const cm = CodeMirror(body, {value: shown.text, mode: shown.json ? {name: 'javascript', json: true} : null,
+                                     readOnly: true, lineNumbers: true, lineWrapping: true,
+                                     ...(folding ? {foldGutter: true, gutters: ['CodeMirror-linenumbers', 'CodeMirror-foldgutter'],
+                                                    foldOptions: {widget: '…', minFoldSize: 1}} : {})});
+        if (folding) {
+            document.getElementById('rv-fold').hidden = false;
+            document.getElementById('rv-fold-all').onclick = () => foldBelowTop(cm);
+            document.getElementById('rv-unfold-all').onclick = () => cm.execCommand('unfoldAll');
+        }
     }
     const copy = document.getElementById('rv-copy');
     copy.hidden = false;
