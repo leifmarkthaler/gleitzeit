@@ -62,6 +62,8 @@ body.embedded { background: transparent; }
 .rd-embedded .rd-title { display: none; }        /* the list row shows name and status */
 .rd-embedded .rd-header { justify-content: flex-end; }
 .rd-embedded .CodeMirror-scroll { max-height: 28rem; }   /* in a list row: long JSON scrolls in place */
+.rd-embedded .rd-actions .btn, .rd-embedded .rd-chip { background: var(--bg-primary); }   /* on the list's gray */
+.rd-embedded .rd-actions .btn { border: 1px solid var(--border-color, #e2e8f0); }
 .rd [hidden] { display: none !important; }      /* .btn sets display - hidden must win */
 .rd a { color: var(--primary-color); text-decoration: none; }
 .rd a:hover { text-decoration: underline; }
