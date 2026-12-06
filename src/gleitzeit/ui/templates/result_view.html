@@ -1,0 +1,105 @@
+{% extends "base.html" %}
+
+{# A result in its own tab, formatted: a run's (/workflows/<id>/result/view) or a
+   task's (/tasks/<id>/result/view). The plain value: Raw (/.../result). #}
+{% block title %}Result - Gleitzeit{% endblock %}
+
+{% block content %}
+<div class="container rv">
+    <div class="rv-head">
+        <div>
+            <a class="rd-back" id="rv-back" href="#">← Back</a>
+            <h1 id="rv-title">Result</h1>
+            <div class="rd-meta" id="rv-meta"></div>
+        </div>
+        <div class="rv-actions">
+            <button class="btn btn-secondary btn-sm" id="rv-copy" hidden>Copy</button>
+            <a class="btn btn-secondary btn-sm" id="rv-raw" target="_blank" title="Only the value - to save or use elsewhere">Raw</a>
+        </div>
+    </div>
+    <div id="rv-body"><p class="rd-muted">Loading…</p></div>
+</div>
+
+<style>
+.rv { padding-top: 1.25rem; }
+.rv-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
+.rv-head h1 { margin: 0; font-size: 1.4rem; font-weight: 600; }
+.rv-actions { display: flex; gap: 0.5rem; }
+/* as tall as the window, scrolling inside - only the lines in sight are drawn, so a large value stays quick */
+#rv-body .CodeMirror { height: calc(100vh - 15rem); min-height: 20rem; border: 1px solid var(--border-color, #e2e8f0);
+                       border-radius: 0.375rem; }
+</style>
+
+<script>
+const KIND = {{ kind|tojson }}, ID = {{ item_id|tojson }};
+const base = KIND === 'task' ? `/tasks/${encodeURIComponent(ID)}` : `/workflows/${encodeURIComponent(ID)}`;
+const LIMIT = 20 * 1024 * 1024;           // above: Raw only - a browser editor would struggle
+
+// a text that is itself JSON is shown as JSON
+function asShown(value) {
+    if (typeof value !== 'string') return {text: JSON.stringify(value, null, 2), json: true};
+    const t = value.trim();
+    if ((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']'))) {
+        try { return {text: JSON.stringify(JSON.parse(t), null, 2), json: true, parsed: true}; } catch (e) { /* text */ }
+    }
+    return {text: value, json: false};
+}
+
+async function load() {
+    document.getElementById('rv-raw').href = `${base}/result`;
+    const back = document.getElementById('rv-back');
+    back.href = KIND === 'task' ? base : `/workflows?open=${encodeURIComponent(ID)}`;
+    back.textContent = KIND === 'task' ? '← The task' : '← The run';
+    const body = document.getElementById('rv-body');
+    let value, name = '', sub = '';
+    try {
+        if (KIND === 'task') {
+            const [result, task] = await Promise.all([fetch(`/api${base}/result`), fetch(`/api${base}/attempts`)]);
+            const data = await result.json();
+            if (!result.ok) throw new Error(data.detail || result.statusText);
+            value = data.result;
+            const info = task.ok ? await task.json() : {};
+            name = info.key || ID;
+        } else {
+            const [result, run] = await Promise.all([fetch(`/api${base}/result`), fetch(`/api${base}`)]);
+            const data = await result.json();
+            if (!result.ok || !data.available) throw new Error(data.detail || data.reason ||
+                Object.entries(data.missing || {}).map(([k, v]) => `${k}: ${v}`).join('; ') || result.statusText);
+            value = data.value;
+            const info = run.ok ? await run.json() : {};
+            name = ((info.state || {}).name) || ID;
+            if (data.from === 'result') sub = `from <code>result: ${esc(typeof data.reference === 'string' ? data.reference : JSON.stringify(data.reference))}</code>`;
+            else if (data.from === 'leaves') sub = 'from the tasks nothing depends on';
+        }
+    } catch (e) {
+        body.innerHTML = `<p>Not available: ${esc(e.message)}</p>`;
+        return;
+    }
+    document.title = `Result of ${name} - Gleitzeit`;
+    document.getElementById('rv-title').textContent = `Result of ${name}`;
+    const shown = asShown(value);
+    const size = new Blob([shown.text]).size;
+    document.getElementById('rv-meta').innerHTML = [KIND === 'task' ? 'task' : 'run', sub, sizeText(size),
+        shown.parsed ? 'a text holding JSON - shown formatted' : (shown.json ? 'JSON' : 'text')].filter(Boolean).join(' · ');
+    if (size > LIMIT) {
+        body.innerHTML = `<p class="rd-muted">Too large to show here (${esc(sizeText(size))}) - <a href="${esc(base)}/result" target="_blank">Raw</a>.</p>`;
+        return;
+    }
+    body.innerHTML = '';
+    if (typeof CodeMirror === 'undefined') {
+        body.innerHTML = `<pre class="code-block">${esc(shown.text)}</pre>`;
+    } else {
+        CodeMirror(body, {value: shown.text, mode: shown.json ? {name: 'javascript', json: true} : null,
+                          readOnly: true, lineNumbers: true, lineWrapping: true});
+    }
+    const copy = document.getElementById('rv-copy');
+    copy.hidden = false;
+    copy.onclick = async () => {
+        try { await navigator.clipboard.writeText(shown.text); copy.textContent = 'Copied'; }
+        catch (e) { copy.textContent = 'Copy failed'; }
+        setTimeout(() => copy.textContent = 'Copy', 1500);
+    };
+}
+document.addEventListener('DOMContentLoaded', load);
+</script>
+{% endblock %}

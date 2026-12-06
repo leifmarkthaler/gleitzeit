@@ -73,7 +73,7 @@ A run refused by validation never started; its report has `rejected: true`,
 the validation error in `outcome.errors` and the definition as submitted -
 what was refused stays on record (a workflow an agent wrote, for instance).
 
-**In the UI** the workflow page shows the **Result** (a large one as a preview, with *Show all* and *Open raw*) (with where it comes
+**In the UI** the workflow page shows the **Result** (a long one scrolling at a set height, with icons to expand it and to open it formatted in its own tab - there also *Raw*; a large one as a preview, with *Show all*) (with where it comes
 from, the outcome in one line, a link to the Markdown report) and the
 **Definition** as submitted - for a refused run opened, with the reason.
 

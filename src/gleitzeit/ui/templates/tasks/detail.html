@@ -131,20 +131,21 @@ async function renderResult(state) {
     const value = data ? data.result : state.result;
     const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
     const size = new Blob([text]).size;
-    const raw = `<a href="/tasks/${esc(encodeURIComponent(TASK_ID))}/result" target="_blank">Open raw ↗</a>`;
+    const view = `/tasks/${encodeURIComponent(TASK_ID)}/result/view`;          // formatted, in its own tab
+    const raw = `<a href="${esc(view)}" target="_blank">Open in tab ↗</a>`;
     if (size <= PREVIEW_BYTES) {
         panel.innerHTML = '<div id="td-result-view"></div>';
         const box = document.getElementById('td-result-view');
         if (isData(value)) { codeView(box, text); showEmbeddedJson(box, value); }
         else { box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`; showEmbeddedJson(box, value); }
-        collapsible(box, {link: `/tasks/${encodeURIComponent(TASK_ID)}/result`});
+        collapsible(box, {link: view});
         return;
     }
     panel.innerHTML = `<p class="rd-muted">Large result (${esc(sizeText(size))}) - the beginning:</p>
         <div id="td-result-view"><pre class="code-block success scroll-block">${esc(text.slice(0, 2000))} …</pre></div>
         <p class="rd-full-actions">${size > 5 * 1024 * 1024 ? '<span class="rd-muted">Too large to show here - </span>'
             : `<button class="btn btn-secondary btn-sm" id="td-show-all">Show all (${esc(sizeText(size))})</button>`} ${raw}</p>`;
-    collapsible(document.getElementById('td-result-view'));         // Open raw is there already
+    collapsible(document.getElementById('td-result-view'), {link: view});
     const button = document.getElementById('td-show-all');
     if (button) button.onclick = () => {
         const box = document.getElementById('td-result-view');

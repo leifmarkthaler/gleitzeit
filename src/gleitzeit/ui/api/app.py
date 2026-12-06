@@ -743,6 +743,22 @@ async def api_workflow_result(workflow_id: str):
     return await _forward_get(f"/workflows/{workflow_id}/result")
 
 
+@app.get("/workflows/{workflow_id}/result/view", response_class=HTMLResponse)
+async def workflow_result_view(request: Request, workflow_id: str):
+    """The run's result in its own tab, formatted (highlighted JSON); Raw beside it"""
+    context = await get_base_context(request)
+    context.update(kind="workflow", item_id=workflow_id)
+    return templates.TemplateResponse(request, "result_view.html", context)
+
+
+@app.get("/tasks/{task_id}/result/view", response_class=HTMLResponse)
+async def task_result_view(request: Request, task_id: str):
+    """A task's result in its own tab, formatted"""
+    context = await get_base_context(request)
+    context.update(kind="task", item_id=task_id)
+    return templates.TemplateResponse(request, "result_view.html", context)
+
+
 @app.get("/workflows/{workflow_id}/result")
 async def workflow_result_raw(workflow_id: str):
     """The run's result, only the value - text as text, anything else as JSON -

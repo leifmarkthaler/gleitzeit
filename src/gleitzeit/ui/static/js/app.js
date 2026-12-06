@@ -257,9 +257,9 @@ function reportHeight(id) {
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 }
 
-// A long view (a result) at a set height: a click on its faded end shows it
-// whole; small icons at its top right - expand / collapse, and (with `link`)
-// open in a tab. The icons stay in sight while an expanded view is scrolled.
+// A long view (a result) at a set height, scrolling inside; small icons at its
+// top right - expand / collapse, and (with `link`) open in a tab. The icons stay
+// in sight while an expanded view is scrolled.
 const GZ_ICONS = {
     expand: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>',
     collapse: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5 14 2M6.5 9.5 2 14"/></svg>',
@@ -276,10 +276,6 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
         ? `<a class="gz-tool" href="${esc(link)}" target="_blank" title="Open in a new tab" aria-label="Open in a new tab">${GZ_ICONS.open}</a>` : ''}</span>`;
     box.prepend(tools);
     const toggle = tools.querySelector('[data-gz=toggle]');
-    const fade = document.createElement('div');
-    fade.className = 'gz-collapse-fade';
-    fade.textContent = 'Click to expand';
-    box.appendChild(fade);
     const limit = () => maxRem * parseFloat(getComputedStyle(document.documentElement).fontSize);
     const update = () => {
         if (!box.offsetParent) return;                       // hidden (another tab): measured when shown
@@ -296,12 +292,12 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
         box.classList.toggle('gz-collapsed', collapsed);
         update();
         if (typeof refreshCodeViews === 'function') refreshCodeViews(box);
+        if (collapsed) box.scrollTop = 0;
         if (collapsed && box.getBoundingClientRect().top < 0) box.scrollIntoView({block: 'start'});
     };
     toggle.addEventListener('click', () => set(!box.classList.contains('gz-collapsed')));
-    fade.addEventListener('click', () => set(false));
     const sizes = new ResizeObserver(update);
-    const watch = () => [...box.children].forEach(c => c !== fade && c !== tools && sizes.observe(c));
+    const watch = () => [...box.children].forEach(c => c !== tools && sizes.observe(c));
     watch();
     new MutationObserver(() => { watch(); update(); }).observe(box, {childList: true});
     sizes.observe(box);

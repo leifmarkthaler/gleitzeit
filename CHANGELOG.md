@@ -46,9 +46,13 @@
   from here (for a map or loop instance: from its map or loop). New
   `GET /tasks/{id}/definition`.
 - **Long views stay short.** A long result (run and task) is shown at a set
-  height: a click on its faded end shows it whole; small icons at its top
-  right expand / collapse it and open the value in its own tab (they stay in
-  sight while an expanded result is scrolled). Logs, the timeline and
+  height and scrolls inside; small icons at its top right expand / collapse
+  it and open it in its own tab (they stay in sight while an expanded result
+  is scrolled).
+- **A result in its own tab, formatted** (`/workflows/<id>/result/view`,
+  `/tasks/<id>/result/view`): highlighted JSON - a text that is itself JSON
+  formatted too - as tall as the window, quick for large values (only the
+  lines in sight are drawn); Copy, and Raw for the plain value. Logs, the timeline and
   a task's events scroll in their own box, the header stays.
 - **From a task to its run in the list**: the run link of a task (task page,
   task list) opens the workflow list with that run opened in it
@@ -65,8 +69,8 @@
   its map or loop opened first.
 - **A large result in full.** `GET /workflows/{id}/result` gives the run's
   result whole (the report has a preview above 64 KB; `?raw=true` only the
-  value, to open or save). In the UI: *Show all* below a preview, and *Open
-  raw* - also for a single task (`/tasks/<id>/result`).
+  value, to open or save). In the UI: *Show all* below a preview, and *Open in
+  tab* - also for a single task (`/tasks/<id>/result`).
 - **JSON is highlighted everywhere in the UI** - task configuration, input,
   result and errors, log details, both workflow pages (keys and values in
   their own colours, line numbers, full length). JSON inside a text - an

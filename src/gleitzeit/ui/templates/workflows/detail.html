@@ -147,7 +147,7 @@ function renderResult(r) {
                 <p class="rd-full-actions">
                   ${tooBig ? '<span class="rd-muted">Too large to show here - </span>'
                            : `<button class="btn btn-secondary btn-sm" onclick="showFullResult(this)">Show all (${esc(sizeText(res.size))})</button>`}
-                  <a href="/workflows/${esc(encodeURIComponent(RUN_ID))}/result" target="_blank">Open raw ↗</a></p>`;
+                  <a href="/workflows/${esc(encodeURIComponent(RUN_ID))}/result/view" target="_blank">Open in tab ↗</a></p>`;
     }
     else {
         const why = res.missing ? Object.entries(res.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : res.reason;
@@ -164,9 +164,9 @@ function renderResult(r) {
     holders.forEach(([id, value]) => jsonView(document.getElementById(id), value));
     const textAnchor = document.getElementById('rd-result-text-json');
     if (textAnchor) showEmbeddedJson(textAnchor, res.value);            // JSON inside a text result
-    // long: at a set height, Expand / Collapse; the value in its own tab (a large one has Open raw already)
+    // long: at a set height, scrolling; icons: expand / collapse, the value formatted in its own tab
     collapsible(document.getElementById('rd-result-box'),
-                {link: res.available && 'value' in res ? `/workflows/${encodeURIComponent(RUN_ID)}/result` : null});
+                {link: res.available ? `/workflows/${encodeURIComponent(RUN_ID)}/result/view` : null});
 }
 
 
