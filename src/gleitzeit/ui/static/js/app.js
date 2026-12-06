@@ -254,12 +254,17 @@ function when(value) {
     const text = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     return `<span title="${esc(d.toISOString())} UTC">${text}</span>`;
 }
+// a duration, short: 0.4s, 13s, 2m 1s, 1h 3m
 function seconds(s) {
-    if (s === null || s === undefined) return '';
-    return s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+    if (s === null || s === undefined || isNaN(s)) return '';
+    if (s < 10) return `${s.toFixed(1)}s`;
+    if (s < 60) return `${Math.round(s)}s`;
+    const total = Math.round(s);
+    if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
+    return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
 }
 const badge = status => `<span class="rd-badge ${esc(status)}">${esc((status || 'unknown').replace(/_/g, ' '))}</span>`;
-const sizeText = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`;
+const sizeText = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;
 const go = url => { (window.top || window).location.href = url; };       // the whole window, also from an embedded page
 
 // An embedded page (in a list row) tells its parent how tall its content is - the
@@ -394,7 +399,7 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
     update();
 }
 
-// A time as "3 seconds ago", "5 minutes ago", "yesterday 14:32" - the exact local
+// A time as "12s ago", "5m ago", "3h ago", "yesterday 14:32", "3d ago" - the exact local
 // time (and UTC) on hover. `<span data-ago="...">` elements are kept current by
 // refreshAgo(), which a page calls every few seconds.
 function agoText(value, now = Date.now()) {
@@ -402,15 +407,14 @@ function agoText(value, now = Date.now()) {
     if (isNaN(d)) return String(value);
     const s = Math.max(0, Math.round((now - d) / 1000));
     const p = n => String(n).padStart(2, '0');
-    const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
     if (s < 5) return 'just now';
-    if (s < 60) return plural(s, 'second');
-    if (s < 3570) return plural(Math.max(1, Math.round(s / 60)), 'minute');      // to the nearest, as most tools
+    if (s < 60) return `${s}s ago`;
+    if (s < 3570) return `${Math.max(1, Math.round(s / 60))}m ago`;               // to the nearest, as most tools
     const today = new Date(now); today.setHours(0, 0, 0, 0);
-    if (s < 6 * 3600 || d >= today) return plural(Math.max(1, Math.round(s / 3600)), 'hour');
+    if (s < 6 * 3600 || d >= today) return `${Math.max(1, Math.round(s / 3600))}h ago`;
     const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
     if (d >= yesterday) return `yesterday ${p(d.getHours())}:${p(d.getMinutes())}`;
-    if (s < 7 * 86400) return plural(Math.round((today - new Date(d).setHours(0, 0, 0, 0)) / 86400000), 'day');
+    if (s < 7 * 86400) return `${Math.round((today - new Date(d).setHours(0, 0, 0, 0)) / 86400000)}d ago`;
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 function agoSpan(value) {

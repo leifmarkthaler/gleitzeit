@@ -69,6 +69,12 @@
   Derived from what the run recorded, nothing stored; what counts as an agent
   is configurable (`agents:` in gleitzeit.yaml - methods, programs, name
   patterns). `GET /workflows/{id}/agents`. docs/features/agents.md.
+- **Lists read faster**: Results shows each run's status; times, sizes,
+  durations and tokens are gray and smaller; short formats everywhere -
+  durations `0.4s`, `13s`, `2m 1s`, `1h 3m`, times `12s ago`, `5m ago`,
+  `3h ago`, `3d ago`, sizes `295 B`, `16 KB`. A result's icons take their own
+  line above it (they covered the first line); in the tree a key keeps its
+  width beside a long value (it was squeezed to one letter per line).
 - **An Agents page** in the navigation: the agent calls of the newest runs
   (the same rules) - agent, run, via, model, status, duration, tokens,
   started; a summary line (calls, failed, tokens, models); search, chips, a

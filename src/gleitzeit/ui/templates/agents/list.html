@@ -118,7 +118,7 @@ function render() {
               <td>${listBadge(t.status)}</td>
               <td class="num">${seconds(t.duration_s)}</td>
               <td class="num">${esc(tokenText(a.tokens))}</td>
-              <td>${agoSpan(t.executed_at)}</td></tr>` + (isOpen ? detailRow(id) : '');
+              <td class="rl-meta">${agoSpan(t.executed_at)}</td></tr>` + (isOpen ? detailRow(id) : '');
     }).join('');
     document.getElementById('rl-more').hidden = list.length <= shown;
     document.getElementById('rl-count').textContent = `${Math.min(shown, list.length)} of ${list.length}`;

@@ -202,7 +202,7 @@ function taskRow(t, errors, cls = '') {
     const err = errors[t.name] ? `<tr class="rd-errorrow ${cls}"><td colspan="6">${esc(errors[t.name].slice(0, 300))}</td></tr>` : '';
     return `<tr class="${cls} rd-task-row" data-task="${esc(t.task_id || '')}" data-cls="${esc(cls)}"><td>${toggle}${link}</td>
             <td>${esc(t.type || '')}</td><td>${badge(t.status)}</td>
-            <td class="num">${seconds(t.duration_s)}</td><td class="num">${esc(t.attempts)}</td><td>${when(t.started_at)}</td></tr>` + err;
+            <td class="num">${seconds(t.duration_s)}</td><td class="num">${esc(t.attempts)}</td><td class="rd-meta-cell">${when(t.started_at)}</td></tr>` + err;
 }
 
 // ---- a task opened in place (the Tasks tab)

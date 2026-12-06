@@ -22,9 +22,9 @@
 
     <div class="rl-card">
         <table class="rl-table rs-table">
-            <thead><tr><th class="rl-toggle-col"></th><th class="rs-run-col">Run</th><th>Result</th>
+            <thead><tr><th class="rl-toggle-col"></th><th class="rs-run-col">Run</th><th class="rs-status-col">Status</th><th>Result</th>
                        <th class="num rs-size-col">Size</th><th class="rs-when-col">Finished</th></tr></thead>
-            <tbody id="rl-body"><tr><td colspan="5" class="rl-muted">Loading…</td></tr></tbody>
+            <tbody id="rl-body"><tr><td colspan="6" class="rl-muted">Loading…</td></tr></tbody>
         </table>
         <div class="rl-more" id="rl-more" hidden><button class="btn btn-secondary btn-sm" onclick="showMore()">Show more</button>
             <span class="rl-muted" id="rl-count"></span></div>
@@ -35,6 +35,7 @@
 .rs-table { table-layout: fixed; }
 .rs-run-col { width: 15rem; }
 .rs-size-col { width: 6rem; }
+.rs-status-col { width: 9.5rem; }
 .rs-when-col { width: 9.5rem; }
 .rs-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; color: #047857;
               white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -58,6 +59,7 @@ const open = new Set();
 const previews = new Map();                        // run id -> its result's preview (GET .../result?preview=)
 
 const idOf = w => w.workflow_id || w.id || '';
+const listBadge = s => `<span class="rl-badge ${esc(s)}">${esc((s || 'unknown').replace(/_/g, ' '))}</span>`;
 
 async function loadRuns() {
     try {
@@ -65,7 +67,7 @@ async function loadRuns() {
         runs = ((await response.json()).workflows || []).filter(w => FINAL.includes(w.status));
         render();
     } catch (e) {
-        document.getElementById('rl-body').innerHTML = `<tr><td colspan="5" class="rl-muted">Runs not loaded: ${esc(e.message)}</td></tr>`;
+        document.getElementById('rl-body').innerHTML = `<tr><td colspan="6" class="rl-muted">Runs not loaded: ${esc(e.message)}</td></tr>`;
     }
 }
 
@@ -94,7 +96,7 @@ function render() {
     const list = filtered();
     const body = document.getElementById('rl-body');
     if (!list.length) {
-        body.innerHTML = '<tr><td colspan="5" class="rl-muted">No results.</td></tr>';
+        body.innerHTML = '<tr><td colspan="6" class="rl-muted">No results.</td></tr>';
         document.getElementById('rl-more').hidden = true;
         return;
     }
@@ -103,11 +105,12 @@ function render() {
         const id = idOf(w), isOpen = open.has(id);
         return `<tr class="rl-row${isOpen ? ' open' : ''}" data-run="${esc(id)}">
               <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
-              <td class="rl-name" title="${esc(w.name || '')} - ${esc(w.status)}">${esc(w.name || 'unnamed')}${(w.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}
+              <td class="rl-name" title="${esc(w.name || '')}">${esc(w.name || 'unnamed')}${(w.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}
                   <a href="/workflows?open=${esc(encodeURIComponent(id))}" title="The run" onclick="event.stopPropagation()">↗</a></td>
+              <td>${listBadge(w.status)}</td>
               <td class="rs-cell" data-preview="${esc(id)}">${previewCell(id)}</td>
               <td class="num" data-size="${esc(id)}">${sizeCell(id)}</td>
-              <td>${agoSpan(w.completed_at || w.created_at)}</td></tr>` + (isOpen ? detailRow(id) : '');
+              <td class="rl-meta">${agoSpan(w.completed_at || w.created_at)}</td></tr>` + (isOpen ? detailRow(id) : '');
     }).join('');
     document.getElementById('rl-more').hidden = list.length <= shown;
     document.getElementById('rl-count').textContent = `${Math.min(shown, list.length)} of ${list.length}`;
@@ -138,7 +141,7 @@ async function loadPreviews(ids) {
 }
 
 // an opened row: the whole result, in the same box as on the run page (text / tree, expand, copy, open)
-const detailRow = id => `<tr class="rs-detail" data-detail="${esc(id)}"><td colspan="5"><div class="rl-muted">Loading…</div></td></tr>`;
+const detailRow = id => `<tr class="rs-detail" data-detail="${esc(id)}"><td colspan="6"><div class="rl-muted">Loading…</div></td></tr>`;
 
 async function fillDetail(id) {
     const cell = document.querySelector(`tr.rs-detail[data-detail="${CSS.escape(id)}"] > td`);
