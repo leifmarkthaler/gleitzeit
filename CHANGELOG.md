@@ -14,6 +14,12 @@
   moment (the API, the UI, a second `gleitzeit serve`) failed with "Token
   file exists but is empty" - reproduced in 3 of 10 rounds of 40 processes.
   The file now appears with its token in one step.
+- **The archived ref could move back.** Moving a run's ref in the archive
+  (the external copy of its history's head) read, checked and wrote in
+  separate steps; two updates at once - an archive worker per machine, or a
+  backup next to the run being archived - could both read the old version,
+  and the older write landed last. A lock per run (in Redis) makes it one
+  step.
 
 ### Changed
 

@@ -172,3 +172,34 @@ def test_environment_overrides_the_file(monkeypatch, tmp_path):
     monkeypatch.setattr(A, "S3Store", lambda **kw: kw)          # what the store is made with
     store = A.get_archive(config).store
     assert (store["bucket"], store["endpoint"]) == ("file", "http://env:9000")
+
+
+class _SlowReads(A.FileSystemStore):
+    """Reads take a while - so two backups of one run both read the ref before
+    either writes (the interleaving that moved the ref back)."""
+
+    async def get(self, key):
+        import asyncio
+        data = await super().get(key)              # what the store held when the read started
+        await asyncio.sleep(0.2)
+        return data
+
+
+async def test_concurrent_ref_updates_never_move_the_ref_back(r, tmp_path):
+    """put_ref reads, checks, writes. Two at once - two archive workers (one per
+    machine), or a backup next to archive_run - both read version 3; the newer (5)
+    wrote first, the older (4) after it: the ref moved back to 4. A lock per run
+    (in Redis) makes the read-check-write one step."""
+    import asyncio
+    wf = "workflow-ref-race"
+    archive = A.Archive(_SlowReads(str(tmp_path / "archive")), A.archive_settings({"archive": {}}))
+    await archive.put_ref(wf, "c3", 3, redis=r)
+
+    async def later(coro):
+        await asyncio.sleep(0.05)
+        return await coro
+
+    await asyncio.gather(archive.put_ref(wf, "c5", 5, redis=r), later(archive.put_ref(wf, "c4", 4, redis=r)))
+    assert (await archive.get_ref(wf))["version"] == 5
+    await asyncio.gather(archive.put_ref(wf, "c7", 7, redis=r), archive.put_ref(wf, "c6", 6, redis=r))
+    assert (await archive.get_ref(wf))["head"] == "c7"

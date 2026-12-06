@@ -224,8 +224,22 @@ class Archive:
         data = await self.store.get(ref_object(workflow_id))
         return json.loads(data) if data else None
 
-    async def put_ref(self, workflow_id: str, head: str, version: int) -> None:
-        """Move the ref forward (never back: backups may arrive out of order)."""
+    async def put_ref(self, workflow_id: str, head: str, version: int, redis=None) -> None:
+        """Move the ref forward (never back: backups may arrive out of order).
+
+        Read, check, write - with `redis`, under a lock per run, so two updates
+        at once (an archive worker per machine, a backup next to archive_run)
+        cannot both read the old version and the older write land last: that
+        moved the ref back."""
+        if redis is None:
+            return await self._put_ref(workflow_id, head, version)
+        from .sharding import default_sharding
+        lock = redis.lock(f"{{shard:{default_sharding.get_shard(workflow_id)}}}:archive:ref_lock:{workflow_id}",
+                          timeout=60, blocking_timeout=60)
+        async with lock:
+            await self._put_ref(workflow_id, head, version)
+
+    async def _put_ref(self, workflow_id: str, head: str, version: int) -> None:
         current = await self.get_ref(workflow_id)
         if current and int(current.get("version", -1)) >= version:
             return
@@ -514,7 +528,7 @@ async def archive_run(redis, archive: Archive, workflow_id: str) -> Dict[str, An
     for address, value in (graph.get("objects") or {}).items():
         await archive.put_object(address, objects.canonical(value))
     if graph.get("commits"):
-        await archive.put_ref(workflow_id, graph["commits"][-1], len(graph["commits"]) - 1)
+        await archive.put_ref(workflow_id, graph["commits"][-1], len(graph["commits"]) - 1, redis=redis)
     for task in manifest["tasks"]:
         await archive.put_task_index(task["task_id"], workflow_id)
     await archive.put_run(manifest)
@@ -685,7 +699,7 @@ async def backup_commit(redis, archive: Archive, workflow_id: str, address: str,
             if value is not None:
                 await archive.put_object(ref, value)
     await archive.put_object(address, data)              # the commit last: what it names is there
-    await archive.put_ref(workflow_id, address, version)
+    await archive.put_ref(workflow_id, address, version, redis=redis)
     return True
 
 
