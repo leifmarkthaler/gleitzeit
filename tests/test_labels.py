@@ -68,3 +68,26 @@ async def test_the_task_list_leaves_out_runs_with_a_label():
     assert mine["labels"] == ["tl-mark", "test"] and mine["name"] == "a" and mine["status"] == "completed"
     assert mine["executed_at"] and mine["finished_at"] and mine["duration_s"] is not None and mine["duration_s"] >= 0
     assert not [t for t in without if t["workflow_id"] == wf]
+
+
+async def test_logs_leave_out_runs_with_a_label_and_name_their_run():
+    """GET /system/logs?exclude_label=...: entries of runs with that label are left
+    out on the server (the Logs page hides the test suite's runs); every entry
+    names its run (workflow_name)."""
+    import asyncio
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "logged-failure", "tasks": [
+            py("boom", "raise ValueError('for the log')", retry={"max_attempts": 1})]}, labels=["logx"])).workflow_id
+        await finish(c, wf, 30)
+        mine = []
+        for _ in range(40):                                  # the error entry is written by the worker
+            logs = (await c._request("GET", "/system/logs", params={"level": "ERROR", "limit": 100}))["logs"]
+            mine = [l for l in logs if l.get("workflow_id") == wf]
+            if mine:
+                break
+            await asyncio.sleep(0.25)
+        without = await c._request("GET", "/system/logs", params=[("level", "ERROR"), ("limit", "100"),
+                                                                    ("exclude_label", "logx")])
+    assert mine and mine[0]["workflow_name"] == "logged-failure"
+    assert not [l for l in without["logs"] if l.get("workflow_id") == wf]
+    assert "next_offset" in without and without["filters"]["exclude_label"] == ["logx"]

@@ -218,6 +218,16 @@ async def _live_entry(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
     }
 
 
+async def run_names(redis, workflow_id: str) -> Dict[str, Any]:
+    """A run's name and labels - live (its state) or archived (its summary);
+    {"name": None, "labels": []} if unknown."""
+    name, raw = await redis.hmget(default_sharding.get_workflow_key("state", workflow_id).encode(), [b"name", b"labels"])
+    if name is not None or raw is not None:
+        return {"name": _t(name), "labels": labels_in({"labels": _t(raw)})}
+    summary = await _archived_summary(redis, workflow_id) or {}
+    return {"name": summary.get("name"), "labels": summary.get("labels") or []}
+
+
 async def _archived_summary(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
     raw = await redis.hget(summaries_key(default_sharding.get_shard(workflow_id)), workflow_id.encode())
     return json.loads(raw) if raw else None

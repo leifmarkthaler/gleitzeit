@@ -3,9 +3,9 @@ System monitoring and management endpoints
 """
 
 import json
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
@@ -15,6 +15,9 @@ from ...core.worker_commands import send_worker_command
 from ...core.worker_registry import list_workers as list_registered
 
 router = APIRouter()
+
+
+EXCLUDE_SCAN = 20000      # GET /logs?exclude_label=...: at most this many entries looked at per request
 
 
 @router.get("/status")
@@ -282,6 +285,7 @@ async def get_logs(
     offset: int = 0,
     start_time: Optional[int] = None,
     end_time: Optional[int] = None,
+    exclude_label: Optional[List[str]] = Query(None),
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """
@@ -291,6 +295,11 @@ async def get_logs(
     - GET /logs?level=INFO&workflow_id=abc123
     - GET /logs?level=DEBUG&component=PythonHandler
     - GET /logs?level=WARNING&start_time=1234567890000
+    - GET /logs?level=ERROR&exclude_label=test   (entries of runs with that label left out)
+
+    With `exclude_label` the index is read in chunks until `limit` entries are
+    found (at most EXCLUDE_SCAN entries looked at); `next_offset` is where to
+    go on for older ones. Entries without a run are kept.
     """
     from gleitzeit.core.stateless_log_service import StatelessLogService
 
@@ -302,17 +311,50 @@ async def get_logs(
             detail=f"Invalid log level. Must be one of: {valid_levels}"
         )
 
-    # Query logs
-    logs = await StatelessLogService.query_logs(
-        redis=redis,
-        level=level.upper(),
-        workflow_id=workflow_id,
-        component=component,
-        limit=limit,
-        offset=offset,
-        start_time=start_time,
-        end_time=end_time
-    )
+    from gleitzeit.core.run_index import run_names
+    next_offset, runs = None, {}                    # run id -> {name, labels}, read once per request
+    if exclude_label:
+        excluded, logs, scanned, position = set(exclude_label), [], 0, offset
+        while len(logs) < limit and scanned < EXCLUDE_SCAN:
+            chunk = await StatelessLogService.query_logs(
+                redis=redis, level=level.upper(), workflow_id=workflow_id, component=component,
+                limit=500, offset=position, start_time=start_time, end_time=end_time)
+            if not chunk:
+                break
+            for entry in chunk:
+                position += 1
+                wf = entry.get("workflow_id")
+                if wf and wf not in runs:
+                    runs[wf] = await run_names(redis, wf)
+                if not (wf and set(runs[wf]["labels"]) & excluded):
+                    logs.append(entry)
+                    if len(logs) >= limit:
+                        break
+            scanned += len(chunk)
+            if len(chunk) < 500:
+                position = None if len(logs) < limit else position
+                break
+        next_offset = position
+    else:
+        # Query logs
+        logs = await StatelessLogService.query_logs(
+            redis=redis,
+            level=level.upper(),
+            workflow_id=workflow_id,
+            component=component,
+            limit=limit,
+            offset=offset,
+            start_time=start_time,
+            end_time=end_time
+        )
+
+    # each entry with its run's name (a log entry carries only the id)
+    for entry in logs:
+        wf = entry.get("workflow_id")
+        if wf:
+            if wf not in runs:
+                runs[wf] = await run_names(redis, wf)
+            entry["workflow_name"] = runs[wf]["name"]
 
     # Get total count
     total = await StatelessLogService.get_log_count(
@@ -330,11 +372,13 @@ async def get_logs(
         "total": total,
         "limit": limit,
         "offset": offset,
+        **({"next_offset": next_offset} if exclude_label else {}),
         "filters": {
             "workflow_id": workflow_id,
             "component": component,
             "start_time": start_time,
-            "end_time": end_time
+            "end_time": end_time,
+            **({"exclude_label": exclude_label} if exclude_label else {}),
         }
     }
 

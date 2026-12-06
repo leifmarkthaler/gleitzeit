@@ -69,6 +69,7 @@ Tasks are addressed by their internal `task_id` (from
 | `POST /tasks/` | Several tasks by id. Body: `{"task_ids": [...]}`. |
 | `GET /tasks/{id}` | A task's `state` and its `workflow_id`. |
 | `GET /tasks/{id}/result` | The result as its real value (large results stored as blobs are read). |
+| `GET /system/logs` | Log entries of one level (`level`: DEBUG, INFO, WARNING, ERROR), newest first; `workflow_id`, `component`, `limit`, `offset`, `start_time` / `end_time` (ms). `exclude_label` (repeatable): entries of runs with that label left out, on the server (`next_offset`: where older ones go on). Every entry with its run's `workflow_name` |
 | `GET /tasks/{id}/agent` | One agent, as on the run's Agents tab (docs/features/agents.md); 404 if the task is not an agent by the rules |
 | `GET /tasks/{id}/definition` | The task as defined - its node in the run graph: parameters as written (not resolved), `dependencies`, retry, timeout; for a map or loop instance its `scope`. |
 | `GET /tasks/{id}/attempts` | Every attempt (start, end, worker, status, error) and the reconstructed `input`. |

@@ -582,15 +582,18 @@ async def api_system_logs(
     limit: int = 50,
     offset: int = 0,
     workflow_id: Optional[str] = None,
-    component: Optional[str] = None
+    component: Optional[str] = None,
+    exclude_label: Optional[List[str]] = Query(None)
 ):
-    """Proxy to system logs API"""
+    """Proxy to system logs API (exclude_label: entries of runs with that label left out)"""
     try:
         params = {"level": level, "limit": limit, "offset": offset}
         if workflow_id:
             params["workflow_id"] = workflow_id
         if component:
             params["component"] = component
+        if exclude_label:
+            params["exclude_label"] = exclude_label
 
         response = await client.get("/system/logs", params=params)
         return response.json()

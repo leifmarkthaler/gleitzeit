@@ -69,6 +69,13 @@
   Derived from what the run recorded, nothing stored; what counts as an agent
   is configurable (`agents:` in gleitzeit.yaml - methods, programs, name
   patterns). `GET /workflows/{id}/agents`. docs/features/agents.md.
+- **The Logs page is new**, in the style of the other lists: levels as chips
+  (All = errors, warnings and info; Debug on its own), one line per entry -
+  time, level, component, message, the run by name and the task (links); a
+  row opens the whole message, stack trace, metadata and ids; search; test
+  runs hidden unless asked - on the server (`GET /system/logs` has
+  `exclude_label`), since they make up most entries; *Load older*. Each log
+  entry from the API names its run (`workflow_name`).
 - **Lists read faster**: Results shows each run's status; times, sizes,
   durations and tokens are gray and smaller; short formats everywhere -
   durations `0.4s`, `13s`, `2m 1s`, `1h 3m`, times `12s ago`, `5m ago`,
