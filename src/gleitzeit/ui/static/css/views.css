@@ -62,3 +62,15 @@ body.embedded { background: transparent; }
 .rd-markdown table { margin: 0.5rem 0; }
 .rd-full-actions { display: flex; gap: 1rem; align-items: center; margin-top: 0.5rem; }
 .rd-events td:first-child { white-space: nowrap; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+/* a task opened in place in the Tasks tab */
+.rd-task-row { cursor: pointer; }
+.rd-task-row .rd-toggle { width: 1.4rem; height: 1.4rem; margin-right: 0.5rem; border: 1px solid var(--border-color, #e2e8f0);
+                          border-radius: 0.3rem; background: var(--bg-primary); cursor: pointer; line-height: 1; color: var(--text-secondary); }
+.rd-task-row.open { background: #f4f4f5; }
+.rd-task-row.open td:first-child { box-shadow: inset 3px 0 0 var(--primary-color); }
+.rd-task-row.open .rd-toggle { color: var(--primary-color); border-color: var(--primary-color); }
+.rd-task-detail > td { background: #f4f4f5; padding: 0.25rem 0.75rem 0.75rem 1.75rem !important;
+                       box-shadow: inset 3px 0 0 var(--primary-color); }
+.rd-task-detail iframe { width: 100%; border: 0; height: 20rem; display: block; background: transparent; }
+.rd-flash { animation: rd-flash 1.6s ease-out; }
+@keyframes rd-flash { from { background: rgba(59, 130, 246, 0.25); } to { background: inherit; } }

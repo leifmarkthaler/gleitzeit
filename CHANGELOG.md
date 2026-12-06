@@ -40,6 +40,15 @@
   run, in the run list and the report, inherited by replays. The test suite
   labels its runs `test`; the new run list hides them unless "Show test runs"
   is ticked - they were most of the list.
+- **A new task page**, in the style of the workflow page: status, the run it
+  belongs to (and its place in a map or loop), what went wrong, tabs Result /
+  Input / Attempts / Definition / Events / Logs; Retry, Replay task, Replay run
+  from here (for a map or loop instance: from its map or loop). New
+  `GET /tasks/{id}/definition`.
+- **Tasks open in place** on the workflow page: a row of the Tasks tab opens
+  the task's page inside the list (`+` / `−`, or a click on the row); a task
+  name in the Timeline or the error panel opens it there - an instance with
+  its map or loop opened first.
 - **A large result in full.** `GET /workflows/{id}/result` gives the run's
   result whole (the report has a preview above 64 KB; `?raw=true` only the
   value, to open or save). In the UI: *Show all* below a preview, and *Open

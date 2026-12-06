@@ -433,52 +433,14 @@ async def handlers_list(request: Request):
 
 
 @app.get("/tasks/{task_id}", response_class=HTMLResponse)
-async def task_detail(request: Request, task_id: str):
-    """Task detail page"""
+async def task_detail(request: Request, task_id: str, embed: bool = False):
+    """A task's page - loaded from the task's API (state, input and attempts,
+    definition, events, logs). `embed=1`: without navigation and footer, for
+    opening a task in place (the run page's Tasks tab)."""
     context = await get_base_context(request)
-
-    # Fetch task data from API
-    try:
-        response = await client.get(f"/tasks/{task_id}")
-        task_data = response.json()
-
-        # Enrich task data with workflow information
-        workflow_id = task_data.get("workflow_id")
-        if workflow_id:
-            try:
-                wf_response = await client.get(f"/workflows/{workflow_id}")
-                wf_data = wf_response.json()
-
-                # Find task definition in workflow
-                workflow_def = wf_data.get("data", {}).get("workflow", {})
-                for task_def in workflow_def.get("tasks", []):
-                    if task_def.get("id") == task_id:
-                        # Add protocol/type and created_at from workflow
-                        task_data["task_type"] = task_def.get("protocol", "unknown").split("/")[0]
-                        task_data["created_at"] = workflow_def.get("created_at")
-                        task_data["protocol"] = task_def.get("protocol")
-                        break
-            except Exception as e:
-                logger.warning(f"Failed to enrich task with workflow data: {e}")
-
-    except Exception as e:
-        logger.error(f"Failed to fetch task {task_id}: {e}")
-        task_data = {"task_id": task_id, "error": str(e)}
-
-    context["task"] = task_data
+    context["task_id"] = task_id
+    context["embed"] = embed
     return templates.TemplateResponse(request, "tasks/detail.html", context)
-
-
-# API proxy endpoints
-@app.get("/api/workflows/list")
-async def api_workflows_list(limit: int = 100):
-    """Proxy to workflows API"""
-    try:
-        response = await client.get(f"/workflows/list?limit={limit}")
-        return response.json()
-    except Exception as e:
-        logger.error(f"Failed to fetch workflows: {e}")
-        return {"workflows": []}
 
 
 @app.get("/api/tasks/list")
@@ -730,6 +692,18 @@ async def api_replay_workflow(workflow_id: str, request: Request):
 async def api_replay_task(task_id: str, request: Request):
     """Run one task again on its own with its recorded input (body: params)"""
     return await _forward_post(f"/tasks/{task_id}/replay", await _json_body(request))
+
+
+@app.get("/api/tasks/{task_id}/definition")
+async def api_task_definition(task_id: str):
+    """The task as defined (its node in the run's graph)"""
+    return await _forward_get(f"/tasks/{task_id}/definition")
+
+
+@app.get("/api/tasks/{task_id}/result")
+async def api_task_result(task_id: str):
+    """The task's result in full (a large one is a blob in Redis or the archive)"""
+    return await _forward_get(f"/tasks/{task_id}/result")
 
 
 @app.get("/api/tasks/{task_id}/attempts")

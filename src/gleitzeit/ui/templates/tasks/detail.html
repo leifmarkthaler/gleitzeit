@@ -1,790 +1,253 @@
-{% extends "base.html" %}
+{% extends "base_embed.html" if embed else "base.html" %}
 
-{% block title %}Task {{ task['task_id'][:8] }} - Gleitzeit{% endblock %}
+{% block title %}Task {{ task_id[:8] }} - Gleitzeit{% endblock %}
 
 {% block content %}
-<div class="container">
-    <div class="page-header">
-        <h1>📋 Task Details</h1>
-        <code class="task-id">{{ task['task_id'] }}</code>
+<div class="container rd{{ ' rd-embedded' if embed }}">
+    <div id="td-missing" class="rd-card" hidden>
+        <p>No task <code>{{ task_id }}</code> - its run may have been deleted. <a href="/workflows">All workflows</a></p>
     </div>
 
-    <!-- Task Overview -->
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>Overview</h3>
-        </div>
-        <div class="card-body">
-            <div class="info-grid">
-                <div class="info-item">
-                    <span class="info-label">Status:</span>
-                    <span class="badge badge-{{ task.get('state', {}).get('status', 'unknown') }}">{{ task.get('state', {}).get('status', 'unknown') }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Type:</span>
-                    <span class="info-value">{{ task.get('task_type', 'Unknown') }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Workflow ID:</span>
-                    {% if task.get('workflow_id') %}
-                    <code>{{ task['workflow_id'][:12] }}...</code>
-                    {% else %}
-                    <span class="info-value">-</span>
-                    {% endif %}
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Created:</span>
-                    <span class="info-value" id="task-created-time">{{ task.get('created_at', '-') }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Started:</span>
-                    <span class="info-value" id="task-started-time">{{ task.get('state', {}).get('executed_at', '-') }}</span>
-                </div>
-                <div class="info-item">
-                    <span class="info-label">Completed:</span>
-                    <span class="info-value" id="task-completed-time">{{ task.get('state', {}).get('completed_at', '-') }}</span>
-                </div>
-                {% if task.get('retry_count') %}
-                <div class="info-item">
-                    <span class="info-label">Retries:</span>
-                    <span class="info-value">{{ task['retry_count'] }}</span>
-                </div>
-                {% endif %}
-                {% if task.get('worker_id') %}
-                <div class="info-item">
-                    <span class="info-label">Worker:</span>
-                    <code>{{ task['worker_id'][:12] }}...</code>
-                </div>
-                {% endif %}
+    <div id="td-page" hidden>
+        <header class="rd-header">
+            <div class="rd-title">
+                <h1 id="td-name">…</h1>
+                <span id="td-status"></span>
             </div>
-        </div>
-    </div>
-
-    <!-- Task Configuration -->
-    {% if task.get('config') %}
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>⚙️ Configuration</h3>
-        </div>
-        <div class="card-body">
-            <pre class="code-block" data-json>{{ task['config'] | tojson(indent=2) }}</pre>
-        </div>
-    </div>
-    {% endif %}
-
-    <!-- Task Input -->
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>📥 Input &amp; Attempts</h3>
-        </div>
-        <div class="card-body">
-            <div id="reused-from"></div>
-            <table class="table" id="attempts-table">
-                <thead><tr><th>#</th><th>Status</th><th>Started</th><th>Finished</th><th>Worker</th><th>Error</th></tr></thead>
-                <tbody id="attempts-tbody"><tr><td colspan="6" class="text-center">Loading...</td></tr></tbody>
-            </table>
-            <p style="margin: 1rem 0 0.25rem;"><strong>Input</strong> (what the handler received):</p>
-            <div id="task-input"><pre class="code-block">-</pre></div>
-        </div>
-    </div>
-
-    <!-- Task Result -->
-    {% if task.get('state', {}).get('result') %}
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>✅ Result</h3>
-        </div>
-        <div class="card-body">
-            <pre class="code-block success" data-json>{{ task['state']['result'] | tojson(indent=2) }}</pre>
-        </div>
-    </div>
-    {% endif %}
-
-    <!-- Task Error -->
-    {% if task.get('state', {}).get('error') %}
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>❌ Error</h3>
-        </div>
-        <div class="card-body">
-            <div class="error-details">
-                {% set error = task['state']['error'] %}
-                {% if error is mapping %}
-                    {# Error is a dict - extract structured fields #}
-                    {% if error.get('message') %}
-                    <div class="error-message">
-                        <strong>Message:</strong> {{ error['message'] }}
+            <div class="rd-actions">
+                <button id="td-retry" class="btn btn-secondary btn-sm" hidden>Retry task</button>
+                <button id="td-replay" class="btn btn-secondary btn-sm" hidden
+                        title="Run this task again on its own, with the input it had">Replay task</button>
+                <button id="td-replay-from" class="btn btn-secondary btn-sm" hidden
+                        title="A new run: this task and everything after it run again, the rest is reused">Replay run from here</button>
+                <div class="rd-menu">
+                    <button class="btn btn-secondary btn-sm" onclick="toggleMenu(event)" aria-label="More">⋯</button>
+                    <div id="td-menu-items" class="rd-menu-items" hidden>
+                        <button onclick="copyToClipboard(TASK_ID)">Copy task id</button>
+                        <a id="td-run-link">Open its run</a>
                     </div>
-                    {% endif %}
-                    {% if error.get('type') %}
-                    <div class="error-type">
-                        <strong>Type:</strong> {{ error['type'] }}
-                    </div>
-                    {% endif %}
-                    {% if error.get('traceback') %}
-                    <div class="error-traceback">
-                        <strong>Traceback:</strong>
-                        <pre class="code-block error">{{ error['traceback'] }}</pre>
-                    </div>
-                    {% else %}
-                    <pre class="code-block error" data-json>{{ error | tojson(indent=2) }}</pre>
-                    {% endif %}
-                {% else %}
-                    {# Error is a string - display as-is #}
-                    <pre class="code-block error">{{ error }}</pre>
-                {% endif %}
+                </div>
             </div>
-        </div>
-    </div>
-    {% endif %}
+        </header>
+        <div class="rd-meta" id="td-meta"></div>
+        <div class="rd-summary" id="td-summary"></div>
+        <div id="td-errors" class="rd-card rd-error-panel" hidden></div>
 
-    <!-- Task Logs -->
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>📋 Task Logs</h3>
-        </div>
-        <div class="card-body">
-            <table class="table log-table">
-                <thead>
-                    <tr>
-                        <th>Timestamp</th>
-                        <th>Level</th>
-                        <th>Component</th>
-                        <th>Message</th>
-                    </tr>
-                </thead>
-                <tbody id="task-logs-tbody">
-                    <tr>
-                        <td colspan="4" class="text-center">Loading logs...</td>
-                    </tr>
-                </tbody>
-            </table>
-        </div>
-    </div>
-
-    <!-- Task Timeline -->
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>📜 Task Timeline</h3>
-        </div>
-        <div class="card-body">
-            <div class="timeline" id="task-timeline">
-                <!-- Timeline will be loaded here -->
-                <div class="loading">Loading timeline...</div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Dependencies -->
-    {% if task.get('dependencies') %}
-    <div class="card mb-4">
-        <div class="card-header">
-            <h3>🔗 Dependencies</h3>
-        </div>
-        <div class="card-body">
-            <ul class="dependency-list">
-                {% for dep in task['dependencies'] %}
-                <li>
-                    <a href="/tasks/{{ dep }}" class="task-link">{{ dep[:12] }}...</a>
-                </li>
-                {% endfor %}
-            </ul>
-        </div>
-    </div>
-    {% endif %}
-
-    <!-- Action Buttons -->
-    <div class="card">
-        <div class="card-body">
-            <div class="button-group">
-                <button class="btn btn-secondary" onclick="window.history.back()">← Back</button>
-                {% if task.get('state', {}).get('status') == "failed" %}
-                <button class="btn btn-warning" onclick='retryTask({{ task['task_id']|tojson }})'>
-                    🔄 Retry Task
-                </button>
-                {% endif %}
-                <button class="btn btn-secondary" id="replay-task-btn" hidden
-                        onclick='replayTask({{ task['task_id']|tojson }})'>
-                    🔁 Replay Task
-                </button>
-                <button class="btn btn-secondary" id="replay-from-btn" hidden>
-                    ⏩ Replay Workflow From Here
-                </button>
-                <button class="btn btn-primary"
-                        hx-get="/tasks/{{ task['task_id'] }}"
-                        hx-target="body"
-                        hx-trigger="click">
-                    🔄 Refresh
-                </button>
-            </div>
-        </div>
+        <nav class="rd-tabs" id="td-tabs">
+            <button data-tab="result">Result</button>
+            <button data-tab="input">Input</button>
+            <button data-tab="attempts">Attempts</button>
+            <button data-tab="definition">Definition</button>
+            <button data-tab="events">Events</button>
+            <button data-tab="logs">Logs</button>
+        </nav>
+        <section class="rd-card rd-panel" data-panel="result" id="td-result"></section>
+        <section class="rd-card rd-panel" data-panel="input" id="td-input" hidden></section>
+        <section class="rd-card rd-panel" data-panel="attempts" id="td-attempts" hidden></section>
+        <section class="rd-card rd-panel" data-panel="definition" id="td-definition" hidden></section>
+        <section class="rd-card rd-panel" data-panel="events" id="td-events" hidden></section>
+        <section class="rd-card rd-panel" data-panel="logs" id="td-logs" hidden></section>
     </div>
 </div>
 
-<style>
-.page-header {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    margin-bottom: 2rem;
-}
-
-.task-id {
-    font-size: 0.875rem;
-    padding: 0.25rem 0.5rem;
-    background: var(--bg-secondary);
-    border-radius: 4px;
-}
-
-.info-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-    gap: 1rem;
-}
-
-.info-item {
-    display: flex;
-    flex-direction: column;
-}
-
-.info-label {
-    font-size: 0.875rem;
-    color: #666;
-    margin-bottom: 0.25rem;
-}
-
-.info-value {
-    font-weight: 500;
-}
-
-.error-details {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
-}
-
-.error-message {
-    padding: 0.75rem;
-    background: #fff5f5;
-    border-left: 4px solid #dc3545;
-    border-radius: 4px;
-}
-
-.error-type {
-    font-size: 0.875rem;
-    color: #666;
-}
-
-.timeline {
-    position: relative;
-    padding-left: 2rem;
-}
-
-.timeline::before {
-    content: '';
-    position: absolute;
-    left: 0.75rem;
-    top: 0;
-    bottom: 0;
-    width: 2px;
-    background: #dee2e6;
-}
-
-.timeline-item {
-    position: relative;
-    margin-bottom: 1.5rem;
-}
-
-.timeline-marker {
-    position: absolute;
-    left: -1.5rem;
-    width: 1rem;
-    height: 1rem;
-    border-radius: 50%;
-    background: #6c757d;
-    border: 2px solid #fff;
-}
-
-.timeline-marker.created {
-    background: #007bff;
-}
-
-.timeline-marker.started {
-    background: #ffc107;
-}
-
-.timeline-marker.completed {
-    background: #28a745;
-}
-
-.timeline-marker.failed {
-    background: #dc3545;
-}
-
-.timeline-marker.retry {
-    background: #fd7e14;
-}
-
-.timeline-marker.cancelled {
-    background: #6c757d;
-}
-
-.timeline-marker.blocked {
-    background: #dc3545;
-}
-
-/* Additional styles for timeline content */
-.no-events {
-    text-align: center;
-    color: #666;
-    padding: 2rem;
-    font-style: italic;
-}
-
-.loading {
-    text-align: center;
-    color: #666;
-    padding: 2rem;
-}
-
-.error {
-    text-align: center;
-    color: #dc3545;
-    padding: 2rem;
-}
-
-.timeline-error {
-    background: #fff5f5;
-    border-left: 3px solid #dc3545;
-    padding: 0.5rem;
-    border-radius: 4px;
-    font-size: 0.875rem;
-    margin-top: 0.5rem;
-}
-
-.timeline-result {
-    background: #f0f9ff;
-    border-left: 3px solid #28a745;
-    padding: 0.5rem;
-    border-radius: 4px;
-    font-size: 0.875rem;
-    margin-top: 0.5rem;
-    font-family: monospace;
-}
-
-.timeline-message {
-    background: #f8f9fa;
-    padding: 0.5rem;
-    border-radius: 4px;
-    font-size: 0.875rem;
-    margin-top: 0.5rem;
-}
-
-.timeline-data-item {
-    font-size: 0.75rem;
-    color: #666;
-    margin-top: 0.25rem;
-}
-
-.timeline-marker {
-    font-size: 1.25rem;
-    line-height: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.timeline-content {
-    background: var(--bg-secondary, #f8f9fa);
-    padding: 0.75rem;
-    border-radius: 4px;
-}
-
-.timeline-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 0.5rem;
-}
-
-.timeline-time {
-    font-size: 0.75rem;
-    color: #666;
-}
-
-.timeline-details {
-    font-size: 0.875rem;
-    color: #666;
-}
-
-.dependency-list {
-    list-style: none;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-}
-
-.dependency-list li {
-    background: var(--bg-secondary);
-    padding: 0.25rem 0.5rem;
-    border-radius: 4px;
-}
-
-.task-link {
-    color: #007bff;
-    text-decoration: none;
-    font-family: monospace;
-}
-
-.task-link:hover {
-    text-decoration: underline;
-}
-
-.button-group {
-    display: flex;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-}
-
-.card {
-    background: #fff;
-    border: 1px solid #dee2e6;
-    border-radius: 8px;
-    box-shadow: 0 1px 3px rgba(0,0,0,0.05);
-}
-
-.card-header {
-    background: #f8f9fa;
-    padding: 1rem;
-    border-bottom: 1px solid #dee2e6;
-    border-radius: 8px 8px 0 0;
-}
-
-.card-header h3 {
-    margin: 0;
-    font-size: 1.125rem;
-}
-
-.card-body {
-    padding: 1rem;
-}
-
-.mb-4 {
-    margin-bottom: 1.5rem;
-}
-
-.badge {
-    padding: 0.25rem 0.5rem;
-    border-radius: 4px;
-    font-size: 0.875rem;
-    font-weight: 500;
-}
-
-.badge-pending {
-    background: #e3f2fd;
-    color: #1976d2;
-}
-
-.badge-running, .badge-mapping, .badge-looping {
-    background: #fff3cd;
-    color: #856404;
-}
-
-.badge-completed {
-    background: #d4edda;
-    color: #155724;
-}
-
-.badge-failed {
-    background: #f8d7da;
-    color: #721c24;
-}
-
-.btn {
-    padding: 0.5rem 1rem;
-    border: none;
-    border-radius: 4px;
-    cursor: pointer;
-    font-weight: 500;
-    transition: opacity 0.2s;
-}
-
-.btn:hover {
-    opacity: 0.9;
-}
-
-.btn-primary {
-    background: #007bff;
-    color: white;
-}
-
-.btn-secondary {
-    background: #6c757d;
-    color: white;
-}
-
-.btn-warning {
-    background: #ffc107;
-    color: #212529;
-}
-
-.log-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.875rem;
-}
-
-.log-table th {
-    background: var(--bg-secondary, #f8f9fa);
-    padding: 0.75rem;
-    text-align: left;
-    font-weight: 600;
-    color: #666;
-    border-bottom: 2px solid #dee2e6;
-}
-
-.log-table td {
-    padding: 0.75rem;
-    border-bottom: 1px solid #dee2e6;
-}
-
-.text-center {
-    text-align: center;
-    color: #666;
-}
-
-.badge-debug {
-    background: #e3e3e3;
-    color: #666;
-}
-
-.badge-info {
-    background: #cfe2ff;
-    color: #084298;
-}
-
-.badge-warning {
-    background: #fff3cd;
-    color: #856404;
-}
-
-.badge-error {
-    background: #f8d7da;
-    color: #721c24;
-}
-</style>
-
 <script>
-const taskId = {{ task['task_id']|tojson }};
+const TASK_ID = {{ task_id|tojson }};
+const EMBEDDED = {{ (embed or False)|tojson }};
+const FINAL = {{ WORKFLOW_FINAL|tojson }};
+const PREVIEW_BYTES = 64 * 1024;
+if (EMBEDDED) document.addEventListener('DOMContentLoaded', () => reportHeight(TASK_ID));   // app.js is loaded then
+const api = path => `/api/tasks/${encodeURIComponent(TASK_ID)}${path}`;
+const getJson = async path => { const r = await fetch(path); return r.ok ? r.json() : null; };
+let TASK = null, ATTEMPTS = null, DEFINITION = null, FROM_TASK = null;
+const loaded = {};
 
-async function loadAttempts() {
-    const tbody = document.getElementById('attempts-tbody');
-    try {
-        const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/attempts`);
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || response.status);
-        const attempts = data.attempts || [];
-        tbody.innerHTML = attempts.length ? attempts.map(a => `
-            <tr>
-                <td>${esc(a.attempt)}</td>
-                <td><span class="badge badge-${esc(a.status)}">${esc(a.status)}</span></td>
-                <td>${esc(a.started_at ? serverTime(a.started_at).toLocaleString() : '-')}</td>
-                <td>${esc(a.finished_at ? serverTime(a.finished_at).toLocaleString() : '-')}</td>
-                <td>${esc(a.worker_id)}</td>
-                <td style="max-width: 30rem; overflow-wrap: anywhere;">${esc(a.error || '')}</td>
-            </tr>`).join('')
-            : '<tr><td colspan="6" class="text-center">No attempts recorded</td></tr>';
-        const missing = data.input_missing || [];
-        const inputBox = document.getElementById('task-input');
-        inputBox.innerHTML = data.input
-            ? `<pre class="code-block" data-json>${esc(JSON.stringify(data.input, null, 2))}</pre>` +
-              (missing.length ? `<p class="muted">Incomplete: no result of ${esc(missing.join(', '))}</p>` : '')
-            : '<pre class="code-block">-</pre>';
-        highlightJson(inputBox);
-        if (data.reused_from) {
-            const [wf, task] = data.reused_from.split('/');
-            document.getElementById('reused-from').innerHTML =
-                `<p>♻️ Result reused from <a href="/tasks/${esc(encodeURIComponent(task))}">this task</a> of
-                 <a href="/workflows/${esc(encodeURIComponent(wf))}">${esc(wf)}</a> (not run again in this replay).</p>`;
-        }
-        if (data.input && !missing.length) document.getElementById('replay-task-btn').hidden = false;
-        const finished = {{ WORKFLOW_FINAL|tojson }};
-        if (finished.includes(data.workflow_status)) {
-            const btn = document.getElementById('replay-from-btn');
-            btn.hidden = false;
-            btn.onclick = () => replayWorkflow(data.workflow_id, data.key);
-        }
-    } catch (error) {
-        tbody.innerHTML = `<tr><td colspan="6" class="text-center">Could not load attempts: ${esc(error.message)}</td></tr>`;
-    }
-}
-document.addEventListener('DOMContentLoaded', loadAttempts);
+async function load() {
+    [TASK, ATTEMPTS, DEFINITION] = await Promise.all([getJson(api('')), getJson(api('/attempts')), getJson(api('/definition'))]);
+    if (!TASK) { document.getElementById('td-missing').hidden = false; return; }
+    const state = TASK.state || {}, node = (DEFINITION || {}).definition || {}, a = ATTEMPTS || {};
+    const name = a.key || node.key || node.name || TASK_ID;
+    const runId = TASK.workflow_id;
+    document.getElementById('td-name').textContent = name;
+    document.title = `${name} - Gleitzeit`;
+    document.getElementById('td-status').innerHTML = badge(state.status);
+    document.getElementById('td-run-link').href = `/workflows/${encodeURIComponent(runId)}`;
 
-// Load task logs
-function loadTaskLogs() {
-    fetch(`/api/tasks/${taskId}/logs`)
-        .then(response => response.json())
-        .then(data => {
-            const tbody = document.getElementById('task-logs-tbody');
-            tbody.innerHTML = '';
+    // meta: id, type, run, position in a map / loop, times
+    const run = await getJson(`/api/workflows/${encodeURIComponent(runId)}`);
+    const runName = ((run || {}).state || {}).name || runId;
+    const scope = (node.scope || []).map(s => s.kind === 'map' ? `item ${esc(s.item_index)} of map ${esc(s.task)}`
+                                                               : `iteration ${esc(s.iteration)} of loop ${esc(s.task)}`).join(', ');
+    const end = state.completed_at || state.failed_at || state.cancelled_at;
+    const begin = state.started_at || state.executed_at;
+    const duration = begin && end ? (serverTime(end) - serverTime(begin)) / 1000 : null;
+    const parts = [`<code>${esc(TASK_ID)}</code><button onclick="copyToClipboard(TASK_ID)" title="Copy">⧉</button>`,
+                   esc(node.type || (node.method || '').split('/')[0] || ''),
+                   `in <a href="/workflows/${esc(encodeURIComponent(runId))}">${esc(runName)}</a>`];
+    if (scope) parts.push(scope);
+    if (begin) parts.push(`started ${when(begin)}`);
+    if (duration !== null) parts.push(seconds(duration));
+    document.getElementById('td-meta').innerHTML = parts.filter(Boolean).join(' · ');
+    const tries = (a.attempts || []).length || +state.attempts || 0;
+    const collector = ['map', 'loop'].includes(node.type);   // collects its items / iterations - no work of its own
+    const collects = collector ? `collects its ${node.type === 'map' ? 'items' : 'iterations'} (see the run's Tasks)` : null;
+    document.getElementById('td-summary').innerHTML = [collects || `${tries} attempt${tries === 1 ? '' : 's'}`,
+        node.method && `method ${node.method}`, a.reused_from && 'result reused from the original run',
+        (node.depends_on || node.dependencies || []).length && `depends on ${(node.depends_on || node.dependencies).length}`]
+        .filter(Boolean).map(t => `<span class="rd-chip">${esc(t)}</span>`).join('');
 
-            if (!data.logs || data.logs.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="4" class="text-center">No logs found</td></tr>';
-                return;
-            }
+    // what went wrong
+    const panel = document.getElementById('td-errors');
+    panel.hidden = !state.error;
+    if (state.error) panel.innerHTML = `<h2>What went wrong</h2><pre>${esc(state.error)}</pre>` +
+        (state.retry_decision ? `<p class="rd-muted">Retry: ${esc(state.retry_decision)}</p>` : '');
 
-            data.logs.forEach(log => {
-                const row = document.createElement('tr');
-                const timestamp = serverTime(log.timestamp).toLocaleString();
-                row.innerHTML = `
-                    <td style="font-family: monospace; font-size: 0.75rem;">${esc(timestamp)}</td>
-                    <td><span class="badge badge-${esc(log.level.toLowerCase())}">${esc(log.level)}</span></td>
-                    <td>${esc(log.component)}</td>
-                    <td>${esc(log.message)}</td>
-                `;
-                tbody.appendChild(row);
-            });
-        })
-        .catch(error => {
-            console.error('Error loading task logs:', error);
-            document.getElementById('task-logs-tbody').innerHTML =
-                '<tr><td colspan="4" class="text-center">Error loading logs</td></tr>';
-        });
+    // actions
+    document.getElementById('td-retry').hidden = state.status !== 'failed';
+    document.getElementById('td-replay').hidden = collector || !(a.input && !(a.input_missing || []).length);
+    // replay starts from a task of the definition: for a map / loop instance, its map / loop
+    FROM_TASK = (node.scope || []).length ? node.scope[0].task : a.key;
+    const from = document.getElementById('td-replay-from');
+    from.hidden = !FINAL.includes(a.workflow_status);
+    if (FROM_TASK !== a.key) from.textContent = `Replay run from ${FROM_TASK}`;
+
+    renderInput(a);
+    renderDefinition(node);
+    document.getElementById('td-page').hidden = false;
+    await renderResult(state);
 }
 
-// Load task timeline
-function loadTaskTimeline() {
-    fetch(`/api/tasks/${taskId}/events`)
-        .then(response => response.json())
-        .then(data => {
-            renderTimeline(data.events || []);
-        })
-        .catch(error => {
-            console.error('Failed to load timeline:', error);
-            document.getElementById('task-timeline').innerHTML =
-                '<div class="error">Failed to load timeline</div>';
-        });
-}
-
-function renderTimeline(events) {
-    const timelineDiv = document.getElementById('task-timeline');
-
-    if (!events || events.length === 0) {
-        timelineDiv.innerHTML = '<div class="no-events">No events recorded yet</div>';
+// the result: in full up to 64 KB, else a preview - Show all / Open raw
+async function renderResult(state) {
+    const panel = document.getElementById('td-result');
+    if (state.status !== 'completed') {
+        const why = {failed: 'the task failed', skipped: 'the task was skipped', blocked: 'the task was blocked (a dependency failed)',
+                     cancelled: 'the task was cancelled', running: 'the task is still running'}[state.status] || 'the task has not run yet';
+        panel.innerHTML = `<p class="rd-muted">No result - ${why}.</p>`;
         return;
     }
+    const data = await getJson(api('/result'));
+    const value = data ? data.result : state.result;
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    const size = new Blob([text]).size;
+    const raw = `<a href="/tasks/${esc(encodeURIComponent(TASK_ID))}/result" target="_blank">Open raw ↗</a>`;
+    if (size <= PREVIEW_BYTES) {
+        panel.innerHTML = '<div id="td-result-view"></div>';
+        const box = document.getElementById('td-result-view');
+        if (isData(value)) { codeView(box, text); showEmbeddedJson(box, value); }
+        else { box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`; showEmbeddedJson(box, value); }
+        return;
+    }
+    panel.innerHTML = `<p class="rd-muted">Large result (${esc(sizeText(size))}) - the beginning:</p>
+        <div id="td-result-view"><pre class="code-block success scroll-block">${esc(text.slice(0, 2000))} …</pre></div>
+        <p class="rd-full-actions">${size > 5 * 1024 * 1024 ? '<span class="rd-muted">Too large to show here - </span>'
+            : `<button class="btn btn-secondary btn-sm" id="td-show-all">Show all (${esc(sizeText(size))})</button>`} ${raw}</p>`;
+    const button = document.getElementById('td-show-all');
+    if (button) button.onclick = () => {
+        const box = document.getElementById('td-result-view');
+        if (isData(value)) { box.innerHTML = ''; codeView(box, text); } else box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`;
+        button.remove();
+    };
+}
+const isData = v => v !== null && typeof v === 'object';
 
-    // Sort events by timestamp (newest first)
-    events.sort((a, b) => serverTime(b.timestamp) - serverTime(a.timestamp));
-
-    const timelineHTML = events.map(event => {
-        const eventType = event.type || event.event_type || 'unknown';
-        const timestamp = event.timestamp || '-';
-        const formattedTime = serverTime(timestamp).toLocaleString();
-
-        // Determine marker style based on event type
-        let markerClass = 'default';
-        let icon = '📌';
-        if (eventType.includes('submit') || eventType.includes('create')) {
-            markerClass = 'created';
-            icon = '🆕';
-        } else if (eventType.includes('start') || eventType.includes('execute')) {
-            markerClass = 'started';
-            icon = '▶️';
-        } else if (eventType.includes('complete') || eventType.includes('success')) {
-            markerClass = 'completed';
-            icon = '✅';
-        } else if (eventType.includes('fail') || eventType.includes('error')) {
-            markerClass = 'failed';
-            icon = '❌';
-        } else if (eventType.includes('retry')) {
-            markerClass = 'retry';
-            icon = '🔄';
-        } else if (eventType.includes('cancel')) {
-            markerClass = 'cancelled';
-            icon = '🚫';
-        } else if (eventType.includes('block')) {
-            markerClass = 'blocked';
-            icon = '⛔';
-        }
-
-        // Build details HTML
-        let detailsHTML = '';
-        if (event.data) {
-            if (event.data.error) {
-                detailsHTML = `<div class="timeline-error">${esc(event.data.error)}</div>`;
-            } else if (event.data.result) {
-                detailsHTML = `<div class="timeline-result">Result: ${esc(JSON.stringify(event.data.result).substring(0, 100))}...</div>`;
-            } else if (event.data.message) {
-                detailsHTML = `<div class="timeline-message">${esc(event.data.message)}</div>`;
-            } else {
-                // Show other data fields
-                const relevantData = Object.entries(event.data)
-                    .filter(([key]) => !['task_id', 'workflow_id'].includes(key))
-                    .slice(0, 3);
-                if (relevantData.length > 0) {
-                    detailsHTML = relevantData.map(([key, value]) =>
-                        `<div class="timeline-data-item"><strong>${esc(key)}:</strong> ${esc(JSON.stringify(value).substring(0, 50))}</div>`
-                    ).join('');
-                }
-            }
-        }
-
-        return `
-            <div class="timeline-item">
-                <div class="timeline-marker ${markerClass}">${icon}</div>
-                <div class="timeline-content">
-                    <div class="timeline-header">
-                        <strong>${esc(eventType.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase()))}</strong>
-                        <span class="timeline-time" title="${esc(timestamp)}">${esc(formattedTime)}</span>
-                    </div>
-                    ${detailsHTML ? `<div class="timeline-details">${detailsHTML}</div>` : ''}
-                </div>
-            </div>
-        `;
-    }).join('');
-
-    timelineDiv.innerHTML = timelineHTML;
+function renderInput(a) {
+    const panel = document.getElementById('td-input');
+    if (!a.input) { panel.innerHTML = '<p class="rd-muted">No input recorded - the task has not run.</p>'; return; }
+    const missing = a.input_missing || [];
+    panel.innerHTML = '<p class="rd-muted">What the handler received - the parameters with the results they refer to put in.</p><div id="td-input-view"></div>' +
+        (missing.length ? `<p class="rd-muted">Incomplete: no result of ${esc(missing.join(', '))}.</p>` : '') +
+        (a.reused_from ? `<p class="rd-muted">The result was reused from <a href="/tasks/${esc(encodeURIComponent(a.reused_from.split('/')[1] || ''))}">the original task</a> - not run again.</p>` : '');
+    const box = document.getElementById('td-input-view');
+    codeView(box, JSON.stringify(a.input, null, 2));
+    showEmbeddedJson(box, a.input);
 }
 
-// Load timeline and logs on page load
-document.addEventListener('DOMContentLoaded', function() {
-    loadTaskLogs();
-    loadTaskTimeline();
+function renderDefinition(node) {
+    const panel = document.getElementById('td-definition');
+    if (!Object.keys(node).length) { panel.innerHTML = '<p class="rd-muted">Not available.</p>'; return; }
+    panel.innerHTML = '<p class="rd-muted">The task as defined - its node in the run\'s graph (parameters as written, not resolved).</p><div id="td-definition-view"></div>';
+    codeView(document.getElementById('td-definition-view'), JSON.stringify(node, null, 2));
+}
 
-    // Convert UTC timestamps to local time
-    const timeElements = [
-        {id: 'task-created-time'},
-        {id: 'task-started-time'},
-        {id: 'task-completed-time'}
-    ];
+function loadAttempts() {
+    const list = (ATTEMPTS || {}).attempts || [];
+    const rows = list.map(t => {
+        const d = t.started_at && t.finished_at ? (serverTime(t.finished_at) - serverTime(t.started_at)) / 1000 : null;
+        return `<tr><td>${esc(t.attempt)}</td><td>${badge(t.status)}</td><td>${when(t.started_at)}</td>
+                <td class="num">${seconds(d)}</td><td>${esc(t.worker_id || '')}</td><td>${esc(t.error || '')}</td></tr>`;
+    }).join('');
+    document.getElementById('td-attempts').innerHTML = list.length
+        ? `<table class="rd-table"><thead><tr><th>#</th><th>Status</th><th>Started</th><th style="text-align:right">Duration</th>
+           <th>Worker</th><th>Error</th></tr></thead><tbody>${rows}</tbody></table>`
+        : '<p class="rd-muted">No attempts recorded.</p>';
+    return Promise.resolve();
+}
 
-    timeElements.forEach(({id}) => {
-        const timeEl = document.getElementById(id);
-        if (timeEl) {
-            const utcTime = timeEl.textContent.trim();
-            if (utcTime && utcTime !== '-') {
-                const date = serverTime(utcTime);
-                timeEl.textContent = date.toLocaleString('sv-SE', {
-                    year: 'numeric',
-                    month: '2-digit',
-                    day: '2-digit',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit'
-                }).replace(',', '');
-            }
-        }
-    });
+async function loadEvents() {
+    const data = await getJson(api('/events'));
+    const events = ((data || {}).events || []).slice().sort((x, y) => String(x.timestamp).localeCompare(String(y.timestamp)));
+    const label = t => (t || '').replace(':', ' ').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+    const rows = events.map(e => {
+        const d = e.data || {};
+        const detail = d.error ? esc(String(d.error).slice(0, 200)) : d.status ? esc(d.status) : '';
+        return `<tr><td>${when(e.timestamp)}</td><td>${esc(label(e.event_type || e.type))}</td><td class="rd-muted">${detail}</td></tr>`;
+    }).join('');
+    document.getElementById('td-events').innerHTML = events.length
+        ? `<table class="rd-table rd-events"><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>`
+        : '<p class="rd-muted">No events.</p>';
+}
+
+async function loadLogs() {
+    const data = await getJson(api('/logs'));
+    const logs = (data || {}).logs || [];
+    const rows = logs.map(l => `<tr><td>${when(l.timestamp)}</td><td>${esc(l.level)}</td><td>${esc(l.component || '')}</td>
+                                <td>${esc(l.message)}</td></tr>`).join('');
+    document.getElementById('td-logs').innerHTML = logs.length
+        ? `<table class="rd-table rd-events"><thead><tr><th>Time</th><th>Level</th><th>Component</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table>`
+        : '<p class="rd-muted">No log entries for this task.</p>';
+}
+
+const LOADERS = {attempts: loadAttempts, events: loadEvents, logs: loadLogs};
+function showTab(name) {
+    document.querySelectorAll('#td-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    document.querySelectorAll('.rd-panel').forEach(p => p.hidden = p.dataset.panel !== name);
+    if (LOADERS[name] && !loaded[name]) { loaded[name] = true; LOADERS[name]().catch(e => console.error(e)); }
+    refreshCodeViews(document.querySelector(`section[data-panel="${name}"]`));
+    if (!EMBEDDED) history.replaceState(null, '', `#${name}`);
+}
+document.querySelectorAll('#td-tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+
+function toggleMenu(event) {
+    event.stopPropagation();
+    const items = document.getElementById('td-menu-items');
+    items.hidden = !items.hidden;
+}
+document.addEventListener('click', () => document.getElementById('td-menu-items').hidden = true);
+
+async function post(url, body) {
+    const response = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body || {})});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail ? JSON.stringify(data.detail) : response.statusText);
+    return data;
+}
+document.getElementById('td-retry').addEventListener('click', async () => {
+    try { await post(api('/retry')); location.reload(); } catch (e) { alert(`Retry failed: ${e.message}`); }
+});
+document.getElementById('td-replay').addEventListener('click', async () => {
+    try { const d = await post(api('/replay')); go(`/workflows/${encodeURIComponent(d.workflow_id)}`); }
+    catch (e) { alert(`Replay failed: ${e.message}`); }
+});
+document.getElementById('td-replay-from').addEventListener('click', async () => {
+    try {
+        const d = await post(`/api/workflows/${encodeURIComponent(TASK.workflow_id)}/replay`, {from_task: FROM_TASK});
+        go(`/workflows/${encodeURIComponent(d.workflow_id)}`);
+    } catch (e) { alert(`Replay failed: ${e.message}`); }
 });
 
-// Auto-refresh every 3 seconds if task is still running
-{% if task.get('state', {}).get('status') == "running" or task.get('state', {}).get('status') == "pending" %}
-setInterval(() => {
-    htmx.trigger(document.querySelector('[hx-get="' + CSS.escape('/tasks/' + taskId) + '"]'), 'click');
-    loadTaskTimeline(); // Also reload timeline
-}, 3000);
-{% endif %}
+document.addEventListener('DOMContentLoaded', async () => {
+    await load();
+    const tab = location.hash.slice(1);
+    showTab(['result', 'input', 'attempts', 'definition', 'events', 'logs'].includes(tab) ? tab : 'result');
+});
 </script>
 {% endblock %}

@@ -68,6 +68,7 @@ Tasks are addressed by their internal `task_id` (from
 | `POST /tasks/` | Several tasks by id. Body: `{"task_ids": [...]}`. |
 | `GET /tasks/{id}` | A task's `state` and its `workflow_id`. |
 | `GET /tasks/{id}/result` | The result as its real value (large results stored as blobs are read). |
+| `GET /tasks/{id}/definition` | The task as defined - its node in the run graph: parameters as written (not resolved), `dependencies`, retry, timeout; for a map or loop instance its `scope`. |
 | `GET /tasks/{id}/attempts` | Every attempt (start, end, worker, status, error) and the reconstructed `input`. |
 | `GET /tasks/{id}/events` | The task's events, oldest first. |
 | `GET /tasks/{id}/logs` | Log entries of the run that name this task. |

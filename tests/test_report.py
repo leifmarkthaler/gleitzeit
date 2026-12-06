@@ -203,3 +203,24 @@ async def test_raw_text_and_a_result_that_is_not_there():
             assert r.status == 200 and r.content_type == "text/plain" and await r.text() == "hello"
         async with s.get(f"{API_URL}/workflows/{bad}/result", params={"raw": "true"}) as r:
             assert r.status == 404 and "t failed" in await r.text()
+
+
+@pytest.mark.api
+async def test_a_tasks_definition_is_its_node_in_the_run_graph():
+    """GET /tasks/{id}/definition (the task page's Definition tab): parameters as
+    written, dependencies; for a map instance its scope; 404 for an unknown task."""
+    import aiohttp
+    from gleitzeit.core.api_token import load_token
+    wf, _, report, _ = await submit({"name": "defs", "tasks": [
+        py("nums", "result = [1, 2]"),
+        py("sq", "result = ${item} * 2", ["nums"], map="${nums}", max_items=5),
+        py("total", "result = sum(${sq})", depends_on=["sq"])]})
+    ids = {t["name"]: t["task_id"] for t in report["tasks"]}
+    async with GleitzeitClient(API_URL) as c:
+        total = (await c._request("GET", f"/tasks/{ids['total']}/definition"))["definition"]
+        inst = (await c._request("GET", f"/tasks/{ids['sq[1]']}/definition"))["definition"]
+    assert "${sq}" in total["params"]["code"] and total["dependencies"] == [ids["sq"]]
+    assert inst["scope"][0]["task"] == "sq" and inst["scope"][0]["item_index"] == 1
+    async with aiohttp.ClientSession(headers={"X-API-Key": load_token()}) as s:
+        async with s.get(f"{API_URL}/tasks/nope/definition") as r:
+            assert r.status == 404

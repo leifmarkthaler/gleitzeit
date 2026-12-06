@@ -118,7 +118,7 @@ function renderErrors(r) {
     const ids = Object.fromEntries((r.tasks || []).map(t => [t.name, t.task_id]));
     panel.innerHTML = `<h2>${errors.length === 1 ? 'What went wrong' : `${errors.length} tasks failed`}</h2>` +
         errors.slice(0, 5).map(e => {
-            const name = ids[e.task] ? `<a href="/tasks/${esc(encodeURIComponent(ids[e.task]))}">${esc(e.task)}</a>` : esc(e.task);
+            const name = ids[e.task] ? taskLink(ids[e.task], e.task) : esc(e.task);
             const tries = e.attempts ? ` after ${esc(e.attempts)} attempt${e.attempts === 1 ? '' : 's'}` : '';
             return `<div><strong>${name}</strong> failed${tries}${e.retry_decision ? ` (retry: ${esc(e.retry_decision)})` : ''}
                     <pre>${esc(e.error)}</pre></div>`;
@@ -182,11 +182,52 @@ async function showFullResult(button) {
 }
 
 function taskRow(t, errors, cls = '') {
-    const link = t.task_id ? `<a href="/tasks/${esc(encodeURIComponent(t.task_id))}">${esc(t.name)}</a>` : esc(t.name);
+    // + opens the task in place (its page, embedded); the name opens its full page
+    const toggle = t.task_id ? '<button class="rd-toggle" aria-label="Open" aria-expanded="false">+</button>' : '';
+    const link = t.task_id ? `<a href="/tasks/${esc(encodeURIComponent(t.task_id))}" title="Open the task's page">${esc(t.name)}</a>` : esc(t.name);
     const err = errors[t.name] ? `<tr class="rd-errorrow ${cls}"><td colspan="6">${esc(errors[t.name].slice(0, 300))}</td></tr>` : '';
-    return `<tr class="${cls}"><td>${link}</td><td>${esc(t.type || '')}</td><td>${badge(t.status)}</td>
+    return `<tr class="${cls} rd-task-row" data-task="${esc(t.task_id || '')}" data-cls="${esc(cls)}"><td>${toggle}${link}</td>
+            <td>${esc(t.type || '')}</td><td>${badge(t.status)}</td>
             <td class="num">${seconds(t.duration_s)}</td><td class="num">${esc(t.attempts)}</td><td>${when(t.started_at)}</td></tr>` + err;
 }
+
+// ---- a task opened in place (the Tasks tab)
+const openTasks = new Set();
+const taskRowOf = id => document.querySelector(`#rd-tasks tr.rd-task-row[data-task="${CSS.escape(id)}"]`);
+function setTaskOpen(id, open) {
+    const row = taskRowOf(id);
+    if (!row) return;
+    const button = row.querySelector('.rd-toggle');
+    const existing = document.querySelector(`#rd-tasks tr.rd-task-detail[data-task-detail="${CSS.escape(id)}"]`);
+    if (open && !existing) {
+        const after = row.nextElementSibling && row.nextElementSibling.classList.contains('rd-errorrow') ? row.nextElementSibling : row;
+        after.insertAdjacentHTML('afterend', `<tr class="rd-task-detail ${esc(row.dataset.cls || '')}" data-task-detail="${esc(id)}">
+            <td colspan="6"><iframe src="/tasks/${esc(encodeURIComponent(id))}?embed=1" title="Task ${esc(id)}"></iframe></td></tr>`);
+    } else if (!open && existing) {
+        existing.remove();
+    }
+    row.classList.toggle('open', open);
+    if (button) { button.textContent = open ? '−' : '+'; button.setAttribute('aria-expanded', String(open)); }
+    if (open) openTasks.add(id); else openTasks.delete(id);
+}
+
+// from the timeline or the error panel: the task, opened in the Tasks tab
+function openTask(id) {
+    const row = taskRowOf(id);
+    if (!row) return;
+    const group = [...row.classList].find(c => c.startsWith('rd-of-'));
+    if (group) {                                          // an instance: open its map / loop first
+        const name = Object.keys(openGroups).find(n => `rd-of-${cssName(n)}` === group);
+        if (name) setGroup(name, true);
+    }
+    showTab('tasks');
+    setTaskOpen(id, true);
+    row.scrollIntoView({block: 'center', behavior: 'smooth'});
+    row.classList.add('rd-flash');
+    setTimeout(() => row.classList.remove('rd-flash'), 1600);
+}
+const taskLink = (id, name) => `<a href="/tasks/${esc(encodeURIComponent(id))}" onclick="openTask(${esc(JSON.stringify(id))}); return false;"
+                                   title="Open in the Tasks tab">${esc(name)}</a>`;
 
 function renderTasks(r) {
     const tasks = r.tasks || [];
@@ -213,12 +254,24 @@ function renderTasks(r) {
         ? `<table class="rd-table"><thead><tr><th>Task</th><th>Type</th><th>Status</th><th style="text-align:right">Duration</th>
            <th style="text-align:right">Attempts</th><th>Started</th></tr></thead><tbody>${rows}</tbody></table>`
         : '<p class="rd-muted">No tasks - the run never started.</p>';
-    Object.keys(groups).forEach(name => setGroup(name, false));
+    Object.keys(groups).forEach(name => setGroup(name, openGroups[name] || false));
+    [...openTasks].forEach(id => { openTasks.delete(id); setTaskOpen(id, true); });     // open again after a refresh
 }
 const cssName = name => name.replace(/[^A-Za-z0-9_-]/g, '_');
+document.getElementById('rd-tasks').addEventListener('click', event => {
+    const row = event.target.closest('tr.rd-task-row');
+    if (!row || !row.dataset.task || event.target.closest('a')) return;
+    setTaskOpen(row.dataset.task, !openTasks.has(row.dataset.task));
+});
+window.addEventListener('message', event => {          // an opened task says how tall it is
+    if (event.origin !== location.origin || !event.data || !event.data.gzRun) return;
+    const frame = document.querySelector(`tr.rd-task-detail[data-task-detail="${CSS.escape(event.data.gzRun)}"] iframe`);
+    if (frame) frame.style.height = `${Math.max(120, event.data.height)}px`;
+});
 const openGroups = {};
 function setGroup(name, open) {
     openGroups[name] = open;
+    if (!open) document.querySelectorAll(`tr.rd-task-detail.rd-of-${cssName(name)}`).forEach(tr => setTaskOpen(tr.dataset.taskDetail, false));
     document.querySelectorAll(`.rd-of-${cssName(name)}`).forEach(tr => tr.hidden = !open);
     document.querySelectorAll('tr.rd-group').forEach(tr => {
         if (tr.getAttribute('onclick').includes(JSON.stringify(name))) tr.querySelector('.rd-caret').textContent = open ? '▾' : '▸';
@@ -260,7 +313,7 @@ async function loadTimeline() {
         const task = e.task_name || (taskId ? (names[taskId] || taskId.slice(0, 8)) : '');
         const detail = data.error ? esc(String(data.error).slice(0, 160)) + (data.retry_decision ? ` <em>(retry: ${esc(data.retry_decision)})</em>` : '')
                      : data.status ? esc(data.status) : '';
-        return `<tr><td>${when(e.timestamp)}</td><td>${esc(label(e.type))}</td><td>${esc(task)}</td><td class="rd-muted">${detail}</td></tr>`;
+        return `<tr><td>${when(e.timestamp)}</td><td>${esc(label(e.type))}</td><td>${taskId && task ? taskLink(taskId, task) : esc(task)}</td><td class="rd-muted">${detail}</td></tr>`;
     }).join('');
     panel.innerHTML = events.length
         ? `<table class="rd-table rd-events"><thead><tr><th>Time</th><th>Event</th><th>Task</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>`
