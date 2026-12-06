@@ -149,6 +149,23 @@ async def get_tasks(
     }
 
 
+@router.get("/{task_id}/definition")
+async def get_task_definition(task_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """The task as defined - its node in the run's graph: name, type / method,
+    params as written (not resolved), dependencies, retry, timeout, join, and for
+    a map or loop instance its scope. Live and archived tasks; 404 if unknown."""
+    from ...core import run_graph
+    _, state = await _find_task_state(redis, task_id)
+    if not state or not state.get("workflow_id"):
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+    workflow_id = state["workflow_id"]
+    reader, _ = await _reader(redis, workflow_id)
+    node = await run_graph.task(reader, workflow_id, task_id)
+    if node is None:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} has no definition in its run")
+    return {"task_id": task_id, "workflow_id": workflow_id, "definition": node}
+
+
 @router.get("/{task_id}")
 async def get_task(
     task_id: str,

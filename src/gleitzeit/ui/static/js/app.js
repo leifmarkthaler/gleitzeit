@@ -226,3 +226,33 @@ function refreshCodeViews(root) {
 
 document.addEventListener('DOMContentLoaded', () => highlightJson(document));
 document.addEventListener('toggle', event => refreshCodeViews(event.target), true);   // <details> opened
+
+
+// ---------------------------------------------------------------- run and task pages
+// One time format: local time, UTC on hover. Server timestamps are naive UTC (serverTime).
+function when(value) {
+    if (!value) return '';
+    const d = serverTime(value);
+    if (isNaN(d)) return esc(value);
+    const p = n => String(n).padStart(2, '0');
+    const text = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    return `<span title="${esc(d.toISOString())} UTC">${text}</span>`;
+}
+function seconds(s) {
+    if (s === null || s === undefined) return '';
+    return s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+}
+const badge = status => `<span class="rd-badge ${esc(status)}">${esc((status || 'unknown').replace(/_/g, ' '))}</span>`;
+const sizeText = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`;
+const go = url => { (window.top || window).location.href = url; };       // the whole window, also from an embedded page
+
+// An embedded page (in a list row) tells its parent how tall its content is - the
+// content's, not the document's: that never shrinks below the frame's own height.
+function reportHeight(id) {
+    if (window.parent === window) return;
+    const content = () => document.querySelector('.rd');
+    const report = () => window.parent.postMessage(
+        {gzRun: id, height: Math.ceil(content().getBoundingClientRect().height) + 8}, location.origin);
+    const start = () => new ResizeObserver(report).observe(content());
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+}

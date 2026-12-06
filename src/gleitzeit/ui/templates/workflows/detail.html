@@ -55,101 +55,18 @@
     </div>
 </div>
 
-<style>
-.rd { padding-top: 1.5rem; }
-body.embedded { background: transparent; }
-.rd-embedded { padding: 0.25rem 0 0.5rem; max-width: none; }
-.rd-embedded .rd-title { display: none; }        /* the list row shows name and status */
-.rd-embedded .rd-header { justify-content: flex-end; }
-.rd-embedded .CodeMirror-scroll { max-height: 28rem; }   /* in a list row: long JSON scrolls in place */
-.rd-embedded .rd-actions .btn, .rd-embedded .rd-chip { background: var(--bg-primary); }   /* on the list's gray */
-.rd-embedded .rd-actions .btn { border: 1px solid var(--border-color, #e2e8f0); }
-.rd [hidden] { display: none !important; }      /* .btn sets display - hidden must win */
-.rd a { color: var(--primary-color); text-decoration: none; }
-.rd a:hover { text-decoration: underline; }
-.rd a.btn { color: inherit; text-decoration: none; }
-.rd-card { background: var(--bg-primary); border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.5rem; padding: 1.25rem 1.5rem; }
-.rd-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
-.rd-title { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
-.rd-title h1 { margin: 0; font-size: 1.6rem; font-weight: 600; overflow-wrap: anywhere; }
-.rd-actions { display: flex; gap: 0.5rem; align-items: center; }
-.rd-meta { color: var(--text-secondary); font-size: 0.875rem; margin: 0.35rem 0 0.75rem; }
-.rd-meta code { font-size: 0.8rem; }
-.rd-meta button { background: none; border: none; cursor: pointer; color: var(--text-secondary); padding: 0 0.25rem; }
-.rd-summary { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 1rem; font-size: 0.85rem; }
-.rd-chip { border: 1px solid var(--border-color, #e2e8f0); border-radius: 999px; padding: 0.15rem 0.6rem; color: var(--text-secondary); }
-.rd-badge { display: inline-block; border-radius: 999px; padding: 0.15rem 0.65rem; font-size: 0.8rem; font-weight: 600;
-            background: rgba(100, 116, 139, 0.12); color: var(--text-secondary); white-space: nowrap; }
-.rd-badge.completed { background: rgba(34, 197, 94, 0.12); color: #15803d; }
-.rd-badge.completed_with_skips { background: rgba(34, 197, 94, 0.12); color: #15803d; }
-.rd-badge.failed { background: rgba(239, 68, 68, 0.12); color: #b91c1c; }
-.rd-badge.cancelled, .rd-badge.skipped, .rd-badge.blocked { background: rgba(100, 116, 139, 0.12); color: #475569; }
-.rd-badge.running, .rd-badge.pending, .rd-badge.waiting, .rd-badge.queued, .rd-badge.mapping, .rd-badge.looping
-          { background: rgba(59, 130, 246, 0.12); color: #1d4ed8; }
-.rd-error-panel { border-left: 4px solid var(--error-color); background: #fff7f7; margin-bottom: 1rem; }
-.rd-error-panel h2 { font-size: 1rem; margin: 0 0 0.5rem; }
-.rd-error-panel pre { margin: 0.25rem 0 0.75rem; white-space: pre-wrap; font-size: 0.85rem; }
-.rd-tabs { display: flex; gap: 0.25rem; border-bottom: 1px solid var(--border-color, #e2e8f0); margin-bottom: -1px; }
-.rd-tabs button { background: none; border: none; border-bottom: 2px solid transparent; padding: 0.6rem 0.9rem;
-                  cursor: pointer; color: var(--text-secondary); font-size: 0.9rem; }
-.rd-tabs button.active { color: var(--text-primary); border-bottom-color: var(--primary-color); font-weight: 600; }
-.rd-panel { border-top-left-radius: 0; border-top-right-radius: 0; min-height: 8rem; }
-.rd-count { color: var(--text-tertiary); font-weight: normal; }
-.rd-table { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
-.rd-table th { text-align: left; color: var(--text-secondary); font-weight: 500; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border-color, #e2e8f0); }
-.rd-table td { padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--bg-tertiary); vertical-align: top; }
-.rd-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
-.rd-table tr.rd-instance td:first-child { padding-left: 1.75rem; }
-.rd-table tr.rd-group { cursor: pointer; }
-.rd-table tr.rd-errorrow td { color: #b91c1c; font-size: 0.8rem; padding-top: 0; }
-.rd-muted { color: var(--text-secondary); font-size: 0.85rem; }
-.rd-menu { position: relative; }
-.rd-menu-items { position: absolute; right: 0; top: 2.2rem; background: var(--bg-primary); border: 1px solid var(--border-color, #e2e8f0);
-                 border-radius: 0.375rem; box-shadow: 0 4px 12px rgba(0,0,0,0.08); z-index: 10; min-width: 11rem; }
-.rd-menu-items > * { display: block; width: 100%; text-align: left; padding: 0.5rem 0.9rem; background: none; border: none;
-                     cursor: pointer; font-size: 0.875rem; color: var(--text-primary); text-decoration: none; }
-.rd-menu-items > *:hover { background: var(--bg-secondary); }
-.rd-menu-items .rd-danger { color: var(--error-color); }
-.rd-markdown h2 { font-size: 1.3rem; margin: 0.5rem 0 0.75rem; }
-.rd-markdown h3 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
-.rd-markdown p { margin: 0.4rem 0; }
-.rd-markdown ul { margin: 0.4rem 0 0.4rem 1.25rem; }
-.rd-markdown details { margin-top: 0.5rem; }
-.rd-markdown table { margin: 0.5rem 0; }
-.rd-full-actions { display: flex; gap: 1rem; align-items: center; margin-top: 0.5rem; }
-.rd-events td:first-child { white-space: nowrap; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-</style>
 
 <script>
 const RUN_ID = {{ workflow_id|tojson }};
 const EMBEDDED = {{ (embed or False)|tojson }};
 // embedded in the run list: tell it how tall the page is (the row grows with it)
 // - the content's height: the document's never shrinks below the frame's own height
-if (EMBEDDED && window.parent !== window) {
-    const content = () => document.querySelector('.rd');
-    const report = () => window.parent.postMessage(
-        {gzRun: RUN_ID, height: Math.ceil(content().getBoundingClientRect().height) + 8}, location.origin);
-    document.addEventListener('DOMContentLoaded', () => new ResizeObserver(report).observe(content()));
-}
-const go = url => { (window.top || window).location.href = url; };     // navigate the whole window
+if (EMBEDDED) document.addEventListener('DOMContentLoaded', () => reportHeight(RUN_ID));   // app.js is loaded then
 const FINAL = {{ WORKFLOW_FINAL|tojson }};       // core/statuses.py - no copy here
 let REPORT = null;
 const loaded = {};
 
 // one time format everywhere: local time, UTC on hover
-function when(value) {
-    if (!value) return '';
-    const d = serverTime(value);
-    if (isNaN(d)) return esc(value);
-    const p = n => String(n).padStart(2, '0');
-    const text = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-    return `<span title="${esc(d.toISOString())} UTC">${text}</span>`;
-}
-function seconds(s) {
-    if (s === null || s === undefined) return '';
-    return s < 60 ? `${s.toFixed(1)} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
-}
-const badge = status => `<span class="rd-badge ${esc(status)}">${esc((status || 'unknown').replace(/_/g, ' '))}</span>`;
 const pretty = v => typeof v === 'string' ? v : JSON.stringify(v, null, 2);
 const api = path => `/api/workflows/${encodeURIComponent(RUN_ID)}${path}`;
 
@@ -247,7 +164,6 @@ function renderResult(r) {
     if (textAnchor) showEmbeddedJson(textAnchor, res.value);            // JSON inside a text result
 }
 
-const sizeText = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} bytes`;
 
 // the whole of a large result, in place of its preview
 async function showFullResult(button) {
