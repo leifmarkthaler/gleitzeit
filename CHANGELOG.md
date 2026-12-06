@@ -4,6 +4,18 @@
 
 ### Fixed
 
+- **A definition the loader could not check was lost, not refused.** An error
+  while checking it (beyond the known validation errors) was taken for a
+  passing problem: retried five times, moved to the dead-letter queue, the
+  run left "submitted" for good - without an error, a name, or a place in
+  the UI's lists; `run()` waited until its timeout. Whatever goes wrong while
+  transforming and checking a definition now refuses the run, with the
+  reason kept (failed, listed, with a report).
+- **A loop in a map body and a task in that loop's body with the same name**
+  were not caught: both became one instance name and the loop broke ("needs
+  exactly one final task, it has 2") - the error above. Now refused: "body
+  task 'review' - the name is used in its body already".
+
 - **Tasks could not be added to a run whose loop had started** - `POST
   /workflows/{id}/tasks` was refused with "Task next#2: uses ${next#1} but
   does not depend on 'next#1'", so an agent loop could not be extended from

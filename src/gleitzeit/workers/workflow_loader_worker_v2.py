@@ -189,13 +189,20 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     workflow_format
                 )
 
-            # Transform to protocol-based workflow
-            workflow = await self.transform_workflow(raw_workflow, workflow_id)
-            logger.debug(f"Transformed workflow {workflow_id}: "
-                         f"{json.dumps(workflow, default=str)[:2000]}")
-
-            # Validate workflow
-            validation_errors = self.validate_workflow(workflow)
+            # Transform and validate. Whatever goes wrong here goes wrong every
+            # time for this definition: refused (with the reason, kept with the
+            # run) - not retried, dead-lettered and left "submitted" for good
+            try:
+                workflow = await self.transform_workflow(raw_workflow, workflow_id)
+                logger.debug(f"Transformed workflow {workflow_id}: "
+                             f"{json.dumps(workflow, default=str)[:2000]}")
+                validation_errors = self.validate_workflow(workflow)
+            except (WorkflowValidationError, ConfigurationError, ResourceLimitError):
+                raise
+            except Exception as e:
+                logger.exception(f"Workflow {workflow_id}: the definition could not be checked")
+                raise WorkflowValidationError(workflow_id=workflow_id,
+                                              validation_errors=[f"the definition could not be checked: {e}"])
             for warning in self.last_warnings:
                 logger.warning(f"Workflow {workflow_id}: {warning}")
             if validation_errors:
@@ -890,18 +897,28 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         errors, warnings = [], []
         # body names become instance names (critique#2, research[0]): unique
         # across the run, at every depth
-        seen = {(t.get('key') or t.get('id')): "the workflow" for t in tasks}
+        # - also within one owner: a loop in a map body and a task in that loop's
+        # body with the same name became one name and broke the loop (two
+        # "final" tasks) - so: two different tasks, one name -> an error
+        seen = {(t.get('key') or t.get('id')): ("the workflow", id(t)) for t in tasks}
+        clash_within = []       # a name twice in one body: its first instance cannot be made
 
         def walk(task, owner):
             for b in self._body_of(task) or []:
                 k = b.get('key')
-                if k in seen and seen[k] != owner:
-                    errors.append(f"Task {owner}: body task '{k}' - the name is used by {seen[k]} already "
+                if k in seen and seen[k][1] != id(b):
+                    where = seen[k][0]
+                    used = "in its body already" if where == owner else f"by {where} already"
+                    if where == owner:
+                        clash_within.append(k)
+                    errors.append(f"Task {owner}: body task '{k}' - the name is used {used} "
                                   f"(body task names are local, but unique in the run)")
-                seen.setdefault(k, owner)
+                seen.setdefault(k, (owner, id(b)))
                 walk(b, owner)
         for task in tasks:
             walk(task, names.get(task.get('id'), task.get('id')))
+        if clash_within:        # the first instances could not be made consistently
+            return errors, warnings
         collectors = [t for t in tasks if self._body_of(t) is not None]
         found_errors, found_warnings = self._check_bodies(workflow, list(tasks), collectors)
         return errors + found_errors, warnings + found_warnings
@@ -926,8 +943,12 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             errors += [f"Task {me}: {p}" for p in problems]
             if problems:
                 continue
-            first = (loops.iteration_tasks(task, 1) if kind == "loop"
-                     else mapping.item_tasks(task, None, 0, validating=True))
+            try:
+                first = (loops.iteration_tasks(task, 1) if kind == "loop"
+                         else mapping.item_tasks(task, None, 0, validating=True))
+            except (loops.LoopError, mapping.MapError) as e:
+                errors.append(f"Task {me}: {e}")
+                continue
             first_names = [t['key'] for t in first]
             # A running run (tasks added through the API) has real instances of
             # this loop / map already - `decide#1`, `research[0]`: left out here,
