@@ -46,8 +46,9 @@
   from here (for a map or loop instance: from its map or loop). New
   `GET /tasks/{id}/definition`.
 - **Long views stay short.** A long result (run and task) is shown at a set
-  height: *Expand* - or a click on its faded end - shows it whole, *Collapse*
-  sets it back, *Open in tab* has the value on its own. Logs, the timeline and
+  height: a click on its faded end shows it whole; small icons at its top
+  right expand / collapse it and open the value in its own tab (they stay in
+  sight while an expanded result is scrolled). Logs, the timeline and
   a task's events scroll in their own box, the header stays.
 - **From a task to its run in the list**: the run link of a task (task page,
   task list) opens the workflow list with that run opened in it

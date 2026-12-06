@@ -140,7 +140,17 @@ body.embedded { background: transparent; }
                     font-size: 0.8rem; color: var(--text-secondary); cursor: pointer; }
 .gz-collapsed.gz-collapse-needed > .gz-collapse-fade { display: flex; }
 .gz-collapse-fade:hover { color: var(--primary-color); }
-.gz-collapse-bar { display: flex; gap: 1rem; align-items: center; margin-top: 0.5rem; }
+/* the icons at the top right: sticky - in sight while an expanded view is scrolled */
+/* below the page's sticky navigation bar; in an embedded page there is none */
+.gz-tools { position: sticky; top: calc(var(--gz-nav-h, 4.25rem) + 0.5rem); z-index: 6; height: 0; display: flex;
+            justify-content: flex-end; align-items: flex-start; overflow: visible; }
+body.embedded .gz-tools { top: 0.5rem; }
+.gz-tools-inner { display: inline-flex; gap: 0.25rem; margin: 0.4rem 0.4rem 0 0; padding: 0.15rem;
+                  background: var(--bg-primary, #fff); border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.4rem;
+                  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
+.gz-tool { display: inline-flex; align-items: center; justify-content: center; width: 1.6rem; height: 1.6rem; padding: 0;
+           border: 0; border-radius: 0.3rem; background: transparent; color: var(--text-secondary); cursor: pointer; text-decoration: none; }
+.gz-tool:hover { background: var(--bg-tertiary, #f1f5f9); color: var(--primary-color); }
 
 /* long tables (logs, timeline, events) scroll in their own box, the header stays */
 .rd-scrollbox { max-height: 36rem; overflow: auto; border: 1px solid var(--bg-tertiary, #f1f5f9); border-radius: 0.375rem; }
