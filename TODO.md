@@ -71,6 +71,15 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - **A consensus join** - "wait until N tasks gave the same answer" (today a
   join rule sees only how tasks ended; consensus is computed in a task after
   `all_done`).
+- **Keep refused workflow definitions to refine agentic workflow creation.**
+  Agents write workflows; the ones refused by validation show what the
+  generator gets wrong. Since 0.3.3 a refused run keeps its submitted
+  definition (up to 256 KB) and its report shows it with the reason. Still
+  to come: an option to keep them (retention separate from other runs, a
+  larger limit), listing and filtering them (`gleitzeit workflow list
+  --refused`, by author / agent / model), exporting them as a data set
+  (definition, validation errors, and the corrected version when the agent
+  tried again - linked), so prompts and generators can be refined.
 - **The UI's Result and Definition sections** from the run's report
   (docs/features/reports.md); then the optional per-workflow report template
   (docs/design/reports.md, section 5).
