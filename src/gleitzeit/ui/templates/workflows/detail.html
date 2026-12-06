@@ -161,14 +161,16 @@ function renderResult(r) {
     }
     const source = res.from === 'result' ? `From <code>result: ${esc(pretty(res.reference))}</code>`
                  : res.from === 'leaves' ? 'From the tasks nothing depends on (the definition has no <code>result:</code>)' : '';
-    document.getElementById('rd-result').innerHTML = (source ? `<p class="rd-muted">${source}</p>` : '') +
+    const inStrip = res.available && 'value' in res;                // the source goes into the box's header strip
+    document.getElementById('rd-result').innerHTML = (source && !inStrip ? `<p class="rd-muted">${source}</p>` : '') +
         `<div id="rd-result-box">${body}</div>`;
     holders.forEach(([id, value]) => jsonView(document.getElementById(id), value));
     const textAnchor = document.getElementById('rd-result-text-json');
     if (textAnchor) showEmbeddedJson(textAnchor, res.value);            // JSON inside a text result
     // long: at a set height, scrolling; icons: expand / collapse, the value formatted in its own tab
     collapsible(document.getElementById('rd-result-box'),
-                {link: res.available ? `/workflows/${encodeURIComponent(RUN_ID)}/result/view` : null,
+                {label: inStrip ? source : '',
+                 link: res.available ? `/workflows/${encodeURIComponent(RUN_ID)}/result/view` : null,
                  tree: res.available && 'value' in res ? jsonOf(res.value) : undefined,
                  copy: !res.available ? null : 'value' in res ? pretty(res.value) : async () => {     // large: the whole
                      const response = await fetch(api('/result'));

@@ -57,10 +57,11 @@
   from here (for a map or loop instance: from its map or loop). New
   `GET /tasks/{id}/definition`.
 - **Long views stay short.** A long result (run and task) is shown at a set
-  height and scrolls inside; small icons at its top right expand / collapse
-  it, copy it (the whole value, also of a large result shown as a preview)
-  and open it in its own tab (they stay in sight while an expanded result is
-  scrolled). Copying also works where the browser has no clipboard API
+  height and scrolls inside; a slim header strip on top says what it holds
+  (where the result comes from, its kind and size, "Answer") and carries the
+  icons - text / tree, expand / collapse, copy (the whole value, also of a
+  large result shown as a preview), open in its own tab; it stays in sight
+  while the result is scrolled. Copying also works where the browser has no clipboard API
   (plain http to another host).
 - **A result in its own tab, formatted** (`/workflows/<id>/result/view`,
   `/tasks/<id>/result/view`): highlighted JSON - a text that is itself JSON

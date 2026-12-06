@@ -24,7 +24,7 @@ function agentDetailHtml(a) {
     if (a.prompt) body += textBlock('Prompt', a.prompt);
     if ((a.tools_offered || []).length) body += `<p class="rd-muted">Tools offered: ${a.tools_offered.map(t => `<code>${esc(t)}</code>`).join(', ')}</p>`;
     if ((a.tool_calls || []).length) body += `<div class="ag-block"><div class="ag-label">Tool calls</div>${a.tool_calls.map(c => `<div><code>${esc(callText(c))}</code></div>`).join('')}</div>`;
-    if (a.answer && a.answer.text) body += `<div class="ag-block"><div class="ag-label">Answer${a.exit_code !== undefined && a.exit_code !== null ? ` <span class="rd-muted">(exit code ${esc(a.exit_code)})</span>` : ''}</div><div class="ag-answer-box"></div></div>`;
+    if (a.answer && a.answer.text) body += '<div class="ag-block"><div class="ag-answer-box"></div></div>';   // "Answer": in its header strip
     if (a.stderr && a.stderr.text) body += textBlock('stderr', a.stderr);
     if (a.error) body += `<div class="ag-block"><div class="ag-label">Error</div><pre class="code-block error">${esc(a.error)}</pre></div>`;
     return body || '<p class="rd-muted">Nothing recorded yet.</p>';
@@ -37,5 +37,6 @@ function fillAgentAnswer(container, a) {
     const text = a.answer.text, data = jsonOf(text);
     if (data !== undefined) codeView(box, JSON.stringify(data, null, 2));
     else box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`;
-    collapsible(box, {copy: text, tree: data, link: `/tasks/${encodeURIComponent(a.task_id)}/result/view`});
+    const exit = a.exit_code !== undefined && a.exit_code !== null ? ` · exit code ${esc(a.exit_code)}` : '';
+    collapsible(box, {label: `<strong>Answer</strong>${exit}`, copy: text, tree: data, link: `/tasks/${encodeURIComponent(a.task_id)}/result/view`});
 }

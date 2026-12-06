@@ -337,7 +337,7 @@ function gzMarkView(container, view) {
 }
 
 function collapsible(box, {maxRem = document.body.classList.contains('embedded') ? 24 : 32, link = null, copy = null,
-                           tree = undefined} = {}) {
+                           tree = undefined, label = ''} = {}) {
     if (!box || box.dataset.collapsible) return;
     box.dataset.collapsible = '1';
     box.classList.add('gz-collapsible', 'gz-collapsed');
@@ -345,7 +345,8 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
     const tools = document.createElement('div');
     tools.className = 'gz-tools';
     const treeable = tree !== undefined && tree !== null && typeof tree === 'object' && typeof jsonTree === 'function';
-    tools.innerHTML = `<span class="gz-tools-inner">${treeable ? GZ_VIEW_BUTTONS : ''
+    // label: what the box holds (HTML, escaped by the caller) - left in the header strip
+    tools.innerHTML = `<span class="gz-tools-label">${label}</span><span class="gz-tools-inner">${treeable ? GZ_VIEW_BUTTONS : ''
         }<button type="button" class="gz-tool" data-gz="toggle"></button>${copy !== null
         ? `<button type="button" class="gz-tool" data-gz="copy" title="Copy to the clipboard" aria-label="Copy to the clipboard">${GZ_ICONS.copy}</button>` : ''}${link
         ? `<a class="gz-tool" href="${esc(link)}" target="_blank" title="Open in a new tab" aria-label="Open in a new tab">${GZ_ICONS.open}</a>` : ''}</span>`;
@@ -378,7 +379,7 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
         const tall = (collapsed ? box.scrollHeight : box.getBoundingClientRect().height) > limit() + 24;
         box.classList.toggle('gz-collapse-needed', tall);
         toggle.hidden = !tall;
-        tools.hidden = !tall && !link && !copyButton && !viewButton;
+        tools.hidden = !tall && !link && !copyButton && !viewButton && !label;
         toggle.innerHTML = collapsed ? GZ_ICONS.expand : GZ_ICONS.collapse;
         toggle.title = collapsed ? 'Expand - show all' : 'Collapse';
         toggle.setAttribute('aria-label', toggle.title);

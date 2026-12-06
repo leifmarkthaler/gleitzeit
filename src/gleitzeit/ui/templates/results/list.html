@@ -168,11 +168,11 @@ async function fillDetail(id) {
     }
     const value = res.value;
     const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-    cell.innerHTML = `${source ? `<p class="rl-muted rs-source">${source}</p>` : ''}<div class="rs-box"></div>`;
+    cell.innerHTML = '<div class="rs-box"></div>';                // the source: in the box's header strip
     const box = cell.querySelector('.rs-box');
     if (value !== null && typeof value === 'object') codeView(box, text);
     else { box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`; showEmbeddedJson(box, value); }
-    collapsible(box, {link: `/workflows/${encodeURIComponent(id)}/result/view`, copy: text, tree: jsonOf(value)});
+    collapsible(box, {label: source, link: `/workflows/${encodeURIComponent(id)}/result/view`, copy: text, tree: jsonOf(value)});
 }
 
 function toggle(id) {
