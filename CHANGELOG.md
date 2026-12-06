@@ -37,6 +37,10 @@
   `map: ${item.field}` in a map's body) was refused at submit with a
   misleading message ("add depends_on: [item]"). It works now; at the top
   level the message says that `${item}` is only defined in a map's body.
+- **Every closed browser tab logged an ERROR** in the API ("Error processing
+  WebSocket message: (1000, ...)" - code 1000 is a normal close). A client
+  closing is logged at debug level now; a message that is not JSON is
+  answered with an error and the connection stays (it used to end it).
 - `restart_process` (process manager) restarted a process without the
   environment and working directory it was started with (unused by Gleitzeit
   itself - workers are restarted with their full settings).

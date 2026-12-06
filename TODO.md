@@ -41,7 +41,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - Automatic scaling of worker processes (discussed, not built; `count` in
   gleitzeit.yaml is fixed).
 - Per-completion reads that grow with the run's size (outcome sets).
-- Log noise when a WebSocket closes.
 - The shipped gleitzeit.yaml still has keys nothing reads (listed under "Not
   read" in docs/configuration.md) - remove them or make them work.
 

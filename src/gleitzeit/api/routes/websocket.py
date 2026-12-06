@@ -57,7 +57,18 @@ async def websocket_events(websocket: WebSocket):
         while True:
             try:
                 data = await websocket.receive_json()
+            except WebSocketDisconnect:
+                raise                      # the client went away - normal, not an error
+            except ValueError:
+                # not JSON: tell the client, keep the connection
+                logger.warning("WebSocket message that is not JSON - ignored")
+                await websocket.send_json({"type": "error", "message": "messages must be JSON"})
+                continue
+            if not isinstance(data, dict):
+                await websocket.send_json({"type": "error", "message": "messages must be JSON objects"})
+                continue
 
+            try:
                 if data.get("action") == "subscribe":
                     # Update client filters
                     filters = data.get("workflow_ids", []) + data.get("task_ids", [])
@@ -73,12 +84,16 @@ async def websocket_events(websocket: WebSocket):
                     # Respond to ping
                     await websocket.send_json({"type": "pong"})
 
+            except WebSocketDisconnect:
+                raise
             except Exception as e:
                 logger.error(f"Error processing WebSocket message: {e}")
                 break
 
     except WebSocketDisconnect:
-        logger.info("WebSocket client disconnected")
+        # every closed browser tab - it used to be logged as an ERROR (the
+        # message loop caught the disconnect: "Error processing ...: (1000, '')")
+        logger.debug("WebSocket client disconnected")
     except Exception as e:
         logger.error(f"WebSocket error: {e}")
     finally:
