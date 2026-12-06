@@ -92,3 +92,6 @@ testlogging/
 
 # built by examples/agentic/14_rag.py index
 examples/agentic/docs-index.json
+
+# test applications - local only
+playground/
