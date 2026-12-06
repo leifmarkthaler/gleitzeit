@@ -224,3 +224,26 @@ async def test_a_tasks_definition_is_its_node_in_the_run_graph():
     async with aiohttp.ClientSession(headers={"X-API-Key": load_token()}) as s:
         async with s.get(f"{API_URL}/tasks/nope/definition") as r:
             assert r.status == 404
+
+
+@pytest.mark.api
+async def test_a_result_preview_for_a_list():
+    """GET /workflows/{id}/result?preview=N: the beginning instead of the value
+    (text as it is, anything else as compact JSON), the whole size, kind, cut -
+    the Results list shows a line per run without loading large results."""
+    wf, _, _, _ = await submit({"name": "pv", "tasks": [py("text", "result = 'x' * 5000"),
+                                                        py("data", "result = {'a': [1, 2]}")],
+                               "result": {"text": "${text}", "data": "${data}"}})
+    txt, _, _, _ = await submit({"name": "pv-text", "tasks": [py("t", "result = 'hello'")], "result": "${t}"})
+    bad, _, _, _ = await submit({"name": "pv-bad", "tasks": [py("t", "raise ValueError('x')", retry={"max_attempts": 1})],
+                                 "result": "${t}"})
+    async with GleitzeitClient(API_URL) as c:
+        p = await c._request("GET", f"/workflows/{wf}/result", params={"preview": 50})
+        t = await c._request("GET", f"/workflows/{txt}/result", params={"preview": 50})
+        b = await c._request("GET", f"/workflows/{bad}/result", params={"preview": 50})
+        big = await c._request("GET", f"/workflows/{wf}/result", params={"preview": 99999})
+    assert "value" not in p and p["kind"] == "json" and p["cut"] is True and len(p["preview"]) == 50
+    assert p["preview"].startswith('{"text": "xxx') and p["size"] > 5000
+    assert t == {**t, "kind": "text", "preview": "hello", "cut": False, "size": 5, "available": True}
+    assert b["available"] is False and "value" not in b and "preview" not in b and "t failed" in str(b.get("reason") or b.get("missing"))
+    assert len(big["preview"]) == 2000                  # at most 2000 characters

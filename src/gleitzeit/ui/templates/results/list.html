@@ -1,0 +1,215 @@
+{% extends "base.html" %}
+
+{% block title %}Results - Gleitzeit{% endblock %}
+
+{% block content %}
+<div class="container rl">
+    <div class="rl-head">
+        <h1>Results</h1>
+        <div class="rl-tools">
+            <input id="rl-search" type="search" placeholder="Search name or run id" autocomplete="off">
+            <label class="rl-check" title="Runs submitted by the test suite (label: test)">
+                <input type="checkbox" id="rl-show-test"> Show test runs</label>
+            <button class="btn btn-secondary btn-sm" onclick="loadRuns()">Refresh</button>
+        </div>
+    </div>
+    <div class="rl-chips" id="rl-chips">
+        <button data-status="" class="active">All</button>
+        <button data-status="completed">Completed</button>
+        <button data-status="failed">Failed</button>
+        <button data-status="cancelled">Cancelled</button>
+    </div>
+
+    <div class="rl-card">
+        <table class="rl-table rs-table">
+            <thead><tr><th class="rl-toggle-col"></th><th class="rs-run-col">Run</th><th>Result</th>
+                       <th class="num rs-size-col">Size</th><th class="rs-when-col">Finished</th></tr></thead>
+            <tbody id="rl-body"><tr><td colspan="5" class="rl-muted">Loading…</td></tr></tbody>
+        </table>
+        <div class="rl-more" id="rl-more" hidden><button class="btn btn-secondary btn-sm" onclick="showMore()">Show more</button>
+            <span class="rl-muted" id="rl-count"></span></div>
+    </div>
+</div>
+
+<style>
+.rs-table { table-layout: fixed; }
+.rs-run-col { width: 15rem; }
+.rs-size-col { width: 6rem; }
+.rs-when-col { width: 9.5rem; }
+.rs-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; color: #047857;
+              white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-preview.json { color: var(--text-primary, #1e293b); }
+.rs-missing { color: var(--text-secondary); font-style: italic; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-loading { color: var(--text-tertiary, #94a3b8); }
+.rl-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rs-detail > td { padding: 0.5rem 1rem 1rem 3.25rem; background: var(--rl-open-bg); box-shadow: inset 3px 0 0 var(--primary-color);
+                  border-bottom: 1px solid var(--rl-open-border); }
+.rs-detail .rs-box { background: var(--bg-primary, #fff); border-radius: 0.375rem; }
+.rs-source { margin: 0 0 0.4rem; }
+</style>
+
+<script>
+const PAGE = 25;
+const FINAL = {{ WORKFLOW_FINAL|tojson }};        // core/statuses.py: only finished runs have a result
+const GROUPS = {completed: ['completed', 'completed_with_skips'], failed: ['failed', 'completed_with_failures'],
+                cancelled: ['cancelled']};
+let runs = [], shown = PAGE, status = '';
+const open = new Set();
+const previews = new Map();                        // run id -> its result's preview (GET .../result?preview=)
+
+function listWhen(value) {
+    if (!value) return '';
+    const d = serverTime(value);
+    if (isNaN(d)) return esc(value);
+    const p = n => String(n).padStart(2, '0');
+    return `<span title="${esc(d.toISOString())} UTC">${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}</span>`;
+}
+const idOf = w => w.workflow_id || w.id || '';
+
+async function loadRuns() {
+    try {
+        const response = await fetch('/api/workflows/list?limit=1000', {cache: 'no-cache'});
+        runs = ((await response.json()).workflows || []).filter(w => FINAL.includes(w.status));
+        render();
+    } catch (e) {
+        document.getElementById('rl-body').innerHTML = `<tr><td colspan="5" class="rl-muted">Runs not loaded: ${esc(e.message)}</td></tr>`;
+    }
+}
+
+function filtered() {
+    const q = document.getElementById('rl-search').value.trim().toLowerCase();
+    const showTest = document.getElementById('rl-show-test').checked;
+    return runs.filter(w => (showTest || !(w.labels || []).includes('test')) &&
+                            (!status || (GROUPS[status] || [status]).includes(w.status)) &&
+                            (!q || (w.name || '').toLowerCase().includes(q) || idOf(w).toLowerCase().includes(q)));
+}
+
+function previewCell(id) {
+    const p = previews.get(id);
+    if (!p) return '<span class="rs-loading">…</span>';
+    if (p.error) return `<span class="rs-missing">${esc(p.error)}</span>`;
+    if (!p.available) {
+        const why = p.missing ? Object.entries(p.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : p.reason;
+        return `<span class="rs-missing" title="${esc(why)}">not available: ${esc(why)}</span>`;
+    }
+    const text = p.preview + (p.cut ? '…' : '');
+    return `<div class="rs-preview ${p.kind === 'json' ? 'json' : ''}" title="${esc(text.slice(0, 300))}">${esc(text)}</div>`;
+}
+const sizeCell = id => { const p = previews.get(id); return p && p.available ? sizeText(p.size) : ''; };
+
+function render() {
+    const list = filtered();
+    const body = document.getElementById('rl-body');
+    if (!list.length) {
+        body.innerHTML = '<tr><td colspan="5" class="rl-muted">No results.</td></tr>';
+        document.getElementById('rl-more').hidden = true;
+        return;
+    }
+    const page = list.slice(0, shown);
+    body.innerHTML = page.map(w => {
+        const id = idOf(w), isOpen = open.has(id);
+        return `<tr class="rl-row${isOpen ? ' open' : ''}" data-run="${esc(id)}">
+              <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
+              <td class="rl-name" title="${esc(w.name || '')} - ${esc(w.status)}">${esc(w.name || 'unnamed')}${(w.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}
+                  <a href="/workflows?open=${esc(encodeURIComponent(id))}" title="The run" onclick="event.stopPropagation()">↗</a></td>
+              <td class="rs-cell" data-preview="${esc(id)}">${previewCell(id)}</td>
+              <td class="num" data-size="${esc(id)}">${sizeCell(id)}</td>
+              <td>${listWhen(w.completed_at || w.created_at)}</td></tr>` + (isOpen ? detailRow(id) : '');
+    }).join('');
+    document.getElementById('rl-more').hidden = list.length <= shown;
+    document.getElementById('rl-count').textContent = `${Math.min(shown, list.length)} of ${list.length}`;
+    page.forEach(w => { if (open.has(idOf(w))) fillDetail(idOf(w)); });
+    loadPreviews(page.map(idOf).filter(id => !previews.has(id)));
+}
+
+// the previews of the rows in sight, a few at a time
+async function loadPreviews(ids) {
+    const queue = ids.slice();
+    const worker = async () => {
+        while (queue.length) {
+            const id = queue.shift();
+            try {
+                const response = await fetch(`/api/workflows/${encodeURIComponent(id)}/result?preview=240`);
+                const data = await response.json();
+                previews.set(id, response.ok ? data : {error: data.detail || response.statusText});
+            } catch (e) {
+                previews.set(id, {error: e.message});
+            }
+            const cell = document.querySelector(`td[data-preview="${CSS.escape(id)}"]`);
+            if (cell) cell.innerHTML = previewCell(id);
+            const size = document.querySelector(`td[data-size="${CSS.escape(id)}"]`);
+            if (size) size.innerHTML = sizeCell(id);
+        }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+}
+
+// an opened row: the whole result, in the same box as on the run page (text / tree, expand, copy, open)
+const detailRow = id => `<tr class="rs-detail" data-detail="${esc(id)}"><td colspan="5"><div class="rl-muted">Loading…</div></td></tr>`;
+
+async function fillDetail(id) {
+    const cell = document.querySelector(`tr.rs-detail[data-detail="${CSS.escape(id)}"] > td`);
+    if (!cell || cell.dataset.filled) return;
+    cell.dataset.filled = '1';
+    let res;
+    try {
+        const response = await fetch(`/api/workflows/${encodeURIComponent(id)}/result`);
+        res = await response.json();
+        if (!response.ok) throw new Error(res.detail || response.statusText);
+    } catch (e) {
+        cell.innerHTML = `<p class="rl-muted">Not loaded: ${esc(e.message)}</p>`;
+        return;
+    }
+    const source = res.from === 'result' ? `From <code>result: ${esc(typeof res.reference === 'string' ? res.reference : JSON.stringify(res.reference))}</code>`
+                 : res.from === 'leaves' ? 'From the tasks nothing depends on' : '';
+    if (!res.available) {
+        const why = res.missing ? Object.entries(res.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : res.reason;
+        cell.innerHTML = `${source ? `<p class="rl-muted rs-source">${source}</p>` : ''}<p>Not available: ${esc(why)}</p>
+            <p class="rl-muted"><a href="/workflows?open=${esc(encodeURIComponent(id))}">The run</a> - its tasks and what went wrong.</p>`;
+        return;
+    }
+    const value = res.value;
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    cell.innerHTML = `${source ? `<p class="rl-muted rs-source">${source}</p>` : ''}<div class="rs-box"></div>`;
+    const box = cell.querySelector('.rs-box');
+    if (value !== null && typeof value === 'object') codeView(box, text);
+    else { box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`; showEmbeddedJson(box, value); }
+    collapsible(box, {link: `/workflows/${encodeURIComponent(id)}/result/view`, copy: text, tree: jsonOf(value)});
+}
+
+function toggle(id) {
+    const row = document.querySelector(`tr.rl-row[data-run="${CSS.escape(id)}"]`);
+    if (!row) return;
+    const button = row.querySelector('.rl-toggle');
+    if (open.has(id)) {
+        open.delete(id);
+        row.classList.remove('open');
+        button.textContent = '+'; button.setAttribute('aria-expanded', 'false');
+        const detail = document.querySelector(`tr.rs-detail[data-detail="${CSS.escape(id)}"]`);
+        if (detail) detail.remove();
+    } else {
+        open.add(id);
+        row.classList.add('open');
+        button.textContent = '−'; button.setAttribute('aria-expanded', 'true');
+        row.insertAdjacentHTML('afterend', detailRow(id));
+        fillDetail(id);
+    }
+}
+
+document.getElementById('rl-body').addEventListener('click', event => {
+    const row = event.target.closest('tr.rl-row');
+    if (row && !event.target.closest('a')) toggle(row.dataset.run);
+});
+document.getElementById('rl-search').addEventListener('input', () => { shown = PAGE; render(); });
+document.getElementById('rl-show-test').addEventListener('change', () => { shown = PAGE; render(); });
+document.querySelectorAll('#rl-chips button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('#rl-chips button').forEach(x => x.classList.toggle('active', x === b));
+    status = b.dataset.status; shown = PAGE; render();
+}));
+function showMore() { shown += PAGE; render(); }
+
+// new results by themselves - only while no result is open (redrawing would close it)
+setInterval(() => { if (!open.size && !document.hidden) loadRuns(); }, 15000);
+document.addEventListener('DOMContentLoaded', loadRuns);
+</script>
+{% endblock %}

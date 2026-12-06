@@ -241,6 +241,13 @@ async def runs_redirect(workflow_id: Optional[str] = None):
     return RedirectResponse(url=f"/workflows/{workflow_id}" if workflow_id else "/workflows", status_code=301)
 
 
+@app.get("/results", response_class=HTMLResponse)
+async def results_list(request: Request):
+    """The results of the newest runs: a preview per run, a row opens the result in place"""
+    context = await get_base_context(request)
+    return templates.TemplateResponse(request, "results/list.html", context)
+
+
 @app.get("/tasks", response_class=HTMLResponse)
 async def tasks_list(request: Request):
     """Tasks list page"""
@@ -738,9 +745,10 @@ async def api_workflow_report(workflow_id: str):
 
 
 @app.get("/api/workflows/{workflow_id}/result")
-async def api_workflow_result(workflow_id: str):
-    """The run's result in full (the report has a preview of a large one)"""
-    return await _forward_get(f"/workflows/{workflow_id}/result")
+async def api_workflow_result(workflow_id: str, preview: int = 0):
+    """The run's result in full (the report has a preview of a large one);
+    `preview=N`: only its beginning (the Results list)"""
+    return await _forward_get(f"/workflows/{workflow_id}/result" + (f"?preview={preview}" if preview > 0 else ""))
 
 
 @app.get("/workflows/{workflow_id}/result/view", response_class=HTMLResponse)

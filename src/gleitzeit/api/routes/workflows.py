@@ -702,14 +702,29 @@ async def _run_manifest(redis, workflow_id: str):
 async def get_workflow_result(
     workflow_id: str,
     raw: bool = False,
+    preview: int = 0,
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """The run's result in full (the report shows a preview above 64 KB):
     {"from", "reference", "available", "value" | "reason" / "missing"}. `raw=true`
-    gives only the value - a text as text, anything else as JSON - to open or save."""
+    gives only the value - a text as text, anything else as JSON - to open or save.
+    `preview=N` (characters, at most 2000): instead of the value its beginning -
+    `preview` (a text as it is, anything else as compact JSON), `size` (bytes of
+    the whole), `kind` ("text" or "json"), `cut` - for a list of results."""
     from ...core.report import run_result_of
     manifest, reader = await _run_manifest(redis, workflow_id)
     result = await run_result_of(manifest, reader=reader, archive=get_archive())
+    if preview > 0 and not raw:
+        result = dict(result)
+        if result.get("available"):
+            value = result.pop("value")
+            text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+            limit = min(preview, 2000)
+            result.update(preview=text[:limit], cut=len(text) > limit, size=len(text.encode("utf-8")),
+                          kind="text" if isinstance(value, str) else "json")
+        else:
+            result.pop("value", None)       # the available parts of a partial result - not for a preview
+        return result
     if not raw:
         return result
     if not result.get("available"):
