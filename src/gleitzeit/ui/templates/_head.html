@@ -1,0 +1,31 @@
+{# shared <head> of base.html and base_embed.html #}
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}Gleitzeit{% endblock %}</title>
+
+    <!-- HTMX -->
+    <!-- htmx 1.9.10, shipped with Gleitzeit (no CDN: works offline, nothing loaded from third parties) -->
+    <script src="/static/vendor/htmx-1.9.10.min.js"></script>
+
+    <!-- Custom CSS -->
+    <!-- CodeMirror's styles first: main.css sets the JSON colours over them -->
+    <link rel="stylesheet" href="/static/codemirror/codemirror.min.css">
+    <link rel="stylesheet" href="/static/css/main.css?v=2">
+
+    <script>
+        // HTML-escape a value before interpolating it into markup (innerHTML etc.).
+        function esc(value) {
+            if (value === null || value === undefined) return '';
+            return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+                                .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+        }
+        // Server timestamps are UTC without a zone marker ("2026-12-02T18:20:41");
+        // new Date() would read them as local time
+        function serverTime(value) {
+            if (typeof value === 'string' && /^\d{4}-\d\d-\d\d[T ][\d:.]+$/.test(value.trim())) {
+                return new Date(value.trim().replace(' ', 'T') + 'Z');
+            }
+            return new Date(value);
+        }
+    </script>
+

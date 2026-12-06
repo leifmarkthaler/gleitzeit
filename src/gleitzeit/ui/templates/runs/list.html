@@ -1,0 +1,177 @@
+{% extends "base.html" %}
+
+{% block title %}Runs - Gleitzeit{% endblock %}
+
+{% block content %}
+<div class="container rl">
+    <div class="rl-head">
+        <h1>Runs</h1>
+        <div class="rl-tools">
+            <input id="rl-search" type="search" placeholder="Search name or run id" autocomplete="off">
+            <button class="btn btn-secondary btn-sm" onclick="loadRuns()">Refresh</button>
+        </div>
+    </div>
+    <div class="rl-chips" id="rl-chips">
+        <button data-status="" class="active">All</button>
+        <button data-status="running">Running</button>
+        <button data-status="failed">Failed</button>
+        <button data-status="completed">Completed</button>
+        <button data-status="cancelled">Cancelled</button>
+    </div>
+
+    <div class="rl-card">
+        <table class="rl-table">
+            <thead><tr><th class="rl-toggle-col"></th><th>Name</th><th>Status</th><th class="num">Tasks</th>
+                       <th>Submitted</th><th>Run</th></tr></thead>
+            <tbody id="rl-body"><tr><td colspan="6" class="rl-muted">Loading…</td></tr></tbody>
+        </table>
+        <div class="rl-more" id="rl-more" hidden><button class="btn btn-secondary btn-sm" onclick="showMore()">Show more</button>
+            <span class="rl-muted" id="rl-count"></span></div>
+    </div>
+</div>
+
+<style>
+.rl { padding-top: 1.5rem; }
+.rl [hidden] { display: none !important; }
+.rl-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.rl-head h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
+.rl-tools { display: flex; gap: 0.5rem; }
+.rl-tools input { padding: 0.4rem 0.7rem; border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.375rem; min-width: 16rem; }
+.rl-chips { display: flex; gap: 0.4rem; margin: 1rem 0; flex-wrap: wrap; }
+.rl-chips button { border: 1px solid var(--border-color, #e2e8f0); background: var(--bg-primary); border-radius: 999px;
+                   padding: 0.2rem 0.8rem; font-size: 0.85rem; cursor: pointer; color: var(--text-secondary); }
+.rl-chips button.active { background: var(--primary-color); border-color: var(--primary-color); color: white; }
+.rl-card { background: var(--bg-primary); border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.5rem; overflow: hidden; }
+.rl-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.rl-table th { text-align: left; color: var(--text-secondary); font-weight: 500; padding: 0.6rem 0.75rem;
+               border-bottom: 1px solid var(--border-color, #e2e8f0); background: var(--bg-secondary); }
+.rl-table td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--bg-tertiary); vertical-align: middle; }
+.rl-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.rl-row { cursor: pointer; }
+.rl-row:hover { background: var(--bg-secondary); }
+.rl-row.open { background: var(--bg-secondary); }
+.rl-toggle-col { width: 2.5rem; }
+.rl-toggle { width: 1.6rem; height: 1.6rem; border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.3rem;
+             background: var(--bg-primary); cursor: pointer; line-height: 1; font-size: 1rem; color: var(--text-secondary); }
+.rl-row.open .rl-toggle { color: var(--primary-color); border-color: var(--primary-color); }
+.rl-name { font-weight: 500; }
+.rl-name a { color: var(--text-tertiary); text-decoration: none; margin-left: 0.35rem; font-weight: normal; }
+.rl-name a:hover { color: var(--primary-color); }
+.rl-id { font-family: monospace; font-size: 0.8rem; color: var(--text-tertiary); }
+.rl-muted { color: var(--text-secondary); font-size: 0.85rem; }
+.rl-detail > td { padding: 0 0.75rem 0.75rem 3.25rem; background: var(--bg-secondary); }
+.rl-detail iframe { width: 100%; border: 0; height: 24rem; display: block; background: transparent; }
+.rl-more { display: flex; gap: 1rem; align-items: center; padding: 0.75rem; }
+.rl-badge { display: inline-block; border-radius: 999px; padding: 0.1rem 0.6rem; font-size: 0.78rem; font-weight: 600;
+            background: rgba(100, 116, 139, 0.12); color: #475569; white-space: nowrap; }
+.rl-badge.completed, .rl-badge.completed_with_skips { background: rgba(34, 197, 94, 0.12); color: #15803d; }
+.rl-badge.failed { background: rgba(239, 68, 68, 0.12); color: #b91c1c; }
+.rl-badge.running, .rl-badge.pending, .rl-badge.waiting, .rl-badge.queued, .rl-badge.submitted, .rl-badge.loaded
+          { background: rgba(59, 130, 246, 0.12); color: #1d4ed8; }
+.rl-archived { font-size: 0.72rem; color: var(--text-tertiary); border: 1px solid var(--border-color, #e2e8f0);
+               border-radius: 999px; padding: 0 0.45rem; margin-left: 0.4rem; }
+</style>
+
+<script>
+const PAGE = 25;
+const RUNNING = ['running', 'pending', 'waiting', 'queued', 'submitted', 'loaded', 'scheduled', 'retrying'];
+const GROUPS = {completed: ['completed', 'completed_with_skips'], running: RUNNING, failed: ['failed'], cancelled: ['cancelled']};
+let runs = [], shown = PAGE, status = '';
+const open = new Set();
+
+function when(value) {
+    if (!value) return '';
+    const d = serverTime(value);
+    if (isNaN(d)) return esc(value);
+    const p = n => String(n).padStart(2, '0');
+    return `<span title="${esc(d.toISOString())} UTC">${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}</span>`;
+}
+const badge = s => `<span class="rl-badge ${esc(s)}">${esc((s || 'unknown').replace(/_/g, ' '))}</span>`;
+const idOf = w => w.workflow_id || w.id || '';
+
+async function loadRuns() {
+    try {
+        const response = await fetch('/api/workflows/list?limit=1000', {cache: 'no-cache'});
+        runs = (await response.json()).workflows || [];
+        render();
+    } catch (e) {
+        document.getElementById('rl-body').innerHTML = `<tr><td colspan="6" class="rl-muted">Runs not loaded: ${esc(e.message)}</td></tr>`;
+    }
+}
+
+function filtered() {
+    const q = document.getElementById('rl-search').value.trim().toLowerCase();
+    return runs.filter(w => (!status || (GROUPS[status] || [status]).includes(w.status)) &&
+                            (!q || (w.name || '').toLowerCase().includes(q) || idOf(w).toLowerCase().includes(q)));
+}
+
+function render() {
+    const list = filtered();
+    const body = document.getElementById('rl-body');
+    if (!list.length) {
+        body.innerHTML = '<tr><td colspan="6" class="rl-muted">No runs.</td></tr>';
+        document.getElementById('rl-more').hidden = true;
+        return;
+    }
+    body.innerHTML = list.slice(0, shown).map(w => {
+        const id = idOf(w), isOpen = open.has(id);
+        return `<tr class="rl-row${isOpen ? ' open' : ''}" data-run="${esc(id)}">
+              <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
+              <td class="rl-name">${esc(w.name || 'unnamed')}${w.archived ? '<span class="rl-archived" title="In the archive - still readable and replayable">archived</span>' : ''}
+                  <a href="/runs/${esc(encodeURIComponent(id))}" title="Open the full page" onclick="event.stopPropagation()">↗</a></td>
+              <td>${badge(w.status)}</td>
+              <td class="num">${esc(w.task_count ?? (w.tasks || []).length ?? '')}</td>
+              <td>${when(w.created_at || w.submitted_at)}</td>
+              <td class="rl-id" title="${esc(id)}">${esc(id.replace(/^workflow-/, '').slice(0, 8))}</td></tr>` +
+            (isOpen ? detailRow(id) : '');
+    }).join('');
+    document.getElementById('rl-more').hidden = list.length <= shown;
+    document.getElementById('rl-count').textContent = `${Math.min(shown, list.length)} of ${list.length}`;
+}
+
+const detailRow = id => `<tr class="rl-detail" data-detail="${esc(id)}"><td colspan="6">
+    <iframe src="/runs/${esc(encodeURIComponent(id))}?embed=1" title="Run ${esc(id)}" loading="lazy"></iframe></td></tr>`;
+
+function toggle(id) {
+    const row = document.querySelector(`tr.rl-row[data-run="${CSS.escape(id)}"]`);
+    if (!row) return;
+    const button = row.querySelector('.rl-toggle');
+    if (open.has(id)) {
+        open.delete(id);
+        row.classList.remove('open');
+        button.textContent = '+'; button.setAttribute('aria-expanded', 'false');
+        const detail = document.querySelector(`tr.rl-detail[data-detail="${CSS.escape(id)}"]`);
+        if (detail) detail.remove();
+    } else {
+        open.add(id);
+        row.classList.add('open');
+        button.textContent = '−'; button.setAttribute('aria-expanded', 'true');
+        row.insertAdjacentHTML('afterend', detailRow(id));
+    }
+}
+
+document.getElementById('rl-body').addEventListener('click', event => {
+    const row = event.target.closest('tr.rl-row');
+    if (row && !event.target.closest('a')) toggle(row.dataset.run);
+});
+
+// an embedded run says how tall it is: its row grows with it
+window.addEventListener('message', event => {
+    if (event.origin !== location.origin || !event.data || !event.data.gzRun) return;
+    const frame = document.querySelector(`tr.rl-detail[data-detail="${CSS.escape(event.data.gzRun)}"] iframe`);
+    if (frame) frame.style.height = `${Math.max(120, event.data.height)}px`;
+});
+
+document.getElementById('rl-search').addEventListener('input', () => { shown = PAGE; render(); });
+document.querySelectorAll('#rl-chips button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('#rl-chips button').forEach(x => x.classList.toggle('active', x === b));
+    status = b.dataset.status; shown = PAGE; render();
+}));
+function showMore() { shown += PAGE; render(); }
+
+// refresh by itself only while no run is open - redrawing would reload the open runs
+// (an open run refreshes itself while it runs)
+setInterval(() => { if (!open.size && !document.hidden) loadRuns(); }, 10000);
+document.addEventListener('DOMContentLoaded', loadRuns);
+</script>
+{% endblock %}

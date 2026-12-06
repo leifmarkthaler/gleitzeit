@@ -1,9 +1,9 @@
-{% extends "base.html" %}
+{% extends "base_embed.html" if embed else "base.html" %}
 
 {% block title %}Run {{ workflow_id[9:17] if workflow_id.startswith('workflow-') else workflow_id[:8] }} - Gleitzeit{% endblock %}
 
 {% block content %}
-<div class="container rd">
+<div class="container rd{{ ' rd-embedded' if embed }}">
     <div id="rd-missing" class="rd-card" hidden>
         <p>No run <code>{{ workflow_id }}</code> - it may have been deleted. <a href="/runs">All runs</a></p>
     </div>
@@ -57,6 +57,11 @@
 
 <style>
 .rd { padding-top: 1.5rem; }
+body.embedded { background: transparent; }
+.rd-embedded { padding: 0.25rem 0 0.5rem; max-width: none; }
+.rd-embedded .rd-title { display: none; }        /* the list row shows name and status */
+.rd-embedded .rd-header { justify-content: flex-end; }
+.rd-embedded .CodeMirror-scroll { max-height: 28rem; }   /* in a list row: long JSON scrolls in place */
 .rd [hidden] { display: none !important; }      /* .btn sets display - hidden must win */
 .rd a { color: var(--primary-color); text-decoration: none; }
 .rd a:hover { text-decoration: underline; }
@@ -114,6 +119,16 @@
 
 <script>
 const RUN_ID = {{ workflow_id|tojson }};
+const EMBEDDED = {{ (embed or False)|tojson }};
+// embedded in the run list: tell it how tall the page is (the row grows with it)
+// - the content's height: the document's never shrinks below the frame's own height
+if (EMBEDDED && window.parent !== window) {
+    const content = () => document.querySelector('.rd');
+    const report = () => window.parent.postMessage(
+        {gzRun: RUN_ID, height: Math.ceil(content().getBoundingClientRect().height) + 8}, location.origin);
+    document.addEventListener('DOMContentLoaded', () => new ResizeObserver(report).observe(content()));
+}
+const go = url => { (window.top || window).location.href = url; };     // navigate the whole window
 const FINAL = ['completed', 'completed_with_skips', 'failed', 'cancelled'];
 let REPORT = null;
 const loaded = {};
@@ -432,7 +447,7 @@ async function post(path, body) {
     return data;
 }
 document.getElementById('rd-replay').addEventListener('click', async () => {
-    try { const data = await post('/replay'); location.href = `/runs/${encodeURIComponent(data.workflow_id)}`; }
+    try { const data = await post('/replay'); go(`/runs/${encodeURIComponent(data.workflow_id)}`); }
     catch (e) { alert(`Replay failed: ${e.message}`); }
 });
 document.getElementById('rd-retry').addEventListener('click', async () => {
@@ -445,7 +460,7 @@ document.getElementById('rd-cancel').addEventListener('click', async () => {
 async function deleteRun() {
     if (!confirm('Delete this run and everything recorded about it? This cannot be undone.')) return;
     const response = await fetch(api(''), {method: 'DELETE'});
-    if (response.ok) location.href = '/runs'; else alert('Delete failed');
+    if (response.ok) go('/runs'); else alert('Delete failed');
 }
 
 // while the run is not finished: refresh every 5 s

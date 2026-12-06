@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html lang="en">
+{# A page embedded in another (the run list opens a run in place): the same head
+   and scripts as base.html, no navigation, no footer; links open in the full window. #}
+<head>
+    {% include "_head.html" %}
+    <base target="_top">
+    {% block head %}{% endblock %}
+</head>
+<body class="embedded">
+    <main>
+        {% block content %}{% endblock %}
+    </main>
+    {% include "_scripts.html" %}
+    {% block scripts %}{% endblock %}
+</body>
+</html>

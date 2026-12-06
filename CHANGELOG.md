@@ -25,7 +25,9 @@
   name, status and actions at the top, the errors of a failed run first,
   tabs for result, tasks (map and loop instances folded), timeline,
   definition, history and logs; one time format. The old page stays for now
-  (it links to the new one).
+  (it links to the new one). Its list: one search box, status chips, and
+  each run opens in place (+ / −) into that view - several at once; ↗ opens
+  the full page.
 - **JSON is highlighted everywhere in the UI** - task configuration, input,
   result and errors, log details, both workflow pages (keys and values in
   their own colours, line numbers, full length). JSON inside a text - an

@@ -224,17 +224,19 @@ async def workflows_list(request: Request):
 
 @app.get("/runs", response_class=HTMLResponse)
 async def runs_list(request: Request):
-    """The workflow list, opening the new detail page (side by side with the old one)"""
+    """The run list: a run opens in place (the new detail page, embedded) - side by
+    side with the old workflow list"""
     context = await get_base_context(request)
-    context["detail_base"] = "/runs"
-    return templates.TemplateResponse(request, "workflows.html", context)
+    return templates.TemplateResponse(request, "runs/list.html", context)
 
 
 @app.get("/runs/{workflow_id}", response_class=HTMLResponse)
-async def run_detail(request: Request, workflow_id: str):
-    """The new workflow detail page - everything is loaded from the run's report"""
+async def run_detail(request: Request, workflow_id: str, embed: bool = False):
+    """The new workflow detail page - everything is loaded from the run's report.
+    `embed=1`: without navigation and footer, for opening a run in the run list."""
     context = await get_base_context(request)
     context["workflow_id"] = workflow_id
+    context["embed"] = embed
     return templates.TemplateResponse(request, "runs/detail.html", context)
 
 
