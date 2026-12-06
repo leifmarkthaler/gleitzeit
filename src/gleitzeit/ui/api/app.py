@@ -222,6 +222,22 @@ async def workflows_list(request: Request):
     return templates.TemplateResponse(request, "workflows.html", context)
 
 
+@app.get("/runs", response_class=HTMLResponse)
+async def runs_list(request: Request):
+    """The workflow list, opening the new detail page (side by side with the old one)"""
+    context = await get_base_context(request)
+    context["detail_base"] = "/runs"
+    return templates.TemplateResponse(request, "workflows.html", context)
+
+
+@app.get("/runs/{workflow_id}", response_class=HTMLResponse)
+async def run_detail(request: Request, workflow_id: str):
+    """The new workflow detail page - everything is loaded from the run's report"""
+    context = await get_base_context(request)
+    context["workflow_id"] = workflow_id
+    return templates.TemplateResponse(request, "runs/detail.html", context)
+
+
 @app.get("/tasks", response_class=HTMLResponse)
 async def tasks_list(request: Request):
     """Tasks list page"""

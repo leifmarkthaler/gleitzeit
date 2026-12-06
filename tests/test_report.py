@@ -154,3 +154,16 @@ async def test_unknown_run_and_format():
             await c.get_workflow_report("workflow-does-not-exist")
         with pytest.raises(Exception, match="format"):
             await c._request("GET", "/workflows/x/report", params={"format": "pdf"})
+
+
+@pytest.mark.api
+async def test_task_events_say_which_task():
+    """Stored events carry the task's id; the events route dropped it - no event
+    could be put with its task (the new workflow page's timeline needs it)."""
+    wf, _, _, _ = await submit({"name": "events", "tasks": [py("load", "result = 1"),
+                                                            py("parse", "result = 2", deps=["load"])]})
+    async with GleitzeitClient(API_URL) as c:
+        events = (await c._request("GET", f"/workflows/{wf}/events"))["events"]
+    started = [e for e in events if e["type"] == "task:started"]
+    assert sorted(e["task_name"] for e in started) == ["load", "parse"]
+    assert all(e["task_id"] for e in started)

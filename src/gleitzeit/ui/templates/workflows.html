@@ -148,6 +148,8 @@
 
 {% block scripts %}
     <script>
+const DETAIL_BASE = {{ (detail_base or '/workflows')|tojson }};   // /runs: the new detail page
+
         let ws = null;
         let wsReconnectTimeout = null;
         let currentPage = 0;
@@ -234,7 +236,7 @@
                 html += `<td><span class="badge badge-${esc(status)}">${esc(status)}</span></td>`;
                 html += `<td>${esc(taskCount)}</td>`;
                 html += `<td>${esc(createdLocal)}</td>`;
-                html += `<td><a href="/workflows/${esc(id)}" class="btn btn-primary btn-sm">View</a></td>`;
+                html += `<td><a href="${DETAIL_BASE}/${esc(id)}" class="btn btn-primary btn-sm">View</a></td>`;
                 html += '</tr>';
             });
 

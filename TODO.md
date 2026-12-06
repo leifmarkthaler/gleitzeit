@@ -46,6 +46,11 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - Automatic scaling of worker processes (discussed, not built; `count` in
   gleitzeit.yaml is fixed).
 - Per-completion reads that grow with the run's size (outcome sets).
+- **One source of events.** A run's events come from the event store
+  (`task:started`) and are also made from the tasks' state (`task_started`) -
+  the same moments twice; a failure is recorded twice (the executing worker,
+  then the retry worker with its decision). The new workflow page shows the
+  event store's events and merges the two failure rows.
 
 ## Configuration and docs
 

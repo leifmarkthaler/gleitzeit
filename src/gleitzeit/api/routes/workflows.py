@@ -865,6 +865,16 @@ async def get_workflow_events(
     # Look for events in the event stream
     events = []
 
+    async def task_names():
+        """{task id: name} - stored events carry the task's id (it used to be dropped
+        here, so no event could be put with its task)."""
+        try:
+            reader = await _history_reader(redis, workflow_id)
+            return {v: k for k, v in (await run_graph.task_keys(reader, workflow_id)).items()}
+        except Exception:
+            return {}
+    names = None
+
     # Try to construct event stream key directly using sharding
     try:
         # Try the sharded key first (EventStore pattern)
@@ -890,8 +900,11 @@ async def get_workflow_events(
                     data = json.loads(entry.get("data") or "{}")
                 except ValueError:
                     data = {}
+                names = names if names is not None else await task_names()
+                task_id = entry.get("task_id") or None
                 events.append({"type": entry.get("event_type", "unknown"), "timestamp": entry.get("timestamp", ""),
-                               "data": data, "message_id": entry.get("id"), "source": "workflow"})
+                               "data": data, "message_id": entry.get("id"), "source": "workflow",
+                               **({"task_id": task_id, "task_name": names.get(task_id)} if task_id else {})})
             events = select(events)
             return {"workflow_id": workflow_id, "archived": True, "events": events, "count": len(events)}
 
@@ -918,12 +931,16 @@ async def get_workflow_events(
                         except:
                             pass
 
+                    task_id = (data.get(b"task_id") or b"").decode() or None
+                    if task_id and names is None:
+                        names = await task_names()
                     events.append({
                         "type": event_type,
                         "timestamp": timestamp,
                         "data": event_data,
                         "message_id": msg_id.decode(),
-                        "source": "workflow"
+                        "source": "workflow",
+                        **({"task_id": task_id, "task_name": (names or {}).get(task_id)} if task_id else {})
                     })
                 except Exception as e:
                     logger.warning(f"Error parsing event: {e}")

@@ -45,6 +45,7 @@
             <div class="nav-menu">
                 <a href="/submit" class="nav-link {% if 'submit' in request.url.path %}active{% endif %}">Submit</a>
                 <a href="/workflows" class="nav-link {% if 'workflows' in request.url.path %}active{% endif %}">Workflows</a>
+                <a href="/runs" class="nav-link {% if request.url.path.startswith('/runs') %}active{% endif %}">Workflows (new)</a>
                 <a href="/tasks" class="nav-link {% if 'tasks' in request.url.path %}active{% endif %}">Tasks</a>
                 <a href="/logs" class="nav-link {% if 'logs' in request.url.path %}active{% endif %}">Logs</a>
                 <a href="/handlers" class="nav-link {% if 'handlers' in request.url.path or 'processes' in request.url.path or 'metrics' in request.url.path %}active{% endif %}">System</a>

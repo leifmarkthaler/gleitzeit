@@ -59,7 +59,7 @@ run.report_markdown()      # the same as Markdown
 | `definition` | `as_submitted` (also for a refused run) and its content address |
 | `result` | `from` (`result` or `leaves`), `reference`, `available`, `value` - or, above 64 KB, `preview` and `size`; `reason` / `missing` when not available |
 | `outcome` | the number of tasks per status, attempts, `errors` (task, error - cut at 2,000 characters - attempts, retry decision) |
-| `tasks` | every task, also map and loop instances: name, type, status, `duration_s`, attempts, `scope`, `added_by` (definition, map, loop, added) - without results (at most 1,000, then `tasks_omitted`) |
+| `tasks` | every task, also map and loop instances: name, `task_id`, type, status, `started_at`, `finished_at`, `duration_s`, attempts, `scope`, `added_by` (definition, map, loop, added) - without results (at most 1,000, then `tasks_omitted`) |
 | `history` | `versions`, `verified`, `problems`, `backup` (where there is an archive) |
 | `lineage` | `replay_of`, `replays` |
 

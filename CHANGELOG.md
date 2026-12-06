@@ -21,9 +21,17 @@
   succeeds).
 - **examples/agentic/14_rag_simple.py** - RAG in a few lines, before the full
   example.
+- **A new workflow page, to compare** (tab "Workflows (new)", `/runs/<id>`):
+  name, status and actions at the top, the errors of a failed run first,
+  tabs for result, tasks (map and loop instances folded), timeline,
+  definition, history and logs; one time format. The old page stays for now
+  (it links to the new one).
 
 ### Fixed
 
+- **Events did not say which task they belong to** - the events route dropped
+  the `task_id` every stored event has; they carry `task_id` and `task_name`
+  now.
 - **Log times were off by the machine's UTC offset** (an hour early in Central
   Europe; the UI showed 8:44 for an event at 9:44). `datetime.utcnow().timestamp()`
   reads UTC as local time; the same in the run-status and replay indexes

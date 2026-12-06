@@ -105,8 +105,11 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
             1 if status in ("completed", "failed") else 0)
         attempts_total += attempts
         end = ts.get("completed_at") or ts.get("failed_at") or ts.get("cancelled_at")
-        tasks.append({"name": entry["key"], "type": node.get("type") or (node.get("protocol") or "").split("/")[0] or None,
-                      "status": status, "duration_s": _seconds(ts.get("started_at") or ts.get("executed_at"), end),
+        begin = ts.get("started_at") or ts.get("executed_at")
+        tasks.append({"name": entry["key"], "task_id": entry["task_id"],
+                      "type": node.get("type") or (node.get("protocol") or "").split("/")[0] or None,
+                      "status": status, "started_at": begin, "finished_at": end,
+                      "duration_s": _seconds(begin, end),
                       "attempts": attempts, "scope": node.get("scope") or [],
                       "added_by": node.get("origin", "definition")})
         if status == "failed" or (ts.get("error") and status not in ("completed", "skipped")):
