@@ -58,10 +58,11 @@ async def submit(definition, timeout=60):
 
 @pytest.mark.api
 async def test_result_from_the_definition_and_the_report():
-    wf, status, report, md = await submit({"name": "rep", "tasks": [
+    definition = {"name": "rep", "tasks": [
         py("numbers", "result = list(range(10))"),
         py("stats", "result = {'total': sum(inputs['numbers']), 'n': len(inputs['numbers'])}", deps=["numbers"]),
-    ], "result": {"total": "${stats.total}", "first": "${numbers.0}"}})
+    ], "result": {"total": "${stats.total}", "first": "${numbers.0}"}}
+    wf, status, report, md = await submit(definition)
     assert status == "completed"
     assert report["report"] == 1 and report["run"]["id"] == wf and report["run"]["status"] == "completed"
     assert report["result"] == {"from": "result", "reference": {"total": "${stats.total}", "first": "${numbers.0}"},
@@ -69,7 +70,9 @@ async def test_result_from_the_definition_and_the_report():
     assert report["outcome"]["tasks"] == 2 and report["outcome"]["completed"] == 2 and report["outcome"]["errors"] == []
     assert [t["name"] for t in report["tasks"]] == ["numbers", "stats"]
     assert report["history"]["verified"] and report["describes"]["head"].startswith("sha256:")
-    assert report["definition"]["as_submitted"]["result"] == {"total": "${stats.total}", "first": "${numbers.0}"}
+    # exactly what was submitted - the history's v0 object, not the loaded form converted back
+    # (that said `protocol: python/v1` where the author wrote `type: python`)
+    assert report["definition"]["as_submitted"] == definition
     assert report["definition"]["address"].startswith("sha256:")
     assert md.startswith("# rep\n") and "## Result" in md and '"total": 45' in md
     async with GleitzeitClient(API_URL) as c:                          # computed: the same again

@@ -121,6 +121,14 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     if archive is not None and chain:
         history["backup"] = (await backup_status(view, archive, wf)).get("state")
 
+    # the definition as submitted: the history's v0 holds it, content-addressed - the
+    # very object its address names (the loaded form, converted back, says
+    # `protocol: shell/v1` where the author wrote `type: shell`)
+    address = (objects.get(chain[0]) or {}).get("definition") if chain else None
+    submitted = objects.get(address) if address else None
+    if submitted is None:
+        submitted = replay.submittable(definition) if definition else _refused(state)
+
     finished = state.get("completed_at") or state.get("failed_at") or state.get("cancelled_at")
     started = state.get("loaded_at") or state.get("started_at")
     report = {
@@ -131,8 +139,8 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
                 "started_at": started, "finished_at": finished,
                 "duration_s": _seconds(state.get("submitted_at") or started, finished),
                 "replay_of": state.get("replay_of")},
-        "definition": {"address": (objects.get(chain[0]) or {}).get("definition") if chain else None,
-                       "as_submitted": replay.submittable(definition) if definition else _refused(state)},
+        "definition": {"address": address,
+                       "as_submitted": submitted},
         "result": result,
         "outcome": {"tasks": len(entries), **dict(sorted(counts.items())), "attempts": attempts_total,
                     "errors": errors},
