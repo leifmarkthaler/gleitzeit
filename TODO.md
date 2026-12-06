@@ -80,6 +80,5 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   --refused`, by author / agent / model), exporting them as a data set
   (definition, validation errors, and the corrected version when the agent
   tried again - linked), so prompts and generators can be refined.
-- **The UI's Result and Definition sections** from the run's report
-  (docs/features/reports.md); then the optional per-workflow report template
-  (docs/design/reports.md, section 5).
+- The optional per-workflow report template (docs/design/reports.md,
+  section 5) - when a real report needs more than the built-in one.

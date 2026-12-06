@@ -12,7 +12,8 @@
   `gleitzeit report <id>`, `run.report` / `run.report_markdown()`. In Python,
   what the workflow function returns becomes `result:`. A run refused by
   validation keeps the definition it was submitted with, and its report says
-  why it was refused. docs/features/reports.md.
+  why it was refused. In the UI the workflow page shows the Result and the
+  Definition (it showed neither). docs/features/reports.md.
 
 - **Embeddings report the model's exact version.** `ollama/embeddings` with
   `input` (`gz.embed`) returns `model_digest` - asked from the same Ollama

@@ -73,5 +73,8 @@ A run refused by validation never started; its report has `rejected: true`,
 the validation error in `outcome.errors` and the definition as submitted -
 what was refused stays on record (a workflow an agent wrote, for instance).
 
-Design: [docs/design/reports.md](../design/reports.md). The UI's Result and
-Definition sections are next.
+**In the UI** the workflow page shows the **Result** (with where it comes
+from, the outcome in one line, a link to the Markdown report) and the
+**Definition** as submitted - for a refused run opened, with the reason.
+
+Design: [docs/design/reports.md](../design/reports.md).

@@ -21,7 +21,7 @@
             </div>
             <div class="info-item">
                 <span class="info-label">Submitted:</span>
-                <span id="submitted-time">{{ workflow.get('data', {}).get('workflow', {}).get('created_at') or workflow.get('state', {}).get('completed_at') or 'N/A' }}</span>
+                <span id="submitted-time">{{ workflow.get('data', {}).get('workflow', {}).get('created_at') or workflow.get('state', {}).get('submitted_at') or workflow.get('state', {}).get('completed_at') or 'N/A' }}</span>
             </div>
             {% if workflow.get('archived') %}
             <div class="info-item">
@@ -30,6 +30,18 @@
             </div>
             {% endif %}
         </div>
+    </div>
+
+    <!-- Result: what the run returns (its report) -->
+    <div class="section" id="result-section" hidden>
+        <h2 class="section-title">📦 Result</h2>
+        <div id="result"></div>
+    </div>
+
+    <!-- Definition: what was submitted -->
+    <div class="section" id="definition-section" hidden>
+        <h2 class="section-title">📄 Definition</h2>
+        <div id="definition"></div>
     </div>
 
     <!-- Tasks -->
@@ -471,6 +483,54 @@ async function loadLineage() {
     }
 }
 document.addEventListener('DOMContentLoaded', loadLineage);
+
+async function loadReport() {
+    try {
+        const response = await fetch(`/api/workflows/${encodeURIComponent(workflowId)}/report`);
+        if (!response.ok) return;
+        const report = await response.json();
+        const r = report.result || {};
+        const pretty = v => typeof v === 'string' ? v : JSON.stringify(v, null, 2);
+        let body;
+        if (r.available && 'value' in r) {
+            body = `<pre class="code-block success scroll-block">${esc(pretty(r.value))}</pre>`;
+        } else if (r.available) {
+            body = `<p>Large result (${esc(r.size)} bytes) - the beginning:</p><pre class="code-block success">${esc(r.preview)}</pre>`;
+        } else {
+            const missing = r.missing ? Object.entries(r.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : r.reason;
+            body = `<p>⚠️ Not available: ${esc(missing)}</p>`;
+            if (r.value && Object.values(r.value).some(v => v !== null)) {
+                body += `<p>Available parts:</p><pre class="code-block">${esc(pretty(r.value))}</pre>`;
+            }
+        }
+        const source = r.from === 'result' ? `from <code>result: ${esc(pretty(r.reference))}</code>`
+                     : r.from === 'leaves' ? 'from the tasks nothing depends on (no <code>result:</code> in the definition)' : '';
+        const o = report.outcome || {}, h = report.history || {};
+        const counts = Object.entries(o).filter(([k]) => !['tasks', 'attempts', 'errors'].includes(k))
+                             .map(([k, v]) => `${esc(v)} ${esc(k)}`).join(', ');
+        const summary = report.run && report.run.rejected ? 'The run never started - refused by validation (see the definition below)'
+                      : `${esc(o.tasks)} task(s): ${counts}; ${esc(o.attempts)} attempt(s)` +
+                        (h.versions ? ` - history ${h.verified ? '✓ verified' : '⚠️ not verified'}` : '');
+        document.getElementById('result').innerHTML = body +
+            `<p class="muted">${source}</p><p class="muted">${summary} -
+             <a href="/workflows/${esc(encodeURIComponent(workflowId))}/report.md" target="_blank">report (Markdown)</a></p>`;
+        document.getElementById('result-section').hidden = false;
+
+        const d = report.definition || {};
+        if (d.as_submitted) {
+            const refused = report.run && report.run.rejected
+                ? `<p>⚠️ Refused by validation: ${esc(((o.errors || [])[0] || {}).error)}</p>` : '';
+            document.getElementById('definition').innerHTML = refused +
+                `<details${report.run && report.run.rejected ? ' open' : ''}><summary>As submitted` +
+                (d.address ? ` <code title="${esc(d.address)}">${esc(d.address.slice(7, 19))}</code>` : '') +
+                `</summary><pre class="code-block scroll-block">${esc(JSON.stringify(d.as_submitted, null, 2))}</pre></details>`;
+            document.getElementById('definition-section').hidden = false;
+        }
+    } catch (error) {
+        console.error('Report not loaded', error);
+    }
+}
+document.addEventListener('DOMContentLoaded', loadReport);
 
 async function loadHistory() {
     try {

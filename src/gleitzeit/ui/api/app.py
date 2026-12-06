@@ -845,6 +845,22 @@ async def api_workflow_lineage(workflow_id: str):
     return await _forward_get(f"/workflows/{workflow_id}/lineage")
 
 
+@app.get("/api/workflows/{workflow_id}/report")
+async def api_workflow_report(workflow_id: str):
+    """The run's report: result, outcome, tasks, history, the definition as submitted"""
+    return await _forward_get(f"/workflows/{workflow_id}/report")
+
+
+@app.get("/workflows/{workflow_id}/report.md")
+async def workflow_report_markdown(workflow_id: str):
+    """The run's report as Markdown - plain text in the browser, to read or save"""
+    try:
+        response = await client.get(f"/workflows/{workflow_id}/report", params={"format": "markdown"})
+    except Exception as e:
+        return Response(f"API not reachable: {e}", status_code=502, media_type="text/plain; charset=utf-8")
+    return Response(response.text, status_code=response.status_code, media_type="text/plain; charset=utf-8")
+
+
 @app.get("/api/workflows/{workflow_id}/history")
 async def api_workflow_history(workflow_id: str):
     """The run's versions, verified (re-hashed, compared with the backup)"""
