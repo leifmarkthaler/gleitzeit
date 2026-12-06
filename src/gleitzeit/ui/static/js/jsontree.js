@@ -6,11 +6,12 @@
 // workflow writes it (procedures.0.region) - and a copy icon for that part.
 //
 //   jsonTree(element, value, {open: 1});      // open: the levels open at the start
-//   (and below: an object or list with a single entry opens through to where there is a choice)
+//   (and below: objects open all their entries, lists their first - one whole example)
 
 (function () {
     const STEP = 200;                 // entries shown at a time
     const LONG_TEXT = 2000;           // a longer string: cut, "show all" beside it
+    const FIRST_ROWS = 400;           // opened at the start, at most (one whole example)
 
     const isContainer = v => v !== null && typeof v === 'object';
     const kindOf = v => Array.isArray(v) ? 'array' : isContainer(v) ? 'object' : v === null ? 'null' : typeof v;
@@ -168,15 +169,19 @@
         element.classList.add('jt');
         const root = node(null, value, '', 0, state);
         element.appendChild(root);
-        // a wrapper with one entry ({"result": {...}}) opens through to where there is a choice
-        let box = root;
-        for (let level = 0; level < 10 && box._jt && box._jt.open; level++) {
-            const children = box._jt.children.querySelectorAll(':scope > .jt-node');
-            const only = children.length === 1 ? children[0] : null;
-            if (!only || !only._jt || only.querySelector(':scope > .jt-row > .jt-leaf')) break;
-            setOpen(only, true);
-            box = only;
-        }
+        // one whole example at first glance: an object opens all its entries, a list
+        // only its first (the others show their preview) - depth first, so the first
+        // entry is complete before anything else; at most FIRST_ROWS lines
+        const rows = element.getElementsByClassName('jt-row');            // live
+        (function first(box) {
+            if (!box._jt || box.querySelector(':scope > .jt-row > .jt-leaf')) return;
+            if (!box._jt.open) {
+                if (rows.length > FIRST_ROWS) return;
+                setOpen(box, true);
+            }
+            const kids = [...box._jt.children.querySelectorAll(':scope > .jt-node')];
+            (Array.isArray(box._jt.value) ? kids.slice(0, 1) : kids).forEach(first);
+        })(root);
         return root;
     };
 })();

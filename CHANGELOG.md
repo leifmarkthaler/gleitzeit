@@ -58,9 +58,9 @@
   console: + / - per object and list, closed a short preview
   (`{de: "…", region: Array(1), …}`), children built when opened, long lists
   in steps of 200; on hover the path as a reference writes it
-  (`procedures.0.region`) and a copy icon for that part. The first level is
-  open; a wrapper with a single entry (`{"result": {...}}`) opens through to
-  where there is a choice.
+  (`procedures.0.region`) and a copy icon for that part. At the start one
+  whole example is open: an object opens all its entries, a list its first
+  (the others show their preview) - at most 400 lines.
 - **The same icons on every result**: on the run and task pages text / tree,
   expand / collapse, copy, open in a tab; on the result page text / tree,
   copy, raw. Text and tree are two icons side by side, the one shown
