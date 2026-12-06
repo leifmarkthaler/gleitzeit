@@ -45,6 +45,11 @@
   Input / Attempts / Definition / Events / Logs; Retry, Replay task, Replay run
   from here (for a map or loop instance: from its map or loop). New
   `GET /tasks/{id}/definition`.
+- **The task list is new** - like the workflow list: search (task, run, id),
+  status chips, the test suite's runs hidden unless asked, a row opens the task
+  in place; each task with its run, type, duration and start (the same way
+  the report counts them). `GET /tasks/list` has `exclude_label`, and every
+  task its run's `labels`, `finished_at` and `duration_s`.
 - **Tasks open in place** on the workflow page: a row of the Tasks tab opens
   the task's page inside the list (`+` / `−`, or a click on the row); a task
   name in the Timeline or the error panel opens it there - an instance with

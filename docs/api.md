@@ -64,7 +64,7 @@ Tasks are addressed by their internal `task_id` (from
 
 | Method and path | What it does |
 |---|---|
-| `GET /tasks/list` | Tasks of the newest runs, or of one run. Query: `limit` (max 1000), `offset`, `status`, `workflow_id`. Answers `tasks`, `more`. |
+| `GET /tasks/list` | Tasks of the newest runs, or of one run. Query: `limit` (max 1000), `offset`, `status`, `workflow_id`, `exclude_label` (repeatable: leave out runs with that label). Each task with its run's `labels`, `executed_at`, `finished_at`, `duration_s`. Answers `tasks`, `more`. |
 | `POST /tasks/` | Several tasks by id. Body: `{"task_ids": [...]}`. |
 | `GET /tasks/{id}` | A task's `state` and its `workflow_id`. |
 | `GET /tasks/{id}/result` | The result as its real value (large results stored as blobs are read). |

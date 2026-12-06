@@ -257,33 +257,49 @@ async def list_runs(redis, limit: int = 100, offset: int = 0,
     return page, (total if not status else matched + (0 if exhausted else 1))
 
 
-async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[str] = None,
-                     workflow_id: Optional[str] = None) -> Tuple[List[Dict[str, Any]], bool]:
-    """A page of tasks of the newest runs (or of one run), with details. Returns
-    (tasks, more)."""
+def _task_entry(task_id, wf, run_name, labels, name, task_type, status, executed_at, finished_at,
+                archived, completed_at=""):
+    """One task of the task list: its run (name, labels), when it ran, how long."""
+    duration = None
+    if executed_at and finished_at:
+        try:
+            duration = round((datetime.fromisoformat(finished_at) - datetime.fromisoformat(executed_at)).total_seconds(), 3)
+        except ValueError:
+            pass
+    return {"task_id": task_id, "workflow_id": wf, "workflow_name": run_name, "labels": labels,
+            "name": name, "task_type": task_type, "status": status,
+            "completed_at": completed_at, "executed_at": executed_at, "finished_at": finished_at,
+            "duration_s": duration, "archived": archived,
+            "state": {"status": status, "completed_at": completed_at, "executed_at": executed_at}}
 
-    async def tasks_of(wf: str, archived: bool, run_name: str):
+
+async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[str] = None,
+                     workflow_id: Optional[str] = None,
+                     exclude_labels: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], bool]:
+    """A page of tasks of the newest runs (or of one run), with details. Runs
+    with one of `exclude_labels` are left out before paging (the UI hides the
+    test suite's runs: label "test"). Returns (tasks, more)."""
+    exclude = set(exclude_labels or ())
+
+    async def tasks_of(wf: str, archived: bool, run_name: str, labels: List[str]):
         if archived:
             summary = await _archived_summary(redis, wf) or {}
             for t in summary.get("tasks", []):
-                yield {"task_id": t["task_id"], "workflow_id": wf, "workflow_name": summary.get("name", ""),
-                       "name": t["key"], "task_type": t.get("type", ""), "status": t.get("status", ""),
-                       "completed_at": t.get("completed_at", ""), "executed_at": t.get("executed_at", ""),
-                       "archived": True,
-                       "state": {"status": t.get("status", ""), "completed_at": t.get("completed_at", ""),
-                                 "executed_at": t.get("executed_at", "")}}
+                done = t.get("completed_at", "")
+                yield _task_entry(t["task_id"], wf, summary.get("name", ""), labels, t["key"], t.get("type", ""),
+                                  t.get("status", ""), t.get("executed_at", ""), t.get("finished_at") or done,
+                                  True, done)
             return
         graph = await run_graph.load(redis, wf)
+        # as the report (core/report.py): type, begin and end the same way
+        fields = ("status", "completed_at", "executed_at", "started_at", "failed_at", "cancelled_at")
         for t in (graph.tasks if graph else ()):
-            values = await redis.hmget(default_sharding.get_task_key(t["id"], wf).encode(),
-                                       [b"status", b"completed_at", b"executed_at"])
-            h = dict(zip(("status", "completed_at", "executed_at"), (_t(v) for v in values)))
-            yield {"task_id": t["id"], "workflow_id": wf, "workflow_name": run_name,
-                   "name": t.get("key", t["id"]), "task_type": (t.get("protocol") or "").split("/")[0],
-                   "status": h.get("status") or "pending", "completed_at": h.get("completed_at", ""),
-                   "executed_at": h.get("executed_at", ""), "archived": False,
-                   "state": {"status": h.get("status") or "pending", "completed_at": h.get("completed_at", ""),
-                             "executed_at": h.get("executed_at", "")}}
+            values = await redis.hmget(default_sharding.get_task_key(t["id"], wf).encode(), [f.encode() for f in fields])
+            h = dict(zip(fields, (_t(v) or "" for v in values)))
+            yield _task_entry(t["id"], wf, run_name, labels, t.get("key", t["id"]),
+                              t.get("type") or (t.get("protocol") or "").split("/")[0], h["status"] or "pending",
+                              h["started_at"] or h["executed_at"],
+                              h["completed_at"] or h["failed_at"] or h["cancelled_at"], False, h["completed_at"])
 
     if workflow_id:
         live = await redis.exists(default_sharding.get_workflow_key("state", workflow_id).encode())
@@ -295,10 +311,16 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
         candidates = runs if runs is not None else await _newest(redis, window)
         page, matched = [], 0
         for _, wf, archived in candidates:
-            name = ""
-            if not archived:
-                name = _t(await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"name"))
-            async for task in tasks_of(wf, archived, name):
+            name, labels = "", []
+            if archived:
+                labels = (await _archived_summary(redis, wf) or {}).get("labels") or []
+            else:
+                raw_name, raw_labels = await redis.hmget(default_sharding.get_workflow_key("state", wf).encode(),
+                                                         [b"name", b"labels"])
+                name, labels = _t(raw_name) or "", labels_in({"labels": _t(raw_labels)})
+            if exclude & set(labels):
+                continue
+            async for task in tasks_of(wf, archived, name, labels):
                 if status and task["status"] != status:
                     continue
                 matched += 1

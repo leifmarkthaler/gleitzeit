@@ -74,3 +74,56 @@ body.embedded { background: transparent; }
 .rd-task-detail iframe { width: 100%; border: 0; height: 20rem; display: block; background: transparent; }
 .rd-flash { animation: rd-flash 1.6s ease-out; }
 @keyframes rd-flash { from { background: rgba(59, 130, 246, 0.25); } to { background: inherit; } }
+
+/* The lists (templates/workflows/list.html, tasks/list.html): a row opens the run or task in place */
+.rl { padding-top: 1.5rem; }
+.rl [hidden] { display: none !important; }
+.rl-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.rl-head h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
+.rl-tools { display: flex; gap: 0.75rem; align-items: center; }
+.rl-check { font-size: 0.85rem; color: var(--text-secondary); display: inline-flex; gap: 0.4rem; align-items: center;
+            cursor: pointer; white-space: nowrap; margin: 0; }
+.rl-check input { width: auto; margin: 0; }
+.rl-label { font-size: 0.72rem; color: var(--text-secondary); background: var(--rl-open-bg); border-radius: 999px;
+            padding: 0 0.45rem; margin-left: 0.4rem; }
+.rl-tools input[type=search] { padding: 0.4rem 0.7rem; border: 1px solid var(--border-color, #e2e8f0);
+                               border-radius: 0.375rem; width: 18rem; margin: 0; }
+.rl-chips { display: flex; gap: 0.4rem; margin: 1rem 0; flex-wrap: wrap; }
+.rl-chips button { border: 1px solid var(--border-color, #e2e8f0); background: var(--bg-primary); border-radius: 999px;
+                   padding: 0.2rem 0.8rem; font-size: 0.85rem; cursor: pointer; color: var(--text-secondary); }
+.rl-chips button.active { background: var(--primary-color); border-color: var(--primary-color); color: white; }
+.rl-card { background: var(--bg-primary); border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.5rem; overflow: hidden; }
+.rl-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.rl-table th { text-align: left; color: var(--text-secondary); font-weight: 500; padding: 0.6rem 0.75rem;
+               border-bottom: 1px solid var(--border-color, #e2e8f0); background: var(--bg-secondary); }
+.rl-table td { padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--bg-tertiary); vertical-align: middle; }
+.rl-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.rl-row { cursor: pointer; }
+.rl-row:hover { background: var(--bg-secondary); }
+/* an open run: its row and its area belong together (blue bar), the area on a
+   light gray, set off from the white rows, its white panels standing out */
+.rl { --rl-open-bg: #f4f4f5; --rl-open-border: #e4e4e7; }   /* neutral gray (zinc) - no blue tint */
+.rl-row.open { background: var(--rl-open-bg); }
+.rl-row.open > td:first-child { box-shadow: inset 3px 0 0 var(--primary-color); }
+.rl-row.open > td { border-bottom-color: transparent; }
+.rl-toggle-col { width: 2.5rem; }
+.rl-toggle { width: 1.6rem; height: 1.6rem; border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.3rem;
+             background: var(--bg-primary); cursor: pointer; line-height: 1; font-size: 1rem; color: var(--text-secondary); }
+.rl-row.open .rl-toggle { color: var(--primary-color); border-color: var(--primary-color); }
+.rl-name { font-weight: 500; }
+.rl-name a { color: var(--text-tertiary); text-decoration: none; margin-left: 0.35rem; font-weight: normal; }
+.rl-name a:hover { color: var(--primary-color); }
+.rl-id { font-family: monospace; font-size: 0.8rem; color: var(--text-tertiary); }
+.rl-muted { color: var(--text-secondary); font-size: 0.85rem; }
+.rl-detail > td { padding: 0.25rem 1rem 1rem 3.25rem; background: var(--rl-open-bg);
+                  box-shadow: inset 3px 0 0 var(--primary-color); border-bottom: 1px solid var(--rl-open-border); }
+.rl-detail iframe { width: 100%; border: 0; height: 24rem; display: block; background: transparent; }
+.rl-more { display: flex; gap: 1rem; align-items: center; padding: 0.75rem; }
+.rl-badge { display: inline-block; border-radius: 999px; padding: 0.1rem 0.6rem; font-size: 0.78rem; font-weight: 600;
+            background: rgba(100, 116, 139, 0.12); color: #475569; white-space: nowrap; }
+.rl-badge.completed, .rl-badge.completed_with_skips { background: rgba(34, 197, 94, 0.12); color: #15803d; }
+.rl-badge.failed { background: rgba(239, 68, 68, 0.12); color: #b91c1c; }
+.rl-badge.running, .rl-badge.pending, .rl-badge.waiting, .rl-badge.queued, .rl-badge.submitted, .rl-badge.loaded
+          { background: rgba(59, 130, 246, 0.12); color: #1d4ed8; }
+.rl-archived { font-size: 0.72rem; color: var(--text-tertiary); border: 1px solid var(--border-color, #e2e8f0);
+               border-radius: 999px; padding: 0 0.45rem; margin-left: 0.4rem; }

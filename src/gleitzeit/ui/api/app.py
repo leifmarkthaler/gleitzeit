@@ -7,14 +7,14 @@ import asyncio
 import json
 import logging
 from pathlib import Path
-from typing import Optional, Set
+from typing import List, Optional, Set
 
 import hashlib
 import hmac
 from urllib.parse import quote, urlparse
 
 import httpx
-from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect, Response
+from fastapi import FastAPI, Query, Request, WebSocket, WebSocketDisconnect, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -245,7 +245,7 @@ async def runs_redirect(workflow_id: Optional[str] = None):
 async def tasks_list(request: Request):
     """Tasks list page"""
     context = await get_base_context(request)
-    return templates.TemplateResponse(request, "tasks.html", context)
+    return templates.TemplateResponse(request, "tasks/list.html", context)
 
 
 @app.get("/logs", response_class=HTMLResponse)
@@ -444,12 +444,15 @@ async def task_detail(request: Request, task_id: str, embed: bool = False):
 
 
 @app.get("/api/tasks/list")
-async def api_tasks_list(limit: int = 100):
-    """Tasks with details, newest runs first (one API call - it used to fetch
-    every task and its workflow separately)"""
+async def api_tasks_list(limit: int = 100, status: Optional[str] = None,
+                         exclude_label: Optional[List[str]] = Query(None)):
+    """Tasks with details, newest runs first; `exclude_label`: leave out runs
+    with that label (the task list hides the test suite's runs)"""
+    params = {"limit": limit, **({"status": status} if status else {}),
+              **({"exclude_label": exclude_label} if exclude_label else {})}
     try:
-        data = (await client.get("/tasks/list", params={"limit": limit})).json()
-        return {"tasks": data.get("tasks", []), "total": data.get("total", 0)}
+        data = (await client.get("/tasks/list", params=params)).json()
+        return {"tasks": data.get("tasks", []), "total": data.get("total", 0), "more": data.get("more", False)}
     except Exception as e:
         logger.error(f"Failed to fetch tasks: {e}")
         return {"tasks": [], "total": 0}

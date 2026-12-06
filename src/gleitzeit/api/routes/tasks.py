@@ -7,7 +7,7 @@ import logging
 from datetime import datetime
 from typing import Dict, Optional, Tuple, List
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
@@ -98,13 +98,15 @@ async def list_task_ids(
     offset: int = 0,
     status: Optional[str] = None,
     workflow_id: Optional[str] = None,
+    exclude_label: Optional[List[str]] = Query(None),
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """Tasks of the newest runs (or of one run), with their details - live and
-    archived. Reads only what the page needs (core/run_index.py); it used to
-    read the global task index, and the UI then fetched every task one by one."""
+    archived. `exclude_label` (repeatable): leave out runs with that label (the
+    UI: the test suite's runs, "test"). Reads only what the page needs
+    (core/run_index.py)."""
     limit = max(1, min(limit, 1000))
-    tasks, more = await list_tasks(redis, limit, max(0, offset), status, workflow_id)
+    tasks, more = await list_tasks(redis, limit, max(0, offset), status, workflow_id, exclude_label)
     return {
         "tasks": tasks,
         "task_ids": [t["task_id"] for t in tasks],

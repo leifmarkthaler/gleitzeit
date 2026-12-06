@@ -52,3 +52,19 @@ async def test_bad_labels_are_refused(labels):
     async with GleitzeitClient(API_URL) as c:
         with pytest.raises(Exception, match="labels"):
             await c.submit_workflow({"name": "bad", "tasks": [py("a", "result = 1")]}, labels=labels)
+
+
+async def test_the_task_list_leaves_out_runs_with_a_label():
+    """GET /tasks/list?exclude_label=...: the runs with that label are skipped
+    before paging (the UI's task list hides the test suite's runs). Every task
+    carries its run's labels, when it ran and how long."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "tl", "tasks": [py("a", "result = 1")]}, labels=["tl-mark"])).workflow_id
+        await finish(c, wf, 30)
+        all_ = (await c._request("GET", "/tasks/list", params={"limit": 50}))["tasks"]
+        without = (await c._request("GET", "/tasks/list", params=[("limit", 50), ("exclude_label", "tl-mark"),
+                                                                   ("exclude_label", "nothing")]))["tasks"]
+    mine = next(t for t in all_ if t["workflow_id"] == wf)
+    assert mine["labels"] == ["tl-mark", "test"] and mine["name"] == "a" and mine["status"] == "completed"
+    assert mine["executed_at"] and mine["finished_at"] and mine["duration_s"] is not None and mine["duration_s"] >= 0
+    assert not [t for t in without if t["workflow_id"] == wf]
