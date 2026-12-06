@@ -140,3 +140,77 @@ def test_an_ellipsis_is_a_gap_each_part_is_checked():
     out = rag.checked.fn([passage(0, SIGNALS)], [{"response": quote}])
     assert out["invented"] == [] and len(out["evidence"]) == 2
     assert out["evidence"][0]["quote"].endswith("approving a step")
+
+
+# ---------------------------------------------------------------- save (0.3.3)
+
+def batch(*texts):
+    return {"passages": [passage(i, t) for i, t in enumerate(texts)], "texts": list(texts)}
+
+
+def embedded(*vectors, model="m", digest="d1"):
+    return {"model": model, "model_digest": digest, "embeddings": [list(v) for v in vectors]}
+
+
+def test_an_empty_docs_folder_says_so(tmp_path):
+    """save read vectors[0] before its own check - an IndexError instead of the message."""
+    with pytest.raises(ValueError, match="No passages found"):
+        rag.save.fn([], [], str(tmp_path / "i.json"), "workflow-1")
+
+
+@pytest.mark.parametrize("vectors,message", [
+    ([embedded([1, 0])], "1 embedding results for 2 batches"),                       # zip used to cut it short
+    ([embedded([1, 0]), embedded()], "batch 1: 0 vectors for 1 passages"),
+    ([embedded([1, 0]), None], "batch 1: 0 vectors"),
+    ([embedded([1, 0]), embedded([0, 1], digest="d2")], "different models or versions"),
+    ([embedded([1, 0]), embedded([0, 1], model="other")], "different models or versions"),
+    ([embedded([1, 0]), embedded([0, 1, 0])], "different sizes"),
+])
+def test_save_refuses_what_does_not_fit_together(tmp_path, vectors, message):
+    with pytest.raises(ValueError, match=message):
+        rag.save.fn([batch("a b c"), batch("d e f")], vectors, str(tmp_path / "i.json"), "workflow-1")
+
+
+def test_save_records_the_digest_the_embedding_reported_and_leaves_no_temporary_file(tmp_path):
+    path = tmp_path / "i.json"
+    out = rag.save.fn([batch("a b c"), batch("d e f")], [embedded([1, 0]), embedded([0, 1])], str(path), "workflow-1")
+    index = json.loads(path.read_text())
+    assert out["model_digest"] == index["model_digest"] == "d1" and index["built_by_run"] == "workflow-1"
+    assert index["dimensions"] == 2 and len(index["passages"]) == len(index["vectors"]) == 2
+    assert [p.name for p in tmp_path.iterdir()] == ["i.json"]
+
+
+# ---------------------------------------------------------------- search: the model's version (0.3.3)
+
+def test_a_changed_model_version_is_refused(tmp_path):
+    path = write_index(tmp_path, [passage(0, "a b c")], [[1, 0]])                   # model_digest "abc"
+    with pytest.raises(ValueError, match="has changed since the index was built"):
+        rag.search.fn(path, "q", {"model": "m", "model_digest": "xyz", "embeddings": [[1, 0]]})
+    same = rag.search.fn(path, "q", {"model": "m", "model_digest": "abc", "embeddings": [[1, 0]]})
+    assert same["model_check"] == "same version"
+    assert rag.search.fn(path, "q", query([1, 0]))["model_check"] == "version unknown - same name only"
+
+
+# ---------------------------------------------------------------- the citation check (0.3.3)
+
+def evidence_of(n):
+    return {"evidence": [{"source": f"s{i}"} for i in range(n)]}
+
+
+@pytest.mark.parametrize("text,valid,cited", [
+    ("A [1]. B [2].", True, [1, 2]),
+    ("A [1, 2] and [3-4].", True, [1, 2, 3, 4]),
+    ("See [the docs](http://x) and [2].", True, [2]),                               # a link is no citation
+    ("A [5].", False, [5]),                                                          # no such evidence
+    ("A [1a].", False, []),
+    ("A [3-1].", False, []),
+    ("No citations at all.", False, []),
+])
+def test_citations_are_checked_against_the_evidence(text, valid, cited):
+    out = rag.citations.fn({"response": text}, evidence_of(4))
+    assert out["valid"] is valid and out["cited"] == cited, out
+
+
+def test_no_evidence_and_no_citation_is_valid():
+    out = rag.citations.fn({"response": "The evidence does not answer the question."}, evidence_of(0))
+    assert out["valid"] and out["problems"] == []

@@ -70,7 +70,6 @@ import gleitzeit as gz
 
 MODEL = "qwen3.5:4b"
 EMBEDDING_MODEL = "nomic-embed-text"     # wants "search_document: " / "search_query: " in front of texts
-OLLAMA = "http://localhost:11434"        # for the embedding model's digest (the index records it)
 QUESTION = "How can a workflow wait until a person approves before it continues?"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DOCS = os.path.join(HERE, "..", "..", "docs")
@@ -133,34 +132,42 @@ def embed_batch(batch):
 
 
 @gz.task
-def save(batches, vectors, path, run, ollama):
+def save(batches, vectors, path, run):
     """Write the index - passages, vectors, the run that built it, the embedding
-    model and its digest - to `path`; the file's SHA-256 identifies it."""
+    model and its digest (as the embedding tasks report them) - to `path`; the
+    file's SHA-256 identifies it. Checked first: every batch embedded, one vector
+    per passage, one model, one version of it, one size of vector."""
     import hashlib
     import json
     import os
-    import urllib.request
+    import secrets
 
-    model = vectors[0]["model"]
-    try:                                      # the exact model version, where Ollama says
-        tags = json.load(urllib.request.urlopen(f"{ollama}/api/tags", timeout=10))["models"]
-        digest = next((m["digest"] for m in tags if m["name"] in (model, model + ":latest")), None)
-    except OSError:
-        digest = None
+    if not batches:
+        raise ValueError("No passages found - is the docs folder right?")
+    if len(vectors) != len(batches):
+        raise ValueError(f"{len(vectors)} embedding results for {len(batches)} batches")
+    for n, (batch, embedded) in enumerate(zip(batches, vectors)):
+        if not embedded or len(embedded["embeddings"]) != len(batch["passages"]):
+            raise ValueError(f"batch {n}: {len((embedded or {}).get('embeddings') or [])} vectors "
+                             f"for {len(batch['passages'])} passages")
+    models = {(v["model"], v.get("model_digest")) for v in vectors}
+    if len(models) != 1:
+        raise ValueError(f"The batches were embedded by different models or versions: {sorted(map(str, models))}")
+    (model, digest), = models
+    dimensions = {len(e) for v in vectors for e in v["embeddings"]}
+    if len(dimensions) != 1:
+        raise ValueError(f"Vectors of different sizes: {sorted(dimensions)}")
+
     index = {"format": "gleitzeit-index/1", "built_by_run": run, "model": model, "model_digest": digest,
-             "passages": [], "vectors": []}
+             "dimensions": dimensions.pop(), "passages": [], "vectors": []}
     for batch, embedded in zip(batches, vectors):
-        if len(embedded["embeddings"]) != len(batch["passages"]):
-            raise ValueError(f"{len(embedded['embeddings'])} vectors for {len(batch['passages'])} passages")
         index["passages"] += batch["passages"]
         index["vectors"] += embedded["embeddings"]
-    if not index["passages"]:
-        raise ValueError("No passages found - is the docs folder right?")
-    index["dimensions"] = len(index["vectors"][0])
     data = json.dumps(index).encode()
-    with open(path + ".tmp", "wb") as f:      # replaced in one step: a search reads one version
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"     # its own name: two index runs do not mix
+    with open(tmp, "wb") as f:
         f.write(data)
-    os.replace(path + ".tmp", path)
+    os.replace(tmp, path)                     # replaced in one step: a search reads one version
     return {"path": path, "passages": len(index["passages"]), "model": model, "model_digest": digest,
             "dimensions": index["dimensions"], "sha256": hashlib.sha256(data).hexdigest()}
 
@@ -170,7 +177,7 @@ def index(docs, path):
     """Split the documents into passages, embed them in parallel batches, save the index."""
     batches = passages(docs)
     vectors = gz.map(embed_batch, batches, name="embeddings")
-    return save(batches, vectors, path, "${workflow.id}", OLLAMA)
+    return save(batches, vectors, path, "${workflow.id}")
 
 
 # ---------------------------------------------------------------- ask
@@ -189,6 +196,12 @@ def search(path, question, query, k=4):
     passages, vectors = index["passages"], index["vectors"]
     if index["model"] != query["model"]:
         raise ValueError(f"The index was built with {index['model']}, the question embedded with {query['model']}")
+    # the same name is not enough: an updated model makes other vectors (same size)
+    built, now = index.get("model_digest"), query.get("model_digest")
+    if built and now and built != now:
+        raise ValueError(f"{index['model']} has changed since the index was built (version {built[:12]}, "
+                         f"now {now[:12]}) - build the index again")
+    model_check = "same version" if built and now else "version unknown - same name only"
     if not passages or len(vectors) != len(passages):
         raise ValueError(f"A broken index: {len(passages)} passages, {len(vectors)} vectors")
     q = query["embeddings"][0]
@@ -222,7 +235,7 @@ def search(path, question, query, k=4):
     return {"passages": [dict(passages[i], score=round(fused[i], 4), meaning=by_meaning[i],
                               words=by_words.get(i)) for i in best],
             "index_sha256": hashlib.sha256(data).hexdigest(), "built_by_run": index.get("built_by_run"),
-            "model": index["model"], "model_digest": index.get("model_digest")}
+            "model": index["model"], "model_digest": built, "model_check": model_check}
 
 
 @gz.task
@@ -303,12 +316,54 @@ def checked(passages, quotes):
 
 
 @gz.task
-def result(answer, check, evidence, found):
+def citations(answer, evidence):
+    """The answer's citations, checked without a model: every [n] must name a piece
+    of evidence, and an answer from evidence must cite it. ([1, 2] and [1-3] count;
+    a markdown link [text](url) is not a citation.) That a citation exists does not
+    mean the cited text supports the statement - that is the grounding check."""
+    import re
+
+    text, count = answer["response"], len(evidence["evidence"])
+    cited, malformed = set(), []
+    for m in re.finditer(r"\[([^\[\]]*)\](?!\()", text):
+        inside = m.group(1).strip()
+        if not re.fullmatch(r"\d+(\s*[-–,]\s*\d+)*", inside):
+            if re.search(r"\d", inside) and len(inside) < 12:
+                malformed.append(m.group(0))            # [1a], [#2] - meant as a citation
+            continue
+        for part in inside.split(","):
+            span = re.fullmatch(r"\s*(\d+)\s*[-–]\s*(\d+)\s*", part)
+            if span:
+                first, last = int(span.group(1)), int(span.group(2))
+                if first <= last <= first + 50:
+                    cited.update(range(first, last + 1))
+                else:
+                    malformed.append(m.group(0))        # [3-1], [1-999]
+            else:
+                cited.add(int(part))
+    unknown = sorted(n for n in cited if not 1 <= n <= count)
+    problems = ([f"cites [{n}], there are {count} pieces of evidence" for n in unknown]
+                + [f"not a citation: {m}" for m in malformed]
+                + (["cites no evidence"] if count and not cited else []))
+    return {"valid": not problems, "cited": sorted(cited), "uncited": [n for n in range(1, count + 1) if n not in cited],
+            "problems": problems}
+
+
+@gz.task
+def result(answer, check, evidence, found, cited):
+    """The answer with three separate quality signals - none implies another:
+    grounded (a model's assessment of the statements), citations_valid (the
+    citations name real evidence - checked) and evidence_complete (every passage
+    found was read; not: every relevant passage was found)."""
     import json
-    return {"answer": answer["response"].strip(), "evidence": evidence["evidence"],
-            "invented": evidence["invented"], "failed": evidence["failed"],
+    grounding = json.loads(check["response"])
+    return {"answer": answer["response"].strip(),
+            "grounded": grounding["grounded"], "unsupported": grounding["unsupported"],
+            "citations_valid": cited["valid"], "citation_problems": cited["problems"],
+            "evidence_complete": not evidence["failed"],
+            "evidence": evidence["evidence"], "invented": evidence["invented"], "failed": evidence["failed"],
             "index_sha256": found["index_sha256"], "built_by_run": found["built_by_run"],
-            "model_digest": found["model_digest"], **json.loads(check["response"])}
+            "model_digest": found["model_digest"], "model_check": found["model_check"]}
 
 
 @gz.workflow
@@ -318,20 +373,20 @@ def rag(question, path):
     query = gz.embed("search_query: " + question, EMBEDDING_MODEL, name="embed_question", retry=2)
     found = search(path, question, query)
 
-    def evidence(passage):
+    def quote(passage):
         return ask(f"Question: {question}\n\nPassage ({passage['source']}):\n{passage['text']}\n\n"
                    "Quote the sentences of the passage that help answer the question, word for word, "
                    "one per line. If none do, answer NONE.", name="evidence")
 
-    quotes = gz.map(evidence, found["passages"], join="all_done")
-    cited = checked(found["passages"], quotes)
-    answer = ask(f"Question: {question}\n\nEvidence:\n{cited['text']}\n\nAnswer the question in at most four "
+    quotes = gz.map(quote, found["passages"], join="all_done")
+    evidence = checked(found["passages"], quotes)
+    answer = ask(f"Question: {question}\n\nEvidence:\n{evidence['text']}\n\nAnswer the question in at most four "
                  "sentences, using only the evidence. Cite it after each statement as [1], [2], ... If the "
                  "evidence does not answer the question, say so.", name="answer")
-    check = ask(f"Evidence:\n{cited['text']}\n\nAnswer:\n{answer.response}\n\nIs every statement of the answer "
+    check = ask(f"Evidence:\n{evidence['text']}\n\nAnswer:\n{answer.response}\n\nIs every statement of the answer "
                 "supported by the evidence it cites? List the statements that are not. Answer as JSON.",
                 name="grounding", format=GROUNDING)
-    return result(answer, check, cited, found)
+    return result(answer, check, evidence, found, citations(answer, evidence))
 
 
 if __name__ == "__main__":
@@ -373,7 +428,11 @@ if __name__ == "__main__":
         print(f"  not in the passage, left out: {q['source']}: {q['quote'][:100]}")
     for source in r["failed"]:
         print(f"  evidence task failed: {source}")
-    print(f"\nGrounded (a model's check): {r['grounded']}"
-          + "".join(f"\n  not supported: {s}" for s in r["unsupported"]))
+    print("\nChecks (separate - none implies another):")
+    print(f"  evidence complete:  {r['evidence_complete']}   (every passage found was read)")
+    print(f"  citations valid:    {r['citations_valid']}   (checked: each [n] names real evidence)"
+          + "".join(f"\n    {p}" for p in r["citation_problems"]))
+    print(f"  grounded:           {r['grounded']}   (a model's assessment of the statements)"
+          + "".join(f"\n    not supported: {s}" for s in r["unsupported"]))
     print(f"Index: sha256 {r['index_sha256'][:16]}..., built by {r['built_by_run']}, "
-          f"model digest {(r['model_digest'] or 'unknown')[:12]}")
+          f"model {(r['model_digest'] or 'unknown')[:12]} ({r['model_check']})")

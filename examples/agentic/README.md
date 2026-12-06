@@ -21,11 +21,12 @@ CLI (shell handler) and a local model via Ollama.
 | [11_audit_and_replay.py](11_audit_and_replay.py) | **audit and replay**: run, verify the history, change one prompt, replay - only that step runs again, the rest is reused - and compare both runs (local model) | history `verify=true`, `replay_workflow(workflow=...)`, lineage | it is Python |
 | [12_debate.py](12_debate.py) | **debate**: two agents argue opposite sides, rebut each other round by round (in parallel), a judge returns a structured verdict (local model) | `gz.loop` with two parallel tasks per round, `format` (JSON) | it is Python |
 | [13_supervisor.py](13_supervisor.py) | **supervisor**: an agent delegates to specialist agents (researcher, risk analyst, cost estimator), round by round, until it can recommend (local model) | `gz.agent` whose tools are agents, native tool calling | it is Python |
-| [14_rag.py](14_rag.py) | **auditable hybrid RAG**: an `index` run embeds Gleitzeit's docs in parallel batches and records the run, the embedding model's digest and a hash per passage; an `ask` run searches (hybrid: meaning and words), quotes evidence per passage in parallel, **checks every quote against its passage** (no model), answers with citations and checks the grounding (a model) - each answer traceable to the exact text, index and model (local models) | `gz.embed`, `gz.map` over batches and passages, a checking task, `format` (JSON) | it is Python |
+| [14_rag_simple.py](14_rag_simple.py) | **RAG in a few lines**: embed the passages and the question, take the nearest, answer with citations - the short version of 14 (local models) | `gz.embed`, two Python tasks | it is Python |
+| [14_rag.py](14_rag.py) | **auditable hybrid RAG**: an `index` run embeds Gleitzeit's docs in parallel batches and records the run, the embedding model's digest and a hash per passage; an `ask` run searches (hybrid: meaning and words), quotes evidence per passage in parallel, **checks every quote against its passage** (no model), answers with citations, **checks the citations** (no model) and the grounding (a model) - three separate signals; each answer traceable to the exact text, index and model version (local models) | `gz.embed`, `gz.map` over batches and passages, a checking task, `format` (JSON) | it is Python |
 | [claude_code_review.py](claude_code_review.py) | a code review: one Claude Code session per file, in parallel, allowed only to read; then a summary | `map` over files, `shell` (`claude -p --tools Read,Grep,Glob`) | it is Python |
 
 The Python column names the function that builds the same pattern
-([PYTHON_API.md](../../docs/PYTHON_API.md)); 01-10 are YAML, 11-14 and the
+([PYTHON_API.md](../../docs/PYTHON_API.md)); 01-10 are YAML, 11-14 (and 14_rag_simple) and the
 Claude Code review are Python.
 
 ## With Gemma 4 (Google AI Studio)
