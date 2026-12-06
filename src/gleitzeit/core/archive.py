@@ -469,8 +469,9 @@ def _decode_hash(h: Dict) -> Dict[str, Any]:
     return out
 
 
-async def build_manifest(redis, workflow_id: str) -> Dict[str, Any]:
-    """Everything about a run, for the archive."""
+async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[str, Any]:
+    """Everything about a run, for the archive (and for its report - core/report.py -
+    which needs no events)."""
     from .task_record import get_attempts
     shard = default_sharding.get_shard(workflow_id)
     state = _decode_hash(await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode()))
@@ -481,9 +482,9 @@ async def build_manifest(redis, workflow_id: str) -> Dict[str, Any]:
         h = _decode_hash(await redis.hgetall(default_sharding.get_task_key(t["id"], workflow_id).encode()))
         tasks.append({"task_id": t["id"], "key": t.get("key", t["id"]), "state": h,
                       "attempts": await get_attempts(redis, workflow_id, t["id"])})
-    events = []
-    for msg_id, fields in await redis.xrange(f"{{shard:{shard}}}:events:{workflow_id}".encode()):
-        events.append({"id": _text(msg_id), **{_text(k): _text(v) for k, v in fields.items()}})
+    event_list = []
+    for msg_id, fields in (await redis.xrange(f"{{shard:{shard}}}:events:{workflow_id}".encode()) if events else []):
+        event_list.append({"id": _text(msg_id), **{_text(k): _text(v) for k, v in fields.items()}})
     plan = {_text(k): _text(v) for k, v in
             (await redis.hgetall(default_sharding.get_workflow_key("replay", workflow_id).encode())).items()}
     replays = [_text(m) for m in await redis.zrange(default_sharding.get_workflow_key("replays", workflow_id).encode(), 0, -1)]
@@ -507,7 +508,7 @@ async def build_manifest(redis, workflow_id: str) -> Dict[str, Any]:
                         (await redis.hgetall(commits.objects_key(workflow_id))).items()},
             "added": await commits.added_entries(redis, workflow_id),
         },
-        "events": events,
+        "events": event_list,
         "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays},
         "blobs": digests,
     }

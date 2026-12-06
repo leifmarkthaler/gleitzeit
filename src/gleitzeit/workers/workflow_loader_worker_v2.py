@@ -343,6 +343,16 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     b"completed_tasks": b"0"
                 }
             )
+            # what was refused - for its report (an agent's workflow, a typo): kept
+            # with the run, up to 256 KB
+            if raw_workflow is not None:
+                try:
+                    submitted = json.dumps(raw_workflow, default=str)
+                    if len(submitted) <= 256 * 1024:
+                        await self.redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(),
+                                              b"submitted_definition", submitted.encode())
+                except (TypeError, ValueError):
+                    pass
 
             # Add to workflow indexes even if validation failed
             # This allows the UI to show failed workflows
@@ -487,6 +497,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             'created_at': datetime.utcnow().isoformat(),
             'tasks': []
         }
+        if raw_workflow.get('result') is not None:
+            workflow['result'] = raw_workflow['result']       # what the run returns (core/run_result.py)
 
         # Transform each task
         raw_tasks = raw_workflow.get('tasks', [])
@@ -771,6 +783,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
         # Errors name tasks by the id the author wrote (kept as `key`), not the internal one
         names = {t.get('id'): t.get('key') or t.get('id') for t in tasks}
+        if not _nested:
+            from ..core import run_result
+            errors += run_result.problems(workflow.get('result'), list(names.values()))
 
         task_ids = set()
         for idx, task in enumerate(tasks):

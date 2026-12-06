@@ -318,7 +318,8 @@ workflow_id = report.submit()             # don't wait (submit_async in async co
 
 run.status                                # "completed", "completed_with_skips", "failed", ... ("timeout")
 run.ok                                    # finished without failure (completed, also with skips)
-run.result                                # the result of what the workflow function returned
+run.result                                # the result of what the workflow function returned (its `result:`)
+run.report                                # the run's report: result, outcome, tasks, history (features/reports.md)
 run["say"]                                # a task's result; TaskFailed if that task did not complete
 run.results                               # {task name: result} of the completed tasks
 run.errors                                # {task name: error}

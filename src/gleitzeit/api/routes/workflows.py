@@ -653,6 +653,34 @@ async def _history_reader(redis, workflow_id: str):
     return ManifestRedis(manifest)
 
 
+@router.get("/{workflow_id}/report")
+async def get_workflow_report(
+    workflow_id: str,
+    format: str = "json",
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """The run's report (docs/design/reports.md): what was submitted, the result,
+    the outcome, every task, the history - computed from the run (live or
+    archived). `format=markdown` gives it as Markdown."""
+    from ...core.archive import build_manifest
+    from ...core.report import build_report, markdown
+    if format not in ("json", "markdown"):
+        raise HTTPException(status_code=400, detail="format must be json or markdown")
+    live = (await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
+            or await redis.exists(default_sharding.get_workflow_key("state", workflow_id).encode()))
+    if live:                             # also a run refused by validation: only its state
+        report = await build_report(await build_manifest(redis, workflow_id, events=False),
+                                    reader=redis, archive=get_archive())
+    else:
+        manifest = await archived_run(workflow_id)
+        if not manifest:
+            raise HTTPException(status_code=404, detail="Workflow not found")
+        report = await build_report(manifest, archive=get_archive())
+    if format == "markdown":
+        return Response(content=markdown(report), media_type="text/markdown; charset=utf-8")
+    return report
+
+
 @router.get("/{workflow_id}/history")
 async def get_workflow_history(
     workflow_id: str,

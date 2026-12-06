@@ -251,3 +251,23 @@ async def test_concurrent_ref_updates_never_move_the_ref_back(r, tmp_path):
     assert (await archive.get_ref(wf))["version"] == 5
     await asyncio.gather(archive.put_ref(wf, "c7", 7, redis=r), archive.put_ref(wf, "c6", 6, redis=r))
     assert (await archive.get_ref(wf))["head"] == "c7"
+
+
+async def test_the_report_of_an_archived_run_is_the_same_as_before(r, archive):
+    """The report is computed from the manifest - live (built from Redis) and
+    archived (the stored one) go through the same code: the same report,
+    also for a result that was a blob (read from the archive afterwards)."""
+    from gleitzeit.core.report import build_report
+    wf, ref, big = await make_run(r, wf="workflow-report-archived")
+    data_key = sh.get_workflow_key("data", wf)
+    definition = json.loads(await r.hget(data_key, "workflow"))
+    await r.hset(data_key, "workflow", json.dumps({**definition, "result": "${load}"}))   # the blob is the result
+    before = await build_report(await A.build_manifest(r, wf, events=False), reader=r, archive=archive)
+    await A.archive_run(r, archive, wf)
+    assert await r.exists(sh.get_workflow_key("state", wf).encode()) == 0          # gone from Redis
+    after = await build_report(await archive.get_run(wf), archive=archive)
+    for part in ("run", "result", "outcome", "tasks", "describes", "definition"):
+        assert after[part] == before[part], part
+    # the blob, resolved (read back from the archive afterwards) - large, so a preview with its size
+    assert before["result"]["from"] == "result" and before["result"]["available"]
+    assert before["result"]["size"] > blobs.THRESHOLD and before["result"]["preview"].startswith('{"text": "xxx')

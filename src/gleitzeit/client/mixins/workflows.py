@@ -247,6 +247,11 @@ class WorkflowMixin:
                                        params={"verify": "true"} if verify else None)
         return response if verify else response.get("versions", [])
 
+    async def get_workflow_report(self, workflow_id: str, format: str = "json"):
+        """The run's report (docs/design/reports.md): the result, the outcome, every
+        task, the history - a dict; format="markdown" gives the Markdown text."""
+        return await self._request("GET", f"/workflows/{workflow_id}/report", params={"format": format})
+
     async def get_workflow_graph(self, workflow_id: str, version: Optional[int] = None) -> Dict[str, Any]:
         """The workflow's graph at a version (default: the latest)."""
         return await self._request("GET", f"/workflows/{workflow_id}/graph",

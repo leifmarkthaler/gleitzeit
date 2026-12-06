@@ -43,6 +43,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [features/run_history.md](features/run_history.md) - a run's versioned graph; adding tasks to a running workflow
 - [features/replay.md](features/replay.md) - resume, replay, attempts, lineage
 - [features/archive.md](features/archive.md) - finished runs in an object store
+- [features/reports.md](features/reports.md) - a run's result (`result:`) and its report
 - [features/events.md](features/events.md) - workflow and task events, the timeline
 - [features/recovery.md](features/recovery.md) - what happens when a worker or machine dies
 - [features/circuit_breaker.md](features/circuit_breaker.md) - stop calling an LLM server that is down

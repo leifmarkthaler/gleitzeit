@@ -49,6 +49,7 @@ tasks:
 | `description` | `""` | Free text |
 | `version` | `1.0.0` | Free text, stored with the run |
 | `tasks` | - | Required: a list of at least one task |
+| `result` | the leaves | What the run returns: `${task}`, `${task.field}` or a mapping of them - [reports](features/reports.md) |
 
 Nothing else is allowed at the top level - another field is an error (see
 [Validation](#validation)). A definition may also be wrapped in a top-level

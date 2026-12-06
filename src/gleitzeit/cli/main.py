@@ -335,6 +335,23 @@ def workflow_list(limit, status_filter, api_url):
 
 
 # `gleitzeit serve` (native supervisor; Docker runs the same command in a container)
+@cli.command('report')
+@click.argument('workflow_id')
+@click.option('--json', 'as_json', is_flag=True, help='The report object as JSON (default: Markdown)')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def report(workflow_id, as_json, api_url):
+    """A run's report: the result, the outcome, every task, the history - as
+    Markdown (`> run.md`) or JSON. Live or archived runs."""
+    import json as _json
+    from ..client import GleitzeitClient
+
+    async def fetch():
+        async with GleitzeitClient(api_url) as client:
+            return await client.get_workflow_report(workflow_id, format="json" if as_json else "markdown")
+    result = asyncio.run(fetch())
+    click.echo(_json.dumps(result, indent=2, ensure_ascii=False) if as_json else result)
+
+
 @cli.command('token')
 @click.option('--create', is_flag=True, help='Create the token file if no token is configured yet')
 def token(create: bool):

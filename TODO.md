@@ -71,6 +71,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - **A consensus join** - "wait until N tasks gave the same answer" (today a
   join rule sees only how tasks ended; consensus is computed in a task after
   `all_done`).
-- **The run's result and its report** (docs/design/reports.md) - a proposal
-  for review: `result:` in the definition, a report object computed from the
-  run, Markdown made from it; then the UI's Result and Definition sections.
+- **The UI's Result and Definition sections** from the run's report
+  (docs/features/reports.md); then the optional per-workflow report template
+  (docs/design/reports.md, section 5).

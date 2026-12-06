@@ -1,0 +1,217 @@
+"""
+A run's report (docs/design/reports.md): one structured summary of a run -
+what was submitted, what came out, how it went, its history - computed from
+the run's manifest (core/archive.build_manifest for a live run, the stored one
+for an archived run), so both go through the same code.
+
+Computed, not stored: completed results do not change and the history is
+hash-chained, so the report is a function of the run; `describes` names the
+history head it was made from. Nothing in it changes between two reports of
+the same head (no "generated at").
+"""
+
+import json
+from datetime import datetime
+from typing import Any, Dict, Optional
+
+from . import replay, run_result
+from .blobs import THRESHOLD, is_ref
+
+REPORT_FORMAT = 1
+MAX_TASKS = 1000
+PREVIEW_CHARS = 2000
+ERROR_CHARS = 2000
+
+
+def _time(value) -> Optional[datetime]:
+    try:
+        return datetime.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+
+
+def _seconds(start, end) -> Optional[float]:
+    a, b = _time(start), _time(end)
+    return round((b - a).total_seconds(), 3) if a and b else None
+
+
+def _cut(text: Any, limit: int) -> str:
+    text = str(text or "")
+    return text if len(text) <= limit else text[:limit] + f" ... ({len(text) - limit} more characters)"
+
+
+def _sized(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The value in full up to the blob threshold; larger: a preview and the size."""
+    if "value" not in result:
+        return result
+    text = json.dumps(result["value"], ensure_ascii=False, default=str)
+    out = dict(result, size=len(text.encode()))
+    if len(text.encode()) > THRESHOLD:
+        value = out.pop("value")
+        out["preview"] = _cut(value if isinstance(value, str) else text, PREVIEW_CHARS)
+    return out
+
+
+async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> Dict[str, Any]:
+    """The report of a run, from its manifest. `reader`: where blob values are read
+    (live Redis; by default a read-only view of the manifest - blobs then come
+    from the archive)."""
+    from . import commits, run_graph
+    from .archive import ManifestRedis, backup_status
+    from .blobs import blob_key, load
+
+    wf = manifest["workflow_id"]
+    view = ManifestRedis(manifest)
+    reader = reader or view
+    state = manifest.get("state") or {}
+    definition = manifest.get("definition") or {}
+    graph_data = manifest.get("graph") or {}
+    chain = graph_data.get("commits") or []
+    objects = graph_data.get("objects") or {}
+
+    # the tasks at the head, with their state
+    graph = await run_graph.load(view, wf)
+    nodes = {t["id"]: t for t in (graph.tasks if graph else definition.get("tasks", []))}
+    entries = manifest.get("tasks") or []
+    by_name = {e["key"]: e["state"] for e in entries}
+
+    async def value_of(v):
+        """A result's value; a blob from Redis, else from this report's archive."""
+        if not is_ref(v):
+            return v
+        if archive is not None:
+            data = await reader.get(blob_key(v["run"], v["$blob"])) or await archive.get_blob(v["$blob"])
+            if data is not None:
+                return json.loads(data)
+        return await load(reader, v)
+
+    # the result - none without a definition (refused by validation, not loaded yet)
+    if definition.get("tasks"):
+        spec = run_result.spec_of(definition)
+        result = await run_result.evaluate(spec["spec"], by_name, value_of)
+        result = {"from": spec["from"], "reference": spec["spec"], **_sized(result)}
+    else:
+        result = {"from": None, "reference": None, "available": False,
+                  "reason": "refused by validation" if state.get("error") else "not loaded yet"}
+
+    # the tasks and the outcome
+    counts: Dict[str, int] = {}
+    tasks, errors, attempts_total = [], [], 0
+    for entry in entries:
+        node, ts = nodes.get(entry["task_id"]) or {}, entry.get("state") or {}
+        status = ts.get("status") or "pending"
+        counts[status] = counts.get(status, 0) + 1
+        attempts = len(entry.get("attempts") or []) or int(ts.get("attempts") or 0) or (
+            1 if status in ("completed", "failed") else 0)
+        attempts_total += attempts
+        end = ts.get("completed_at") or ts.get("failed_at") or ts.get("cancelled_at")
+        tasks.append({"name": entry["key"], "type": node.get("type") or (node.get("protocol") or "").split("/")[0] or None,
+                      "status": status, "duration_s": _seconds(ts.get("started_at") or ts.get("executed_at"), end),
+                      "attempts": attempts, "scope": node.get("scope") or [],
+                      "added_by": node.get("origin", "definition")})
+        if status == "failed" or (ts.get("error") and status not in ("completed", "skipped")):
+            errors.append({"task": entry["key"], "error": _cut(ts.get("error"), ERROR_CHARS),
+                           "attempts": attempts, "retry_decision": ts.get("retry_decision")})
+    if state.get("error") and not errors:                      # the run itself (e.g. refused by validation)
+        errors.append({"task": "(workflow)", "error": _cut(state["error"], ERROR_CHARS), "attempts": 0})
+
+    # the history
+    problems = await commits.verify_chain(view, wf) if chain else []
+    history = {"versions": len(chain), "verified": not problems, "problems": problems}
+    if archive is not None and chain:
+        history["backup"] = (await backup_status(view, archive, wf)).get("state")
+
+    finished = state.get("completed_at") or state.get("failed_at") or state.get("cancelled_at")
+    started = state.get("loaded_at") or state.get("started_at")
+    report = {
+        "report": REPORT_FORMAT,
+        "describes": {"head": chain[-1] if chain else None, "version": len(chain) - 1 if chain else None},
+        "run": {"id": wf, "name": state.get("name") or definition.get("name"), "status": state.get("status"),
+                "submitted_at": state.get("submitted_at") or manifest.get("submitted_at"),
+                "started_at": started, "finished_at": finished,
+                "duration_s": _seconds(state.get("submitted_at") or started, finished),
+                "replay_of": state.get("replay_of")},
+        "definition": {"address": (objects.get(chain[0]) or {}).get("definition") if chain else None,
+                       "as_submitted": replay.submittable(definition) if definition else _refused(state)},
+        "result": result,
+        "outcome": {"tasks": len(entries), **dict(sorted(counts.items())), "attempts": attempts_total,
+                    "errors": errors},
+        "tasks": tasks[:MAX_TASKS],
+        "history": history,
+        "lineage": {"replay_of": (manifest.get("lineage") or {}).get("replay_of"),
+                    "replays": (manifest.get("lineage") or {}).get("replays") or []},
+    }
+    if not definition and state.get("error"):
+        report["run"]["rejected"] = True          # refused by validation - it never started
+    if len(tasks) > MAX_TASKS:
+        report["tasks_omitted"] = len(tasks) - MAX_TASKS
+    return report
+
+
+def _refused(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What a run refused by validation was submitted as (the loader keeps it)."""
+    try:
+        return json.loads(state["submitted_definition"]) if state.get("submitted_definition") else None
+    except ValueError:
+        return None
+
+
+# ---------------------------------------------------------------- Markdown
+
+def _md_value(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if value is None or isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    return "```json\n" + json.dumps(value, ensure_ascii=False, indent=2, default=str) + "\n```"
+
+
+def markdown(report: Dict[str, Any]) -> str:
+    """The report as Markdown - the same layout for every run."""
+    run, result, outcome, history = report["run"], report["result"], report["outcome"], report["history"]
+    duration = f" in {run['duration_s']:.1f} s" if run.get("duration_s") is not None else ""
+    lines = [f"# {run.get('name') or run['id']}", "",
+             f"**{run.get('status')}**{duration} - run `{run['id']}`"
+             + (f", replay of `{run['replay_of']}`" if run.get("replay_of") else ""), ""]
+
+    lines += ["## Result", ""]
+    if result.get("available"):
+        lines += [_md_value(result["value"]) if "value" in result
+                  else f"(large: {result['size']} bytes - preview)\n\n{result['preview']}"]
+    else:
+        missing = result.get("missing") or {}
+        lines += [f"Not available: {result.get('reason') or '; '.join(f'{k}: {v}' for k, v in missing.items())}"]
+        if isinstance(result.get("value"), dict) and any(v is not None for v in result["value"].values()):
+            lines += ["", "Available parts:", "", _md_value({k: v for k, v in result["value"].items() if v is not None})]
+    if result.get("from"):
+        lines += ["", f"_From {'`result:` ' if result['from'] == 'result' else 'the leaves '}"
+                      f"`{json.dumps(result['reference'], ensure_ascii=False)}`_"]
+    lines.append("")
+
+    counts = ", ".join(f"{k} {v}" for k, v in outcome.items() if k not in ("tasks", "attempts", "errors"))
+    lines += ["## Outcome", "", f"{outcome['tasks']} tasks - {counts}; {outcome['attempts']} attempts", ""]
+    for e in outcome["errors"]:
+        lines += [f"- **{e['task']}** ({e['attempts']} attempts): {e['error']}"]
+    if outcome["errors"]:
+        lines.append("")
+
+    lines += ["## Tasks", "", "| Task | Type | Status | Duration | Attempts |", "|---|---|---|---|---|"]
+    for t in report["tasks"]:
+        d = f"{t['duration_s']:.1f} s" if t.get("duration_s") is not None else ""
+        lines.append(f"| {t['name']} | {t.get('type') or ''} | {t['status']} | {d} | {t['attempts']} |")
+    if report.get("tasks_omitted"):
+        lines.append(f"| ... {report['tasks_omitted']} more | | | | |")
+
+    head = report["describes"]
+    lines += ["", "## History", "",
+              f"{history['versions']} version(s), head `{head.get('head')}` - "
+              + ("verified" if history["verified"] else "**NOT verified**: " + "; ".join(history["problems"]))
+              + (f"; backup: {history['backup']}" if history.get("backup") else ""), ""]
+    if report["lineage"]["replays"]:
+        lines += ["Replays: " + ", ".join(f"`{r}`" for r in report["lineage"]["replays"]), ""]
+
+    definition = report["definition"]
+    if definition.get("as_submitted"):
+        lines += ["## Definition", "", f"`{definition.get('address')}`", "", "<details><summary>as submitted</summary>",
+                  "", _md_value(definition["as_submitted"]), "", "</details>", ""]
+    return "\n".join(lines)

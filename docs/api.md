@@ -46,6 +46,7 @@ answer then has `"archived": true`.
 | `GET /workflows/{id}/tasks/{task}/dependents` | What depends on a task (by name or id). |
 | `POST /workflows/{id}/tasks` | Add tasks to a running, waiting or scheduled run. Body: `tasks` (as in a definition), `author`. Answers `version`, `commit`, `tasks` (`name`, `task_id`), `warnings`; 422 with `errors` if invalid, 409 if the run is finished. See [features/run_history.md](features/run_history.md). |
 | `POST /workflows/{id}/signals/{name}` | Send a signal. Body: `payload` (object), `sender`. Answers `waiting_tasks` and a `message`; 409 for a finished run, 422 for a bad name. See [features/signals.md](features/signals.md). |
+| `GET /workflows/{id}/report` | The run's report: result, outcome, tasks, history, definition (live or archived). `?format=markdown` as Markdown - [reports](features/reports.md) |
 | `GET /workflows/{id}/history` | The run's versions (v0 and each commit). `?verify=true` adds `verified`, `problems`, `backup`. |
 | `GET /workflows/{id}/graph` | The graph at a version (`?version=N`, default the latest): tasks with `depends_on`, `join`, `map`, `scope`, `origin`, `version`. |
 | `GET /workflows/{id}/events` | The run's events, newest first. Query: `limit` (default 100), `event_types` (comma-separated; `task:completed` and `task_completed` both match). See [features/events.md](features/events.md). |

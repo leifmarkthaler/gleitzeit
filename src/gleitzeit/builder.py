@@ -1012,6 +1012,7 @@ class Run:
         self.workflow_id, self.status, self.tasks = workflow_id, status, tasks
         self._results = results
         self._result_of: Optional[Ref] = None       # what the workflow function returned
+        self._api = (None, None)                   # (api_url, api_key) - for run.report
 
     @property
     def result(self):
@@ -1024,6 +1025,19 @@ class Run:
         for key in ref._path:
             value = value[int(key)] if isinstance(value, list) and key.lstrip("-").isdigit() else value[key]
         return value
+
+    @property
+    def report(self) -> Dict[str, Any]:
+        """The run's report from the server (docs/design/reports.md): the result,
+        the outcome, every task, the history. `run.report_markdown()` as text."""
+        return _sync(self.report_async())
+
+    async def report_async(self, format: str = "json"):
+        async with _client(*self._api) as client:
+            return await client.get_workflow_report(self.workflow_id, format=format)
+
+    def report_markdown(self) -> str:
+        return _sync(self.report_async("markdown"))
 
     @property
     def ok(self) -> bool:
@@ -1085,7 +1099,9 @@ async def _submit_and_collect(definition: Dict[str, Any], api_url, api_key, time
         if status != "timeout" and not tasks and status == "failed":
             state = await client.get_workflow_status(wf_id)
             tasks["(workflow)"] = {"status": "failed", "error": getattr(state, "error", None)}
-        return Run(wf_id, status, tasks, results)
+        run = Run(wf_id, status, tasks, results)
+        run._api = (api_url, api_key)
+        return run
 
 
 def _sync(coro):
@@ -1155,6 +1171,8 @@ class Workflow:
         if self.description:
             definition["description"] = self.description
         definition["tasks"] = graph.tasks
+        if isinstance(returned, Ref):
+            definition["result"] = str(returned)       # what the run returns - known to the server
         return definition, returned
 
     def to_yaml(self, *args, **kwargs) -> str:

@@ -1,7 +1,9 @@
 # Design: the run's result and its report
 
-Status: **proposal** - for review, nothing built yet. Replaces the earlier
-draft (a Markdown template per workflow), which becomes part 2 below.
+Status: **built** (0.3.3, on the branch): `result:`, the report object, its
+Markdown, the API endpoint, the CLI command, `run.report`. Not yet: the UI's
+Result and Definition sections; the optional template (part 2 of section 5).
+User documentation: [features/reports.md](../features/reports.md).
 
 ## Why
 

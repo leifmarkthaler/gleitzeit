@@ -50,7 +50,7 @@ MAP_BODY_FIELDS = frozenset({"name", "description", "depends_on", "dependencies"
 # a loop task; join / map / cancel_remaining get their own error in validation
 LOOP_FIELDS = frozenset({"name", "description", "depends_on", "dependencies", "loop", "optional",
                          "join", "map", "cancel_remaining"})
-WORKFLOW_FIELDS = frozenset({"name", "description", "version", "tasks"})
+WORKFLOW_FIELDS = frozenset({"name", "description", "version", "tasks", "result"})
 # `retry:` - as written (max_attempts, backoff, delay) and as stored (max_retries, strategy,
 # base_delay - a stored definition is submitted again by replay)
 RETRY_FIELDS = frozenset({"max_attempts", "backoff", "delay", "max_delay", "jitter", "multiplier",

@@ -1,0 +1,153 @@
+"""A run's result (`result:`) and its report (docs/design/reports.md): the
+result from the definition or the leaves, the report computed from the run -
+live and archived - and as Markdown."""
+
+import asyncio
+
+import pytest
+
+from gleitzeit.client import GleitzeitClient
+from gleitzeit.core import run_result
+from conftest import API_URL
+from test_e2e import finish, py
+
+
+# ---------------------------------------------------------------- result: (no server)
+
+def test_leaves_are_the_tasks_nothing_depends_on():
+    tasks = [{"id": "1", "key": "a"}, {"id": "2", "key": "b", "dependencies": ["1"]},
+             {"id": "3", "key": "c", "dependencies": ["1"]}]
+    assert run_result.leaves(tasks) == ["b", "c"]
+    assert run_result.spec_of({"tasks": tasks}) == {"from": "leaves", "spec": {"b": "${b}", "c": "${c}"}}
+    assert run_result.spec_of({"tasks": tasks, "result": "${a}"}) == {"from": "result", "spec": "${a}"}
+
+
+@pytest.mark.parametrize("spec,ok", [
+    ("${b}", True), ("${b.x.0}", True), ({"one": "${a}", "two": "${b.y}"}, True),
+    ("b", False), ("${nope}", False), ({}, False), ("${a} and ${b}", False), ({"x": "text"}, False),
+])
+def test_result_references_are_checked(spec, ok):
+    assert (run_result.problems(spec, ["a", "b"]) == []) is ok
+
+
+def test_evaluate_a_reference_a_field_and_a_mapping():
+    tasks = {"a": {"status": "completed", "result": {"x": [1, 2]}}, "b": {"status": "failed"},
+             "c": {"status": "running"}}
+
+    async def load(v):
+        return v
+    ev = lambda spec: asyncio.run(run_result.evaluate(spec, tasks, load))
+    assert ev("${a.x.1}") == {"available": True, "value": 2}
+    assert ev("${a.y}") == {"available": False, "reason": "a has no 'y'"}
+    assert ev("${b}") == {"available": False, "reason": "b failed"}
+    assert ev("${c}") == {"available": False, "reason": "c not finished"}
+    both = ev({"first": "${a.x.0}", "second": "${b}"})
+    assert both == {"available": False, "value": {"first": 1, "second": None}, "missing": {"second": "b failed"}}
+
+
+# ---------------------------------------------------------------- end to end
+
+async def submit(definition, timeout=60):
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(definition)).workflow_id
+        status, tasks = await finish(c, wf, timeout)
+        report = await c.get_workflow_report(wf)
+        md = await c.get_workflow_report(wf, format="markdown")
+    return wf, status, report, md
+
+
+@pytest.mark.api
+async def test_result_from_the_definition_and_the_report():
+    wf, status, report, md = await submit({"name": "rep", "tasks": [
+        py("numbers", "result = list(range(10))"),
+        py("stats", "result = {'total': sum(inputs['numbers']), 'n': len(inputs['numbers'])}", deps=["numbers"]),
+    ], "result": {"total": "${stats.total}", "first": "${numbers.0}"}})
+    assert status == "completed"
+    assert report["report"] == 1 and report["run"]["id"] == wf and report["run"]["status"] == "completed"
+    assert report["result"] == {"from": "result", "reference": {"total": "${stats.total}", "first": "${numbers.0}"},
+                                "available": True, "value": {"total": 45, "first": 0}, "size": 25}
+    assert report["outcome"]["tasks"] == 2 and report["outcome"]["completed"] == 2 and report["outcome"]["errors"] == []
+    assert [t["name"] for t in report["tasks"]] == ["numbers", "stats"]
+    assert report["history"]["verified"] and report["describes"]["head"].startswith("sha256:")
+    assert report["definition"]["as_submitted"]["result"] == {"total": "${stats.total}", "first": "${numbers.0}"}
+    assert report["definition"]["address"].startswith("sha256:")
+    assert md.startswith("# rep\n") and "## Result" in md and '"total": 45' in md
+    async with GleitzeitClient(API_URL) as c:                          # computed: the same again
+        assert await c.get_workflow_report(wf) == report
+
+
+@pytest.mark.api
+async def test_without_result_the_leaves_are_the_result():
+    _, _, report, _ = await submit({"name": "leaves", "tasks": [
+        py("a", "result = 1"), py("b", "result = inputs['a'] + 1", deps=["a"]),
+        py("c", "result = inputs['a'] + 2", deps=["a"])]})
+    assert report["result"]["from"] == "leaves" and report["result"]["value"] == {"b": 2, "c": 3}
+
+
+@pytest.mark.api
+async def test_a_failed_run_says_why_and_what_is_missing():
+    _, status, report, md = await submit({"name": "fails", "tasks": [
+        py("ok", "result = 1"),
+        py("broken", "raise ValueError('no good')", deps=["ok"], retry={"max_attempts": 1})],
+        "result": "${broken}"})
+    assert status == "failed"
+    assert report["result"]["available"] is False and report["result"]["reason"] == "broken failed"
+    [err] = report["outcome"]["errors"]
+    assert err["task"] == "broken" and "no good" in err["error"] and err["attempts"] == 1
+    assert "Not available: broken failed" in md and "no good" in md
+
+
+@pytest.mark.api
+async def test_a_map_as_result_and_its_instances():
+    _, _, report, _ = await submit({"name": "mapped", "tasks": [
+        {"name": "square", "type": "python", "map": [1, 2, 3], "max_items": 5,
+         "params": {"code": "result = inputs['n'] ** 2", "inputs": {"n": "${item}"}}}],
+        "result": "${square}"})
+    assert report["result"]["value"] == [1, 4, 9]
+    instances = [t for t in report["tasks"] if t["name"].startswith("square[")]
+    assert len(instances) == 3 and instances[1]["added_by"] == "map"
+    assert instances[1]["scope"] == [{"kind": "map", "task": "square", "item_index": 1}]
+    assert report["history"]["versions"] == 2                          # submitted, the map
+
+
+@pytest.mark.api
+async def test_a_large_result_is_a_preview_with_its_size():
+    _, _, report, _ = await submit({"name": "large", "tasks": [py("text", "result = 'x' * 100000")],
+                                    "result": "${text}"})
+    result = report["result"]
+    assert result["available"] and "value" not in result and result["size"] == 100002
+    assert result["preview"].startswith("xxx") and "more characters" in result["preview"]
+
+
+@pytest.mark.api
+async def test_a_run_refused_by_validation_has_a_report_saying_why():
+    """Submitting only enqueues; the loader validates - a wrong `result:` refuses
+    the run, and its report says why (a refused workflow is part of the record)."""
+    _, status, report, md = await submit({"name": "bad", "tasks": [py("a", "result = 1")], "result": "${nope}"})
+    assert status == "failed"
+    [err] = report["outcome"]["errors"]
+    assert err["task"] == "(workflow)" and "names no task" in err["error"]
+    assert report["result"]["available"] is False and report["run"]["rejected"] is True
+    assert report["definition"]["as_submitted"]["result"] == "${nope}"           # what was refused
+    assert "names no task" in md
+
+
+@pytest.mark.api
+async def test_a_replay_has_its_own_report_with_its_origin():
+    wf, _, _, _ = await submit({"name": "orig", "tasks": [py("a", "result = 2")], "result": "${a}"})
+    async with GleitzeitClient(API_URL) as c:
+        new = (await c.replay_workflow(wf))["workflow_id"]
+        await finish(c, new, 60)
+        report = await c.get_workflow_report(new)
+        original = await c.get_workflow_report(wf)
+    assert report["run"]["replay_of"] == wf and report["result"]["value"] == 2
+    assert new in original["lineage"]["replays"]
+
+
+@pytest.mark.api
+async def test_unknown_run_and_format():
+    async with GleitzeitClient(API_URL) as c:
+        with pytest.raises(Exception, match="404|not found"):
+            await c.get_workflow_report("workflow-does-not-exist")
+        with pytest.raises(Exception, match="format"):
+            await c._request("GET", "/workflows/x/report", params={"format": "pdf"})

@@ -247,6 +247,12 @@ command: one `serve` - or one container running it - starts all workers.)
 
 ## Other
 
+### report
+
+`gleitzeit report <run id>` - the run's report as Markdown (result, outcome,
+errors, tasks, history, the definition); `--json` the report object. Live or
+archived runs. [features/reports.md](features/reports.md)
+
 ### process
 
 Process views from the process registry: `process ps` (`--json`, `--watch`,
