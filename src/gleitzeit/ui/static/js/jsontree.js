@@ -6,6 +6,7 @@
 // workflow writes it (procedures.0.region) - and a copy icon for that part.
 //
 //   jsonTree(element, value, {open: 1});      // open: the levels open at the start
+//   (and below: an object or list with a single entry opens through to where there is a choice)
 
 (function () {
     const STEP = 200;                 // entries shown at a time
@@ -167,6 +168,15 @@
         element.classList.add('jt');
         const root = node(null, value, '', 0, state);
         element.appendChild(root);
+        // a wrapper with one entry ({"result": {...}}) opens through to where there is a choice
+        let box = root;
+        for (let level = 0; level < 10 && box._jt && box._jt.open; level++) {
+            const children = box._jt.children.querySelectorAll(':scope > .jt-node');
+            const only = children.length === 1 ? children[0] : null;
+            if (!only || !only._jt || only.querySelector(':scope > .jt-row > .jt-leaf')) break;
+            setOpen(only, true);
+            box = only;
+        }
         return root;
     };
 })();
