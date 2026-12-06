@@ -282,25 +282,34 @@ const GZ_ICONS = {
     collapse: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5 14 2M6.5 9.5 2 14"/></svg>',
     copy: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 5.5V3.7a1.2 1.2 0 0 0-1.2-1.2H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8"/></svg>',
     copied: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5 6.5 12 13 4.5"/></svg>',
+    tree: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3h3M5.5 8h3M5.5 13h3M3.5 3v10M3.5 8h2M3.5 13h2M10.5 8h3M10.5 13h3M8.5 3h5"/></svg>',
+    text: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11M2.5 6.5h8M2.5 9.5h11M2.5 12.5h6"/></svg>',
+    raw: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H4.5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h7a1 1 0 0 0 1-1V5z"/><path d="M9.5 2v3h3M6 8.5h4M6 11h4"/></svg>',
     open: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/></svg>',
 };
-function collapsible(box, {maxRem = document.body.classList.contains('embedded') ? 24 : 32, link = null, copy = null} = {}) {
-    if (!box || box.dataset.collapsible) return;
-    box.dataset.collapsible = '1';
-    box.classList.add('gz-collapsible', 'gz-collapsed');
-    box.style.setProperty('--gz-collapse-h', `${maxRem}rem`);
-    const tools = document.createElement('div');
-    tools.className = 'gz-tools';
-    tools.innerHTML = `<span class="gz-tools-inner"><button type="button" class="gz-tool" data-gz="toggle"></button>${copy !== null
-        ? `<button type="button" class="gz-tool" data-gz="copy" title="Copy to the clipboard" aria-label="Copy to the clipboard">${GZ_ICONS.copy}</button>` : ''}${link
-        ? `<a class="gz-tool" href="${esc(link)}" target="_blank" title="Open in a new tab" aria-label="Open in a new tab">${GZ_ICONS.open}</a>` : ''}</span>`;
-    box.prepend(tools);
-    const toggle = tools.querySelector('[data-gz=toggle]');
-    const copyButton = tools.querySelector('[data-gz=copy]');
-    if (copyButton) copyButton.addEventListener('click', async () => {
+// a value as JSON data for the tree: an object or list, or a text that is one
+// whole (a model's answer) - else undefined
+function jsonOf(value) {
+    if (value !== null && typeof value === 'object') return value;
+    if (typeof value !== 'string') return undefined;
+    const t = value.trim();
+    if (!((t.startsWith('{') && t.endsWith('}')) || (t.startsWith('[') && t.endsWith(']')))) return undefined;
+    try { return JSON.parse(t); } catch (e) { return undefined; }
+}
+
+// JSON as text (default) or as a tree - one choice for every result view, kept in the browser
+function gzView() { try { return localStorage.getItem('gz-result-view') === 'tree' ? 'tree' : 'text'; } catch (e) { return 'text'; } }
+function setGzView(name) { try { localStorage.setItem('gz-result-view', name); } catch (e) { /* not kept */ } }
+
+// a copy icon: copies `copy` (text, or an async function giving it); a check mark, or "!" with the reason
+function gzCopyIcon(button, copy) {
+    button.innerHTML = GZ_ICONS.copy;
+    button.title = 'Copy to the clipboard';
+    button.setAttribute('aria-label', button.title);
+    button.addEventListener('click', async () => {
         const show = (icon, title) => {
-            copyButton.innerHTML = icon; copyButton.title = title;
-            setTimeout(() => { copyButton.innerHTML = GZ_ICONS.copy; copyButton.title = 'Copy to the clipboard'; }, 1500);
+            button.innerHTML = icon; button.title = title;
+            setTimeout(() => { button.innerHTML = GZ_ICONS.copy; button.title = 'Copy to the clipboard'; }, 1500);
         };
         try {
             await writeClipboard(typeof copy === 'function' ? await copy() : copy);
@@ -309,6 +318,53 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
             show('!', `Not copied: ${e.message}`);
         }
     });
+}
+
+// a view-toggle icon: it shows the other view (tree icon in the text view)
+function gzViewIcon(button, view) {
+    button.innerHTML = view === 'tree' ? GZ_ICONS.text : GZ_ICONS.tree;
+    button.title = view === 'tree' ? 'Show as text' : 'Show as a tree';
+    button.setAttribute('aria-label', button.title);
+}
+
+function collapsible(box, {maxRem = document.body.classList.contains('embedded') ? 24 : 32, link = null, copy = null,
+                           tree = undefined} = {}) {
+    if (!box || box.dataset.collapsible) return;
+    box.dataset.collapsible = '1';
+    box.classList.add('gz-collapsible', 'gz-collapsed');
+    box.style.setProperty('--gz-collapse-h', `${maxRem}rem`);
+    const tools = document.createElement('div');
+    tools.className = 'gz-tools';
+    const treeable = tree !== undefined && tree !== null && typeof tree === 'object' && typeof jsonTree === 'function';
+    tools.innerHTML = `<span class="gz-tools-inner">${treeable ? '<button type="button" class="gz-tool" data-gz="view"></button>' : ''
+        }<button type="button" class="gz-tool" data-gz="toggle"></button>${copy !== null
+        ? `<button type="button" class="gz-tool" data-gz="copy" title="Copy to the clipboard" aria-label="Copy to the clipboard">${GZ_ICONS.copy}</button>` : ''}${link
+        ? `<a class="gz-tool" href="${esc(link)}" target="_blank" title="Open in a new tab" aria-label="Open in a new tab">${GZ_ICONS.open}</a>` : ''}</span>`;
+    box.prepend(tools);
+    const toggle = tools.querySelector('[data-gz=toggle]');
+    const copyButton = tools.querySelector('[data-gz=copy]');
+    if (copyButton) gzCopyIcon(copyButton, copy);
+    // text or tree: the tree built when first shown, the other view hidden (CSS: .gz-view-tree)
+    const viewButton = tools.querySelector('[data-gz=view]');
+    let treeBox = null;
+    const showView = name => {
+        if (name === 'tree' && !treeBox) {
+            treeBox = document.createElement('div');
+            treeBox.className = 'gz-tree';
+            box.appendChild(treeBox);
+            jsonTree(treeBox, tree, {open: 1});
+        }
+        box.classList.toggle('gz-view-tree', name === 'tree');
+        gzViewIcon(viewButton, name);
+        if (name === 'text' && typeof refreshCodeViews === 'function') refreshCodeViews(box);
+    };
+    if (viewButton) {
+        viewButton.addEventListener('click', () => {
+            const next = box.classList.contains('gz-view-tree') ? 'text' : 'tree';
+            setGzView(next);
+            showView(next);
+        });
+    }
     const limit = () => maxRem * parseFloat(getComputedStyle(document.documentElement).fontSize);
     const update = () => {
         if (!box.offsetParent) return;                       // hidden (another tab): measured when shown
@@ -316,7 +372,7 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
         const tall = (collapsed ? box.scrollHeight : box.getBoundingClientRect().height) > limit() + 24;
         box.classList.toggle('gz-collapse-needed', tall);
         toggle.hidden = !tall;
-        tools.hidden = !tall && !link && !copyButton;
+        tools.hidden = !tall && !link && !copyButton && !viewButton;
         toggle.innerHTML = collapsed ? GZ_ICONS.expand : GZ_ICONS.collapse;
         toggle.title = collapsed ? 'Expand - show all' : 'Collapse';
         toggle.setAttribute('aria-label', toggle.title);
@@ -334,5 +390,6 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
     watch();
     new MutationObserver(() => { watch(); update(); }).observe(box, {childList: true});
     sizes.observe(box);
+    if (viewButton) showView(gzView());
     update();
 }

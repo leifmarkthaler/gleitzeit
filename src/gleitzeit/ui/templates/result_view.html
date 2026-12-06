@@ -13,60 +13,28 @@
             <div class="rd-meta" id="rv-meta"></div>
         </div>
         <div class="rv-actions">
-            <span class="rv-switch" id="rv-switch" hidden>
-                <button data-view="text" class="active">Text</button><button data-view="tree">Tree</button>
+            <!-- the same icons as on a result box (app.js): text / tree, copy, the raw value -->
+            <span class="gz-tools-inline" id="rv-tools" hidden>
+                <button type="button" class="gz-tool" id="rv-view" hidden></button>
+                <button type="button" class="gz-tool" id="rv-copy"></button>
+                <a class="gz-tool" id="rv-raw" target="_blank" title="The raw value - to save or use elsewhere"
+                   aria-label="The raw value"></a>
             </span>
-            <button class="btn btn-secondary btn-sm" id="rv-copy" hidden>Copy</button>
-            <a class="btn btn-secondary btn-sm" id="rv-raw" target="_blank" title="Only the value - to save or use elsewhere">Raw</a>
         </div>
     </div>
     <div id="rv-body"><p class="rd-muted">Loading…</p></div>
     <div id="rv-tree" hidden></div>
 </div>
-<script src="/static/js/jsontree.js?v=3"></script>
+
 
 <style>
 .rv { padding-top: 1.25rem; }
 .rv-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
 .rv-head h1 { margin: 0; font-size: 1.4rem; font-weight: 600; }
 .rv-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-.rv-switch[hidden] { display: none; }
-.rv-switch { display: inline-flex; border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.375rem; overflow: hidden; }
-.rv-switch button { border: 0; background: var(--bg-primary, #fff); padding: 0.3rem 0.8rem; font-size: 0.85rem;
-                    color: var(--text-secondary); cursor: pointer; }
-.rv-switch button + button { border-left: 1px solid var(--border-color, #e2e8f0); }
-.rv-switch button.active { background: var(--primary-color); color: white; }
-/* the tree (static/js/jsontree.js) - colors as the JSON views elsewhere */
+#rv-tools[hidden] { display: none; }
 #rv-tree { background: var(--bg-primary, #fff); border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.375rem;
-           padding: 0.6rem 0.75rem; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem;
-           line-height: 1.55; overflow-wrap: anywhere; }
-.jt-children { padding-left: 1.35rem; border-left: 1px dotted var(--border-color, #e2e8f0); margin-left: 0.55rem; }
-.jt-row { display: flex; align-items: baseline; gap: 0; padding: 0.05rem 0.25rem; border-radius: 0.25rem; }
-.jt-row:hover { background: var(--bg-secondary, #f8fafc); }
-.jt-openable { cursor: pointer; }
-.jt-toggle { flex: none; width: 1.05rem; height: 1.05rem; margin-right: 0.35rem; padding: 0; line-height: 0.9rem; font-size: 0.8rem;
-             border: 1px solid var(--border-color, #cbd5e1); border-radius: 0.2rem; background: var(--bg-primary, #fff);
-             color: var(--text-secondary); cursor: pointer; align-self: center; }
-.jt-open > .jt-row > .jt-toggle, .jt-toggle:hover { color: var(--primary-color); border-color: var(--primary-color); }
-.jt-toggle.jt-leaf { visibility: hidden; }
-.jt-key { color: #1e40af; }
-.jt-index { color: var(--text-tertiary, #94a3b8); }
-.jt-colon { color: var(--text-secondary); white-space: pre; }
-.jt-string { color: #047857; white-space: pre-wrap; }
-.jt-number { color: #7c3aed; }
-.jt-boolean, .jt-null { color: #b45309; }
-.jt-label { color: var(--text-secondary); }
-.jt-preview { color: var(--text-secondary); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.jt-count { color: var(--text-tertiary, #94a3b8); font-size: 0.75rem; margin-left: 0.6rem; white-space: nowrap; }
-.jt-copy { margin-left: auto; padding: 0 0.2rem; border: 0; background: none; color: var(--text-tertiary, #94a3b8);
-           cursor: pointer; visibility: hidden; flex: none; align-self: center; }
-.jt-row:hover > .jt-copy { visibility: visible; }
-.jt-copy:hover, .jt-copied { color: var(--primary-color); visibility: visible; }
-.jt-more { border: 0; background: none; color: var(--primary-color); cursor: pointer; padding: 0; font: inherit; font-size: 0.78rem; }
-.jt-more-row { display: block; margin: 0.2rem 0 0.2rem 1.6rem; }
-/* as tall as the window, scrolling inside - only the lines in sight are drawn, so a large value stays quick */
-#rv-body .CodeMirror { height: calc(100vh - 15rem); min-height: 20rem; border: 1px solid var(--border-color, #e2e8f0);
-                       border-radius: 0.375rem; }
+           padding: 0.6rem 0.75rem; }
 </style>
 
 <script>
@@ -87,16 +55,15 @@ function asShown(value) {
     return {text: value, json: false};
 }
 
-// JSON: as text (default) or as a tree; the choice is kept for the next result
+// JSON: as text (default) or as a tree - the same choice as on the result boxes (app.js gzView)
 let textView = null;
 function showView(name, shown) {
     const tree = name === 'tree';
     document.getElementById('rv-tree').hidden = !tree;
     document.getElementById('rv-body').hidden = tree;
-    document.querySelectorAll('#rv-switch button').forEach(b => b.classList.toggle('active', b.dataset.view === name));
+    gzViewIcon(document.getElementById('rv-view'), name);
     if (!tree && !textView) textView = showText(shown);
     if (!tree && textView) textView.refresh();
-    try { localStorage.setItem('gz-result-view', name); } catch (e) { /* not kept */ }
 }
 
 function showText(shown) {
@@ -108,7 +75,9 @@ function showText(shown) {
 }
 
 async function load() {
-    document.getElementById('rv-raw').href = `${base}/result`;
+    const raw = document.getElementById('rv-raw');
+    raw.href = `${base}/result`;
+    raw.innerHTML = GZ_ICONS.raw;
     const back = document.getElementById('rv-back');
     back.href = KIND === 'task' ? base : `/workflows?open=${encodeURIComponent(ID)}`;
     back.textContent = KIND === 'task' ? '← The task' : '← The run';
@@ -149,21 +118,19 @@ async function load() {
     }
     if (shown.json && typeof jsonTree === 'function') {
         jsonTree(document.getElementById('rv-tree'), shown.data, {open: 1});
-        document.getElementById('rv-switch').hidden = false;
-        document.querySelectorAll('#rv-switch button').forEach(b => b.onclick = () => showView(b.dataset.view, shown));
-        let kept = 'text';
-        try { kept = localStorage.getItem('gz-result-view') || 'text'; } catch (e) { /* text */ }
-        showView(kept === 'tree' ? 'tree' : 'text', shown);
+        const viewButton = document.getElementById('rv-view');
+        viewButton.hidden = false;
+        viewButton.onclick = () => {
+            const next = document.getElementById('rv-tree').hidden ? 'tree' : 'text';
+            setGzView(next);
+            showView(next, shown);
+        };
+        showView(gzView(), shown);
     } else {
         textView = showText(shown);
     }
-    const copy = document.getElementById('rv-copy');
-    copy.hidden = false;
-    copy.onclick = async () => {
-        try { await writeClipboard(shown.text); copy.textContent = 'Copied'; }
-        catch (e) { copy.textContent = 'Copy failed'; }
-        setTimeout(() => copy.textContent = 'Copy', 1500);
-    };
+    gzCopyIcon(document.getElementById('rv-copy'), shown.text);
+    document.getElementById('rv-tools').hidden = false;
 }
 document.addEventListener('DOMContentLoaded', load);
 </script>

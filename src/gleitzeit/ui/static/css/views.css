@@ -158,3 +158,43 @@ body.embedded .gz-tools { top: 0.5rem; }
 
 .rd-back { display: inline-block; font-size: 0.85rem; color: var(--text-secondary); text-decoration: none; margin-bottom: 0.5rem; }
 .rd-back:hover { color: var(--primary-color); }
+
+/* a JSON value as a tree (static/js/jsontree.js) - colors as the JSON views elsewhere */
+.jt { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82rem; line-height: 1.55;
+      overflow-wrap: anywhere; }
+.jt-children { padding-left: 1.35rem; border-left: 1px dotted var(--border-color, #e2e8f0); margin-left: 0.55rem; }
+.jt-row { display: flex; align-items: baseline; gap: 0; padding: 0.05rem 0.25rem; border-radius: 0.25rem; }
+.jt-row:hover { background: var(--bg-secondary, #f8fafc); }
+.jt-openable { cursor: pointer; }
+.jt-toggle { flex: none; width: 1.05rem; height: 1.05rem; margin-right: 0.35rem; padding: 0; line-height: 0.9rem; font-size: 0.8rem;
+             border: 1px solid var(--border-color, #cbd5e1); border-radius: 0.2rem; background: var(--bg-primary, #fff);
+             color: var(--text-secondary); cursor: pointer; align-self: center; }
+.jt-open > .jt-row > .jt-toggle, .jt-toggle:hover { color: var(--primary-color); border-color: var(--primary-color); }
+.jt-toggle.jt-leaf { visibility: hidden; }
+.jt-key { color: #1e40af; }
+.jt-index { color: var(--text-tertiary, #94a3b8); }
+.jt-colon { color: var(--text-secondary); white-space: pre; }
+.jt-string { color: #047857; white-space: pre-wrap; }
+.jt-number { color: #7c3aed; }
+.jt-boolean, .jt-null { color: #b45309; }
+.jt-label { color: var(--text-secondary); }
+.jt-preview { color: var(--text-secondary); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.jt-count { color: var(--text-tertiary, #94a3b8); font-size: 0.75rem; margin-left: 0.6rem; white-space: nowrap; }
+.jt-copy { margin-left: 0.5rem; padding: 0 0.2rem; border: 0; background: none; color: var(--text-tertiary, #94a3b8);
+           cursor: pointer; visibility: hidden; flex: none; align-self: center; }
+.jt-row:hover > .jt-copy { visibility: visible; }
+.jt-copy:hover, .jt-copied { color: var(--primary-color); visibility: visible; }
+.jt-more { border: 0; background: none; color: var(--primary-color); cursor: pointer; padding: 0; font: inherit; font-size: 0.78rem; }
+.jt-more-row { display: block; margin: 0.2rem 0 0.2rem 1.6rem; }
+/* as tall as the window, scrolling inside - only the lines in sight are drawn, so a large value stays quick */
+#rv-body .CodeMirror { height: calc(100vh - 15rem); min-height: 20rem; border: 1px solid var(--border-color, #e2e8f0);
+                       border-radius: 0.375rem; }
+
+/* the tree in a result box (app.js collapsible, view toggle): one view at a time */
+.gz-tree { padding: 0.5rem 0.25rem; }
+.gz-view-tree > :not(.gz-tools):not(.gz-tree) { display: none !important; }
+.gz-collapsible:not(.gz-view-tree) > .gz-tree { display: none; }
+/* the icons on their own, not over a box (the result page's header) */
+.gz-tools-inline { display: inline-flex; gap: 0.25rem; padding: 0.15rem; background: var(--bg-primary, #fff);
+                   border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.4rem; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06); }
+.gz-tool[hidden], .gz-tools[hidden] { display: none !important; }
