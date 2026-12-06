@@ -159,6 +159,24 @@ into text.
 
 ## 4. Audit and replay
 
+Lessons from examples/agentic/14_rag.py (and a review of it):
+
+- **Two different checks.** A *quote check* - is each quoted piece of
+  evidence in its passage? - is certain and needs no model; a *grounding
+  check* by a model catches unsupported statements, not every misreading.
+  Keep them apart. The quote check belongs with search: results carry
+  `text` and `sha256`, so a checking step can give each quote its passage id,
+  hash and character offsets. A helper for it (`gz.check_quotes`) is a
+  candidate for 0.4.0.
+- **Lineage of an index.** An index records the run that built it, the
+  embedding model and its digest, and a hash per passage - so an answer
+  leads to the exact text, the index, the run that built it and the model.
+  The `file` format takes `built_by_run` and `model_digest`.
+- **Shared index storage.** A local file needs the workers on one machine.
+  The `file` provider should also read an index from S3 - content-addressed
+  and immutable, like the archive - so workers on several machines share it,
+  and the object's address is its version.
+
 - The search task's record holds query, endpoint, provider, configuration,
   embedding model, index version, and per result id, source, score, rank,
   content hash, version - and the text the model was given.
@@ -212,7 +230,8 @@ into text.
 3. `qdrant` (+ Docker tests).
 4. `opensearch` (+ Docker tests); `http`.
 5. Later: `searxng`, `pgvector`, reranking (a model call over the results -
-   first as a pattern).
+   first as a pattern; `gz.rerank` once a real reranking model is in use).
+6. The `file` provider reading from S3 (content-addressed), with or after 3.
 
 ## Open questions - with suggested answers
 

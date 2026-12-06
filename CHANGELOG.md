@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **examples/agentic/14_rag.py - auditable hybrid RAG** (after a review):
+  - every quote the model gives as evidence is checked against its passage
+    (plain Python, no model); only quotes found there become evidence, with
+    their position in the passage - invented ones are listed, failed evidence
+    tasks too;
+  - the index records the run that built it, the embedding model's digest
+    and a SHA-256 per passage; it is replaced in one step;
+  - a long section is split into parts at paragraphs instead of cut off;
+  - search: a passage without a word of the question no longer gets a
+    keyword rank (it did, in file order - a small boost for the first
+    files); a broken index (no passages, vectors missing, other dimensions)
+    is refused;
+  - named "auditable hybrid RAG": its steps are fixed - the model does not
+    decide when or what to search (that is gz.agent with search as a tool).
+  - tests for its plain-Python steps (tests/test_example_rag.py).
+
 ## 0.3.1
 
 Examples and fixes: audit and replay end to end, a debate, a supervisor with
