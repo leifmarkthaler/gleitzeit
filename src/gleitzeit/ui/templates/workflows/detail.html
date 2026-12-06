@@ -493,14 +493,15 @@ async function loadReport() {
         const pretty = v => typeof v === 'string' ? v : JSON.stringify(v, null, 2);
         let body;
         if (r.available && 'value' in r) {
-            body = `<pre class="code-block success scroll-block">${esc(pretty(r.value))}</pre>`;
+            body = typeof r.value === 'string' ? `<pre class="code-block success scroll-block">${esc(r.value)}</pre>`
+                 : `<pre class="code-block success" data-json>${esc(pretty(r.value))}</pre>`;
         } else if (r.available) {
             body = `<p>Large result (${esc(r.size)} bytes) - the beginning:</p><pre class="code-block success">${esc(r.preview)}</pre>`;
         } else {
             const missing = r.missing ? Object.entries(r.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : r.reason;
             body = `<p>⚠️ Not available: ${esc(missing)}</p>`;
             if (r.value && Object.values(r.value).some(v => v !== null)) {
-                body += `<p>Available parts:</p><pre class="code-block">${esc(pretty(r.value))}</pre>`;
+                body += `<p>Available parts:</p><pre class="code-block" data-json>${esc(pretty(r.value))}</pre>`;
             }
         }
         const source = r.from === 'result' ? `from <code>result: ${esc(pretty(r.reference))}</code>`
@@ -515,6 +516,7 @@ async function loadReport() {
             `<p class="muted">${source}</p><p class="muted">${summary} -
              <a href="/workflows/${esc(encodeURIComponent(workflowId))}/report.md" target="_blank">report (Markdown)</a></p>`;
         document.getElementById('result-section').hidden = false;
+        highlightJson(document.getElementById('result'));
 
         const d = report.definition || {};
         if (d.as_submitted) {
@@ -523,8 +525,9 @@ async function loadReport() {
             document.getElementById('definition').innerHTML = refused +
                 `<details${report.run && report.run.rejected ? ' open' : ''}><summary>As submitted` +
                 (d.address ? ` <code title="${esc(d.address)}">${esc(d.address.slice(7, 19))}</code>` : '') +
-                `</summary><pre class="code-block scroll-block">${esc(JSON.stringify(d.as_submitted, null, 2))}</pre></details>`;
+                `</summary><pre class="code-block" data-json>${esc(JSON.stringify(d.as_submitted, null, 2))}</pre></details>`;
             document.getElementById('definition-section').hidden = false;
+            highlightJson(document.getElementById('definition'));
         }
     } catch (error) {
         console.error('Report not loaded', error);

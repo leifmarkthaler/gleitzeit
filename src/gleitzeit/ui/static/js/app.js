@@ -145,3 +145,41 @@ async function replayTask(taskId) {
     const data = await postJson(`/api/tasks/${encodeURIComponent(taskId)}/replay`, {});
     if (data) location.href = `/workflows/${encodeURIComponent(data.workflow_id)}`;
 }
+
+
+// ---------------------------------------------------------------- JSON views
+// Read-only JSON (CodeMirror): keys and values in their colours, line numbers,
+// as tall as the content. Every <pre data-json> becomes such a view when the page
+// loads; a page that adds JSON later calls highlightJson(element). A view drawn
+// while hidden (a tab, a closed <details>) is redrawn with refreshCodeViews(element);
+// opening a <details> does that by itself.
+function codeView(element, text) {
+    if (typeof CodeMirror === 'undefined') {           // no CodeMirror: plain text
+        const pre = document.createElement('pre');
+        pre.className = 'code-block';
+        pre.textContent = text;
+        element.appendChild(pre);
+        return null;
+    }
+    return CodeMirror(element, {
+        value: text, mode: {name: 'javascript', json: true},
+        readOnly: true, lineNumbers: true, lineWrapping: true, viewportMargin: Infinity,
+    });
+}
+
+function highlightJson(root) {
+    (root || document).querySelectorAll('pre[data-json]').forEach(pre => {
+        const holder = document.createElement('div');
+        holder.className = 'gz-code' + ['success', 'error'].filter(c => pre.classList.contains(c)).map(c => ' ' + c).join('');
+        if (pre.id) holder.id = pre.id;
+        pre.replaceWith(holder);
+        codeView(holder, pre.textContent);
+    });
+}
+
+function refreshCodeViews(root) {
+    (root || document).querySelectorAll('.CodeMirror').forEach(el => el.CodeMirror && el.CodeMirror.refresh());
+}
+
+document.addEventListener('DOMContentLoaded', () => highlightJson(document));
+document.addEventListener('toggle', event => refreshCodeViews(event.target), true);   // <details> opened

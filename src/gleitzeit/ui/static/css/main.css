@@ -414,3 +414,19 @@ body {
     color: var(--text-secondary);
     font-size: 0.875rem;
 }
+
+/* Read-only JSON views (app.js codeView): as tall as the content; keys and values
+   in their colours (CodeMirror marks keys "property"). The submit editor has its
+   own theme and is not affected (.cm-s-default only). */
+.gz-code .CodeMirror, .rd .CodeMirror {
+    height: auto;
+    border: 1px solid var(--border-color, #e2e8f0);
+    border-radius: 0.375rem;
+    font-size: 0.85rem;
+}
+.gz-code.success .CodeMirror { border-left: 4px solid #28a745; }
+.gz-code.error .CodeMirror { border-left: 4px solid #dc3545; }
+.cm-s-default .cm-string.cm-property { color: #1e40af; }         /* keys */
+.cm-s-default .cm-string { color: #047857; }                     /* text values */
+.cm-s-default .cm-number { color: #7c3aed; }                     /* numbers */
+.cm-s-default .cm-atom { color: #b45309; }                       /* true, false, null */

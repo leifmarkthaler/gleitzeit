@@ -67,7 +67,7 @@
             <h3>⚙️ Configuration</h3>
         </div>
         <div class="card-body">
-            <pre class="code-block">{{ task['config'] | tojson(indent=2) }}</pre>
+            <pre class="code-block" data-json>{{ task['config'] | tojson(indent=2) }}</pre>
         </div>
     </div>
     {% endif %}
@@ -84,7 +84,7 @@
                 <tbody id="attempts-tbody"><tr><td colspan="6" class="text-center">Loading...</td></tr></tbody>
             </table>
             <p style="margin: 1rem 0 0.25rem;"><strong>Input</strong> (what the handler received):</p>
-            <pre class="code-block" id="task-input">-</pre>
+            <div id="task-input"><pre class="code-block">-</pre></div>
         </div>
     </div>
 
@@ -95,7 +95,7 @@
             <h3>✅ Result</h3>
         </div>
         <div class="card-body">
-            <pre class="code-block success">{{ task['state']['result'] | tojson(indent=2) }}</pre>
+            <pre class="code-block success" data-json>{{ task['state']['result'] | tojson(indent=2) }}</pre>
         </div>
     </div>
     {% endif %}
@@ -127,7 +127,7 @@
                         <pre class="code-block error">{{ error['traceback'] }}</pre>
                     </div>
                     {% else %}
-                    <pre class="code-block error">{{ error | tojson(indent=2) }}</pre>
+                    <pre class="code-block error" data-json>{{ error | tojson(indent=2) }}</pre>
                     {% endif %}
                 {% else %}
                     {# Error is a string - display as-is #}
@@ -596,9 +596,12 @@ async function loadAttempts() {
             </tr>`).join('')
             : '<tr><td colspan="6" class="text-center">No attempts recorded</td></tr>';
         const missing = data.input_missing || [];
-        document.getElementById('task-input').textContent = data.input
-            ? JSON.stringify(data.input, null, 2) + (missing.length ? `\n\n(incomplete: no result of ${missing.join(', ')})` : '')
-            : '-';
+        const inputBox = document.getElementById('task-input');
+        inputBox.innerHTML = data.input
+            ? `<pre class="code-block" data-json>${esc(JSON.stringify(data.input, null, 2))}</pre>` +
+              (missing.length ? `<p class="muted">Incomplete: no result of ${esc(missing.join(', '))}</p>` : '')
+            : '<pre class="code-block">-</pre>';
+        highlightJson(inputBox);
         if (data.reused_from) {
             const [wf, task] = data.reused_from.split('/');
             document.getElementById('reused-from').innerHTML =

@@ -752,12 +752,13 @@ function displayErrorDetails(error) {
         ${error.metadata && Object.keys(error.metadata).length > 0 ? `
         <div style="margin-bottom: 1rem;">
             <strong>Metadata:</strong><br>
-            <pre style="background: var(--bg-secondary); padding: 1rem; border-radius: 0.25rem; overflow-x: auto;">${esc(JSON.stringify(error.metadata, null, 2))}</pre>
+            <pre class="code-block" data-json>${esc(JSON.stringify(error.metadata, null, 2))}</pre>
         </div>
         ` : ''}
     `;
 
     modal.classList.add('active');
+    highlightJson(modal);
 }
 
 function closeErrorModal() {
