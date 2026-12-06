@@ -54,13 +54,12 @@
 - **A result in its own tab, formatted** (`/workflows/<id>/result/view`,
   `/tasks/<id>/result/view`): highlighted JSON - a text that is itself JSON
   formatted too - as tall as the window, quick for large values (only the
-  lines in sight are drawn); Copy, and Raw for the plain value. JSON as a
-  **tree**, like a browser's console: + / - per object and list, closed a
-  short preview (`{de: "…", region: Array(1), …}`), children built when
-  opened, long lists in steps of 200; on hover the path as a reference writes
-  it (`procedures.0.region`) and a copy icon for that part; *Expand all* /
-  *Collapse all*; *Text* switches to the highlighted text (the choice is
-  kept). Logs, the timeline and
+  lines in sight are drawn); Copy, and Raw for the plain value. JSON also
+  as a **tree** (*Text | Tree*, text first, the choice is kept), like a
+  browser's console: + / - per object and list, closed a short preview
+  (`{de: "…", region: Array(1), …}`), children built when opened, long lists
+  in steps of 200; on hover the path as a reference writes it
+  (`procedures.0.region`) and a copy icon for that part. Logs, the timeline and
   a task's events scroll in their own box, the header stays.
 - **From a task to its run in the list**: the run link of a task (task page,
   task list) opens the workflow list with that run opened in it

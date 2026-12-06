@@ -5,13 +5,11 @@
 // lists in steps of STEP entries. Hover: the path - as a reference in a
 // workflow writes it (procedures.0.region) - and a copy icon for that part.
 //
-//   const tree = jsonTree(element, value, {open: 1});
-//   tree.expandAll();   tree.collapseAll();
+//   jsonTree(element, value, {open: 1});      // open: the levels open at the start
 
 (function () {
     const STEP = 200;                 // entries shown at a time
     const LONG_TEXT = 2000;           // a longer string: cut, "show all" beside it
-    const EXPAND_BUDGET = 3000;       // Expand all opens at most this many nodes
 
     const isContainer = v => v !== null && typeof v === 'object';
     const kindOf = v => Array.isArray(v) ? 'array' : isContainer(v) ? 'object' : v === null ? 'null' : typeof v;
@@ -169,27 +167,6 @@
         element.classList.add('jt');
         const root = node(null, value, '', 0, state);
         element.appendChild(root);
-        return {
-            // open level by level, at most EXPAND_BUDGET nodes; returns whether all are open
-            expandAll() {
-                let queue = [root], opened = 0;
-                while (queue.length && opened < EXPAND_BUDGET) {
-                    const next = [];
-                    for (const box of queue) {
-                        if (!box._jt || box.querySelector(':scope > .jt-row > .jt-leaf')) continue;
-                        if (!box._jt.open) { setOpen(box, true); opened++; }
-                        next.push(...box._jt.children.querySelectorAll(':scope > .jt-node'));
-                        if (opened >= EXPAND_BUDGET) break;
-                    }
-                    queue = next;
-                }
-                return !queue.length;
-            },
-            // the top level stays open, everything below closes
-            collapseAll() {
-                root.querySelectorAll('.jt-node.jt-open').forEach(box => { if (box !== root) setOpen(box, false); });
-                setOpen(root, true);
-            },
-        };
+        return root;
     };
 })();
