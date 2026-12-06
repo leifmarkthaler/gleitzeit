@@ -40,6 +40,7 @@
         <nav class="rd-tabs" id="rd-tabs">
             <button data-tab="result">Result</button>
             <button data-tab="tasks">Tasks <span class="rd-count" id="rd-task-count"></span></button>
+            <button data-tab="agents" id="rd-agents-tab" hidden>Agents <span class="rd-count" id="rd-agent-count"></span></button>
             <button data-tab="timeline">Timeline</button>
             <button data-tab="definition">Definition</button>
             <button data-tab="history">History</button>
@@ -48,6 +49,7 @@
         </nav>
         <section class="rd-card rd-panel" data-panel="result" id="rd-result"></section>
         <section class="rd-card rd-panel" data-panel="tasks" id="rd-tasks" hidden></section>
+        <section class="rd-card rd-panel" data-panel="agents" id="rd-agents" hidden></section>
         <section class="rd-card rd-panel" data-panel="timeline" id="rd-timeline" hidden></section>
         <section class="rd-card rd-panel" data-panel="definition" id="rd-definition" hidden></section>
         <section class="rd-card rd-panel" data-panel="history" id="rd-history" hidden></section>
@@ -434,7 +436,137 @@ async function loadReportTab() {
     });
 }
 
-const LOADERS = {timeline: loadTimeline, history: loadHistory, logs: loadLogs, report: loadReportTab};
+// ---- Agents: derived from what the run recorded (GET /workflows/{id}/agents, core/agents.py)
+let AGENTS = null;
+const openAgents = new Set();
+
+// the tab is there when the run has agents or was changed while it ran (a cheap summary)
+async function checkAgents() {
+    try {
+        const response = await fetch(api('/agents?summary=true'));
+        if (!response.ok) return;
+        const data = await response.json();
+        const shown = data.count > 0 || (data.changes || []).length > 0;
+        document.getElementById('rd-agents-tab').hidden = !shown;
+        document.getElementById('rd-agent-count').textContent = data.count ? `(${data.count})` : '';
+    } catch (e) { /* no tab */ }
+}
+
+const whereOf = scope => (scope || []).map(s => s.kind === 'map' ? `item ${s.item_index} of ${s.task}`
+                                                                : `round ${s.iteration} of ${s.task}`).join(', ');
+const tokenText = t => t ? [t.in != null ? `${t.in} in` : '', t.out != null ? `${t.out} out` : ''].filter(Boolean).join(' / ') : '';
+const callText = c => `${c.name}(${typeof c.arguments === 'string' ? c.arguments
+    : Object.entries(c.arguments || {}).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(', ')})`;
+
+async function loadAgents() {
+    const panel = document.getElementById('rd-agents');
+    panel.innerHTML = '<p class="rd-muted">Loading…</p>';
+    const response = await fetch(api('/agents'));
+    const data = await response.json();
+    if (!response.ok) { panel.innerHTML = `<p>Not loaded: ${esc(data.detail || response.statusText)}</p>`; return; }
+    AGENTS = data;
+    const agents = data.agents || [];
+    const sum = (k) => agents.reduce((n, a) => n + ((a.tokens || {})[k] || 0), 0);
+    const tokensIn = sum('in'), tokensOut = sum('out');
+    const byKind = {};
+    agents.forEach(a => byKind[a.via] = (byKind[a.via] || 0) + 1);
+    const rules = data.rules || {};
+    let html = `<p class="rd-muted">${agents.length} agent${agents.length === 1 ? '' : 's'}`
+        + (tokensIn || tokensOut ? ` · ${tokensIn.toLocaleString()} tokens in / ${tokensOut.toLocaleString()} out` : '')
+        + ` · ${Object.entries(byKind).map(([k, n]) => `${esc(k)} (${n})`).join(', ')}</p>`
+        + `<p class="rd-muted ag-rules" title="gleitzeit.yaml, agents: methods / programs / names">Found as agents: model tasks (${esc((rules.methods || []).join(', '))}),
+           shell tasks running ${esc((rules.programs || []).join(', '))}${(rules.names || []).length ? `, tasks named ${esc(rules.names.join(', '))}` : ''} - set in gleitzeit.yaml (<code>agents:</code>).</p>`;
+    for (const loop of data.loops || []) html += loopHtml(loop);
+    if (agents.length) {
+        html += `<h3 class="ag-h">Agents</h3><table class="rd-table ag-table"><thead><tr><th>Agent</th><th>Via</th><th>Model</th><th>Status</th>
+                 <th class="num">Duration</th><th class="num">Tokens</th><th>Where · used by</th></tr></thead><tbody>`
+            + agents.map(agentRow).join('') + '</tbody></table>';
+    }
+    if ((data.changes || []).length) {
+        html += `<h3 class="ag-h">Changed while running</h3><table class="rd-table"><thead><tr><th>Version</th><th>By</th><th>When</th><th>Tasks added</th></tr></thead><tbody>`
+            + data.changes.map(c => `<tr><td>v${esc(c.version)}</td><td>${esc(c.author || '')}</td><td>${when(c.time)}</td>
+                <td>${(c.tasks || []).map(name => { const id = (REPORT.tasks || []).find(t => t.name === name)?.task_id;
+                    return id ? taskLink(id, name) : esc(name); }).join(', ')}</td></tr>`).join('') + '</tbody></table>';
+    }
+    if (!agents.length && !(data.changes || []).length) html += '<p class="rd-muted">No agents in this run.</p>';
+    panel.innerHTML = html;
+    [...openAgents].forEach(id => { openAgents.delete(id); toggleAgent(id); });
+}
+
+// an agent loop, round by round: the decision (its tool calls or answer), then what the tools gave
+function loopHtml(loop) {
+    const byId = Object.fromEntries((AGENTS.agents || []).map(a => [a.task_id, a]));
+    const rows = loop.rounds.map(r => {
+        const ran = r.tasks.filter(t => t.status !== 'skipped');
+        const skipped = r.tasks.length - ran.length;
+        const steps = ran.map(t => {
+            const a = byId[t.task_id];
+            let what;
+            if (a && (a.tool_calls || []).length) what = '→ ' + a.tool_calls.map(c => `<code>${esc(callText(c))}</code>`).join(', ');
+            else if (a) what = a.answer && a.answer.text ? `→ <span class="ag-answer">${esc(a.answer.text.slice(0, 200))}</span>` : '';
+            else if (t.error) what = `<span class="ag-error">${esc(t.error)}</span>`;
+            else if (t.result === 'taken' || t.result === 'not taken') what = `<span class="rd-muted">→ route ${esc(t.result)}</span>`;
+            else what = t.result ? `→ <span class="ag-result">${esc(t.result)}</span>` : '';
+            const full = a && a.answer && a.answer.text ? a.answer.text.slice(0, 600) : (t.error || t.result || '');
+            return `<div class="ag-step${a ? ' ag-step-agent' : ''}" title="${esc(full)}">${badge(t.status)} ${taskLink(t.task_id, t.task)} ${what}</div>`;
+        }).join('');
+        return `<tr><td class="num ag-round">${esc(r.iteration)}</td><td>${steps}${skipped ? `<div class="rd-muted ag-skipped">${skipped} skipped (not chosen)</div>` : ''}</td></tr>`;
+    }).join('');
+    return `<h3 class="ag-h">Agent loop <code>${esc(loop.loop)}</code> · ${loop.rounds.length} round${loop.rounds.length === 1 ? '' : 's'}</h3>
+            <table class="rd-table ag-loop"><thead><tr><th class="num">Round</th><th>Steps</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+function agentRow(a) {
+    const where = [whereOf(a.scope), a.added ? `added by ${a.added.author || '?'}` : '',
+                   (a.used_by || []).length ? `→ ${a.used_by.slice(0, 3).join(', ')}${a.used_by.length > 3 ? ', …' : ''}` : ''].filter(Boolean).join(' · ');
+    return `<tr class="ag-row" data-agent="${esc(a.task_id)}"><td><button class="rd-toggle" aria-label="Open">+</button>${taskLink(a.task_id, a.task)}</td>
+        <td>${esc(a.via)}</td><td>${esc(a.model || '')}</td><td>${badge(a.status)}</td>
+        <td class="num">${seconds(a.duration_s)}</td><td class="num">${esc(tokenText(a.tokens))}</td>
+        <td class="rd-muted ag-where">${esc(where)}</td></tr>`;
+}
+
+function textBlock(label, cut, cls = '') {
+    if (!cut || !cut.text) return '';
+    return `<div class="ag-block"><div class="ag-label">${esc(label)}${cut.cut ? ` <span class="rd-muted">(the first ${cut.text.length.toLocaleString()} of ${cut.size.toLocaleString()} characters - the whole on the task page)</span>` : ''}</div>
+            <pre class="code-block scroll-block ${cls}">${esc(cut.text)}</pre></div>`;
+}
+
+function toggleAgent(id) {
+    const row = document.querySelector(`#rd-agents tr.ag-row[data-agent="${CSS.escape(id)}"]`);
+    if (!row) return;
+    const existing = row.nextElementSibling && row.nextElementSibling.classList.contains('ag-detail') ? row.nextElementSibling : null;
+    const button = row.querySelector('.rd-toggle');
+    if (existing) { existing.remove(); openAgents.delete(id); row.classList.remove('open'); button.textContent = '+'; return; }
+    const a = (AGENTS.agents || []).find(x => x.task_id === id);
+    if (!a) return;
+    openAgents.add(id); row.classList.add('open'); button.textContent = '−';
+    let body = '';
+    if (a.added) body += `<p class="rd-muted">Added while the run ran - by ${esc(a.added.author || '?')} (version ${esc(a.added.version)}).</p>`;
+    if (a.system) body += textBlock('System', a.system);
+    if (a.messages) body += `<div class="ag-block"><div class="ag-label">Conversation</div>` + a.messages.map(m =>
+        `<div class="ag-msg"><span class="ag-role">${esc(m.role)}</span><pre class="code-block scroll-block">${esc((m.content || {}).text || '')}</pre></div>`).join('') + '</div>';
+    if (a.prompt) body += textBlock('Prompt', a.prompt);
+    if ((a.tools_offered || []).length) body += `<p class="rd-muted">Tools offered: ${a.tools_offered.map(t => `<code>${esc(t)}</code>`).join(', ')}</p>`;
+    if ((a.tool_calls || []).length) body += `<div class="ag-block"><div class="ag-label">Tool calls</div>${a.tool_calls.map(c => `<div><code>${esc(callText(c))}</code></div>`).join('')}</div>`;
+    if (a.answer && a.answer.text) body += `<div class="ag-block"><div class="ag-label">Answer${a.exit_code !== undefined && a.exit_code !== null ? ` <span class="rd-muted">(exit code ${esc(a.exit_code)})</span>` : ''}</div><div class="ag-answer-box"></div></div>`;
+    if (a.stderr && a.stderr.text) body += textBlock('stderr', a.stderr);
+    if (a.error) body += `<div class="ag-block"><div class="ag-label">Error</div><pre class="code-block error">${esc(a.error)}</pre></div>`;
+    if (!body) body = '<p class="rd-muted">Nothing recorded yet.</p>';
+    row.insertAdjacentHTML('afterend', `<tr class="ag-detail"><td colspan="7">${body}</td></tr>`);
+    const box = row.nextElementSibling.querySelector('.ag-answer-box');
+    if (box) {
+        const text = a.answer.text, data = jsonOf(text);
+        if (data !== undefined) codeView(box, JSON.stringify(data, null, 2));
+        else box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`;
+        collapsible(box, {copy: text, tree: data, link: `/tasks/${encodeURIComponent(id)}/result/view`});
+    }
+}
+document.getElementById('rd-agents').addEventListener('click', event => {
+    const row = event.target.closest('tr.ag-row');
+    if (row && !event.target.closest('a')) toggleAgent(row.dataset.agent);
+});
+
+const LOADERS = {timeline: loadTimeline, history: loadHistory, logs: loadLogs, report: loadReportTab, agents: loadAgents};
 function showTab(name) {
     document.querySelectorAll('#rd-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.rd-panel').forEach(p => p.hidden = p.dataset.panel !== name);
@@ -477,6 +609,7 @@ async function deleteRun() {
 // while the run is not finished: refresh every 5 s
 async function refresh() {
     const r = await loadReport();
+    checkAgents();
     if (r && !FINAL.includes((r.run || {}).status) && !(r.run || {}).rejected) {
         Object.keys(loaded).forEach(k => loaded[k] = false);
         setTimeout(refresh, 5000);
@@ -485,7 +618,7 @@ async function refresh() {
 document.addEventListener('DOMContentLoaded', async () => {
     await refresh();
     const tab = location.hash.slice(1);
-    showTab(['result', 'tasks', 'timeline', 'definition', 'history', 'logs', 'report'].includes(tab) ? tab : 'result');
+    showTab(['result', 'tasks', 'agents', 'timeline', 'definition', 'history', 'logs', 'report'].includes(tab) ? tab : 'result');
 });
 </script>
 {% endblock %}

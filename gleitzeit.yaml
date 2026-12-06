@@ -244,6 +244,14 @@ archive:
   keep_stream_entries_days: 1      # fully processed work-stream entries
   interval_seconds: 60
 
+# Agents: what the run page's Agents tab counts as an agent (read-only - it
+# changes nothing about how runs run). A key given here replaces its default.
+# See docs/features/agents.md.
+# agents:
+#   methods: [ollama/generate, ollama/chat, openai/chat, vllm/chat, vllm/completions]
+#   programs: [claude, codex, gemini, llm, aichat, aider, goose, opencode, cursor-agent, ollama]
+#   names: []                      # glob patterns over task names, e.g. ["agent*", "*-reviewer"]
+
 # Serve configuration
 serve:
   api:

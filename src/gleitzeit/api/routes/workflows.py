@@ -736,6 +736,18 @@ async def get_workflow_result(
                     media_type="application/json; charset=utf-8")
 
 
+@router.get("/{workflow_id}/agents")
+async def get_workflow_agents(workflow_id: str, summary: bool = False, redis: aioredis.Redis = Depends(get_redis)):
+    """The agents in a run, derived from what it recorded (core/agents.py): model
+    tasks, agent programs run by shell tasks, tasks named by the rules in
+    gleitzeit.yaml `agents:` - each with model, prompt, answer, tokens, tool
+    calls, who used it; agent loops round by round; tasks added while it ran.
+    `summary=true`: without prompts, answers and rounds."""
+    from ...core.agents import agents_of
+    manifest, reader = await _run_manifest(redis, workflow_id)
+    return await agents_of(manifest, reader=reader, archive=get_archive(), summary=summary)
+
+
 @router.get("/{workflow_id}/report")
 async def get_workflow_report(
     workflow_id: str,

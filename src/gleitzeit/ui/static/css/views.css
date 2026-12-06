@@ -205,3 +205,34 @@ body.embedded .gz-tools { top: 0.5rem; }
 .gz-tool.gz-tool-on, .gz-tool.gz-tool-on:hover { background: rgba(59, 130, 246, 0.14); color: var(--primary-color);
                                                   box-shadow: inset 0 0 0 1px rgba(59, 130, 246, 0.35); }
 .gz-tool-sep { width: 1px; align-self: stretch; margin: 0.2rem 0.15rem; background: var(--border-color, #e2e8f0); }
+
+/* the Agents tab (templates/workflows/detail.html) */
+.ag-h { font-size: 1rem; font-weight: 600; margin: 1.25rem 0 0.5rem; }
+.ag-rules { font-size: 0.78rem; }
+.ag-row { cursor: pointer; }
+.ag-row .rd-toggle { width: 1.4rem; height: 1.4rem; margin-right: 0.5rem; border: 1px solid var(--border-color, #e2e8f0);
+                     border-radius: 0.3rem; background: var(--bg-primary); cursor: pointer; line-height: 1; color: var(--text-secondary); }
+.ag-row.open { background: #f4f4f5; }
+.ag-row.open td:first-child { box-shadow: inset 3px 0 0 var(--primary-color); }
+.ag-detail > td { background: #f4f4f5; padding: 0.5rem 1rem 1rem 2.4rem !important; box-shadow: inset 3px 0 0 var(--primary-color); }
+.ag-where { font-size: 0.8rem; max-width: 22rem; overflow-wrap: anywhere; }
+.ag-table { width: 100%; }
+.ag-block { margin: 0.6rem 0; }
+.ag-label { font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 0.25rem; }
+.ag-block pre { max-height: 16rem; margin: 0; }
+.ag-msg { display: grid; grid-template-columns: 5rem 1fr; gap: 0.5rem; margin-bottom: 0.35rem; align-items: start; }
+.ag-role { font-size: 0.78rem; color: var(--text-secondary); text-transform: uppercase; padding-top: 0.5rem; }
+.ag-answer-box { background: var(--bg-primary, #fff); border-radius: 0.375rem; }
+.ag-answer-box pre, .ag-block pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ag-answer-box pre { padding-right: 6rem; }          /* clear of the icons at its top right */
+/* fixed layout: a long step is cut at the card's edge instead of widening the table */
+.ag-loop { table-layout: fixed; width: 100%; }
+.ag-loop th:first-child, .ag-loop td:first-child { width: 4.5rem; }
+.ag-loop td { vertical-align: top; overflow: hidden; }
+.ag-round { width: 4rem; font-weight: 600; }
+.ag-step { padding: 0.15rem 0; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag-step-agent { font-weight: 500; }
+.ag-step code { font-size: 0.8rem; }
+.ag-result, .ag-answer { color: #047857; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8rem; }
+.ag-error { color: #b91c1c; font-size: 0.8rem; }
+.ag-skipped { font-size: 0.78rem; }

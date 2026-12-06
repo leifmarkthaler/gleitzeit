@@ -767,6 +767,12 @@ async def task_result_view(request: Request, task_id: str):
     return templates.TemplateResponse(request, "result_view.html", context)
 
 
+@app.get("/api/workflows/{workflow_id}/agents")
+async def api_workflow_agents(workflow_id: str, summary: bool = False):
+    """The run's agents (derived - core/agents.py); summary: counts only"""
+    return await _forward_get(f"/workflows/{workflow_id}/agents" + ("?summary=true" if summary else ""))
+
+
 @app.get("/workflows/{workflow_id}/result")
 async def workflow_result_raw(workflow_id: str):
     """The run's result, only the value - text as text, anything else as JSON -

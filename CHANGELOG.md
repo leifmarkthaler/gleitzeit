@@ -61,6 +61,14 @@
   (`procedures.0.region`) and a copy icon for that part. At the start one
   whole example is open: an object opens all its entries, a list its first
   (the others show their preview) - at most 400 lines.
+- **Agents** - a tab on the run page (when a run has agents): every model
+  call and agent program (`claude`, `codex`, ... run by a shell task, also
+  through `sh -c`) with model, prompt or conversation, answer, tokens, tool
+  calls, where it sits and who used it; agent loops round by round (decision
+  -> tool -> result); tasks added while the run ran, with their author.
+  Derived from what the run recorded, nothing stored; what counts as an agent
+  is configurable (`agents:` in gleitzeit.yaml - methods, programs, name
+  patterns). `GET /workflows/{id}/agents`. docs/features/agents.md.
 - **Results** - a page of its own, first in the navigation: the newest
   finished runs with a one-line preview of their result (or why there is
   none), its size, when it finished ("3 seconds ago", kept current; the
