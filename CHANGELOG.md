@@ -28,6 +28,11 @@
   (it links to the new one). Its list: one search box, status chips, and
   each run opens in place (+ / −) into that view - several at once; ↗ opens
   the full page.
+- **Labels on runs.** `labels` at submit (`client.submit_workflow(...,
+  labels=[...])`; the client adds those in `GLEITZEIT_LABELS`), kept with the
+  run, in the run list and the report, inherited by replays. The test suite
+  labels its runs `test`; the new run list hides them unless "Show test runs"
+  is ticked - they were most of the list.
 - **JSON is highlighted everywhere in the UI** - task configuration, input,
   result and errors, log details, both workflow pages (keys and values in
   their own colours, line numbers, full length). JSON inside a text - an

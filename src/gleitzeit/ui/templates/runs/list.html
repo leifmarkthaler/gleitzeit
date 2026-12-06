@@ -8,6 +8,8 @@
         <h1>Runs</h1>
         <div class="rl-tools">
             <input id="rl-search" type="search" placeholder="Search name or run id" autocomplete="off">
+            <label class="rl-check" title="Runs submitted by the test suite (label: test)">
+                <input type="checkbox" id="rl-show-test"> Show test runs</label>
             <button class="btn btn-secondary btn-sm" onclick="loadRuns()">Refresh</button>
         </div>
     </div>
@@ -35,8 +37,14 @@
 .rl [hidden] { display: none !important; }
 .rl-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .rl-head h1 { margin: 0; font-size: 1.6rem; font-weight: 600; }
-.rl-tools { display: flex; gap: 0.5rem; }
-.rl-tools input { padding: 0.4rem 0.7rem; border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.375rem; min-width: 16rem; }
+.rl-tools { display: flex; gap: 0.75rem; align-items: center; }
+.rl-check { font-size: 0.85rem; color: var(--text-secondary); display: inline-flex; gap: 0.4rem; align-items: center;
+            cursor: pointer; white-space: nowrap; margin: 0; }
+.rl-check input { width: auto; margin: 0; }
+.rl-label { font-size: 0.72rem; color: var(--text-secondary); background: var(--rl-open-bg); border-radius: 999px;
+            padding: 0 0.45rem; margin-left: 0.4rem; }
+.rl-tools input[type=search] { padding: 0.4rem 0.7rem; border: 1px solid var(--border-color, #e2e8f0);
+                               border-radius: 0.375rem; width: 18rem; margin: 0; }
 .rl-chips { display: flex; gap: 0.4rem; margin: 1rem 0; flex-wrap: wrap; }
 .rl-chips button { border: 1px solid var(--border-color, #e2e8f0); background: var(--bg-primary); border-radius: 999px;
                    padding: 0.2rem 0.8rem; font-size: 0.85rem; cursor: pointer; color: var(--text-secondary); }
@@ -107,7 +115,9 @@ async function loadRuns() {
 
 function filtered() {
     const q = document.getElementById('rl-search').value.trim().toLowerCase();
-    return runs.filter(w => (!status || (GROUPS[status] || [status]).includes(w.status)) &&
+    const showTest = document.getElementById('rl-show-test').checked;
+    return runs.filter(w => (showTest || !(w.labels || []).includes('test')) &&
+                            (!status || (GROUPS[status] || [status]).includes(w.status)) &&
                             (!q || (w.name || '').toLowerCase().includes(q) || idOf(w).toLowerCase().includes(q)));
 }
 
@@ -123,7 +133,7 @@ function render() {
         const id = idOf(w), isOpen = open.has(id);
         return `<tr class="rl-row${isOpen ? ' open' : ''}" data-run="${esc(id)}">
               <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
-              <td class="rl-name">${esc(w.name || 'unnamed')}${w.archived ? '<span class="rl-archived" title="In the archive - still readable and replayable">archived</span>' : ''}
+              <td class="rl-name">${esc(w.name || 'unnamed')}${(w.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}${w.archived ? '<span class="rl-archived" title="In the archive - still readable and replayable">archived</span>' : ''}
                   <a href="/runs/${esc(encodeURIComponent(id))}" title="Open the full page" onclick="event.stopPropagation()">↗</a></td>
               <td>${badge(w.status)}</td>
               <td class="num">${esc(w.task_count ?? (w.tasks || []).length ?? '')}</td>
@@ -169,6 +179,7 @@ window.addEventListener('message', event => {
 });
 
 document.getElementById('rl-search').addEventListener('input', () => { shown = PAGE; render(); });
+document.getElementById('rl-show-test').addEventListener('change', () => { shown = PAGE; render(); });
 document.querySelectorAll('#rl-chips button').forEach(b => b.addEventListener('click', () => {
     document.querySelectorAll('#rl-chips button').forEach(x => x.classList.toggle('active', x === b));
     status = b.dataset.status; shown = PAGE; render();

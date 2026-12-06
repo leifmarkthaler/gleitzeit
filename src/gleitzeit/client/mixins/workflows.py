@@ -53,7 +53,8 @@ class WorkflowMixin:
         workflow: Dict[str, Any],
         workflow_id: Optional[str] = None,
         priority: Optional[int] = None,
-        metadata: Optional[Dict[str, Any]] = None
+        metadata: Optional[Dict[str, Any]] = None,
+        labels: Optional[List[str]] = None,
     ) -> WorkflowResponse:
         """
         Submit a workflow for execution.
@@ -81,6 +82,9 @@ class WorkflowMixin:
             workflow_id: Optional workflow ID (generated if not provided)
             priority: Optional priority (higher = more important)
             metadata: Optional metadata to attach
+            labels: Labels kept with the run (e.g. ["test"]); those in the
+                environment variable GLEITZEIT_LABELS (comma-separated) are added -
+                the test suite marks its runs so
 
         Returns:
             WorkflowResponse with submission details
@@ -103,6 +107,12 @@ class WorkflowMixin:
 
         if metadata:
             request_data["metadata"] = metadata
+
+        import os
+        all_labels = list(dict.fromkeys(list(labels or []) + [
+            l.strip() for l in os.environ.get("GLEITZEIT_LABELS", "").split(",") if l.strip()]))
+        if all_labels:
+            request_data["labels"] = all_labels
 
         try:
             response = await self._request(

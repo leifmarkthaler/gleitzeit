@@ -25,6 +25,10 @@ src_path = Path(__file__).parent / "src"
 if str(src_path) not in sys.path:
     sys.path.insert(0, str(src_path))
 
+# Every run the tests submit is labelled "test" (the client adds GLEITZEIT_LABELS):
+# the run list hides them by default - test runs are not mixed with yours
+os.environ.setdefault("GLEITZEIT_LABELS", "test")
+
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 API_URL = os.environ.get("GLEITZEIT_API_URL", "http://localhost:8000")
 UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")

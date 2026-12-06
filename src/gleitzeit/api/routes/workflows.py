@@ -34,6 +34,8 @@ class WorkflowSubmitRequest(BaseModel):
     workflow: Dict[str, Any] = Field(..., description="Workflow definition")
     workflow_id: Optional[str] = Field(None, description="Optional workflow ID")
     metadata: Optional[Dict[str, Any]] = Field(default_factory=dict, description="Optional metadata")
+    labels: Optional[List[str]] = Field(None, description="Labels kept with the run, e.g. [\"test\"] - "
+                                                          "lists can hide or show runs by them")
 
 
 class WorkflowSubmitResponse(BaseModel):
@@ -169,8 +171,34 @@ class DuplicateWorkflowId(Exception):
     """A run with this workflow id exists already (live or archived)."""
 
 
+LABEL = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
+
+
+def _labels(labels: Optional[List[str]]) -> List[str]:
+    """Checked labels: at most 10, each 1-40 letters, digits, `_ . -`."""
+    labels = list(dict.fromkeys(labels or []))
+    bad = [l for l in labels if not isinstance(l, str) or not LABEL.match(l)]
+    if bad or len(labels) > 10:
+        raise HTTPException(status_code=400, detail="labels: at most 10, each 1-40 letters, digits, "
+                                                    f"'_', '.', '-' (not: {', '.join(map(str, bad)) or 'more than 10'})")
+    return labels
+
+
+async def labels_of(redis, workflow_id: str) -> List[str]:
+    """A run's labels - live, or from its archived manifest (a replay inherits them)."""
+    raw = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"labels")
+    if raw is None:
+        manifest = await archived_run(workflow_id)
+        raw = ((manifest or {}).get("state") or {}).get("labels")
+    try:
+        labels = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return []
+    return [l for l in labels if isinstance(l, str)] if isinstance(labels, list) else []
+
+
 async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
-                   metadata: Optional[Dict[str, Any]] = None) -> str:
+                   metadata: Optional[Dict[str, Any]] = None, labels: Optional[List[str]] = None) -> str:
     """Hand a workflow to the WorkflowLoader. Returns the stream it went to.
 
     Raises DuplicateWorkflowId if the id is taken: a second submission with the
@@ -189,7 +217,8 @@ async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
     # can set a newer status
     async with redis.pipeline(transaction=True) as tx:
         tx.hset(state_key, mapping={b"workflow_id": workflow_id.encode(), b"status": b"submitted",
-                                    b"submitted_at": now})
+                                    b"submitted_at": now,
+                                    **({b"labels": json.dumps(labels).encode()} if labels else {})})
         tx.xadd(stream_key.encode(), {
             b"workflow_id": workflow_id.encode(),
             b"workflow": json.dumps(workflow).encode(),
@@ -217,8 +246,9 @@ async def submit_workflow(
     4. Tasks executed by TaskExecutionWorker
     """
     workflow_id = request.workflow_id or str(uuid.uuid4())
+    labels = _labels(request.labels)
     try:
-        stream_key = await _enqueue(redis, request.workflow, workflow_id, request.metadata)
+        stream_key = await _enqueue(redis, request.workflow, workflow_id, request.metadata, labels)
     except DuplicateWorkflowId:
         raise HTTPException(status_code=409, detail=f"Workflow id {workflow_id} is already used "
                                                     "(choose another id, or omit it)")
@@ -298,7 +328,7 @@ async def replay_workflow(
             event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
             data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,
                   "rerun": p["rerun"], "reused": sorted(p["reuse"])})
-    await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id})
+    await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id}, await labels_of(redis, workflow_id))
     return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
             "rerun": p["rerun"], "reused": sorted(p["reuse"]), "definition_changed": changed,
             "changed": p["changed"], "added": p["added"], "removed": p["removed"]}

@@ -141,7 +141,7 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
                 "submitted_at": state.get("submitted_at") or manifest.get("submitted_at"),
                 "started_at": started, "finished_at": finished,
                 "duration_s": _seconds(state.get("submitted_at") or started, finished),
-                "replay_of": state.get("replay_of")},
+                "replay_of": state.get("replay_of"), "labels": _labels(state)},
         "definition": {"address": address,
                        "as_submitted": submitted},
         "result": result,
@@ -157,6 +157,11 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     if len(tasks) > MAX_TASKS:
         report["tasks_omitted"] = len(tasks) - MAX_TASKS
     return report
+
+
+def _labels(state: Dict[str, Any]):
+    from .run_index import labels_in
+    return labels_in(state)
 
 
 def _refused(state: Dict[str, Any]) -> Optional[Dict[str, Any]]:

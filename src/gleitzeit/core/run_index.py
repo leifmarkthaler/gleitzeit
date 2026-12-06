@@ -68,6 +68,15 @@ async def unindex_live(redis, workflow_id: str) -> None:
     await redis.zrem(live_index_key(default_sharding.get_shard(workflow_id)), workflow_id.encode())
 
 
+def labels_in(state: Dict[str, Any]) -> List[str]:
+    """A run's labels from its state (JSON text) - [] when there are none."""
+    try:
+        labels = json.loads(state.get("labels") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [l for l in labels if isinstance(l, str)] if isinstance(labels, list) else []
+
+
 def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
     state = manifest.get("state") or {}
     protocol = {t.get("id"): t.get("protocol", "") for t in (manifest.get("definition") or {}).get("tasks", [])}
@@ -79,6 +88,7 @@ def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "completed_at": manifest.get("completed_at") or "",
         "archived_at": manifest.get("archived_at") or "",
         "replay_of": (manifest.get("lineage") or {}).get("replay_of") or "",
+        "labels": labels_in(state),
         "tasks": [{"task_id": t["task_id"], "key": t.get("key", t["task_id"]),
                    "type": (protocol.get(t["task_id"]) or "").split("/")[0],
                    "status": (t.get("state") or {}).get("status", ""),
@@ -190,7 +200,7 @@ async def _live_entry(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
         "name": state.get("name", ""), "status": state.get("status", "unknown"),
         "created_at": state.get("submitted_at", ""), "submitted_at": state.get("submitted_at", ""),
         "completed_at": state.get("completed_at", ""), "description": state.get("description", ""),
-        "replay_of": state.get("replay_of", ""),
+        "replay_of": state.get("replay_of", ""), "labels": labels_in(state),
         "task_count": int(state.get("total_tasks") or 0),
         "progress": {"total": int(state.get("total_tasks") or 0),
                      "completed": int(state.get("completed_tasks") or 0),
@@ -212,7 +222,7 @@ def _archived_entry(summary: Dict[str, Any]) -> Dict[str, Any]:
         "name": summary.get("name", ""), "status": summary.get("status", "unknown"),
         "created_at": summary.get("submitted_at", ""), "submitted_at": summary.get("submitted_at", ""),
         "completed_at": summary.get("completed_at", ""), "description": "",
-        "replay_of": summary.get("replay_of", ""), "task_count": len(tasks),
+        "replay_of": summary.get("replay_of", ""), "labels": summary.get("labels") or [], "task_count": len(tasks),
         "progress": {"total": len(tasks), "completed": count("completed"), "failed": count("failed"),
                      "running": 0},
     }

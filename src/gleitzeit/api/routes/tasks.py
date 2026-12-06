@@ -418,7 +418,7 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
     """Run a single task again in isolation - a new one-task run linked to the
     original - with exactly the input it received (reconstructed from the
     upstream results; optionally changed). The original run is not touched."""
-    from .workflows import _enqueue
+    from .workflows import _enqueue, labels_of
     task_state_key, state = await _find_task_state(redis, task_id)
     if not task_state_key or not state:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -451,7 +451,8 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
         await get_archive().add_replay(workflow_id, new_id)
     else:
         await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): time.time()})
-    await _enqueue(redis, workflow, new_id, {"replay_of": workflow_id, "replay_of_task": task_id})
+    await _enqueue(redis, workflow, new_id, {"replay_of": workflow_id, "replay_of_task": task_id},
+                   await labels_of(redis, workflow_id))
     return {"workflow_id": new_id, "replay_of": workflow_id, "replay_of_task": task_id, "status": "submitted"}
 
 

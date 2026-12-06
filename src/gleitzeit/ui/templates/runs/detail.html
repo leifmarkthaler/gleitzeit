@@ -170,6 +170,7 @@ function renderHeader(r) {
     const parts = [`<code>${esc(RUN_ID)}</code><button onclick="copyToClipboard(RUN_ID)" title="Copy">⧉</button>`];
     if (run.submitted_at) parts.push(`submitted ${when(run.submitted_at)}`);
     if (run.duration_s !== null && run.duration_s !== undefined) parts.push(seconds(run.duration_s));
+    if ((run.labels || []).length) parts.push(run.labels.map(l => `<span class="rd-chip">${esc(l)}</span>`).join(' '));
     if (run.replay_of) parts.push(`replay of <a href="/runs/${esc(encodeURIComponent(run.replay_of))}">${esc(run.replay_of.slice(0, 17))}…</a>`);
     document.getElementById('rd-meta').innerHTML = parts.join(' · ');
 
