@@ -254,11 +254,15 @@ def _archived_entry(summary: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def list_runs(redis, limit: int = 100, offset: int = 0,
-                    status: Optional[str] = None) -> Tuple[List[Dict[str, Any]], int]:
-    """A page of runs (live and archived), newest first, and the total."""
+async def list_runs(redis, limit: int = 100, offset: int = 0, status: Optional[str] = None,
+                    exclude_labels: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], int]:
+    """A page of runs (live and archived), newest first, and the total. Runs
+    with one of `exclude_labels` are left out before paging (the UI hides the
+    test suite's runs); the total is then the matches found."""
+    exclude = set(exclude_labels or ())
+    filtering = bool(status or exclude)
     total = 0
-    if not status:
+    if not filtering:
         for shard in range(default_sharding.num_shards):
             total += await redis.zcard(live_index_key(shard)) + await redis.zcard(archived_index_key(shard))
     page, matched, window = [], 0, offset + limit
@@ -271,16 +275,16 @@ async def list_runs(redis, limit: int = 100, offset: int = 0,
                 entry = _archived_entry(summary) if summary else None
             else:
                 entry = await _live_entry(redis, wf)
-            if entry is None or (status and entry["status"] != status):
+            if entry is None or (status and entry["status"] != status) or (exclude & set(entry.get("labels") or [])):
                 continue
             matched += 1
             if matched > offset and len(page) < limit:
                 page.append(entry)
         exhausted = len(candidates) < window
-        if len(page) >= limit or exhausted or not status:
+        if len(page) >= limit or exhausted or not filtering:
             break
-        window *= 4      # a status filter needs more candidates
-    return page, (total if not status else matched + (0 if exhausted else 1))
+        window *= 4      # a filter needs more candidates
+    return page, (total if not filtering else matched + (0 if exhausted else 1))
 
 
 def _task_entry(task_id, wf, run_name, labels, name, task_type, status, executed_at, finished_at,

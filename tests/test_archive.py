@@ -271,3 +271,15 @@ async def test_the_report_of_an_archived_run_is_the_same_as_before(r, archive):
     # the blob, resolved (read back from the archive afterwards) - large, so a preview with its size
     assert before["result"]["from"] == "result" and before["result"]["available"]
     assert before["result"]["size"] > blobs.THRESHOLD and before["result"]["preview"].startswith('{"text": "xxx')
+
+
+async def test_store_stats_count_and_size(tmp_path):
+    """stats(prefix): how many objects and how many bytes - the System page's
+    Storage tab; `capped` once more than `cap` objects were seen."""
+    store = A.FileSystemStore(str(tmp_path))
+    await store.put("blobs/sha256/ab/one", b"x" * 10)
+    await store.put("blobs/sha256/cd/two", b"y" * 5)
+    await store.put("runs/w.json", b"{}")
+    assert await store.stats("blobs/") == {"count": 2, "bytes": 15, "capped": False}
+    assert await store.stats("nothing/") == {"count": 0, "bytes": 0, "capped": False}
+    assert (await store.stats("blobs/", cap=1))["capped"] is True

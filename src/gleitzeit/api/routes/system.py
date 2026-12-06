@@ -2,7 +2,9 @@
 System monitoring and management endpoints
 """
 
+import asyncio
 import json
+import os
 from typing import Dict, Any, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -522,6 +524,114 @@ async def get_log_statistics(
             "end_time": end_time
         }
     }
+
+
+# ---------------------------------------------------------------- the System page (Overview, Storage)
+
+def _redis_where() -> str:
+    """The Redis the API uses - host and port only (no password)."""
+    from urllib.parse import urlparse
+    try:
+        from gleitzeit.core.config_manager import load_config
+        url = os.environ.get("REDIS_URL") or ((load_config() or {}).get("redis") or {}).get("url") or "redis://localhost:6379"
+    except Exception:
+        url = os.environ.get("REDIS_URL") or "redis://localhost:6379"
+    u = urlparse(url)
+    return f"{u.hostname or 'localhost'}:{u.port or 6379}"
+
+
+def _archive_where(settings: Dict[str, Any]) -> Dict[str, Any]:
+    if settings.get("backend") == "s3":
+        s3 = settings.get("s3") or {}
+        return {"backend": "s3", "endpoint": os.environ.get("GLEITZEIT_S3_ENDPOINT") or s3.get("endpoint"),
+                "bucket": os.environ.get("GLEITZEIT_S3_BUCKET") or s3.get("bucket", "gleitzeit")}
+    return {"backend": "filesystem", "path": settings.get("path")}
+
+
+async def _archive_reachable(archive) -> Dict[str, Any]:
+    try:
+        await asyncio.wait_for(archive.store.exists("runs/.reachable"), timeout=5)
+        return {"reachable": True}
+    except Exception as e:
+        return {"reachable": False, "error": str(e)[:300]}
+
+
+@router.get("/overview")
+async def system_overview(redis: aioredis.Redis = Depends(get_redis)):
+    """The System page's Overview: is everything reachable - Redis, the archive,
+    the Ollama endpoint (and its models). Counts come from the run and task lists."""
+    import aiohttp
+    from gleitzeit.core.archive import archive_settings, get_archive
+    from gleitzeit.core.config_manager import load_config
+    try:
+        await redis.ping()
+        redis_ok = {"reachable": True, "where": _redis_where()}
+    except Exception as e:
+        redis_ok = {"reachable": False, "where": _redis_where(), "error": str(e)[:300]}
+    settings = archive_settings()
+    archive = get_archive()
+    archive_ok = {"enabled": bool(settings.get("enabled")), **_archive_where(settings)}
+    if archive is not None:
+        archive_ok.update(await _archive_reachable(archive))
+    config = load_config() or {}
+    base = (((config.get("handlers") or {}).get("ollama") or {}).get("config") or {}).get("base_url")
+    ollama = {"configured": bool(base), "url": base}
+    if base:
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as s:
+                async with s.get(base.rstrip("/") + "/api/tags") as r:
+                    data = await r.json()
+            ollama.update(reachable=True, models=[{"name": m.get("name"), "size": m.get("size")}
+                                                  for m in data.get("models") or []])
+        except Exception as e:
+            ollama.update(reachable=False, error=str(e)[:200] or type(e).__name__)
+    from gleitzeit import __version__
+    return {"version": __version__, "redis": redis_ok, "archive": archive_ok, "ollama": ollama}
+
+
+@router.get("/storage")
+async def system_storage(redis: aioredis.Redis = Depends(get_redis)):
+    """The System page's Storage: Redis (version, memory, keys, clients,
+    persistence) and the archive (backend, where, reachable, runs, blobs - count
+    and size, at most 100,000 objects counted - retention, backup lag)."""
+    from gleitzeit.core.archive import archive_settings, get_archive
+    from gleitzeit.core.commits import backup_lag
+    from gleitzeit.core.run_index import archived_index_key, live_index_key
+    from gleitzeit.core.sharding import default_sharding
+
+    info = await redis.info()
+    out = {"redis": {
+        "where": _redis_where(), "version": info.get("redis_version"), "uptime_seconds": info.get("uptime_in_seconds"),
+        "used_memory": info.get("used_memory"), "used_memory_peak": info.get("used_memory_peak"),
+        "maxmemory": info.get("maxmemory") or None, "keys": await redis.dbsize(),
+        "clients": info.get("connected_clients"),
+        "persistence": {"rdb_last_save": info.get("rdb_last_save_time"), "rdb_changes_since": info.get("rdb_changes_since_last_save"),
+                        "rdb_last_status": info.get("rdb_last_bgsave_status"), "aof": bool(info.get("aof_enabled"))}}}
+    live = archived = 0
+    for shard in range(default_sharding.num_shards):
+        live += await redis.zcard(live_index_key(shard))
+        archived += await redis.zcard(archived_index_key(shard))
+    settings = archive_settings()
+    archive = get_archive()
+    a = {"enabled": bool(settings.get("enabled")), **_archive_where(settings),
+         "runs": {"in_redis": live, "archived": archived},
+         "keep_in_redis_days": settings.get("keep_in_redis_days"),
+         "keep_in_archive_days": settings.get("keep_in_archive_days"),
+         "interval_seconds": settings.get("interval_seconds")}
+    try:
+        a["backup"] = await backup_lag(redis)
+    except Exception as e:
+        a["backup"] = {"error": str(e)[:200]}
+    if archive is not None:
+        a.update(await _archive_reachable(archive))
+        if a.get("reachable"):
+            for name, prefix in (("manifests", "runs/"), ("blobs", "blobs/"), ("objects", "objects/")):
+                try:
+                    a[name] = await archive.store.stats(prefix)
+                except Exception as e:
+                    a[name] = {"error": str(e)[:200]}
+    out["archive"] = a
+    return out
 
 
 @router.get("/resources")

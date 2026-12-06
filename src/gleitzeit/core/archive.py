@@ -52,6 +52,9 @@ class ObjectStore:
     async def exists(self, key: str) -> bool: ...
     async def delete(self, key: str) -> None: ...
     async def list(self, prefix: str) -> List[str]: ...
+    # stats: {"count", "bytes", "capped"} of the objects under a prefix - at most
+    # `cap` objects looked at (the System page's Storage tab)
+    async def stats(self, prefix: str, cap: int = 100000) -> Dict[str, Any]: ...
 
 
 class FileSystemStore(ObjectStore):
@@ -94,6 +97,20 @@ class FileSystemStore(ObjectStore):
                 return []
             return sorted(str(p.relative_to(self.root)) for p in base.rglob("*")
                           if p.is_file() and ".tmp" not in p.name)
+        return await asyncio.to_thread(walk)
+
+    async def stats(self, prefix: str, cap: int = 100000) -> Dict[str, Any]:
+        def walk():
+            base = self._path(prefix) if prefix else self.root
+            count = size = 0
+            if base.exists():
+                for p in base.rglob("*"):
+                    if p.is_file() and ".tmp" not in p.name:
+                        count += 1
+                        size += p.stat().st_size
+                        if count >= cap:
+                            return {"count": count, "bytes": size, "capped": True}
+            return {"count": count, "bytes": size, "capped": False}
         return await asyncio.to_thread(walk)
 
 
@@ -167,6 +184,26 @@ class S3Store(ObjectStore):
                     return sorted(keys)
                 token = resp["NextContinuationToken"]
         return await asyncio.to_thread(page)
+
+    async def stats(self, prefix: str, cap: int = 100000) -> Dict[str, Any]:
+        await self._ensure_bucket()
+        def walk():
+            count = size = 0
+            token = None
+            while True:
+                kwargs = {"Bucket": self.bucket, "Prefix": prefix}
+                if token:
+                    kwargs["ContinuationToken"] = token
+                resp = self.client.list_objects_v2(**kwargs)
+                for o in resp.get("Contents", []):
+                    count += 1
+                    size += o.get("Size", 0)
+                if count >= cap:
+                    return {"count": count, "bytes": size, "capped": bool(resp.get("IsTruncated"))}
+                if not resp.get("IsTruncated"):
+                    return {"count": count, "bytes": size, "capped": False}
+                token = resp["NextContinuationToken"]
+        return await asyncio.to_thread(walk)
 
 
 # --------------------------------------------------------------------------- archive

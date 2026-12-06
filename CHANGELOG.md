@@ -69,6 +69,20 @@
   Derived from what the run recorded, nothing stored; what counts as an agent
   is configurable (`agents:` in gleitzeit.yaml - methods, programs, name
   patterns). `GET /workflows/{id}/agents`. docs/features/agents.md.
+- **The System page is new** - slim, three tabs: *Overview* (lights for API,
+  Redis, workers, archive, Ollama with its models; the last 24 hours: runs,
+  tasks, agent calls, tokens, failures; the host's CPU, memory, disk),
+  *Workers* (each registered worker with its process: running or gone, CPU,
+  memory, shards, started; a row opens host, pid, its log entries) and
+  *Storage* (Redis: memory, keys, clients, persistence; the archive - folder
+  or S3 -: reachable, archived runs, blobs and run histories with count and
+  size, retention, backup). `GET /system/overview`, `GET /system/storage`.
+  The old page (handlers, processes, metrics) is gone; its addresses lead
+  here.
+- **The workflow and result lists hide test runs on the server**
+  (`GET /workflows/list` has `exclude_label`): hidden in the browser among
+  the newest 1000, they pushed the other runs out - after a test suite run
+  the lists showed 13 of 124 runs.
 - **The Logs page is new**, in the style of the other lists: levels as chips
   (All = errors, warnings and info; Debug on its own), one line per entry -
   time, level, component, message, the run by name and the task (links); a

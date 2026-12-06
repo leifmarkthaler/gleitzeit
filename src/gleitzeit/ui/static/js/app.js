@@ -260,8 +260,9 @@ function seconds(s) {
     if (s < 10) return `${s.toFixed(1)}s`;
     if (s < 60) return `${Math.round(s)}s`;
     const total = Math.round(s);
-    if (total < 3600) return `${Math.floor(total / 60)}m ${total % 60}s`;
-    return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`;
+    if (total < 3600) return total % 60 ? `${Math.floor(total / 60)}m ${total % 60}s` : `${total / 60}m`;
+    const m = Math.floor((total % 3600) / 60);
+    return m ? `${Math.floor(total / 3600)}h ${m}m` : `${Math.floor(total / 3600)}h`;
 }
 const badge = status => `<span class="rd-badge ${esc(status)}">${esc((status || 'unknown').replace(/_/g, ' '))}</span>`;
 const sizeText = n => n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`;

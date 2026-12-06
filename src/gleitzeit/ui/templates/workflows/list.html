@@ -57,9 +57,18 @@ let openOnLoad = new URLSearchParams(location.search).get('open');
 
 async function loadRuns() {
     try {
-        const response = await fetch('/api/workflows/list?limit=1000', {cache: 'no-cache'});
+        // the test suite's runs are left out on the server - else they would push the others out of the newest 1000
+        const showTest = document.getElementById('rl-show-test').checked;
+        const response = await fetch(`/api/workflows/list?limit=1000${showTest ? '' : '&exclude_label=test'}`, {cache: 'no-cache'});
         runs = (await response.json()).workflows || [];
-        if (openOnLoad) { openRequested(openOnLoad); openOnLoad = null; return; }
+        if (openOnLoad) {
+            // a test run is not loaded while they are hidden: show them, load again, then open it
+            if (!showTest && !runs.some(w => idOf(w) === openOnLoad)) {
+                document.getElementById('rl-show-test').checked = true;
+                return loadRuns();
+            }
+            openRequested(openOnLoad); openOnLoad = null; return;
+        }
         render();
     } catch (e) {
         document.getElementById('rl-body').innerHTML = `<tr><td colspan="7" class="rl-muted">Runs not loaded: ${esc(e.message)}</td></tr>`;
@@ -146,7 +155,7 @@ window.addEventListener('message', event => {
 });
 
 document.getElementById('rl-search').addEventListener('input', () => { shown = PAGE; render(); });
-document.getElementById('rl-show-test').addEventListener('change', () => { shown = PAGE; render(); });
+document.getElementById('rl-show-test').addEventListener('change', () => { shown = PAGE; loadRuns(); });
 document.querySelectorAll('#rl-chips button').forEach(b => b.addEventListener('click', () => {
     document.querySelectorAll('#rl-chips button').forEach(x => x.classList.toggle('active', x === b));
     status = b.dataset.status; shown = PAGE; render();

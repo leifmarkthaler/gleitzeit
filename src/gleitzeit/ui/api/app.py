@@ -20,7 +20,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from ...core.api_token import ensure_token
-from ...core.local_services import classify
 from ...core.worker_commands import NOT_STOPPABLE
 from ...core.worker_registry import worker_type_of
 
@@ -270,181 +269,85 @@ async def logs_list(request: Request):
     return templates.TemplateResponse(request, "logs/list.html", context)
 
 
+@app.get("/system", response_class=HTMLResponse)
+async def system_page(request: Request):
+    """The System page: Overview, Workers, Storage (Redis and the archive)"""
+    context = await get_base_context(request)
+    return templates.TemplateResponse(request, "system/index.html", context)
+
+
+@app.get("/api/system/overview")
+async def api_system_overview():
+    """Reachable: Redis, the archive, Ollama (and its models)"""
+    return await _forward_get("/system/overview")
+
+
+@app.get("/api/system/storage")
+async def api_system_storage():
+    """Redis and the archive: sizes, counts, retention, backup"""
+    return await _forward_get("/system/storage")
+
+
+@app.get("/api/system/workers-view")
+async def api_system_workers_view():
+    """The registered workers with their process - running here or gone, CPU,
+    memory. A worker on another machine: its process is not looked at."""
+    import asyncio as _asyncio
+    import socket
+    import psutil
+    try:
+        data = (await client.get("/workers/")).json()
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"detail": f"API not reachable: {e}"})
+    here = socket.gethostname().split(".")[0]
+    workers, procs = [], {}
+    for w in data.get("workers", []):
+        try:
+            shards = json.loads(w.get("shards") or "[]")
+        except (TypeError, ValueError):
+            shards = []
+        host = (w.get("worker_id") or "").rpartition("@")[2] or (w.get("host") or "")
+        local = host.split(".")[0] == here or (w.get("host") in ("127.0.0.1", "localhost"))
+        pid = int(w.get("pid") or 0) if str(w.get("pid") or "").isdigit() else 0
+        entry = {"worker_id": w.get("worker_id"), "worker_type": w.get("worker_type"), "host": host or w.get("host"),
+                 "pid": pid or None, "shards": shards, "started_at": w.get("started_at"), "local": local,
+                 "running": None, "cpu_percent": None, "memory": None}
+        if local and pid:
+            try:
+                p = psutil.Process(pid)
+                entry["running"] = p.is_running() and p.status() != psutil.STATUS_ZOMBIE
+                p.cpu_percent(None)                      # the first call starts the measurement
+                procs[pid] = (p, entry)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                entry["running"] = False
+        workers.append(entry)
+    await _asyncio.sleep(0.3)
+    for pid, (p, entry) in procs.items():
+        try:
+            entry["cpu_percent"] = round(p.cpu_percent(None), 1)
+            entry["memory"] = p.memory_info().rss
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            entry["running"] = False
+    workers.sort(key=lambda w: (w["running"] is False, w["worker_type"] or "", w["worker_id"] or ""))
+    return {"workers": workers, "host": socket.gethostname()}
+
+
 @app.get("/metrics")
 async def metrics_redirect(request: Request):
-    """Redirect to system page (handlers)"""
-    return RedirectResponse(url="/handlers", status_code=302)
+    """The old System pages - now /system"""
+    return RedirectResponse(url="/system", status_code=302)
 
 
 @app.get("/processes")
 async def processes_redirect(request: Request):
-    """Redirect to system page (handlers)"""
-    return RedirectResponse(url="/handlers", status_code=302)
+    """The old System pages - now /system"""
+    return RedirectResponse(url="/system", status_code=302)
 
 
-@app.get("/handlers", response_class=HTMLResponse)
-async def handlers_list(request: Request):
-    """System health page (handlers + processes)"""
-    context = await get_base_context(request)
-
-    # Get running Gleitzeit processes
-    import psutil
-    import os
-
-    processes = []
-    current_pid = os.getpid()
-
-    for proc in psutil.process_iter(['pid', 'name', 'cmdline', 'cpu_percent', 'memory_info', 'create_time']):
-        try:
-            cmdline = proc.info.get('cmdline', [])
-            if not cmdline:
-                continue
-
-            cmdline_str = ' '.join(cmdline)
-
-            # Only Gleitzeit's own processes - the same exact check `gleitzeit stop`
-            # uses (any command line containing "gleitzeit" used to count: editors,
-            # test runs, anything started from a folder named gleitzeit...)
-            if classify(cmdline):
-                process_type = "unknown"
-                process_name = "Gleitzeit Process"
-                port = None
-                worker_id = None
-                if '--worker-id' in cmdline:
-                    i = cmdline.index('--worker-id')
-                    worker_id = cmdline[i + 1] if i + 1 < len(cmdline) else None
-
-                # Determine process type
-                if 'uvicorn' in cmdline_str and 'ui.api.app' in cmdline_str:
-                    process_type = "ui_server"
-                    process_name = "UI Server"
-                    port = 8004
-                elif 'uvicorn' in cmdline_str and 'api.main' in cmdline_str:
-                    process_type = "api_server"
-                    process_name = "API Server"
-                    port = 8000
-                elif 'workers.loki_exporter_worker' in cmdline_str:
-                    process_type = "worker_loki_exporter"
-                    process_name = "Loki Exporter"
-                elif 'gleitzeit serve' in cmdline_str:
-                    process_type = "orchestrator"
-                    process_name = "Orchestrator"
-                elif 'workers.runner' in cmdline_str:
-                    # Extract worker type from config key
-                    for part in cmdline:
-                        if 'worker:config:' in part:
-                            worker_id = worker_id or part.split(':')[2]
-                            worker_type = worker_type_of(part.split(':')[2])
-                            process_type = f"worker_{worker_type}"
-                            process_name = f"{worker_type.replace('_', ' ').title()} Worker"
-                            break
-
-                # Calculate uptime
-                import time
-                uptime_seconds = int(time.time() - proc.info['create_time'])
-
-                # Get memory in MB
-                memory_mb = proc.info['memory_info'].rss / 1024 / 1024
-
-                processes.append({
-                    'pid': proc.info['pid'],
-                    'type': process_type,
-                    'worker_id': worker_id,
-                    # stopping the API/UI would cut off the page itself
-                    'stoppable': bool(worker_id) and worker_type_of(worker_id) not in NOT_STOPPABLE,
-                    'name': process_name,
-                    'cpu_percent': proc.info.get('cpu_percent', 0),
-                    'memory_mb': memory_mb,
-                    'uptime_seconds': uptime_seconds,
-                    'port': port,
-                    'is_current': proc.info['pid'] == current_pid
-                })
-        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            continue
-
-    # Sort by process type and name
-    processes.sort(key=lambda p: (p['type'], p['name']))
-
-    context['processes'] = processes
-    context['total_memory'] = sum(p['memory_mb'] for p in processes)
-    context['process_count'] = len(processes)
-
-    # Fetch metrics and system status from API
-    try:
-        # Get metrics (workflow/task counts)
-        metrics_response = await client.get("/system/metrics")
-        context["metrics"] = metrics_response.json()
-    except Exception as e:
-        logger.warning(f"Failed to fetch metrics: {e}")
-        context["metrics"] = None
-
-    try:
-        # Get system status (workers and queues)
-        status_response = await client.get("/system/status")
-        status_data = status_response.json()
-
-        # Get worker registry for additional info
-        workers_response = await client.get("/system/workers")
-        workers_data = workers_response.json()
-
-        # Merge worker metrics with registry data
-        workers_enriched = {}
-        for worker in workers_data.get("workers", []):
-            worker_id = worker.get("worker_id")
-            if worker_id:
-                # Start with registry data
-                workers_enriched[worker_id] = worker.copy()
-
-                # Merge in metrics from status
-                if worker_id in status_data.get("workers", {}):
-                    metrics = status_data["workers"][worker_id]
-                    workers_enriched[worker_id].update({
-                        "tasks_processed": int(metrics.get("processed", "0")),
-                        "errors": int(metrics.get("failed", "0")),
-                        "last_heartbeat": metrics.get("last_heartbeat"),
-                        "memory_mb": float(metrics.get("memory_mb", "0")),
-                        "cpu_percent": float(metrics.get("cpu_percent", "0"))
-                    })
-
-                # Determine health status based on last heartbeat
-                last_hb = workers_enriched[worker_id].get("last_heartbeat")
-                if last_hb:
-                    from datetime import datetime, timezone
-                    try:
-                        # Parse the ISO timestamp
-                        if last_hb.endswith('Z'):
-                            hb_time = datetime.fromisoformat(last_hb.replace('Z', '+00:00'))
-                        else:
-                            hb_time = datetime.fromisoformat(last_hb)
-
-                        # Make timezone-aware if needed
-                        if hb_time.tzinfo is None:
-                            hb_time = hb_time.replace(tzinfo=timezone.utc)
-
-                        # Calculate age
-                        now = datetime.now(timezone.utc)
-                        age = (now - hb_time).total_seconds()
-
-                        if age < 30:
-                            workers_enriched[worker_id]["status"] = "healthy"
-                        elif age < 60:
-                            workers_enriched[worker_id]["status"] = "degraded"
-                        else:
-                            workers_enriched[worker_id]["status"] = "unhealthy"
-                    except Exception as e:
-                        logger.warning(f"Failed to parse heartbeat time for {worker_id}: {e}")
-                        workers_enriched[worker_id]["status"] = "unknown"
-
-        context["workers"] = workers_enriched
-        context["queues"] = status_data.get("queues", {})
-        context["orchestrator"] = status_data.get("orchestrator", {})
-
-    except Exception as e:
-        logger.error(f"Failed to fetch system status: {e}")
-        context["workers"] = {}
-        context["queues"] = {}
-
-    return templates.TemplateResponse(request, "handlers/list.html", context)
+@app.get("/handlers")
+async def handlers_redirect(request: Request):
+    """The old System page - now /system"""
+    return RedirectResponse(url="/system", status_code=302)
 
 
 @app.get("/tasks/{task_id}", response_class=HTMLResponse)
@@ -475,10 +378,11 @@ async def api_tasks_list(limit: int = 100, status: Optional[str] = None,
 
 # API proxy endpoints
 @app.get("/api/workflows/list")
-async def api_workflows_list(limit: int = 100):
-    """Proxy to workflows API (declared before /api/workflows/{workflow_id})"""
+async def api_workflows_list(limit: int = 100, exclude_label: Optional[List[str]] = Query(None)):
+    """Proxy to workflows API (declared before /api/workflows/{workflow_id});
+    exclude_label: runs with that label left out on the server"""
     try:
-        response = await client.get(f"/workflows/list?limit={limit}")
+        response = await client.get("/workflows/list", params={"limit": limit, **({"exclude_label": exclude_label} if exclude_label else {})})
         return response.json()
     except Exception as e:
         logger.error(f"Failed to fetch workflows: {e}")

@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Dict, Any, Optional, List
 
 import redis.asyncio as aioredis
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Response
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, Response
 from pydantic import BaseModel, Field
 
 from ...core.sharding import default_sharding
@@ -51,13 +51,15 @@ async def list_workflows(
     limit: int = 100,
     offset: int = 0,
     status: Optional[str] = None,
+    exclude_label: Optional[List[str]] = Query(None),
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """Runs, newest first - live ones and archived ones (`"archived": true`).
-    Reads only the requested page (core/run_index.py); it used to load every
-    run on every call."""
+    `exclude_label` (repeatable): runs with that label left out before paging
+    (the UI: the test suite's runs, "test"). Reads only the requested page
+    (core/run_index.py)."""
     limit = max(1, min(limit, 1000))
-    workflows, total = await list_runs(redis, limit, max(0, offset), status)
+    workflows, total = await list_runs(redis, limit, max(0, offset), status, exclude_label)
     return {
         "workflows": workflows,
         "workflow_ids": [w["workflow_id"] for w in workflows],

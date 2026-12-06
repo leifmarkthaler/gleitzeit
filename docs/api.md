@@ -38,7 +38,7 @@ answer then has `"archived": true`.
 |---|---|
 | `POST /workflows/submit` | Submit a workflow. Body: `workflow` (the definition, see [workflows.md](workflows.md)), optional `workflow_id` (409 if it is used, live or archived), optional `metadata`, optional `labels` (up to 10, e.g. `["test"]` - kept with the run, in the run list and the report, inherited by replays; the client adds those in `GLEITZEIT_LABELS`). Answers `workflow_id`, `status: submitted`. The definition is validated by the loader afterwards; an invalid one ends the run `failed`. |
 | `POST /workflows/validate` | Validate a definition without running it. Body: `{"workflow": {...}}`. Answers `valid`, `errors`, `warnings` (and a `summary` when valid). |
-| `GET /workflows/list` | Runs, newest first, live and archived. Query: `limit` (max 1000, default 100), `offset`, `status`. Answers `workflows`, `workflow_ids`, `total`. |
+| `GET /workflows/list` | Runs, newest first, live and archived. Query: `limit` (max 1000, default 100), `offset`, `status`, `exclude_label` (repeatable: runs with that label left out before paging). Answers `workflows`, `workflow_ids`, `total`. |
 | `POST /workflows/` | Several runs by id. Body: `{"workflow_ids": [...]}` (at most 100). |
 | `GET /workflows/{id}` | A run: `state` (status, counters, times) and `data` (the definition). |
 | `GET /workflows/{id}/tasks` | All tasks of a run with their state (`task_id`, `name`, `status`, `result`, `error`, ...). Tasks not dispatched yet appear as `pending`. |
@@ -69,7 +69,6 @@ Tasks are addressed by their internal `task_id` (from
 | `POST /tasks/` | Several tasks by id. Body: `{"task_ids": [...]}`. |
 | `GET /tasks/{id}` | A task's `state` and its `workflow_id`. |
 | `GET /tasks/{id}/result` | The result as its real value (large results stored as blobs are read). |
-| `GET /system/logs` | Log entries of one level (`level`: DEBUG, INFO, WARNING, ERROR), newest first; `workflow_id`, `component`, `limit`, `offset`, `start_time` / `end_time` (ms). `exclude_label` (repeatable): entries of runs with that label left out, on the server (`next_offset`: where older ones go on). Every entry with its run's `workflow_name` |
 | `GET /tasks/{id}/agent` | One agent, as on the run's Agents tab (docs/features/agents.md); 404 if the task is not an agent by the rules |
 | `GET /tasks/{id}/definition` | The task as defined - its node in the run graph: parameters as written (not resolved), `dependencies`, retry, timeout; for a map or loop instance its `scope`. |
 | `GET /tasks/{id}/attempts` | Every attempt (start, end, worker, status, error) and the reconstructed `input`. |
@@ -97,7 +96,9 @@ Tasks are addressed by their internal `task_id` (from
 | `GET /system/redis/info` | Redis server information. |
 | `GET /system/resources` | CPU, memory and disk of the API host. |
 | `GET /system/config` | The configuration, without secrets. |
-| `GET /system/logs` | Logs stored in Redis. Query: `level` (default INFO), `workflow_id`, `component`, `limit`, `offset`, `start_time`, `end_time`. |
+| `GET /system/overview` | Reachable: Redis (where), the archive (folder or S3: endpoint, bucket - no keys), the Ollama endpoint and its models; the version |
+| `GET /system/storage` | Redis (version, memory, keys, clients, persistence) and the archive (where, reachable, runs in Redis / archived, manifests, blobs and run-history objects - count and size, at most 100,000 counted -, retention, backup lag) |
+| `GET /system/logs` | Log entries of one level (`level`: DEBUG, INFO, WARNING, ERROR), newest first; `workflow_id`, `component`, `limit`, `offset`, `start_time` / `end_time` (ms). `exclude_label` (repeatable): entries of runs with that label left out, on the server (`next_offset`: where older ones go on). Every entry with its run's `workflow_name` |
 | `GET /system/logs/errors` | Error logs (same filters). |
 | `GET /system/logs/workflow/{workflow_id}` | Logs of one run (`level`, `limit`, `offset`). |
 | `GET /system/logs/component/{component}` | Logs of one component. |

@@ -91,3 +91,34 @@ async def test_logs_leave_out_runs_with_a_label_and_name_their_run():
     assert mine and mine[0]["workflow_name"] == "logged-failure"
     assert not [l for l in without["logs"] if l.get("workflow_id") == wf]
     assert "next_offset" in without and without["filters"]["exclude_label"] == ["logx"]
+
+
+async def test_the_run_list_leaves_out_runs_with_a_label():
+    """GET /workflows/list?exclude_label=...: left out on the server, before
+    paging - a list of the newest runs is not filled by the test suite's."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "rl-x", "tasks": [py("a", "result = 1")]}, labels=["rlx"])).workflow_id
+        await finish(c, wf, 30)
+        listed = await c._request("GET", "/workflows/list", params={"limit": 50})
+        without = await c._request("GET", "/workflows/list", params=[("limit", "50"), ("exclude_label", "rlx")])
+    assert any(w["workflow_id"] == wf for w in listed["workflows"])
+    assert not any(w["workflow_id"] == wf for w in without["workflows"])
+    assert all("rlx" not in (w.get("labels") or []) for w in without["workflows"])
+
+
+async def test_system_overview_and_storage():
+    """GET /system/overview (reachable: Redis, archive, Ollama) and
+    /system/storage (Redis and the archive: counts, sizes, retention, backup) -
+    no secrets in them."""
+    async with GleitzeitClient(API_URL) as c:
+        overview = await c._request("GET", "/system/overview")
+        storage = await c._request("GET", "/system/storage")
+    assert overview["redis"]["reachable"] is True and overview["version"]
+    assert set(overview["archive"]) >= {"enabled", "backend"} and "configured" in overview["ollama"]
+    assert storage["redis"]["keys"] > 0 and storage["redis"]["version"]
+    a = storage["archive"]
+    assert a["runs"]["in_redis"] >= 1 and "archived" in a["runs"] and "backup" in a
+    if a.get("enabled") and a.get("reachable"):
+        assert {"count", "bytes", "capped"} <= set(a["manifests"]) and {"count", "bytes"} <= set(a["objects"])
+    text = str(overview) + str(storage)
+    assert "secret" not in text.lower() and "access_key" not in text.lower() and "password" not in text.lower()

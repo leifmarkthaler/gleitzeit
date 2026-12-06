@@ -198,6 +198,12 @@ document.querySelectorAll('#rl-chips button').forEach(b => b.addEventListener('c
 setInterval(() => {
     if (!open.size && !document.hidden && limit === PAGE && window.scrollY < 200) { loadLogs(); loadCounts(); }
 }, 10000);
-document.addEventListener('DOMContentLoaded', async () => { await loadRuns(); loadCounts(); loadLogs(); });
+document.addEventListener('DOMContentLoaded', async () => {
+    try {                                          // from the System page: a worker's entries
+        const q = sessionStorage.getItem('gz-log-search');
+        if (q) { document.getElementById('rl-search').value = q; sessionStorage.removeItem('gz-log-search'); }
+    } catch (e) { /* no search */ }
+    await loadRuns(); loadCounts(); loadLogs();
+});
 </script>
 {% endblock %}

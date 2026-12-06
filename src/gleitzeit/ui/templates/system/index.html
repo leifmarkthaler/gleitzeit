@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+
+{% block title %}System - Gleitzeit{% endblock %}
+
+{% block content %}
+<div class="container rd">
+    <header class="rd-header">
+        <div class="rd-title"><h1>System</h1><span id="sy-health"></span></div>
+        <button class="btn btn-secondary btn-sm" onclick="refreshTab()">Refresh</button>
+    </header>
+    <div class="rd-meta" id="sy-meta"></div>
+
+    <nav class="rd-tabs" id="sy-tabs">
+        <button data-tab="overview">Overview</button>
+        <button data-tab="workers">Workers <span class="rd-count" id="sy-worker-count"></span></button>
+        <button data-tab="storage">Storage</button>
+    </nav>
+    <section class="rd-card rd-panel" data-panel="overview" id="sy-overview"><p class="rd-muted">Loading…</p></section>
+    <section class="rd-card rd-panel" data-panel="workers" id="sy-workers" hidden><p class="rd-muted">Loading…</p></section>
+    <section class="rd-card rd-panel" data-panel="storage" id="sy-storage" hidden><p class="rd-muted">Loading…</p></section>
+</div>
+
+<style>
+.sy-lights { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 0.25rem 0 1rem; }
+.sy-light { display: inline-flex; align-items: baseline; gap: 0.4rem; font-size: 0.92rem; }
+.sy-light a { color: inherit; }
+.sy-dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; display: inline-block; background: #94a3b8; align-self: center; }
+.sy-dot.ok { background: #22c55e; }
+.sy-dot.bad { background: #ef4444; }
+.sy-dot.off { background: #cbd5e1; }
+.sy-sub { color: var(--text-secondary); font-size: 0.8rem; }
+.sy-lines { display: grid; grid-template-columns: 9rem 1fr; gap: 0.45rem 1rem; font-size: 0.92rem; margin: 0; }
+.sy-lines dt { color: var(--text-secondary); }
+.sy-lines dd { margin: 0; }
+.sy-lines a { color: inherit; text-decoration: underline; text-decoration-color: var(--border-color, #cbd5e1); }
+.sy-h { font-size: 1rem; font-weight: 600; margin: 1.25rem 0 0.5rem; }
+.sy-h:first-child { margin-top: 0; }
+.sy-num { font-variant-numeric: tabular-nums; }
+.sy-bad { color: #b91c1c; }
+.sy-workers td { white-space: nowrap; }
+.sy-gone td { color: var(--text-tertiary, #94a3b8); }
+.sy-detail > td { white-space: normal !important; background: #f4f4f5; box-shadow: inset 3px 0 0 var(--primary-color); padding: 0.5rem 1rem 0.75rem 2.4rem !important; }
+.sy-wrow { cursor: pointer; }
+.sy-wrow.open { background: #f4f4f5; }
+</style>
+
+<script>
+const loaded = {};
+const fmtBytes = n => n == null ? '' : n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : sizeText(n);
+const light = (state, label, sub = '', href = '') => `<span class="sy-light"><span class="sy-dot ${state}"></span>
+    ${href ? `<a href="${esc(href)}">${esc(label)}</a>` : esc(label)}${sub ? ` <span class="sy-sub">${sub}</span>` : ''}</span>`;
+const getJson = async url => { const r = await fetch(url, {cache: 'no-cache'}); const d = await r.json(); if (!r.ok) throw new Error(d.detail || r.statusText); return d; };
+const within24h = v => v && (Date.now() - serverTime(v)) < 24 * 3600 * 1000;
+
+// ---- Overview: reachable? and what happened in the last 24 hours (test runs not counted)
+async function loadOverview() {
+    const panel = document.getElementById('sy-overview');
+    const [ov, res, wf, tasks, agents, workers] = await Promise.all([
+        getJson('/api/system/overview'), getJson('/api/system/resources').catch(() => ({})),
+        getJson('/api/workflows/list?limit=1000&exclude_label=test').catch(() => ({workflows: []})),
+        getJson('/api/tasks/list?limit=1000&exclude_label=test').catch(() => ({tasks: []})),
+        getJson('/api/tasks/list?agents=true&limit=1000&exclude_label=test').catch(() => ({tasks: []})),
+        getJson('/api/system/workers-view').catch(() => ({workers: []}))]);
+    const running = workers.workers.filter(w => w.running !== false).length, gone = workers.workers.length - running;
+    const a = ov.archive, o = ov.ollama;
+    const allOk = ov.redis.reachable && (!a.enabled || a.reachable) && !gone && (!o.configured || o.reachable);
+    document.getElementById('sy-health').innerHTML = `<span class="rd-badge ${allOk ? 'completed' : 'failed'}">${allOk ? 'healthy' : 'attention'}</span>`;
+    document.getElementById('sy-meta').textContent = `Gleitzeit ${ov.version} · Redis ${ov.redis.where}`;
+    document.getElementById('sy-worker-count').textContent = `(${workers.workers.length})`;
+
+    const archiveWhere = a.backend === 's3' ? `S3 ${esc(a.endpoint || '')} · ${esc(a.bucket || '')}` : `folder ${esc(a.path || '')}`;
+    let html = '<div class="sy-lights">'
+        + light('ok', 'API', `v${esc(ov.version)}`)
+        + light(ov.redis.reachable ? 'ok' : 'bad', 'Redis', esc(ov.redis.where), '#storage')
+        + light(gone ? 'bad' : 'ok', `Workers ${running}/${workers.workers.length}`, gone ? `${gone} gone` : '', '#workers')
+        + light(!a.enabled ? 'off' : a.reachable ? 'ok' : 'bad', 'Archive', a.enabled ? archiveWhere : 'off', '#storage')
+        + (o.configured ? light(o.reachable ? 'ok' : 'bad', 'Ollama',
+              o.reachable ? `${(o.models || []).length} model${(o.models || []).length === 1 ? '' : 's'}: ${esc((o.models || []).map(m => m.name).join(', '))}` : esc(o.error || 'not reachable')) : '')
+        + '</div>';
+    const runs = (wf.workflows || []).filter(w => !(w.labels || []).includes('test') && within24h(w.created_at || w.submitted_at));
+    const failedRuns = runs.filter(w => ['failed', 'completed_with_failures'].includes(w.status)).length;
+    const taskList = (tasks.tasks || []).filter(t => within24h(t.executed_at));
+    const failedTasks = taskList.filter(t => t.status === 'failed').length;
+    const calls = (agents.tasks || []).filter(t => within24h(t.executed_at));
+    const tokens = calls.reduce((n, t) => n + (((t.agent || {}).tokens || {}).in || 0) + (((t.agent || {}).tokens || {}).out || 0), 0);
+    const more = n => n >= 1000 ? '1000+' : n.toLocaleString();
+    html += `<dl class="sy-lines">
+        <dt>Last 24 hours</dt><dd class="sy-num"><a href="/workflows">${more(runs.length)} runs</a>${failedRuns ? ` (<span class="sy-bad">${failedRuns} failed</span>)` : ''}
+            · <a href="/tasks">${more(taskList.length)} tasks</a>${failedTasks ? ` (<span class="sy-bad">${failedTasks} failed</span>)` : ''}
+            · <a href="/agents">${more(calls.length)} agent calls</a>${tokens ? ` · ${tokens.toLocaleString()} tokens` : ''}
+            <span class="sy-sub">- test runs not counted</span></dd>`;
+    if (res.cpu) html += `<dt>Host</dt><dd class="sy-num">CPU ${esc(res.cpu.percent)} % of ${esc(res.cpu.count)} cores · memory ${esc(res.memory.percent)} %
+            (${fmtBytes(res.memory.total - res.memory.available)} of ${fmtBytes(res.memory.total)}) · disk ${esc(res.disk.percent)} % (${fmtBytes(res.disk.free)} free)</dd>`;
+    html += '</dl>';
+    panel.innerHTML = html;
+}
+
+// ---- Workers: the registered workers, each with its process (running here, or gone)
+let WORKERS = [];
+const openWorkers = new Set();
+async function loadWorkers() {
+    const data = await getJson('/api/system/workers-view');
+    WORKERS = data.workers || [];
+    document.getElementById('sy-worker-count').textContent = `(${WORKERS.length})`;
+    renderWorkers();
+}
+function renderWorkers() {
+    const rows = WORKERS.map(w => {
+        const gone = w.running === false, isOpen = openWorkers.has(w.worker_id);
+        const state = gone ? 'gone' : w.running ? 'running' : 'elsewhere';
+        const shards = (w.shards || []).length ? ((w.shards.length === 16 && w.shards[0] === 0) ? 'all' : w.shards.join(', ')) : '-';
+        return `<tr class="sy-wrow${gone ? ' sy-gone' : ''}${isOpen ? ' open' : ''}" data-worker="${esc(w.worker_id)}">
+            <td>${esc(w.worker_type || '')}</td><td>${esc(w.worker_id || '')}</td>
+            <td><span class="rd-badge ${gone ? 'failed' : w.running ? 'completed' : ''}">${state}</span></td>
+            <td class="num">${w.cpu_percent != null ? `${w.cpu_percent} %` : ''}</td><td class="num">${fmtBytes(w.memory)}</td>
+            <td class="rd-meta-cell">${shards}</td><td class="rd-meta-cell">${agoSpan(w.started_at)}</td></tr>`
+            + (isOpen ? `<tr class="sy-detail"><td colspan="7"><dl class="sy-lines">
+                <dt>Host</dt><dd>${esc(w.host || '')}${w.local ? ' (this machine)' : ' - not this machine: its process is not looked at'}</dd>
+                <dt>Process</dt><dd>${w.pid ? `pid ${esc(w.pid)}` : '-'}${gone ? ' - no longer running (an entry left behind)' : ''}</dd>
+                <dt>Shards</dt><dd>${esc((w.shards || []).join(', ') || '-')}</dd>
+                <dt>Started</dt><dd>${when(w.started_at)}</dd>
+                <dt>Its log</dt><dd><a href="/logs" onclick="sessionStorage.setItem('gz-log-search', ${esc(JSON.stringify(w.worker_type || ''))})">${esc(w.worker_type || 'worker')} entries on the Logs page</a></dd>
+              </dl></td></tr>` : '');
+    }).join('');
+    document.getElementById('sy-workers').innerHTML = WORKERS.length
+        ? `<table class="rd-table sy-workers"><thead><tr><th>Type</th><th>Worker</th><th>State</th><th style="text-align:right">CPU</th>
+           <th style="text-align:right">Memory</th><th>Shards</th><th>Started</th></tr></thead><tbody>${rows}</tbody></table>`
+        : '<p class="rd-muted">No workers registered.</p>';
+}
+document.getElementById('sy-workers').addEventListener('click', event => {
+    const row = event.target.closest('tr.sy-wrow');
+    if (!row || event.target.closest('a')) return;
+    const id = row.dataset.worker;
+    if (openWorkers.has(id)) openWorkers.delete(id); else openWorkers.add(id);
+    renderWorkers();
+});
+
+// ---- Storage: Redis and the archive (folder or S3)
+async function loadStorage() {
+    const panel = document.getElementById('sy-storage');
+    panel.innerHTML = '<p class="rd-muted">Counting the archive…</p>';
+    const d = await getJson('/api/system/storage');
+    const r = d.redis, a = d.archive;
+    const p = r.persistence || {};
+    const saved = p.rdb_last_save ? new Date(p.rdb_last_save * 1000) : null;
+    const days = s => s == null ? '' : s >= 86400 ? `${Math.floor(s / 86400)} days` : seconds(s);
+    const counted = c => !c ? '' : c.error ? `<span class="sy-bad">${esc(c.error)}</span>`
+        : `${c.count.toLocaleString()}${c.capped ? '+' : ''} · ${fmtBytes(c.bytes)}`;
+    const keep = a.keep_in_redis_days || {};
+    let html = `<h3 class="sy-h">Redis</h3><dl class="sy-lines">
+        <dt>Where</dt><dd>${esc(r.where)} · Redis ${esc(r.version)} · up ${days(r.uptime_seconds)}</dd>
+        <dt>Memory</dt><dd class="sy-num">${fmtBytes(r.used_memory)} (peak ${fmtBytes(r.used_memory_peak)})${r.maxmemory ? ` of ${fmtBytes(r.maxmemory)}` : ' - no limit set'}</dd>
+        <dt>Keys</dt><dd class="sy-num">${(r.keys || 0).toLocaleString()} · ${esc(r.clients)} clients connected</dd>
+        <dt>Persistence</dt><dd>${saved ? `saved ${agoSpan(saved.toISOString().replace('Z', ''))}` : 'never saved'}${p.rdb_last_status && p.rdb_last_status !== 'ok' ? ` <span class="sy-bad">(last save: ${esc(p.rdb_last_status)})</span>` : ''}
+            · ${(p.rdb_changes_since || 0).toLocaleString()} changes since · append-only file ${p.aof ? 'on' : 'off'}</dd>
+        <dt>Runs</dt><dd class="sy-num">${a.runs.in_redis.toLocaleString()} in Redis</dd></dl>`;
+    html += `<h3 class="sy-h">Archive</h3>`;
+    if (!a.enabled) html += '<p class="rd-muted">Off - finished runs stay in Redis (gleitzeit.yaml, <code>archive.enabled</code>).</p>';
+    else html += `<dl class="sy-lines">
+        <dt>Where</dt><dd>${a.backend === 's3' ? `S3 · ${esc(a.endpoint || 'AWS')} · bucket ${esc(a.bucket)}` : `folder ${esc(a.path)}`}
+            · ${a.reachable ? '<span class="sy-dot ok"></span> reachable' : `<span class="sy-dot bad"></span> <span class="sy-bad">not reachable: ${esc(a.error || '')}</span>`}</dd>
+        <dt>Archived runs</dt><dd class="sy-num">${a.runs.archived.toLocaleString()}${a.manifests ? ` · manifests ${counted(a.manifests)}` : ''}</dd>
+        <dt>Large values</dt><dd class="sy-num">${a.blobs ? counted(a.blobs) : '-'} <span class="sy-sub">blobs, stored once by content</span></dd>
+        <dt>Run histories</dt><dd class="sy-num">${a.objects ? counted(a.objects) : '-'} <span class="sy-sub">definitions, tasks, versions</span></dd>
+        <dt>Kept</dt><dd>in Redis ${esc(keep.completed)} days (failed ${esc(keep.failed)}) · in the archive ${a.keep_in_archive_days ? `${esc(a.keep_in_archive_days)} days` : 'for good'} · checked every ${seconds(a.interval_seconds)}</dd>
+        <dt>Backup</dt><dd>${a.backup && a.backup.enabled === false ? 'off' : a.backup && a.backup.error ? `<span class="sy-bad">${esc(a.backup.error)}</span>`
+            : a.backup && a.backup.waiting ? `<span class="sy-bad">${a.backup.waiting} versions waiting, oldest ${seconds(a.backup.oldest_seconds)}</span>` : 'up to date - every run version is in the archive'}</dd></dl>`;
+    panel.innerHTML = html;
+}
+
+const LOADERS = {overview: loadOverview, workers: loadWorkers, storage: loadStorage};
+function showTab(name) {
+    document.querySelectorAll('#sy-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+    document.querySelectorAll('.rd-panel').forEach(p => p.hidden = p.dataset.panel !== name);
+    if (!loaded[name]) { loaded[name] = true; LOADERS[name]().catch(e => document.querySelector(`[data-panel="${name}"]`).innerHTML = `<p class="sy-bad">Not loaded: ${esc(e.message)}</p>`); }
+    history.replaceState(null, '', `#${name}`);
+}
+function refreshTab() {
+    const name = document.querySelector('#sy-tabs button.active').dataset.tab;
+    loaded[name] = false; showTab(name);
+}
+document.querySelectorAll('#sy-tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
+window.addEventListener('hashchange', () => { const t = location.hash.slice(1); if (LOADERS[t]) showTab(t); });
+document.addEventListener('DOMContentLoaded', () => {
+    const tab = location.hash.slice(1);
+    showTab(LOADERS[tab] ? tab : 'overview');
+    if (LOADERS[tab] && tab !== 'overview') { loaded.overview = true; loadOverview().catch(() => {}); }   // the header's health
+});
+</script>
+{% endblock %}
