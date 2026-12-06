@@ -95,7 +95,7 @@ async function load() {
     const copy = document.getElementById('rv-copy');
     copy.hidden = false;
     copy.onclick = async () => {
-        try { await navigator.clipboard.writeText(shown.text); copy.textContent = 'Copied'; }
+        try { await writeClipboard(shown.text); copy.textContent = 'Copied'; }
         catch (e) { copy.textContent = 'Copy failed'; }
         setTimeout(() => copy.textContent = 'Copy', 1500);
     };

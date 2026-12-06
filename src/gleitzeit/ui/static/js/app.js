@@ -76,15 +76,31 @@ function formatDuration(seconds) {
 }
 
 // Copy to clipboard
+// Text to the clipboard. navigator.clipboard exists only on a secure address
+// (https, localhost) - over plain http to another host (a LAN address) the old way.
+async function writeClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        try { await navigator.clipboard.writeText(text); return; } catch (e) { /* the old way below */ }
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position: fixed; top: 0; left: 0; opacity: 0;';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) throw new Error('the browser did not allow copying');
+}
+
 function copyToClipboard(text) {
-    navigator.clipboard.writeText(text).then(() => {
-        // Show temporary success message
+    writeClipboard(text).then(() => {
         const msg = document.createElement('div');
         msg.textContent = 'Copied to clipboard!';
         msg.style.cssText = 'position: fixed; top: 20px; right: 20px; background: var(--success-color); color: white; padding: 10px 20px; border-radius: 5px; z-index: 9999;';
         document.body.appendChild(msg);
         setTimeout(() => msg.remove(), 2000);
-    });
+    }).catch(e => alert(`Not copied: ${e.message}`));
 }
 
 // POST an action (retry, ...) to the UI server; reload on success, show the API's reason otherwise.
@@ -258,24 +274,41 @@ function reportHeight(id) {
 }
 
 // A long view (a result) at a set height, scrolling inside; small icons at its
-// top right - expand / collapse, and (with `link`) open in a tab. The icons stay
+// top right - expand / collapse, (with `copy`: the text, or an async function
+// giving it) copy to the clipboard, (with `link`) open in a tab. The icons stay
 // in sight while an expanded view is scrolled.
 const GZ_ICONS = {
     expand: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/></svg>',
     collapse: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 6.5h-4v-4M2.5 9.5h4v4M9.5 6.5 14 2M6.5 9.5 2 14"/></svg>',
+    copy: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2"/><path d="M10.5 5.5V3.7a1.2 1.2 0 0 0-1.2-1.2H3.7a1.2 1.2 0 0 0-1.2 1.2v5.6a1.2 1.2 0 0 0 1.2 1.2h1.8"/></svg>',
+    copied: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5 6.5 12 13 4.5"/></svg>',
     open: '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/></svg>',
 };
-function collapsible(box, {maxRem = document.body.classList.contains('embedded') ? 24 : 32, link = null} = {}) {
+function collapsible(box, {maxRem = document.body.classList.contains('embedded') ? 24 : 32, link = null, copy = null} = {}) {
     if (!box || box.dataset.collapsible) return;
     box.dataset.collapsible = '1';
     box.classList.add('gz-collapsible', 'gz-collapsed');
     box.style.setProperty('--gz-collapse-h', `${maxRem}rem`);
     const tools = document.createElement('div');
     tools.className = 'gz-tools';
-    tools.innerHTML = `<span class="gz-tools-inner"><button type="button" class="gz-tool" data-gz="toggle"></button>${link
+    tools.innerHTML = `<span class="gz-tools-inner"><button type="button" class="gz-tool" data-gz="toggle"></button>${copy !== null
+        ? `<button type="button" class="gz-tool" data-gz="copy" title="Copy to the clipboard" aria-label="Copy to the clipboard">${GZ_ICONS.copy}</button>` : ''}${link
         ? `<a class="gz-tool" href="${esc(link)}" target="_blank" title="Open in a new tab" aria-label="Open in a new tab">${GZ_ICONS.open}</a>` : ''}</span>`;
     box.prepend(tools);
     const toggle = tools.querySelector('[data-gz=toggle]');
+    const copyButton = tools.querySelector('[data-gz=copy]');
+    if (copyButton) copyButton.addEventListener('click', async () => {
+        const show = (icon, title) => {
+            copyButton.innerHTML = icon; copyButton.title = title;
+            setTimeout(() => { copyButton.innerHTML = GZ_ICONS.copy; copyButton.title = 'Copy to the clipboard'; }, 1500);
+        };
+        try {
+            await writeClipboard(typeof copy === 'function' ? await copy() : copy);
+            show(GZ_ICONS.copied, 'Copied');
+        } catch (e) {
+            show('!', `Not copied: ${e.message}`);
+        }
+    });
     const limit = () => maxRem * parseFloat(getComputedStyle(document.documentElement).fontSize);
     const update = () => {
         if (!box.offsetParent) return;                       // hidden (another tab): measured when shown
@@ -283,7 +316,7 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
         const tall = (collapsed ? box.scrollHeight : box.getBoundingClientRect().height) > limit() + 24;
         box.classList.toggle('gz-collapse-needed', tall);
         toggle.hidden = !tall;
-        tools.hidden = !tall && !link;
+        tools.hidden = !tall && !link && !copyButton;
         toggle.innerHTML = collapsed ? GZ_ICONS.expand : GZ_ICONS.collapse;
         toggle.title = collapsed ? 'Expand - show all' : 'Collapse';
         toggle.setAttribute('aria-label', toggle.title);

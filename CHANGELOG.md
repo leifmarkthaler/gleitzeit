@@ -47,8 +47,10 @@
   `GET /tasks/{id}/definition`.
 - **Long views stay short.** A long result (run and task) is shown at a set
   height and scrolls inside; small icons at its top right expand / collapse
-  it and open it in its own tab (they stay in sight while an expanded result
-  is scrolled).
+  it, copy it (the whole value, also of a large result shown as a preview)
+  and open it in its own tab (they stay in sight while an expanded result is
+  scrolled). Copying also works where the browser has no clipboard API
+  (plain http to another host).
 - **A result in its own tab, formatted** (`/workflows/<id>/result/view`,
   `/tasks/<id>/result/view`): highlighted JSON - a text that is itself JSON
   formatted too - as tall as the window, quick for large values (only the
