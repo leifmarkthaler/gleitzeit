@@ -393,3 +393,38 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
     if (viewButton) showView(gzView());
     update();
 }
+
+// A time as "3 seconds ago", "5 minutes ago", "yesterday 14:32" - the exact local
+// time (and UTC) on hover. `<span data-ago="...">` elements are kept current by
+// refreshAgo(), which a page calls every few seconds.
+function agoText(value, now = Date.now()) {
+    const d = serverTime(value);
+    if (isNaN(d)) return String(value);
+    const s = Math.max(0, Math.round((now - d) / 1000));
+    const p = n => String(n).padStart(2, '0');
+    const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+    if (s < 5) return 'just now';
+    if (s < 60) return plural(s, 'second');
+    if (s < 3600) return plural(Math.floor(s / 60), 'minute');
+    const today = new Date(now); today.setHours(0, 0, 0, 0);
+    if (s < 6 * 3600 || d >= today) return plural(Math.floor(s / 3600), 'hour');
+    const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+    if (d >= yesterday) return `yesterday ${p(d.getHours())}:${p(d.getMinutes())}`;
+    if (s < 7 * 86400) return plural(Math.round((today - new Date(d).setHours(0, 0, 0, 0)) / 86400000), 'day');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function agoSpan(value) {
+    if (!value) return '';
+    const d = serverTime(value);
+    if (isNaN(d)) return esc(value);
+    const p = n => String(n).padStart(2, '0');
+    const exact = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    return `<span data-ago="${esc(value)}" title="${esc(exact)} (${esc(d.toISOString())} UTC)">${esc(agoText(value))}</span>`;
+}
+function refreshAgo(root = document) {
+    const now = Date.now();
+    root.querySelectorAll('[data-ago]').forEach(el => {
+        const text = agoText(el.dataset.ago, now);
+        if (el.textContent !== text) el.textContent = text;
+    });
+}
