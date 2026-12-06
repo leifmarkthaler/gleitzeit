@@ -5,6 +5,7 @@ A completely stateless log service using Redis with global index for efficient q
 Follows the same pattern as StatelessRetryService and StatelessSignalManager.
 """
 
+import time
 import json
 import uuid
 import random
@@ -92,7 +93,7 @@ class StatelessLogService:
             Log ID
         """
         # Generate log ID with timestamp
-        timestamp = int(datetime.utcnow().timestamp() * 1000)
+        timestamp = int(time.time() * 1000)
         log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
 
         # Determine shard
@@ -321,7 +322,7 @@ class StatelessLogService:
             Log ID
         """
         # Generate log ID with timestamp
-        timestamp = int(datetime.utcnow().timestamp() * 1000)
+        timestamp = int(time.time() * 1000)
         log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
 
         # Determine shard
@@ -430,7 +431,7 @@ class StatelessLogService:
             return None
 
         # Generate log ID with timestamp
-        timestamp = int(datetime.utcnow().timestamp() * 1000)
+        timestamp = int(time.time() * 1000)
         log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
 
         # Determine shard
@@ -534,7 +535,7 @@ class StatelessLogService:
             Log ID
         """
         # Generate log ID with timestamp
-        timestamp = int(datetime.utcnow().timestamp() * 1000)
+        timestamp = int(time.time() * 1000)
         log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
 
         # Determine shard

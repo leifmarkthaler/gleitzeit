@@ -2,6 +2,7 @@
 Workflow submission and management endpoints
 """
 
+import time
 import json
 import logging
 import uuid
@@ -292,7 +293,7 @@ async def replay_workflow(
     if manifest:   # the archived manifest is immutable: lineage marker in the archive
         await get_archive().add_replay(workflow_id, new_id)
     else:
-        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
+        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): time.time()})
         await EventStore(redis).store_event(
             event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
             data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,

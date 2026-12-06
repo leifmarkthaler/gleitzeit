@@ -1,5 +1,6 @@
 """Task management endpoints"""
 
+import time
 import json
 import uuid
 import logging
@@ -449,7 +450,7 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
     if manifest:
         await get_archive().add_replay(workflow_id, new_id)
     else:
-        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): datetime.utcnow().timestamp()})
+        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): time.time()})
     await _enqueue(redis, workflow, new_id, {"replay_of": workflow_id, "replay_of_task": task_id})
     return {"workflow_id": new_id, "replay_of": workflow_id, "replay_of_task": task_id, "status": "submitted"}
 

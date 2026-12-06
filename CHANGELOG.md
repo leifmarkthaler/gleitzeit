@@ -22,6 +22,16 @@
 - **examples/agentic/14_rag_simple.py** - RAG in a few lines, before the full
   example.
 
+### Fixed
+
+- **Log times were off by the machine's UTC offset** (an hour early in Central
+  Europe; the UI showed 8:44 for an event at 9:44). `datetime.utcnow().timestamp()`
+  reads UTC as local time; the same in the run-status and replay indexes
+  (order only). Now `time.time()`; a test keeps the pattern out.
+- **The report's "definition as submitted"** was the loaded form converted
+  back (`protocol: shell/v1` where the workflow said `type: shell`); it is the
+  history's v0 object now - exactly what was submitted.
+
 ### Changed
 
 - **examples/agentic/14_rag.py** (after a second review):

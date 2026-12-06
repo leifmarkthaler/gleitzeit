@@ -4,6 +4,7 @@ Dependency resolution worker Gleitzeit
 Resolves task dependencies within workflow shards for maximum locality.
 """
 
+import time
 import asyncio
 import json
 import logging
@@ -312,7 +313,7 @@ class DependencyWorker(BaseWorker):
         status_index_key = f"{{shard:{shard}}}:workflows:by_status:{status_str}"
         await self.redis.zadd(
             status_index_key.encode(),
-            {workflow_id.encode(): datetime.utcnow().timestamp()}
+            {workflow_id.encode(): time.time()}
         )
 
         if initial_maps:
@@ -676,7 +677,7 @@ class DependencyWorker(BaseWorker):
         shard = default_sharding.get_shard(workflow_id)
         await self.redis.zrem(f"{{shard:{shard}}}:workflows:by_status:failed".encode(), workflow_id.encode())
         await self.redis.zadd(f"{{shard:{shard}}}:workflows:by_status:running".encode(),
-                              {workflow_id.encode(): datetime.utcnow().timestamp()})
+                              {workflow_id.encode(): time.time()})
 
         # Dispatch what can run now; the rest follows when its dependencies complete
         run = await run_graph.load(self.redis, workflow_id)
@@ -1242,7 +1243,7 @@ class DependencyWorker(BaseWorker):
                 await self.redis.zrem(old_index.encode(), workflow_id.encode())
                 await self.redis.zadd(
                     new_index.encode(),
-                    {workflow_id.encode(): datetime.utcnow().timestamp()}
+                    {workflow_id.encode(): time.time()}
                 )
 
         except Exception as e:
