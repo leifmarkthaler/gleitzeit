@@ -21,6 +21,11 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - **Update the UI tests** - the web UI's tests have not kept up with the
   recent changes (run history, map / loop instances, worker ids with the
   machine, new task types such as `openai`).
+- **Starlette's test client warns** (with the newest dependencies, 0.3.2's
+  release check): "Using `httpx` with `starlette.testclient` is deprecated;
+  install `httpx2` instead" - from tests that use FastAPI's `TestClient`.
+  Only a warning for now; move the test dependencies (or the tests) before
+  Starlette makes it an error.
 - **Update the old API and logging tests** (testapi/, testlogging/ - kept
   locally, not published, not collected by pytest). The API tests log in with
   sessions (`/auth/session/create`, `X-Session-ID`) that no longer exist - the
