@@ -454,6 +454,18 @@ async def api_tasks_list(limit: int = 100):
         logger.error(f"Failed to fetch tasks: {e}")
         return {"tasks": [], "total": 0}
 
+# API proxy endpoints
+@app.get("/api/workflows/list")
+async def api_workflows_list(limit: int = 100):
+    """Proxy to workflows API (declared before /api/workflows/{workflow_id})"""
+    try:
+        response = await client.get(f"/workflows/list?limit={limit}")
+        return response.json()
+    except Exception as e:
+        logger.error(f"Failed to fetch workflows: {e}")
+        return {"workflows": []}
+
+
 @app.get("/api/workflows/{workflow_id}")
 async def api_workflow_detail(workflow_id: str):
     """Proxy to workflow detail API"""
