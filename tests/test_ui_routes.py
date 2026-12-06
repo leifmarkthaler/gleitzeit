@@ -7,9 +7,10 @@ from pathlib import Path
 
 from starlette.routing import Match
 
+import gleitzeit.ui.api.app as ui_app
 from gleitzeit.ui.api.app import app
 
-UI = Path(__file__).parent.parent / "src" / "gleitzeit" / "ui"
+UI = Path(ui_app.__file__).parents[1]                # gleitzeit/ui of the package in use - also an installed wheel
 CALL = re.compile(r"""fetch\(\s*[`'"](/api/[^`'"?]*)""")
 
 
