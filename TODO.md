@@ -61,6 +61,13 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **What a run did - executions, files, agents** (draft:
+  docs/design/audit.md). Every attempt's execution record (shell first: the
+  command as executed, cwd, env names, exit code, full output - also of
+  retried attempts), a tamper-evident evidence chain beside the graph's,
+  file records (inputs and outputs, content-addressed, contents opt-in,
+  to S3 with the archive), images for models, and the Files / Agents tabs
+  on top. Important for agent audits - not scheduled yet.
 - **Agent tools with several arguments.** `gz.agent` tools take one input
   (the function's first parameter; `gz.tool_specs` describes only that one).
   A tool call with several arguments (`search(query, limit)`) should pass them
