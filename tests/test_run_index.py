@@ -141,3 +141,22 @@ async def test_run_times_in_the_list_as_in_the_report(r):
            "tasks": [{"task_id": "t1", "key": "t", "status": "completed", "executed_at": "2026-12-02T08:00:01"}]}
     e = RI._archived_entry(old)
     assert (e["started_at"], e["finished_at"], e["duration_s"]) == ("2026-12-02T08:00:01", "2026-12-02T08:00:05", 5.0)
+
+
+def test_an_archive_summary_keeps_what_finds_agents():
+    """summary_of keeps method, program and model per task - also of a task
+    added while the run ran (its node is in the graph's `added`, not the
+    definition) - so the Agents page finds them once the run is archived."""
+    manifest = {"workflow_id": "workflow-x", "name": "x", "status": "completed", "state": {},
+                "definition": {"tasks": [
+                    {"id": "t1", "protocol": "ollama/v1", "method": "ollama/chat", "params": {"model": "qwen"}},
+                    {"id": "t2", "protocol": "python/v1", "method": "python/execute", "params": {"code": "result = 1"}}]},
+                "graph": {"added": [{"v": 1, "task": {"id": "t3", "key": "ask", "protocol": "shell/v1", "method": "shell/exec",
+                                                      "params": {"command": "claude", "args": ["-p", "hi"]}}}]},
+                "tasks": [{"task_id": "t1", "key": "chat", "state": {"status": "completed"}},
+                          {"task_id": "t2", "key": "code", "state": {"status": "completed"}},
+                          {"task_id": "t3", "key": "ask", "state": {"status": "completed"}}]}
+    tasks = {t["key"]: t for t in RI.summary_of(manifest)["tasks"]}
+    assert (tasks["chat"]["method"], tasks["chat"]["model"], tasks["chat"]["type"]) == ("ollama/chat", "qwen", "ollama")
+    assert tasks["code"]["method"] == "python/execute" and "model" not in tasks["code"]
+    assert (tasks["ask"]["method"], tasks["ask"]["program"], tasks["ask"]["type"]) == ("shell/exec", "claude", "shell")

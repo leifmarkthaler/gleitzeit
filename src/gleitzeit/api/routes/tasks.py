@@ -99,14 +99,16 @@ async def list_task_ids(
     status: Optional[str] = None,
     workflow_id: Optional[str] = None,
     exclude_label: Optional[List[str]] = Query(None),
+    agents: bool = False,
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """Tasks of the newest runs (or of one run), with their details - live and
     archived. `exclude_label` (repeatable): leave out runs with that label (the
-    UI: the test suite's runs, "test"). Reads only what the page needs
-    (core/run_index.py)."""
+    UI: the test suite's runs, "test"). `agents=true`: only the tasks that are
+    agents (core/agents.py - the rules in gleitzeit.yaml `agents:`), each with
+    `agent`: via, model, tokens. Reads only what the page needs (core/run_index.py)."""
     limit = max(1, min(limit, 1000))
-    tasks, more = await list_tasks(redis, limit, max(0, offset), status, workflow_id, exclude_label)
+    tasks, more = await list_tasks(redis, limit, max(0, offset), status, workflow_id, exclude_label, agents)
     return {
         "tasks": tasks,
         "task_ids": [t["task_id"] for t in tasks],
@@ -149,6 +151,30 @@ async def get_tasks(
         "requested": len(request.task_ids),
         "found": len(tasks)
     }
+
+
+@router.get("/{task_id}/agent")
+async def get_task_agent(task_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """One agent - as on the run's Agents tab (core/agents.py): how it was found,
+    model, prompt / conversation, answer, tokens, tool calls, where, used by.
+    404 if the task is unknown or is not an agent by the rules."""
+    from ...core.agents import agents_of
+    from ...core.archive import build_manifest
+    from ...core.archive import get_archive
+    _, state = await _find_task_state(redis, task_id)
+    if not state or not state.get("workflow_id"):
+        raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
+    workflow_id = state["workflow_id"]
+    if state.get("archived"):
+        manifest, reader = await archived_run(workflow_id), None
+    else:
+        manifest, reader = await build_manifest(redis, workflow_id, events=False), redis
+    if not manifest:
+        raise HTTPException(status_code=404, detail=f"The run of task {task_id} is gone")
+    view = await agents_of(manifest, reader=reader, archive=get_archive(), only=task_id)
+    if not view["agents"]:
+        raise HTTPException(status_code=404, detail=f"Task {task_id} is not an agent (gleitzeit.yaml agents: rules)")
+    return {"workflow_id": workflow_id, "rules": view["rules"], **view["agents"][0]}
 
 
 @router.get("/{task_id}/definition")

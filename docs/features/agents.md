@@ -49,11 +49,26 @@ The prompt is the task's input as the handler received it (references filled
 in), reconstructed as for the task page; prompts and answers longer than
 20,000 characters are cut here - the task page has them whole.
 
+## The Agents page
+
+**Agents** in the navigation lists the agent calls of the newest runs - the
+same rules: agent, run, how it was found (`ollama/chat`, `shell: claude`),
+model, status, duration, tokens, when it started; a line above sums them up
+(calls, failed, tokens, the models used). Search by agent, run, model or id;
+status chips; test runs hidden unless asked. A row opens the agent in place -
+the same view as on the run's Agents tab.
+
+Archived runs keep what is needed to find their agents (method, program,
+model per task); runs archived before 0.3.3 only by type - their model tasks
+are found, their agent programs not.
+
 ## API
 
 ```bash
 curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/workflows/<run id>/agents
 curl -H "X-API-Key: $(gleitzeit token)" "http://localhost:8000/workflows/<run id>/agents?summary=true"   # counts, no texts
+curl -H "X-API-Key: $(gleitzeit token)" "http://localhost:8000/tasks/list?agents=true"                    # the agents of the newest runs
+curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task id>/agent                        # one agent
 ```
 
 Live and archived runs alike. Every execution in full, the files an agent saw

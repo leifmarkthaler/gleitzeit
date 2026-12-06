@@ -69,6 +69,12 @@
   Derived from what the run recorded, nothing stored; what counts as an agent
   is configurable (`agents:` in gleitzeit.yaml - methods, programs, name
   patterns). `GET /workflows/{id}/agents`. docs/features/agents.md.
+- **An Agents page** in the navigation: the agent calls of the newest runs
+  (the same rules) - agent, run, via, model, status, duration, tokens,
+  started; a summary line (calls, failed, tokens, models); search, chips, a
+  row opens the agent in place. `GET /tasks/list?agents=true`,
+  `GET /tasks/{id}/agent`. Archive summaries keep method, program and model
+  per task, so archived runs' agents are found too.
 - **Results** - a page of its own, first in the navigation: the newest
   finished runs with a one-line preview of their result (or why there is
   none), its size, when it finished ("3 seconds ago", kept current; the

@@ -65,10 +65,11 @@ Tasks are addressed by their internal `task_id` (from
 
 | Method and path | What it does |
 |---|---|
-| `GET /tasks/list` | Tasks of the newest runs, or of one run. Query: `limit` (max 1000), `offset`, `status`, `workflow_id`, `exclude_label` (repeatable: leave out runs with that label). Each task with its run's `labels`, `executed_at`, `finished_at`, `duration_s`. Answers `tasks`, `more`. |
+| `GET /tasks/list` | Tasks of the newest runs, or of one run. Query: `limit` (max 1000), `offset`, `status`, `workflow_id`, `exclude_label` (repeatable: leave out runs with that label), `agents` (`true`: only agent tasks, each with `agent`: via, model, tokens). Each task with its run's `labels`, `executed_at`, `finished_at`, `duration_s`. Answers `tasks`, `more`. |
 | `POST /tasks/` | Several tasks by id. Body: `{"task_ids": [...]}`. |
 | `GET /tasks/{id}` | A task's `state` and its `workflow_id`. |
 | `GET /tasks/{id}/result` | The result as its real value (large results stored as blobs are read). |
+| `GET /tasks/{id}/agent` | One agent, as on the run's Agents tab (docs/features/agents.md); 404 if the task is not an agent by the rules |
 | `GET /tasks/{id}/definition` | The task as defined - its node in the run graph: parameters as written (not resolved), `dependencies`, retry, timeout; for a map or loop instance its `scope`. |
 | `GET /tasks/{id}/attempts` | Every attempt (start, end, worker, status, error) and the reconstructed `input`. |
 | `GET /tasks/{id}/events` | The task's events, oldest first. |

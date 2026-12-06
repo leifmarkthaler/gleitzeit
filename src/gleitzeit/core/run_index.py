@@ -80,7 +80,12 @@ def labels_in(state: Dict[str, Any]) -> List[str]:
 
 def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
     state = manifest.get("state") or {}
-    protocol = {t.get("id"): t.get("protocol", "") for t in (manifest.get("definition") or {}).get("tasks", [])}
+    from .agents import summary_fields
+    defined = {t.get("id"): t for t in (manifest.get("definition") or {}).get("tasks", [])}
+    for entry in (manifest.get("graph") or {}).get("added") or []:            # tasks added while it ran
+        task = entry.get("task") or {}
+        defined.setdefault(task.get("id"), task)
+    protocol = {tid: t.get("protocol", "") for tid, t in defined.items()}
     return {
         "workflow_id": manifest["workflow_id"],
         "name": manifest.get("name") or state.get("name") or "",
@@ -95,7 +100,8 @@ def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
                    "type": (protocol.get(t["task_id"]) or "").split("/")[0],
                    "status": (t.get("state") or {}).get("status", ""),
                    "completed_at": (t.get("state") or {}).get("completed_at", ""),
-                   "executed_at": (t.get("state") or {}).get("executed_at", "")}
+                   "executed_at": (t.get("state") or {}).get("executed_at", ""),
+                   **summary_fields(defined.get(t["task_id"]) or {})}           # agents found once archived
                   for t in manifest.get("tasks", [])],
     }
 
@@ -268,7 +274,7 @@ async def list_runs(redis, limit: int = 100, offset: int = 0,
 
 
 def _task_entry(task_id, wf, run_name, labels, name, task_type, status, executed_at, finished_at,
-                archived, completed_at=""):
+                archived, completed_at="", agent=None):
     """One task of the task list: its run (name, labels), when it ran, how long."""
     duration = None
     if executed_at and finished_at:
@@ -280,36 +286,56 @@ def _task_entry(task_id, wf, run_name, labels, name, task_type, status, executed
             "name": name, "task_type": task_type, "status": status,
             "completed_at": completed_at, "executed_at": executed_at, "finished_at": finished_at,
             "duration_s": duration, "archived": archived,
+            **({"agent": agent} if agent else {}),
             "state": {"status": status, "completed_at": completed_at, "executed_at": executed_at}}
 
 
 async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[str] = None,
                      workflow_id: Optional[str] = None,
-                     exclude_labels: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], bool]:
+                     exclude_labels: Optional[List[str]] = None,
+                     agents: bool = False) -> Tuple[List[Dict[str, Any]], bool]:
     """A page of tasks of the newest runs (or of one run), with details. Runs
     with one of `exclude_labels` are left out before paging (the UI hides the
-    test suite's runs: label "test"). Returns (tasks, more)."""
+    test suite's runs: label "test"). `agents`: only the tasks that are agents
+    (core/agents.py rules), each with `agent`: via, model, tokens. Returns
+    (tasks, more)."""
+    from . import agents as agent_rules
     exclude = set(exclude_labels or ())
+    rule = agent_rules.rules() if agents else None
 
     async def tasks_of(wf: str, archived: bool, run_name: str, labels: List[str]):
         if archived:
             summary = await _archived_summary(redis, wf) or {}
             for t in summary.get("tasks", []):
+                agent = agent_rules.list_fields(agent_rules.node_from_summary(t), t["key"], rule) if agents else None
+                if agents and not agent:
+                    continue
                 done = t.get("completed_at", "")
                 yield _task_entry(t["task_id"], wf, summary.get("name", ""), labels, t["key"], t.get("type", ""),
                                   t.get("status", ""), t.get("executed_at", ""), t.get("finished_at") or done,
-                                  True, done)
+                                  True, done, agent)
             return
         graph = await run_graph.load(redis, wf)
         # as the report (core/report.py): type, begin and end the same way
         fields = ("status", "completed_at", "executed_at", "started_at", "failed_at", "cancelled_at")
         for t in (graph.tasks if graph else ()):
-            values = await redis.hmget(default_sharding.get_task_key(t["id"], wf).encode(), [f.encode() for f in fields])
+            key = t.get("key", t["id"])
+            if agents and agent_rules.detect(t, key, rule) is None:
+                continue                                      # not an agent: not even read
+            values = await redis.hmget(default_sharding.get_task_key(t["id"], wf).encode(),
+                                       [f.encode() for f in fields + (("result",) if agents else ())])
             h = dict(zip(fields, (_t(v) or "" for v in values)))
-            yield _task_entry(t["id"], wf, run_name, labels, t.get("key", t["id"]),
+            agent = None
+            if agents:
+                try:
+                    result = json.loads(values[-1]) if values[-1] else None
+                except (TypeError, ValueError):
+                    result = None
+                agent = agent_rules.list_fields(t, key, rule, result)
+            yield _task_entry(t["id"], wf, run_name, labels, key,
                               t.get("type") or (t.get("protocol") or "").split("/")[0], h["status"] or "pending",
                               h["started_at"] or h["executed_at"],
-                              h["completed_at"] or h["failed_at"] or h["cancelled_at"], False, h["completed_at"])
+                              h["completed_at"] or h["failed_at"] or h["cancelled_at"], False, h["completed_at"], agent)
 
     if workflow_id:
         live = await redis.exists(default_sharding.get_workflow_key("state", workflow_id).encode())

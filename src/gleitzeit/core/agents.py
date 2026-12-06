@@ -94,6 +94,58 @@ def detect(node: Dict[str, Any], name: str, rule: Dict[str, List[str]]) -> Optio
     return None
 
 
+MODEL_TYPES = ("ollama", "openai", "vllm")       # an archive summary from before 0.3.3 knows only the type
+
+
+def model_of(node: Dict[str, Any]) -> Optional[str]:
+    """The model a task names: a model task's `model`, a program's --model / -m."""
+    params = node.get("params") or {}
+    if params.get("model"):
+        return str(params["model"])
+    if node.get("method") == "shell/exec":
+        return _flag([str(a) for a in params.get("args") or []], "--model", "-m")
+    return None
+
+
+def list_fields(node: Dict[str, Any], name: str, rule: Dict[str, List[str]],
+                result: Any = None) -> Optional[Dict[str, Any]]:
+    """For the task list's agents (GET /tasks/list?agents=true): how it was
+    found, the model, tokens (from the result, where it is at hand - not a
+    blob). None if the task is not an agent."""
+    how = detect(node, name, rule)
+    if how is None:
+        return None
+    out = {"by": how["by"], "via": how["via"], "model": model_of(node), "tokens": None}
+    if isinstance(result, dict) and "$blob" not in result:
+        out["tokens"] = _tokens(result)
+        out["model"] = out["model"] or result.get("model")
+    return out
+
+
+def summary_fields(node: Dict[str, Any]) -> Dict[str, Any]:
+    """What an archive summary keeps of a task, so its agents can still be
+    found by the rules once the run is archived: method, program, model."""
+    out = {"method": node.get("method") or ""}
+    if out["method"] == "shell/exec":
+        out["program"] = _program(node.get("params") or {})
+    model = model_of(node)
+    if model:
+        out["model"] = model
+    return out
+
+
+def node_from_summary(task: Dict[str, Any]) -> Dict[str, Any]:
+    """A task of an archive summary as a node for `detect` - one from before
+    the method was kept counts by its type (ollama, openai, vllm: a model call)."""
+    method = task.get("method")
+    if method is None and task.get("type") in MODEL_TYPES:
+        method = f"{task['type']}/chat"
+    params = {"command": task["program"]} if task.get("program") else {}
+    if task.get("model"):
+        params["model"] = task["model"]
+    return {"method": method or "", "type": task.get("type"), "params": params}
+
+
 def _cut(text: Any, limit: int = TEXT_CHARS) -> Dict[str, Any]:
     text = text if isinstance(text, str) else json.dumps(text, ensure_ascii=False, indent=2, default=str)
     return {"text": text[:limit], "cut": len(text) > limit, "size": len(text)}
@@ -154,10 +206,11 @@ def _preview(value: Any) -> str:
 
 
 async def agents_of(manifest: Dict[str, Any], reader=None, archive=None, summary: bool = False,
-                    config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                    config: Optional[Dict[str, Any]] = None, only: Optional[str] = None) -> Dict[str, Any]:
     """The agents of a run, from its manifest (live: archive.build_manifest;
     archived: the stored one). `summary`: without prompts, answers and rounds -
-    cheap, for whether there are any."""
+    cheap, for whether there are any. `only`: just this task (by id) - the
+    Agents page opening one row."""
     from . import run_graph
     from .archive import ManifestRedis
     from .report import _value_loader
@@ -180,6 +233,8 @@ async def agents_of(manifest: Dict[str, Any], reader=None, archive=None, summary
 
     found = []
     for entry in entries:
+        if only and entry["task_id"] != only:
+            continue
         node = nodes.get(entry["task_id"]) or {}
         how = detect(node, entry["key"], rule)
         if how:
@@ -194,8 +249,7 @@ async def agents_of(manifest: Dict[str, Any], reader=None, archive=None, summary
         scope = node.get("scope") or []
         agent = {
             "task": entry["key"], "task_id": entry["task_id"], "by": how["by"], "via": how["via"],
-            "model": params.get("model") or (_flag([str(a) for a in params.get("args") or []], "--model", "-m")
-                                             if node.get("method") == "shell/exec" else None),
+            "model": model_of(node),
             "status": state.get("status") or "pending",
             "started_at": begin, "finished_at": end, "duration_s": run_times.seconds(begin, end),
             "attempts": len(entry.get("attempts") or []) or int(state.get("attempts") or 0),
@@ -240,7 +294,7 @@ async def agents_of(manifest: Dict[str, Any], reader=None, archive=None, summary
         if agent["task"] in added:
             agent["added"] = added[agent["task"]]           # added while the run ran - by whom
     out = {"workflow_id": wf, "rules": rule, "count": len(agents), "agents": agents, "changes": changes}
-    if not summary:
+    if not summary and not only:
         out["loops"] = await _loops(agents, entries, nodes, value_of)
     return out
 

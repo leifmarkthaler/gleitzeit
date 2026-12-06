@@ -67,6 +67,29 @@ def test_what_is_read_from_a_task():
     assert A._preview({"valid": False, "mode": "all"}) == "not taken"
 
 
+def test_archived_runs_keep_what_finds_their_agents():
+    """The archive summary keeps method, program and model per task, so the
+    Agents page still finds a run's agents once it is archived; a summary from
+    before that knows only the type - a model task still counts by it."""
+    shell = {"method": "shell/exec", "params": {"command": "sh", "args": ["-c", "claude -p hi --model haiku"]}}
+    kept = A.summary_fields(shell)
+    assert kept == {"method": "shell/exec", "program": "claude"}               # the model is in the script
+    assert A.list_fields(A.node_from_summary({**kept, "type": "shell"}), "x", RULES)["via"] == "shell: claude"
+    model = A.summary_fields({"method": "ollama/chat", "params": {"model": "qwen3.5:4b"}})
+    assert A.list_fields(A.node_from_summary(model), "x", RULES)["model"] == "qwen3.5:4b"
+    old = {"type": "ollama", "key": "x"}                                       # before 0.3.3
+    assert A.list_fields(A.node_from_summary(old), "x", RULES)["by"] == "method"
+    assert A.list_fields(A.node_from_summary({"type": "python"}), "x", RULES) is None
+    assert A.list_fields(A.node_from_summary({"type": "shell"}), "x", RULES) is None
+
+
+def test_list_fields_read_tokens_but_not_a_blob():
+    node = {"method": "openai/chat", "params": {}}
+    got = A.list_fields(node, "x", RULES, {"model": "gpt-x", "usage": {"prompt_tokens": 3, "completion_tokens": 1}})
+    assert got == {"by": "method", "via": "openai/chat", "model": "gpt-x", "tokens": {"in": 3, "out": 1}}
+    assert A.list_fields(node, "x", RULES, {"$blob": "sha256:…", "size": 9})["tokens"] is None
+
+
 # ---------------------------------------------------------------- a run
 
 DECIDE = ("result = {'response': '', 'model': 'fake-1', 'usage': {'prompt_tokens': 11, 'completion_tokens': 4},"
@@ -103,6 +126,19 @@ async def test_agents_of_a_run_and_its_loop_round_by_round():
 
     # server rules (the defaults): the shell task running a listed program, through sh -c
     assert [a["task"] for a in summary["agents"]] == ["ask"] and summary["agents"][0]["via"] == "shell: aichat"
+
+    # the Agents page: the task list's agents, and one agent opened
+    async with GleitzeitClient(API_URL) as c:
+        listed = (await c._request("GET", "/tasks/list", params={"agents": "true", "workflow_id": wf}))["tasks"]
+        (ask_entry,) = listed
+        one = await c._request("GET", f"/tasks/{ask_entry['task_id']}/agent")
+        others = (await c._request("GET", "/tasks/list", params={"workflow_id": wf}))["tasks"]
+        not_agent = next(t for t in others if t["name"] == "decide#1")
+        with pytest.raises(Exception, match="not an agent"):
+            await c._request("GET", f"/tasks/{not_agent['task_id']}/agent")
+    assert ask_entry["name"] == "ask" and ask_entry["agent"]["via"] == "shell: aichat" and "agent" not in not_agent
+    assert one["task"] == "ask" and one["workflow_id"] == wf and one["answer"]["text"] == "fallback"
+    assert "aichat --model tiny" in one["prompt"]["text"]
     assert "prompt" not in summary["agents"][0] and "loops" not in summary            # summary: no texts
     assert summary["changes"] == []
 

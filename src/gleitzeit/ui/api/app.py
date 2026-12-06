@@ -248,6 +248,14 @@ async def results_list(request: Request):
     return templates.TemplateResponse(request, "results/list.html", context)
 
 
+@app.get("/agents", response_class=HTMLResponse)
+async def agents_list(request: Request):
+    """The agent calls of the newest runs (model tasks, agent programs - the
+    rules in gleitzeit.yaml agents:); a row opens the agent in place"""
+    context = await get_base_context(request)
+    return templates.TemplateResponse(request, "agents/list.html", context)
+
+
 @app.get("/tasks", response_class=HTMLResponse)
 async def tasks_list(request: Request):
     """Tasks list page"""
@@ -452,11 +460,12 @@ async def task_detail(request: Request, task_id: str, embed: bool = False):
 
 @app.get("/api/tasks/list")
 async def api_tasks_list(limit: int = 100, status: Optional[str] = None,
-                         exclude_label: Optional[List[str]] = Query(None)):
+                         exclude_label: Optional[List[str]] = Query(None), agents: bool = False):
     """Tasks with details, newest runs first; `exclude_label`: leave out runs
     with that label (the task list hides the test suite's runs)"""
     params = {"limit": limit, **({"status": status} if status else {}),
-              **({"exclude_label": exclude_label} if exclude_label else {})}
+              **({"exclude_label": exclude_label} if exclude_label else {}),
+              **({"agents": "true"} if agents else {})}
     try:
         data = (await client.get("/tasks/list", params=params)).json()
         return {"tasks": data.get("tasks", []), "total": data.get("total", 0), "more": data.get("more", False)}
@@ -714,6 +723,12 @@ async def api_replay_workflow(workflow_id: str, request: Request):
 async def api_replay_task(task_id: str, request: Request):
     """Run one task again on its own with its recorded input (body: params)"""
     return await _forward_post(f"/tasks/{task_id}/replay", await _json_body(request))
+
+
+@app.get("/api/tasks/{task_id}/agent")
+async def api_task_agent(task_id: str):
+    """One agent (as on the run's Agents tab) - the Agents page opening a row"""
+    return await _forward_get(f"/tasks/{task_id}/agent")
 
 
 @app.get("/api/tasks/{task_id}/definition")
