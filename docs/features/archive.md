@@ -24,6 +24,10 @@ archived under a lock by one of them. Each pass:
 3. **Clean up the archive** once a day: manifests older than
    `keep_in_archive_days` are removed (0 = keep forever), then blobs and
    history objects no remaining manifest or live run refers to (mark and sweep).
+   In two passes: a pass records what is unreferenced (`gc/pending.json` in
+   the archive), the next (a day later, at least an hour) deletes what is still
+   unreferenced - so the data of a run being archived at that moment (written
+   before its manifest) is never deleted.
 
 Finished runs are found through the index `{shard:N}:workflows:finished`
 (sorted by finish time) - no keyspace scan. Runs from before the index existed

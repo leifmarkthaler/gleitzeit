@@ -148,8 +148,56 @@ async def test_garbage_collection(r, archive):
     await A.archive_run(r, archive, wf)
     archive.settings["keep_in_archive_days"] = 1
     assert await A.collect_garbage(archive, time.time()) == {"runs": 0, "blobs": 0}
-    assert await A.collect_garbage(archive, time.time() + 2 * 86400) == {"runs": 1, "blobs": 1}
-    assert await archive.get_run(wf) is None and await archive.get_blob(ref["$blob"]) is None
+    # the manifest goes at once; its blob is deleted by the next pass (two-pass sweep)
+    assert await A.collect_garbage(archive, time.time() + 2 * 86400) == {"runs": 1, "blobs": 0}
+    assert await archive.get_run(wf) is None and await archive.get_blob(ref["$blob"]) is not None
+    assert await A.collect_garbage(archive, time.time() + 3 * 86400) == {"runs": 0, "blobs": 1}
+    assert await archive.get_blob(ref["$blob"]) is None
+
+
+async def test_gc_never_deletes_the_data_of_a_run_being_archived(r, archive):
+    """archive_run writes the blobs first and the manifest last. A GC pass that
+    marked in between saw the blobs unreferenced and deleted them - the run was
+    archived without its data. Now a pass only records them; the next deletes
+    what is still unreferenced, and by then the manifest is there."""
+    wf, ref, _ = await make_run(r, wf="workflow-gc-race")
+    archive.settings["keep_in_archive_days"] = 1
+    manifest = await A.build_manifest(r, wf)
+    for digest in manifest["blobs"]:                           # archive_run, halfway: blobs written...
+        await archive.put_blob(digest, await r.get(blobs.blob_key(wf, digest)))
+    now = time.time()
+    await A.collect_garbage(archive, now)                      # ...a GC pass marks now
+    await archive.put_run(manifest)                            # ...then the manifest
+    assert await A.collect_garbage(archive, now + 2 * 3600) == {"runs": 0, "blobs": 0}
+    assert await archive.get_blob(ref["$blob"]) is not None
+
+
+async def test_gc_keeps_a_blob_a_new_run_refers_to(r, archive):
+    """Blobs are written once: a run archived after a pass finds its blob already
+    there (recorded as unreferenced) and does not write it again. A recorded
+    candidate is checked again before it is deleted: the next pass sees the new
+    manifest - the blob stays. (Guards the two-pass sweep itself.)"""
+    wf, ref, _ = await make_run(r, wf="workflow-gc-shared")
+    archive.settings["keep_in_archive_days"] = 1
+    manifest = await A.build_manifest(r, wf)
+    digest = manifest["blobs"][0]
+    await archive.put_blob(digest, await r.get(blobs.blob_key(wf, digest)))   # an orphan, say
+    now = time.time()
+    await A.collect_garbage(archive, now)                      # recorded as unreferenced
+    await A.archive_run(r, archive, wf)                        # a new run refers to it (not rewritten)
+    assert await A.collect_garbage(archive, now + 2 * 3600) == {"runs": 0, "blobs": 0}
+    assert await archive.get_blob(ref["$blob"]) is not None
+
+
+async def test_gc_waits_the_grace_period(r, archive):
+    archive.settings["keep_in_archive_days"] = 1
+    await archive.store.put("objects/sha256/00/orphan", b"{}")
+    now = time.time()
+    await A.collect_garbage(archive, now)
+    assert (await A.collect_garbage(archive, now + 60))["blobs"] == 0         # too soon
+    assert await archive.store.exists("objects/sha256/00/orphan")
+    assert (await A.collect_garbage(archive, now + A.GC_GRACE_SECONDS))["blobs"] == 1
+    assert not await archive.store.exists("objects/sha256/00/orphan")
 
 
 def test_environment_overrides_the_file(monkeypatch, tmp_path):

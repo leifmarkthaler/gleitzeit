@@ -20,6 +20,13 @@
   backup next to the run being archived - could both read the old version,
   and the older write landed last. A lock per run (in Redis) makes it one
   step.
+- **The archive's clean-up could delete the data of a run being archived.**
+  Archiving writes a run's blobs first and its manifest last; a clean-up
+  pass in between (with several machines: another node's archive worker) saw
+  the blobs unreferenced and deleted them - the run was archived without its
+  data and removed from Redis. The sweep now takes two passes: what a pass
+  finds unreferenced is deleted by the next one, if still unreferenced.
+  Unreferenced data is therefore removed a day later than before.
 
 ### Changed
 

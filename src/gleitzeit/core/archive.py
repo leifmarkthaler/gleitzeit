@@ -558,9 +558,20 @@ async def runs_due(redis, settings: Dict[str, Any], now: Optional[float] = None,
     return due[:limit]
 
 
+GC_PENDING = "gc/pending.json"
+GC_GRACE_SECONDS = 3600          # far longer than archiving a run takes (its lock: 5 minutes)
+
+
 async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=None) -> Dict[str, int]:
-    """Drop manifests older than keep_in_archive_days, then blobs and lineage
-    markers no remaining manifest refers to (mark and sweep)."""
+    """Drop manifests older than keep_in_archive_days, then blobs and objects no
+    remaining manifest or live run's ref refers to (mark and sweep).
+
+    The sweep takes two passes: a pass records what is unreferenced, a later
+    one (at least GC_GRACE_SECONDS later) deletes what is *still*
+    unreferenced. A run being archived writes its blobs and objects first and
+    its manifest last (a backup: objects, then the ref) - a pass that marked in
+    between saw them unreferenced and deleted them, and the run was archived
+    without its data. By the next pass its manifest is there."""
     days = archive.settings.get("keep_in_archive_days", 0)
     if not days:
         return {"runs": 0, "blobs": 0}
@@ -600,12 +611,22 @@ async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=N
             if commit.get("definition"):
                 referenced.add(commit["definition"])
             address = commit.get("parent")
-    removed_blobs = 0
+    unreferenced = set()
     for key in await archive.store.list("blobs/") + await archive.store.list("objects/"):
         _, algo, ab, rest = key.split("/", 3)
         if f"{algo}:{ab}{rest}" not in referenced:
+            unreferenced.add(key)
+    now = now or time.time()
+    pending = json.loads(await archive.store.get(GC_PENDING) or b"{}")
+    removed_blobs = 0
+    if now - float(pending.get("since", now)) >= GC_GRACE_SECONDS:
+        for key in unreferenced & set(pending.get("keys", [])):
             await archive.store.delete(key)
             removed_blobs += 1
+            unreferenced.discard(key)
+        pending = {}
+    if not pending:                     # the next pass deletes these if still unreferenced
+        await archive.store.put(GC_PENDING, json.dumps({"since": now, "keys": sorted(unreferenced)}).encode())
     return {"runs": removed_runs, "blobs": removed_blobs}
 
 
