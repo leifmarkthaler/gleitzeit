@@ -405,9 +405,9 @@ function agoText(value, now = Date.now()) {
     const plural = (n, unit) => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
     if (s < 5) return 'just now';
     if (s < 60) return plural(s, 'second');
-    if (s < 3600) return plural(Math.floor(s / 60), 'minute');
+    if (s < 3570) return plural(Math.max(1, Math.round(s / 60)), 'minute');      // to the nearest, as most tools
     const today = new Date(now); today.setHours(0, 0, 0, 0);
-    if (s < 6 * 3600 || d >= today) return plural(Math.floor(s / 3600), 'hour');
+    if (s < 6 * 3600 || d >= today) return plural(Math.max(1, Math.round(s / 3600)), 'hour');
     const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
     if (d >= yesterday) return `yesterday ${p(d.getHours())}:${p(d.getMinutes())}`;
     if (s < 7 * 86400) return plural(Math.round((today - new Date(d).setHours(0, 0, 0, 0)) / 86400000), 'day');

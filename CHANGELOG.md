@@ -64,7 +64,7 @@
 - **Results** - a page of its own, first in the navigation: the newest
   finished runs with a one-line preview of their result (or why there is
   none), its size, when it finished ("3 seconds ago", kept current; the
-  exact time on hover); a row opens the whole result in place
+  exact time on hover - also in the workflow and task lists); a row opens the whole result in place
   (text / tree, expand, copy, open in a tab). Search, test runs hidden,
   chips. The previews come from `GET /workflows/{id}/result?preview=N` -
   the list never loads a large result whole. It is the start page (`/`,

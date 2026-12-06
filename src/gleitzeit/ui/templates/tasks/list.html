@@ -47,13 +47,6 @@ const inGroup = (s, group) => group === 'running' ? !TASK_FINAL.includes(s) : (G
 let tasks = [], more = false, shown = PAGE, status = '';
 const open = new Set();
 
-function listWhen(value) {
-    if (!value) return '';
-    const d = serverTime(value);
-    if (isNaN(d)) return esc(value);
-    const p = n => String(n).padStart(2, '0');
-    return `<span title="${esc(d.toISOString())} UTC">${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}</span>`;
-}
 const listBadge = s => `<span class="rl-badge ${esc(s)}">${esc((s || 'unknown').replace(/_/g, ' '))}</span>`;
 
 // the test suite's runs are left out on the server - else they would fill the page
@@ -98,7 +91,7 @@ function render() {
               <td>${esc(t.task_type || '')}</td>
               <td>${listBadge(t.status)}</td>
               <td class="num">${seconds(t.duration_s)}</td>
-              <td>${listWhen(t.executed_at)}</td></tr>` + (isOpen ? detailRow(id) : '');
+              <td>${agoSpan(t.executed_at)}</td></tr>` + (isOpen ? detailRow(id) : '');
     }).join('');
     document.getElementById('rl-more').hidden = list.length <= shown;
     document.getElementById('rl-count').textContent = `${Math.min(shown, list.length)} of ${list.length}`;
@@ -147,6 +140,7 @@ function showMore() { shown += PAGE; render(); }
 
 // refresh by itself only while no task is open - redrawing would reload the open ones
 setInterval(() => { if (!open.size && !document.hidden) loadTasks(); }, 10000);
+setInterval(() => { if (!document.hidden) refreshAgo(document.getElementById('rl-body')); }, 5000);   // "3 seconds ago" moves on
 document.addEventListener('DOMContentLoaded', loadTasks);
 </script>
 {% endblock %}
