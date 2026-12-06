@@ -212,33 +212,33 @@ async def get_base_context(request: Request) -> dict:
 
 @app.get("/")
 async def index(request: Request):
-    """Home page - redirect to submit"""
-    return RedirectResponse(url="/submit", status_code=302)
+    """Home page - the workflow list"""
+    return RedirectResponse(url="/workflows", status_code=302)
 
 
 @app.get("/workflows", response_class=HTMLResponse)
 async def workflows_list(request: Request):
-    """Workflows list page"""
+    """The workflow list: search, status chips; a run opens in place (+ / -) into
+    the run page, embedded"""
     context = await get_base_context(request)
-    return templates.TemplateResponse(request, "workflows.html", context)
+    return templates.TemplateResponse(request, "workflows/list.html", context)
 
 
-@app.get("/runs", response_class=HTMLResponse)
-async def runs_list(request: Request):
-    """The run list: a run opens in place (the new detail page, embedded) - side by
-    side with the old workflow list"""
-    context = await get_base_context(request)
-    return templates.TemplateResponse(request, "runs/list.html", context)
-
-
-@app.get("/runs/{workflow_id}", response_class=HTMLResponse)
-async def run_detail(request: Request, workflow_id: str, embed: bool = False):
-    """The new workflow detail page - everything is loaded from the run's report.
-    `embed=1`: without navigation and footer, for opening a run in the run list."""
+@app.get("/workflows/{workflow_id}", response_class=HTMLResponse)
+async def workflow_detail(request: Request, workflow_id: str, embed: bool = False):
+    """A run's page - everything is loaded from the run's report.
+    `embed=1`: without navigation and footer, for opening a run in the list."""
     context = await get_base_context(request)
     context["workflow_id"] = workflow_id
     context["embed"] = embed
-    return templates.TemplateResponse(request, "runs/detail.html", context)
+    return templates.TemplateResponse(request, "workflows/detail.html", context)
+
+
+@app.get("/runs")
+@app.get("/runs/{workflow_id}")
+async def runs_redirect(workflow_id: Optional[str] = None):
+    """The pages' address while old and new were compared (0.3.3) - links keep working"""
+    return RedirectResponse(url=f"/workflows/{workflow_id}" if workflow_id else "/workflows", status_code=301)
 
 
 @app.get("/tasks", response_class=HTMLResponse)
@@ -432,57 +432,6 @@ async def handlers_list(request: Request):
     return templates.TemplateResponse(request, "handlers/list.html", context)
 
 
-@app.get("/workflows/{workflow_id}", response_class=HTMLResponse)
-async def workflow_detail(request: Request, workflow_id: str):
-    """Workflow detail page"""
-    context = await get_base_context(request)
-
-    # Fetch workflow data from API
-    try:
-        response = await client.get(f"/workflows/{workflow_id}")
-        workflow_data = response.json()
-    except Exception as e:
-        logger.error(f"Failed to fetch workflow {workflow_id}: {e}")
-        workflow_data = {"workflow_id": workflow_id, "error": str(e)}
-
-    # Extract tasks if available and enrich with execution state
-    tasks = []
-    logger.info(f"Workflow data keys: {workflow_data.keys()}")
-    if "data" in workflow_data:
-        logger.info(f"Data keys: {workflow_data['data'].keys()}")
-        if "workflow" in workflow_data["data"]:
-            logger.info(f"Workflow keys: {workflow_data['data']['workflow'].keys()}")
-            if "tasks" in workflow_data["data"]["workflow"]:
-                task_definitions = workflow_data["data"]["workflow"]["tasks"]
-                logger.info(f"Found {len(task_definitions)} task definitions")
-
-                # Fetch execution state for each task
-                for task_def in task_definitions:
-                    task_id = task_def.get("id")
-                    try:
-                        # Fetch task execution state from API
-                        task_response = await client.get(f"/tasks/{task_id}")
-                        task_data = task_response.json()
-
-                        # Merge definition with execution state
-                        enriched_task = {**task_def}
-                        if "state" in task_data:
-                            enriched_task["status"] = task_data["state"].get("status", "pending")
-                        else:
-                            enriched_task["status"] = "pending"
-
-                        tasks.append(enriched_task)
-                    except Exception as task_error:
-                        # If we can't fetch state, just use the definition with pending status
-                        logger.warning(f"Failed to fetch state for task {task_id}: {task_error}")
-                        enriched_task = {**task_def, "status": "pending"}
-                        tasks.append(enriched_task)
-
-    context["workflow"] = workflow_data
-    context["tasks"] = tasks
-    return templates.TemplateResponse(request, "workflows/detail.html", context)
-
-
 @app.get("/tasks/{task_id}", response_class=HTMLResponse)
 async def task_detail(request: Request, task_id: str):
     """Task detail page"""
@@ -518,13 +467,6 @@ async def task_detail(request: Request, task_id: str):
 
     context["task"] = task_data
     return templates.TemplateResponse(request, "tasks/detail.html", context)
-
-
-@app.get("/submit", response_class=HTMLResponse)
-async def submit_workflow_page(request: Request):
-    """Workflow submission page"""
-    context = await get_base_context(request)
-    return templates.TemplateResponse(request, "submit.html", context)
 
 
 # API proxy endpoints
@@ -738,70 +680,6 @@ async def api_system_resources():
     except Exception as e:
         logger.error(f"Failed to fetch resource data: {e}")
         return {}
-
-
-@app.post("/api/workflows/validate")
-async def api_validate_workflow(request: Request):
-    """Proxy to workflow validation API"""
-    try:
-        content_type = request.headers.get("content-type", "")
-        body = await request.body()
-
-        # Parse the body based on content type
-        import yaml
-        if "yaml" in content_type:
-            workflow_def = yaml.safe_load(body.decode())
-        else:
-            workflow_def = json.loads(body.decode())
-
-        # Forward to API as JSON
-        response = await client.post(
-            "/workflows/validate",
-            json={"workflow": workflow_def}
-        )
-
-        return response.json()
-    except Exception as e:
-        logger.error(f"Failed to validate workflow: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={"valid": False, "errors": [str(e)]}
-        )
-
-
-@app.post("/api/workflows/submit")
-async def api_submit_workflow(request: Request):
-    """Proxy to workflow submission API"""
-    try:
-        content_type = request.headers.get("content-type", "")
-        body = await request.body()
-
-        # Parse the body based on content type
-        import yaml
-        import json as json_lib
-        if "yaml" in content_type:
-            workflow_def = yaml.safe_load(body.decode())
-        else:
-            workflow_def = json_lib.loads(body.decode())
-
-        # Wrap in the expected format for the API
-        payload = {
-            "workflow": workflow_def
-        }
-
-        # Forward to API as JSON
-        response = await client.post(
-            "/workflows/submit",
-            json=payload
-        )
-
-        return response.json()
-    except Exception as e:
-        logger.error(f"Failed to submit workflow: {e}")
-        return JSONResponse(
-            status_code=500,
-            content={"error": str(e)}
-        )
 
 
 async def _forward_post(path: str, body: Optional[dict] = None):

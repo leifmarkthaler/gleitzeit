@@ -274,7 +274,6 @@ Where it runs:
 
 - `POST /workflows/validate` with `{"workflow": {...}}` - answers `valid`,
   `errors`, `warnings` (and a `summary`) without submitting. See [api.md](api.md).
-- The UI's submit page (its Validate button).
 - At submit: the loader validates every run. An invalid definition ends the
   run `failed`, with the errors as its error. `POST /workflows/submit` itself
   only enqueues the definition.

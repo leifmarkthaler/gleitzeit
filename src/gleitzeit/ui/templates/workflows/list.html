@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 
-{% block title %}Runs - Gleitzeit{% endblock %}
+{% block title %}Workflows - Gleitzeit{% endblock %}
 
 {% block content %}
 <div class="container rl">
     <div class="rl-head">
-        <h1>Runs</h1>
+        <h1>Workflows</h1>
         <div class="rl-tools">
             <input id="rl-search" type="search" placeholder="Search name or run id" autocomplete="off">
             <label class="rl-check" title="Runs submitted by the test suite (label: test)">
@@ -135,7 +135,7 @@ function render() {
         return `<tr class="rl-row${isOpen ? ' open' : ''}" data-run="${esc(id)}">
               <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
               <td class="rl-name">${esc(w.name || 'unnamed')}${(w.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}${w.archived ? '<span class="rl-archived" title="In the archive - still readable and replayable">archived</span>' : ''}
-                  <a href="/runs/${esc(encodeURIComponent(id))}" title="Open the full page" onclick="event.stopPropagation()">↗</a></td>
+                  <a href="/workflows/${esc(encodeURIComponent(id))}" title="Open the full page" onclick="event.stopPropagation()">↗</a></td>
               <td>${badge(w.status)}</td>
               <td class="num">${esc(w.task_count ?? (w.tasks || []).length ?? '')}</td>
               <td>${when(w.created_at || w.submitted_at)}</td>
@@ -147,7 +147,7 @@ function render() {
 }
 
 const detailRow = id => `<tr class="rl-detail" data-detail="${esc(id)}"><td colspan="6">
-    <iframe src="/runs/${esc(encodeURIComponent(id))}?embed=1" title="Run ${esc(id)}" loading="lazy"></iframe></td></tr>`;
+    <iframe src="/workflows/${esc(encodeURIComponent(id))}?embed=1" title="Run ${esc(id)}" loading="lazy"></iframe></td></tr>`;
 
 function toggle(id) {
     const row = document.querySelector(`tr.rl-row[data-run="${CSS.escape(id)}"]`);

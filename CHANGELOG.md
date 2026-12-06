@@ -21,13 +21,20 @@
   succeeds).
 - **examples/agentic/14_rag_simple.py** - RAG in a few lines, before the full
   example.
-- **A new workflow page, to compare** (tab "Workflows (new)", `/runs/<id>`):
-  name, status and actions at the top, the errors of a failed run first,
-  tabs for result, tasks (map and loop instances folded), timeline,
-  definition, history and logs; one time format. The old page stays for now
-  (it links to the new one). Its list: one search box, status chips, and
-  each run opens in place (+ / −) into that view - several at once; ↗ opens
-  the full page.
+- **A new workflow page and list** (`/workflows`, `/workflows/<id>`): name,
+  status and actions at the top, the errors of a failed run first, tabs for
+  result, tasks (map and loop instances folded), timeline, definition,
+  history, logs and the report; one time format. The list: one search box,
+  status chips, and each run opens in place (+ / −) into that view - several
+  at once; ↗ opens the full page. They replace the old workflow pages
+  (`/runs/...`, where they were compared, redirects).
+
+### Removed
+
+- **The UI's submit page.** Workflows are submitted with `gleitzeit submit`,
+  the Python API or `POST /workflows/submit`; checked without submitting with
+  `POST /workflows/validate` (a refused run's report says why, too). The start
+  page is the workflow list.
 - **Labels on runs.** `labels` at submit (`client.submit_workflow(...,
   labels=[...])`; the client adds those in `GLEITZEIT_LABELS`), kept with the
   run, in the run list and the report, inherited by replays. The test suite

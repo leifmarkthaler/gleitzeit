@@ -68,11 +68,6 @@ body {
     font-size: 1.25rem;
 }
 
-.brand-icon {
-    font-size: 1.5rem;
-    margin-right: 0.5rem;
-}
-
 .nav-menu {
     display: flex;
     align-items: center;
