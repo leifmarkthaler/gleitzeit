@@ -66,7 +66,8 @@
   none), its size, when it finished; a row opens the whole result in place
   (text / tree, expand, copy, open in a tab). Search, test runs hidden,
   chips. The previews come from `GET /workflows/{id}/result?preview=N` -
-  the list never loads a large result whole.
+  the list never loads a large result whole. It is the start page (`/`,
+  after logging in, the brand link).
 - **The same icons on every result**: on the run and task pages text / tree,
   expand / collapse, copy, open in a tab; on the result page text / tree,
   copy, raw. Text and tree are two icons side by side, the one shown

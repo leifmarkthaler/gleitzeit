@@ -212,8 +212,8 @@ async def get_base_context(request: Request) -> dict:
 
 @app.get("/")
 async def index(request: Request):
-    """Home page - the workflow list"""
-    return RedirectResponse(url="/workflows", status_code=302)
+    """Home page - the results of the newest runs (also where a login lands)"""
+    return RedirectResponse(url="/results", status_code=302)
 
 
 @app.get("/workflows", response_class=HTMLResponse)
