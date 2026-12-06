@@ -15,7 +15,7 @@
         <div class="rv-actions">
             <!-- the same icons as on a result box (app.js): text / tree, copy, the raw value -->
             <span class="gz-tools-inline" id="rv-tools" hidden>
-                <button type="button" class="gz-tool" id="rv-view" hidden></button>
+                <span id="rv-views" hidden></span>
                 <button type="button" class="gz-tool" id="rv-copy"></button>
                 <a class="gz-tool" id="rv-raw" target="_blank" title="The raw value - to save or use elsewhere"
                    aria-label="The raw value"></a>
@@ -32,7 +32,8 @@
 .rv-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.75rem; }
 .rv-head h1 { margin: 0; font-size: 1.4rem; font-weight: 600; }
 .rv-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-#rv-tools[hidden] { display: none; }
+#rv-tools[hidden], #rv-views[hidden] { display: none; }
+#rv-views { display: inline-flex; gap: 0.25rem; align-items: center; }
 #rv-tree { background: var(--bg-primary, #fff); border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.375rem;
            padding: 0.6rem 0.75rem; }
 </style>
@@ -61,7 +62,7 @@ function showView(name, shown) {
     const tree = name === 'tree';
     document.getElementById('rv-tree').hidden = !tree;
     document.getElementById('rv-body').hidden = tree;
-    gzViewIcon(document.getElementById('rv-view'), name);
+    gzMarkView(document.getElementById('rv-views'), name);
     if (!tree && !textView) textView = showText(shown);
     if (!tree && textView) textView.refresh();
 }
@@ -118,13 +119,13 @@ async function load() {
     }
     if (shown.json && typeof jsonTree === 'function') {
         jsonTree(document.getElementById('rv-tree'), shown.data, {open: 1});
-        const viewButton = document.getElementById('rv-view');
-        viewButton.hidden = false;
-        viewButton.onclick = () => {
-            const next = document.getElementById('rv-tree').hidden ? 'tree' : 'text';
-            setGzView(next);
-            showView(next, shown);
-        };
+        const views = document.getElementById('rv-views');
+        views.innerHTML = GZ_VIEW_BUTTONS;
+        views.hidden = false;
+        views.querySelectorAll('[data-gz-view]').forEach(b => b.onclick = () => {
+            setGzView(b.dataset.gzView);
+            showView(b.dataset.gzView, shown);
+        });
         showView(gzView(), shown);
     } else {
         textView = showText(shown);

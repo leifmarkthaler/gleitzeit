@@ -320,11 +320,14 @@ function gzCopyIcon(button, copy) {
     });
 }
 
-// a view-toggle icon: it shows the other view (tree icon in the text view)
-function gzViewIcon(button, view) {
-    button.innerHTML = view === 'tree' ? GZ_ICONS.text : GZ_ICONS.tree;
-    button.title = view === 'tree' ? 'Show as text' : 'Show as a tree';
-    button.setAttribute('aria-label', button.title);
+// the two view icons, text and tree - the one shown highlighted
+const GZ_VIEW_BUTTONS = `<button type="button" class="gz-tool" data-gz-view="text" title="Show as text" aria-label="Show as text">${GZ_ICONS.text}</button><button type="button" class="gz-tool" data-gz-view="tree" title="Show as a tree" aria-label="Show as a tree">${GZ_ICONS.tree}</button><span class="gz-tool-sep"></span>`;
+function gzMarkView(container, view) {
+    container.querySelectorAll('[data-gz-view]').forEach(b => {
+        const on = b.dataset.gzView === view;
+        b.classList.toggle('gz-tool-on', on);
+        b.setAttribute('aria-pressed', String(on));
+    });
 }
 
 function collapsible(box, {maxRem = document.body.classList.contains('embedded') ? 24 : 32, link = null, copy = null,
@@ -336,7 +339,7 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
     const tools = document.createElement('div');
     tools.className = 'gz-tools';
     const treeable = tree !== undefined && tree !== null && typeof tree === 'object' && typeof jsonTree === 'function';
-    tools.innerHTML = `<span class="gz-tools-inner">${treeable ? '<button type="button" class="gz-tool" data-gz="view"></button>' : ''
+    tools.innerHTML = `<span class="gz-tools-inner">${treeable ? GZ_VIEW_BUTTONS : ''
         }<button type="button" class="gz-tool" data-gz="toggle"></button>${copy !== null
         ? `<button type="button" class="gz-tool" data-gz="copy" title="Copy to the clipboard" aria-label="Copy to the clipboard">${GZ_ICONS.copy}</button>` : ''}${link
         ? `<a class="gz-tool" href="${esc(link)}" target="_blank" title="Open in a new tab" aria-label="Open in a new tab">${GZ_ICONS.open}</a>` : ''}</span>`;
@@ -345,7 +348,7 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
     const copyButton = tools.querySelector('[data-gz=copy]');
     if (copyButton) gzCopyIcon(copyButton, copy);
     // text or tree: the tree built when first shown, the other view hidden (CSS: .gz-view-tree)
-    const viewButton = tools.querySelector('[data-gz=view]');
+    const viewButton = tools.querySelector('[data-gz-view]');
     let treeBox = null;
     const showView = name => {
         if (name === 'tree' && !treeBox) {
@@ -355,16 +358,13 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
             jsonTree(treeBox, tree, {open: 1});
         }
         box.classList.toggle('gz-view-tree', name === 'tree');
-        gzViewIcon(viewButton, name);
+        gzMarkView(tools, name);
         if (name === 'text' && typeof refreshCodeViews === 'function') refreshCodeViews(box);
     };
-    if (viewButton) {
-        viewButton.addEventListener('click', () => {
-            const next = box.classList.contains('gz-view-tree') ? 'text' : 'tree';
-            setGzView(next);
-            showView(next);
-        });
-    }
+    tools.querySelectorAll('[data-gz-view]').forEach(b => b.addEventListener('click', () => {
+        setGzView(b.dataset.gzView);
+        showView(b.dataset.gzView);
+    }));
     const limit = () => maxRem * parseFloat(getComputedStyle(document.documentElement).fontSize);
     const update = () => {
         if (!box.offsetParent) return;                       // hidden (another tab): measured when shown

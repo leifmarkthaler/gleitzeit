@@ -61,7 +61,8 @@
   (`procedures.0.region`) and a copy icon for that part.
 - **The same icons on every result**: on the run and task pages text / tree,
   expand / collapse, copy, open in a tab; on the result page text / tree,
-  copy, raw. Text first; a tree chosen in one place is the view everywhere
+  copy, raw. Text and tree are two icons side by side, the one shown
+  highlighted. Text first; a tree chosen in one place is the view everywhere
   (kept in the browser). A text that is itself JSON gets the tree too. Logs, the timeline and
   a task's events scroll in their own box, the header stays.
 - **From a task to its run in the list**: the run link of a task (task page,
