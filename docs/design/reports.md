@@ -1,238 +1,189 @@
-# Design draft: run reports
+# Design: the run's result and its report
 
-Status: **draft** - not implemented. For discussion.
+Status: **proposal** - for review, nothing built yet. Replaces the earlier
+draft (a Markdown template per workflow), which becomes part 2 below.
 
 ## Why
 
-Gleitzeit should orchestrate and record; the actual logic lives elsewhere -
-local scripts and files (`shell`, `python`), local LLMs (`ollama`, `vllm`, the
-Claude Code CLI). What is missing is a **human-readable record of a run**: what
-was asked, what came out, what failed - readable without the UI or the API,
-next to your other files, and still there in a year.
+A run is recorded in detail - every task, attempt and input, a hash-chained
+history, an archive - but nothing *summarises* it:
 
-A report is a **static Markdown template** in the workflow definition. When the
-run ends, Gleitzeit fills in the values and stores the result with the run
-(and optionally as a local file). The template decides what goes into it;
-Gleitzeit does not generate text.
+- **The server does not know a run's result.** A definition has `name`,
+  `description`, `version` and `tasks`; which task's output *is* the result
+  is known only in a Python client (`run.result` - what the workflow
+  function returned). The UI, the API and the archive cannot show it.
+- **The definition is stored** (the history's first version) **but not
+  shown** - the UI's workflow page has information, tasks, timeline, logs,
+  history and replays, not what was submitted.
+- **No single answer to "what happened in this run"** - for a person, an
+  audit, or another program; today it means reading the state, the tasks,
+  the history and the errors one by one.
 
-Goals:
+The goal: every run - running, completed, failed, cancelled, rejected,
+archived - has a **result** (where it has one) and a **report**: one
+structured object that summarises it, and a Markdown text made from it.
 
-- **Auditing:** every run (completed, failed, cancelled) gets its report; it is
-  immutable once written and archived with the run.
-- **Local files:** the report can be written as a `.md` file - readable,
-  diffable, versionable without Gleitzeit.
-- **Decoupling:** the report only *reads* results. Logic stays in the tasks;
-  LLM-written text comes from a task and is *embedded* by the report.
+## 1. The run's result: `result:`
 
-Not goals: a template language (no loops or conditions), reports written by an
-LLM, HTML/PDF output (a Markdown file can be converted by other tools).
-
-## In a workflow
+The definition says what the run returns:
 
 ```yaml
-name: claude-text
+name: answer
 tasks:
-  - name: draft
-    type: shell
-    params: {command: claude, args: [-p, "Write a paragraph about ...", --tools, ""]}
-  - name: edit
-    type: shell
-    depends_on: [draft]
-    params: {command: claude, args: [-p, "Improve:\n\n${draft.stdout}", --tools, ""]}
-
-report: |
-  # ${edit.stdout|first_line}
-
-  Run ${run.id} - **${run.status}** in ${run.duration}
-
-  ## Final text
-  ${edit.stdout}
-
-  ## Draft
-  ${draft.stdout}
-
-  ${run.errors}
-
-report_file: claude-text/${run.started|date}-${run.id}.md    # optional
-```
-
-In Python:
-
-```python
-@gleitzeit.workflow(report=REPORT_TEMPLATE, report_file="digests/${run.id}.md")
-def digest(count=3):
+  - name: search
     ...
-
-run = digest.run()
-print(run.report)
+  - name: answer
+    ...
+result: ${answer.response}
 ```
 
-## Template
+- A reference, as in task parameters: `${task}`, `${task.field}`,
+  `${task.list.0}` - or a mapping of named references:
+  `result: {answer: "${answer.response}", sources: "${search.passages}"}`.
+- Only tasks of the definition (a map's or loop's name for its collected
+  result - not a task inside a body). Checked at submit like parameters; no
+  `depends_on` needed.
+- **Without `result:`** the result is the output of the **leaves** - the
+  tasks nothing depends on - as a mapping `{name: value}`, so every run has
+  one; the report says where it came from (`"from": "leaves"`).
+- **Python:** what the workflow function returns becomes `result:`
+  (`return total(...)` -> `result: ${total}`, `return x["field"]` ->
+  `${x.field}`). `run.result` then reads the server's result - the same
+  value, now also visible to every other client.
+- **Not available** - the task failed, was skipped, is not finished: the
+  result says so (`{"available": false, "reason": "answer failed"}`); a
+  mapping marks each missing part.
 
-The same references as in task parameters, plus run information and a few
-formatters.
+## 2. The report object
 
-| Reference | Value |
-|---|---|
-| `${task}`, `${task.field}`, `${task.rows.0}` | a task's result (as in params) |
-| `${run.id}`, `${run.name}`, `${run.status}` | the run |
-| `${run.started}`, `${run.finished}`, `${run.duration}` | times (local time of the server), duration as `1m 12s` |
-| `${run.errors}` | a Markdown list of failed tasks with their errors (empty if none) |
-| `${run.tasks}` | a Markdown table: task, status, duration, attempts |
-| `${run.replay_of}` | the original run, for replays (empty otherwise) |
+```json
+{
+  "report": 1,
+  "describes": {"head": "sha256:4be1...", "version": 3},
+  "run": {"id": "workflow-...", "name": "answer", "status": "completed",
+          "submitted_at": "...", "started_at": "...", "finished_at": "...",
+          "duration_s": 74.2, "replay_of": null},
+  "definition": {"address": "sha256:91c0...", "as_submitted": {"name": "answer", "tasks": [...]}},
+  "result": {"from": "result", "reference": "${answer.response}", "available": true,
+             "value": "...", "size": 1840},
+  "outcome": {"tasks": 14, "completed": 12, "skipped": 2, "failed": 0, "attempts": 15,
+              "errors": []},
+  "tasks": [
+    {"name": "search", "type": "python", "status": "completed", "duration_s": 0.4,
+     "attempts": 1, "scope": [], "added_by": "submitted"},
+    {"name": "evidence[2]", "type": "ollama", "status": "completed", "duration_s": 6.1,
+     "attempts": 2, "scope": [{"kind": "map", "task": "evidence", "item_index": 2}], "added_by": "map"}
+  ],
+  "history": {"versions": 2, "verified": true, "backup": "in_sync"},
+  "lineage": {"replay_of": null, "replays": []}
+}
+```
 
-Formatters, after a `|`:
+- **`describes`** - the history head the report was made from. The report is
+  a function of the run's data: completed results do not change, the history
+  is hash-chained - two reports for the same head are identical (there is no
+  "generated at" inside on purpose). After a resume the head moves on; a
+  report says which state it describes.
+- **`result.value`** in full up to the blob threshold (64 KB, like results);
+  larger: a `preview` (the first 2,000 characters) and `"size"`, the value
+  itself from the task's result (one click / one request away).
+- **`outcome.errors`** - per failed task: name, the error (cut at 2,000
+  characters), attempts, the retry decision.
+- **`tasks`** - every task, also map and loop instances, without results (the
+  report stays small; results are a request away). `added_by`: submitted, a
+  map, a loop iteration, or added at run time (with the author).
+- **`history.backup`** - `in_sync`, `behind` or `differs` (the archive's ref
+  against the run's head), where there is an archive.
 
-| Formatter | |
-|---|---|
-| `json` | the value as indented JSON in a code block |
-| `first_line` | the first non-empty line of a text |
-| `table` | a list of dicts as a Markdown table (columns from the keys) |
-| `truncate:N` | at most N characters, with "... (M more)" |
-| `date` | a timestamp as `YYYY-MM-DD` (for file names) |
-| `default:text` | the text if the value is missing or empty |
+## 3. Computed, not stored
 
-How values are inserted:
+The report is **computed when asked for** - from the run in Redis, or from its
+archived manifest:
 
-- Strings as they are; numbers and booleans as text; dicts and lists as
-  compact JSON (use `|json` or `|table` for readable output).
-- **A value that is missing** (the task failed, was skipped, blocked or
-  cancelled; the field does not exist) does **not** break the report: it
-  becomes a visible marker, e.g. `⟨no result: edit failed⟩`, unless
-  `|default:...` is given. The report of a failed run is the one needed most.
-- `${name}` where `name` is no task (and not `run`) stays text, as in params;
-  `$${...}` is a literal `${...}`.
-- The rendered report is limited to 1 MB; larger values are cut with a marker.
+- Everything it needs is already stored and immutable where it matters
+  (results, attempts, the history). A stored copy could only go stale or
+  disagree; computing it cannot.
+- No new worker, no new stream, nothing on the path that finishes runs.
+- A running run has a report too (`status: running`, the result "not
+  finished") - the UI can show it while it runs.
+- Cost: a few reads per request; the UI asks once per page. A cache keyed by
+  the head can come later if needed.
 
-## When and where it is rendered
+Archived runs: the manifest holds everything (state, definition, tasks with
+their state, the graph); the report is computed from it the same way.
 
-**Once, when the run reaches its final status** - completed, completed with
-skips, failed, cancelled, or rejected by validation.
-
-A run currently ends in five places (the WorkflowLoader on a validation
-error; the DependencyWorker on a task failure, on completion and on cancel;
-the API on cancel). All of them call `mark_finished()`, some of them *before*
-writing the final status. Proposal:
-
-1. `mark_finished()` becomes the one place that says "this run ended": the
-   call sites write the status first, then call it. It adds an entry to a
-   `workflow:finished` stream (next to the existing finished index).
-2. A **ReportWorker** (one consumer group, like the other workers) reads that
-   stream, renders the report (`core/report.py`), stores it, writes the file,
-   acknowledges. At-least-once: rendering is idempotent; a crash means it is
-   rendered again.
-3. Rendering waits for nothing else: if the state is not final yet (a race
-   with a late write), the message is retried shortly after.
-
-Rendering never changes the run: errors while rendering (a bad formatter
-argument, a file that cannot be written) are logged and noted in the report
-itself (`⟨report error: ...⟩`), the run's status stays as it is.
-
-Why a worker and not inline at the five places: one implementation, crash-safe
-through the stream, and slow work (reading large results, writing files) is
-not added to the path that finishes runs.
-
-## Storage
-
-- **Redis:** the rendered text in the run's state (`report`, `report_at`);
-  above the blob threshold (64 KB) through the blob store like large results.
-- **Archive:** the manifest gets the report - archived runs keep it; manifests
-  are immutable, so the archived report is final.
-- **`report_file`:** written atomically (temporary file, then rename), never
-  overwriting a different run's file. Relative paths are relative to
-  `reports.dir` (default `~/.gleitzeit/reports`); the path may use `${run...}`
-  references only (not task results - no paths from data).
-
-Security - anyone who can submit workflows (an agent, too) decides the path:
-relative paths may not leave `reports.dir` (`..` is rejected); absolute paths
-only below directories listed in `reports.allowed_dirs` (empty by default).
-The file is written as the Gleitzeit user.
-
-## Resume and replay
-
-- **Replay** is a new run: it gets its own report (from its - possibly
-  corrected - definition), with `${run.replay_of}` pointing to the original.
-  Comparing two reports is a plain diff of two files.
-- **Resume** (`retry`) makes a failed run active again; when it ends again,
-  the report is rendered again. The earlier report is kept as `report.1`
-  (audit: what did it look like when it failed?), the file as `...-1.md`.
-
-## Reading reports
+## 4. Where it shows up
 
 | Where | How |
 |---|---|
-| API | `GET /workflows/{id}/report` - `text/markdown`; `?format=json` adds status and render time; archived runs from the manifest |
-| CLI | `gleitzeit report <workflow-id>`; `gleitzeit submit --show-report x.yaml` |
-| UI | a "Report" tab on the workflow page, rendered Markdown |
-| Python | `run.report`; `client.get_workflow_report(id)` |
+| API | `GET /workflows/{id}/report` - JSON; `?format=markdown` the Markdown text |
+| Client | `client.get_workflow_report(id, format="json")` |
+| Python | `run.report` (the object), `run.result` (from the report) |
+| CLI | `gleitzeit report <id>` (Markdown), `--json`; `gleitzeit submit --show-report` |
+| UI | the workflow page: **Result** and **Definition** sections, the summary from `outcome` - its own change, after this |
 
-The UI renders Markdown **safely**: no raw HTML from the report (task results
-are untrusted - an LLM or a web page may produce `<script>`). A small
-Markdown renderer plus escaping, vendored like htmx (no CDN).
+## 5. Markdown
 
-## Validation
+**A built-in Markdown text** made from the report object - the same for every
+run, no template: title (name, status, duration), the result, the outcome and
+errors, a task table (name, status, duration, attempts), the history line
+(head, verified, backup) and the definition in a collapsed block. Readable
+without Gleitzeit, diffable between two runs (a replay and its original).
 
-In the loader, like everything else (also `POST /workflows/validate`):
+**Later, optional: a template per workflow** (`report:` in the definition) -
+the earlier draft: Markdown with `${...}` references to results and to the
+report (`${run.status}`, `${result}`, `${outcome.errors}`), a few formatters
+(`json`, `table`, `truncate:N`, `default:...`), missing values marked instead
+of failing, and optionally a file (`report_file:`, only below configured
+directories). Built on the report object; decided when a real report needs
+more than the built-in one.
 
-- the template parses; formatters and their arguments are known;
-- `${run.x}`: `x` is a known run field;
-- `${name...}` where `name` is no task: a warning (a typo?), as in params;
-- `report_file`: only `${run...}` references, no `..`, absolute paths only in
-  `reports.allowed_dirs`.
+## 6. Cases
 
-A report may refer to any task - no `depends_on` needed, it is rendered after
-all of them.
+- **Failed:** the result is "not available", `outcome.errors` lists why.
+- **Cancelled:** status `cancelled`; finished tasks with their results, the
+  rest `cancelled`.
+- **Rejected by validation:** the run never started - a report with status
+  `rejected`, the validation errors in `outcome.errors`, the definition as
+  submitted. (A rejected workflow - e.g. one an agent wrote - is part of the
+  record too.)
+- **Resumed (`retry`):** a new head; the report describes the new state; the
+  earlier one can be recomputed from the history version.
+- **Replay:** its own run and report, `lineage.replay_of` set; diffing two
+  Markdown reports shows what changed.
+- **Maps and loops:** a map's result is its list; instances appear in `tasks`
+  with their `scope`.
+- **A huge run** (thousands of tasks): `tasks` gets a limit (default 1,000,
+  then `"tasks_omitted": N`) - the counts in `outcome` stay complete.
 
-## Implementation plan
+## 7. Implementation plan
 
-1. `core/report.py`: parse and render a template against a run (live or a
-   manifest); formatters; size limit. Unit tests without Redis.
-2. Loader: `report` / `report_file` in the definition, validation.
-3. `mark_finished()` ordering at the five call sites; `workflow:finished`
-   stream; `ReportWorker` (registered in `serve`, Docker).
-4. Storage in the state / blob store; archive manifest field.
-5. API endpoint, CLI commands, Python (`run.report`, builder arguments).
-6. UI tab with the safe Markdown renderer.
-7. Docs (`docs/features/reports.md`), examples (the Claude and HTTP examples
-   get a report), changelog.
+1. `core/report.py`: `build_report(reader, workflow_id)` - from a live run or a
+   manifest (the archive already has a reader for both); `markdown(report)`.
+   Unit tests without Redis (a fake reader).
+2. `result:` in the definition: loader validation, stored with the
+   definition; the default from the leaves.
+3. Python builder: the returned value becomes `result:`; `run.result` and
+   `run.report` from the report endpoint (with a fallback for older servers).
+4. API endpoint, client method, CLI command.
+5. Docs (`docs/features/reports.md`), the examples' outputs, changelog.
+6. Then the UI: Result and Definition sections, the summary.
 
-Tests end to end: completed, failed (missing values marked), cancelled,
-validation-rejected, resume (two versions), replay, archived run, file
-written / path rejected.
+Tests end to end: completed, failed, cancelled, rejected, resumed, replayed,
+archived; a map and a loop as result; a large result (preview); `result:` as
+a mapping; no `result:` (leaves).
 
 ## Open questions - with suggested answers
 
-Not decided yet. Each has a suggestion to start from; to be confirmed or
-changed before implementing.
-
-1. **Resume: keep the earlier report, or replace it?**
-   *Suggestion: keep it* (`report.1`, file `...-1.md`). The point of reports
-   is auditing - what the run looked like when it failed is part of its
-   history. Costs little: resumes are rare.
-
-2. **Default directory of `report_file`: `~/.gleitzeit/reports`, or where
-   the workflow was submitted from?**
-   *Suggestion: `reports.dir`, default `~/.gleitzeit/reports`.* The server
-   writes the file, and it may run on another machine than the client - the
-   client's directory is not reachable there. To have reports next to your
-   project, set `reports.dir` (or add the project to `reports.allowed_dirs`
-   and use an absolute path). `gleitzeit report <id> > file.md` also works
-   from anywhere.
-
-3. **Per-task notes (`note:` template per task)?**
-   *Suggestion: not now.* `${run.tasks}` and the report template cover it;
-   notes can be added later without changing anything else. Revisit if
-   reports get long with many similar tasks.
-
-4. **Are the formatters enough?**
-   *Suggestion: start with the six* (`json`, `first_line`, `table`,
-   `truncate:N`, `date`, `default:...`) and add `bullets` (a list of strings
-   as a Markdown list) - lists of strings are common results (file names,
-   findings). More only when a real report needs them; each one is small.
-
-5. **Report for runs rejected by validation?**
-   *Suggestion: yes, a minimal one* - name, id, time, status "rejected" and
-   the validation errors (`${run.errors}`), task references marked as
-   missing. Rejected runs are part of the audit trail too (e.g. a workflow an
-   agent generated). Only if the template itself is invalid: a fixed minimal
-   report with the error, since the template cannot be rendered.
+1. **The default without `result:` - the leaves, or no result?**
+   *Suggestion: the leaves* - every run then has a result, and simple
+   workflows need no extra line. A workflow whose leaves are not its result
+   says so with `result:`.
+2. **Store a copy of the report in the archive manifest?**
+   *Suggestion: not now.* The manifest is immutable and holds everything the
+   report is made from; a stored copy would be a second, redundant record.
+   Revisit if computing reports of archived runs turns out slow.
+3. **Errors in full?** *Suggestion: cut at 2,000 characters in the report*
+   - the full error stays with the task.
+4. **Report format versioning:** `"report": 1`, raised when a field changes
+   meaning - other programs (and the UI) can rely on the shape.
