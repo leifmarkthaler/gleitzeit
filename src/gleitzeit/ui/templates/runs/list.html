@@ -51,7 +51,8 @@
 .rl-row:hover { background: var(--bg-secondary); }
 /* an open run: its row and its area belong together (blue bar), the area on a
    light gray, set off from the white rows, its white panels standing out */
-.rl-row.open { background: var(--bg-tertiary); }
+.rl { --rl-open-bg: #f4f4f5; --rl-open-border: #e4e4e7; }   /* neutral gray (zinc) - no blue tint */
+.rl-row.open { background: var(--rl-open-bg); }
 .rl-row.open > td:first-child { box-shadow: inset 3px 0 0 var(--primary-color); }
 .rl-row.open > td { border-bottom-color: transparent; }
 .rl-toggle-col { width: 2.5rem; }
@@ -63,8 +64,8 @@
 .rl-name a:hover { color: var(--primary-color); }
 .rl-id { font-family: monospace; font-size: 0.8rem; color: var(--text-tertiary); }
 .rl-muted { color: var(--text-secondary); font-size: 0.85rem; }
-.rl-detail > td { padding: 0.25rem 1rem 1rem 3.25rem; background: var(--bg-tertiary);
-                  box-shadow: inset 3px 0 0 var(--primary-color); border-bottom: 1px solid var(--border-color, #e2e8f0); }
+.rl-detail > td { padding: 0.25rem 1rem 1rem 3.25rem; background: var(--rl-open-bg);
+                  box-shadow: inset 3px 0 0 var(--primary-color); border-bottom: 1px solid var(--rl-open-border); }
 .rl-detail iframe { width: 100%; border: 0; height: 24rem; display: block; background: transparent; }
 .rl-more { display: flex; gap: 1rem; align-items: center; padding: 0.75rem; }
 .rl-badge { display: inline-block; border-radius: 999px; padding: 0.1rem 0.6rem; font-size: 0.78rem; font-weight: 600;
