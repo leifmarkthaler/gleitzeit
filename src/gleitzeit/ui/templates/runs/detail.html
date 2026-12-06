@@ -205,14 +205,15 @@ function renderErrors(r) {
 // line numbers, as tall as the content. Views drawn while their tab is hidden
 // are refreshed when it is shown.
 const codeViews = {};
-function jsonView(element, value, tab) {
+function codeView(element, text, tab) {
     const view = CodeMirror(element, {
-        value: JSON.stringify(value, null, 2), mode: {name: 'javascript', json: true},
+        value: text, mode: {name: 'javascript', json: true},
         readOnly: true, lineNumbers: true, lineWrapping: true, viewportMargin: Infinity,
     });
     (codeViews[tab] = codeViews[tab] || []).push(view);
     return view;
 }
+const jsonView = (element, value, tab) => codeView(element, JSON.stringify(value, null, 2), tab);
 const isData = v => v !== null && typeof v === 'object';
 
 function renderResult(r) {
@@ -368,7 +369,7 @@ async function loadLogs() {
 // The report as Markdown, rendered. The text comes from Gleitzeit's own report
 // (core/report.py): a small, fixed set of constructs - escaped first, then
 // headings, bold / italic / code, tables, lists, code blocks, <details>.
-function markdownToHtml(md) {
+function markdownToHtml(md, codeBlocks) {
     const inline = text => esc(text)
         .replace(/`([^`]+)`/g, '<code>$1</code>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -377,9 +378,14 @@ function markdownToHtml(md) {
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (line.startsWith('```')) {
-            const code = [];
+            const lang = line.slice(3).trim(), code = [];
             while (++i < lines.length && !lines[i].startsWith('```')) code.push(lines[i]);
-            out.push(`<pre class="code-block">${esc(code.join('\n'))}</pre>`);
+            if (lang === 'json' && codeBlocks) {             // highlighted like the other tabs
+                out.push(`<div class="rd-md-code" data-block="${codeBlocks.length}"></div>`);
+                codeBlocks.push(code.join('\n'));
+            } else {
+                out.push(`<pre class="code-block">${esc(code.join('\n'))}</pre>`);
+            }
         } else if (line.startsWith('|')) {
             const rows = [];
             for (; i < lines.length && lines[i].startsWith('|'); i++) rows.push(lines[i].slice(1, -1).split('|').map(c => c.trim()));
@@ -411,9 +417,16 @@ async function loadReportTab() {
     const url = `/workflows/${encodeURIComponent(RUN_ID)}/report.md`;
     const response = await fetch(url);
     if (!response.ok) { panel.innerHTML = '<p class="rd-muted">No report.</p>'; return; }
+    const codeBlocks = [];
+    const html = markdownToHtml(await response.text(), codeBlocks);
     panel.innerHTML = `<p class="rd-muted">The run's report - the same text as <code>gleitzeit report</code>.
                        <a href="${url}" target="_blank">Open as Markdown</a></p>
-                       <div class="rd-markdown">${markdownToHtml(await response.text())}</div>`;
+                       <div class="rd-markdown">${html}</div>`;
+    codeViews.report = [];
+    panel.querySelectorAll('.rd-md-code').forEach(el => codeView(el, codeBlocks[+el.dataset.block], 'report'));
+    // a view inside a closed <details> is drawn when it is opened
+    panel.querySelectorAll('details').forEach(d => d.addEventListener('toggle', () =>
+        (codeViews.report || []).forEach(view => view.refresh())));
 }
 
 const LOADERS = {timeline: loadTimeline, history: loadHistory, logs: loadLogs, report: loadReportTab};
