@@ -181,8 +181,9 @@ def markdown(report: Dict[str, Any]) -> str:
     """The report as Markdown - the same layout for every run."""
     run, result, outcome, history = report["run"], report["result"], report["outcome"], report["history"]
     duration = f" in {run['duration_s']:.1f} s" if run.get("duration_s") is not None else ""
+    status = "**refused by validation** - never started" if run.get("rejected") else f"**{run.get('status')}**{duration}"
     lines = [f"# {run.get('name') or run['id']}", "",
-             f"**{run.get('status')}**{duration} - run `{run['id']}`"
+             f"{status} - run `{run['id']}`"
              + (f", replay of `{run['replay_of']}`" if run.get("replay_of") else ""), ""]
 
     lines += ["## Result", ""]
@@ -200,9 +201,11 @@ def markdown(report: Dict[str, Any]) -> str:
     lines.append("")
 
     counts = ", ".join(f"{k} {v}" for k, v in outcome.items() if k not in ("tasks", "attempts", "errors"))
-    lines += ["## Outcome", "", f"{outcome['tasks']} tasks - {counts}; {outcome['attempts']} attempts", ""]
+    plural = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"
+    lines += ["## Outcome", "", f"{plural(outcome['tasks'], 'task')} - {counts}; {plural(outcome['attempts'], 'attempt')}"
+              if outcome["tasks"] else "No tasks ran.", ""]
     for e in outcome["errors"]:
-        lines += [f"- **{e['task']}** ({e['attempts']} attempts): {e['error']}"]
+        lines += [f"- **{e['task']}**" + (f" ({plural(e['attempts'], 'attempt')})" if e.get("attempts") else "") + f": {e['error']}"]
     if outcome["errors"]:
         lines.append("")
 
