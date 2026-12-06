@@ -26,6 +26,10 @@
   tabs for result, tasks (map and loop instances folded), timeline,
   definition, history and logs; one time format. The old page stays for now
   (it links to the new one).
+- **JSON is highlighted everywhere in the UI** - task configuration, input,
+  result and errors, log details, both workflow pages (keys and values in
+  their own colours, line numbers, full length). JSON inside a text - an
+  agent's `stdout` with a ```json block - is shown as JSON below the raw text.
 
 ### Fixed
 

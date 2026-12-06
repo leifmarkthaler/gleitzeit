@@ -190,7 +190,7 @@ function renderErrors(r) {
 }
 
 // JSON views: app.js codeView (highlighted, read-only, as tall as the content)
-const jsonView = (element, value) => codeView(element, JSON.stringify(value, null, 2));
+const jsonView = (element, value) => { codeView(element, JSON.stringify(value, null, 2)); showEmbeddedJson(element, value); };
 const isData = v => v !== null && typeof v === 'object';
 
 function renderResult(r) {
@@ -200,7 +200,9 @@ function renderResult(r) {
     if (res.available && 'value' in res && isData(res.value)) {
         body = '<div id="rd-result-code"></div>'; holders.push(['rd-result-code', res.value]);
     }
-    else if (res.available && 'value' in res) body = `<pre class="code-block success scroll-block">${esc(pretty(res.value))}</pre>`;
+    else if (res.available && 'value' in res) {                     // a text - maybe with JSON in it
+        body = `<pre class="code-block success scroll-block">${esc(pretty(res.value))}</pre><div id="rd-result-text-json"></div>`;
+    }
     else if (res.available) body = `<p class="rd-muted">Large result (${esc(res.size)} bytes) - the beginning:</p><pre class="code-block success scroll-block">${esc(res.preview)}</pre>`;
     else {
         const why = res.missing ? Object.entries(res.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : res.reason;
@@ -214,6 +216,8 @@ function renderResult(r) {
                  : res.from === 'leaves' ? 'From the tasks nothing depends on (the definition has no <code>result:</code>)' : '';
     document.getElementById('rd-result').innerHTML = (source ? `<p class="rd-muted">${source}</p>` : '') + body;
     holders.forEach(([id, value]) => jsonView(document.getElementById(id), value));
+    const textAnchor = document.getElementById('rd-result-text-json');
+    if (textAnchor) showEmbeddedJson(textAnchor, res.value);            // JSON inside a text result
 }
 
 function taskRow(t, errors, cls = '') {
@@ -397,7 +401,11 @@ async function loadReportTab() {
     panel.innerHTML = `<p class="rd-muted">The run's report - the same text as <code>gleitzeit report</code>.
                        <a href="${url}" target="_blank">Open as Markdown</a></p>
                        <div class="rd-markdown">${html}</div>`;
-    panel.querySelectorAll('.rd-md-code').forEach(el => codeView(el, codeBlocks[+el.dataset.block]));
+    panel.querySelectorAll('.rd-md-code').forEach(el => {
+        const text = codeBlocks[+el.dataset.block];
+        codeView(el, text);
+        try { showEmbeddedJson(el, JSON.parse(text)); } catch (e) { /* not JSON */ }
+    });
 }
 
 const LOADERS = {timeline: loadTimeline, history: loadHistory, logs: loadLogs, report: loadReportTab};

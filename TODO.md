@@ -69,11 +69,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 - **Several tool calls per round.** A model may ask for several tools at once
   (e.g. both lookups); the agent runs the first and the model asks again.
   Running them all in one round would save rounds.
-- **JSON inside a text, shown as JSON.** An agent's answer is often JSON in a
-  string - a Claude call's `stdout` ("```json\n[{\"de\": ...") - and the UI
-  shows it as one long escaped string. Recognise it (also in a ```json fence)
-  and show it as a highlighted JSON view below the raw text - in results,
-  inputs and the report.
 - **A visual layer for the S3 endpoints** - the archive (S3 / RustFS / MinIO)
   has no view in the UI yet: which endpoint and bucket are used, whether it is
   reachable, what has been archived (runs, blobs, sizes), browsing archived

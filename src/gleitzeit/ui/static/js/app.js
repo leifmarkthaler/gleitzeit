@@ -174,7 +174,50 @@ function highlightJson(root) {
         if (pre.id) holder.id = pre.id;
         pre.replaceWith(holder);
         codeView(holder, pre.textContent);
+        try { showEmbeddedJson(holder, JSON.parse(pre.textContent)); } catch (e) { /* not JSON after all */ }
     });
+}
+
+// JSON inside a text - an agent's answer ("```json\n[...]\n```", or the text is
+// JSON itself): the data, or undefined. Only lists and objects count.
+function jsonInText(text) {
+    if (typeof text !== 'string' || text.length < 2) return undefined;
+    const fence = text.match(/```(?:json)?\s*\n([\s\S]*?)\n?```/);
+    const candidates = fence ? [fence[1]] : [text.trim()];
+    for (const candidate of candidates) {
+        if (!/^[\[{]/.test(candidate.trim())) continue;
+        try {
+            const value = JSON.parse(candidate);
+            if (value !== null && typeof value === 'object') return value;
+        } catch (e) { /* not JSON */ }
+    }
+    return undefined;
+}
+
+// Below a JSON view: the JSON found in its text values (two levels deep, at most
+// three), each as its own view - the raw text stays as it is above.
+function showEmbeddedJson(holder, value) {
+    const found = [];
+    const visit = (v, path, depth) => {
+        if (found.length >= 3 || depth > 2) return;
+        if (typeof v === 'string') {
+            const data = jsonInText(v);
+            if (data !== undefined) found.push([path, data]);
+        } else if (v !== null && typeof v === 'object') {
+            for (const [k, x] of Object.entries(v)) visit(x, path ? `${path}.${k}` : k, depth + 1);
+        }
+    };
+    visit(value, '', 0);
+    for (const [path, data] of found) {
+        const label = document.createElement('p');
+        label.className = 'muted gz-embedded-label';
+        label.textContent = `${path || 'the text'} - JSON in the text:`;
+        const box = document.createElement('div');
+        box.className = 'gz-code';
+        holder.after(label, box);
+        holder = box;
+        codeView(box, JSON.stringify(data, null, 2));
+    }
 }
 
 function refreshCodeViews(root) {
