@@ -9,6 +9,7 @@
     </div>
 
     <div id="rd-page" hidden>
+        {% if not embed %}<a class="rd-back" href="/workflows?open={{ workflow_id|urlencode }}">← All workflows</a>{% endif %}
         <!-- Header: name, status, id, times; actions -->
         <header class="rd-header">
             <div class="rd-title">
@@ -158,10 +159,14 @@ function renderResult(r) {
     }
     const source = res.from === 'result' ? `From <code>result: ${esc(pretty(res.reference))}</code>`
                  : res.from === 'leaves' ? 'From the tasks nothing depends on (the definition has no <code>result:</code>)' : '';
-    document.getElementById('rd-result').innerHTML = (source ? `<p class="rd-muted">${source}</p>` : '') + body;
+    document.getElementById('rd-result').innerHTML = (source ? `<p class="rd-muted">${source}</p>` : '') +
+        `<div id="rd-result-box">${body}</div>`;
     holders.forEach(([id, value]) => jsonView(document.getElementById(id), value));
     const textAnchor = document.getElementById('rd-result-text-json');
     if (textAnchor) showEmbeddedJson(textAnchor, res.value);            // JSON inside a text result
+    // long: at a set height, Expand / Collapse; the value in its own tab (a large one has Open raw already)
+    collapsible(document.getElementById('rd-result-box'),
+                {link: res.available && 'value' in res ? `/workflows/${encodeURIComponent(RUN_ID)}/result` : null});
 }
 
 
@@ -316,7 +321,7 @@ async function loadTimeline() {
         return `<tr><td>${when(e.timestamp)}</td><td>${esc(label(e.type))}</td><td>${taskId && task ? taskLink(taskId, task) : esc(task)}</td><td class="rd-muted">${detail}</td></tr>`;
     }).join('');
     panel.innerHTML = events.length
-        ? `<table class="rd-table rd-events"><thead><tr><th>Time</th><th>Event</th><th>Task</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<div class="rd-scrollbox"><table class="rd-table rd-events"><thead><tr><th>Time</th><th>Event</th><th>Task</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>`
         : '<p class="rd-muted">No events.</p>';
 }
 
@@ -355,7 +360,7 @@ async function loadLogs() {
     const rows = logs.map(l => `<tr><td>${when(l.timestamp)}</td><td>${esc(l.level)}</td><td>${esc(l.component || '')}</td>
                                <td>${esc(l.message)}</td></tr>`).join('');
     panel.innerHTML = logs.length
-        ? `<table class="rd-table rd-events"><thead><tr><th>Time</th><th>Level</th><th>Component</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<div class="rd-scrollbox"><table class="rd-table rd-events"><thead><tr><th>Time</th><th>Level</th><th>Component</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table></div>`
         : '<p class="rd-muted">No log entries for this run.</p>';
 }
 

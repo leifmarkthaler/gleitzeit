@@ -88,7 +88,7 @@ function render() {
     }
     body.innerHTML = list.slice(0, shown).map(t => {
         const id = t.task_id, isOpen = open.has(id);
-        const run = t.workflow_id ? `<a href="/workflows/${esc(encodeURIComponent(t.workflow_id))}" onclick="event.stopPropagation()"
+        const run = t.workflow_id ? `<a href="/workflows?open=${esc(encodeURIComponent(t.workflow_id))}" onclick="event.stopPropagation()"
                      title="${esc(t.workflow_id)}">${esc(t.workflow_name || t.workflow_id.replace(/^workflow-/, '').slice(0, 8))}</a>` : '';
         return `<tr class="rl-row${isOpen ? ' open' : ''}" data-task="${esc(id)}">
               <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>

@@ -51,14 +51,31 @@ function listWhen(value) {
 const listBadge = s => `<span class="rl-badge ${esc(s)}">${esc((s || 'unknown').replace(/_/g, ' '))}</span>`;
 const idOf = w => w.workflow_id || w.id || '';
 
+// ?open=<run id> (from a task): that run, opened in the list
+let openOnLoad = new URLSearchParams(location.search).get('open');
+
 async function loadRuns() {
     try {
         const response = await fetch('/api/workflows/list?limit=1000', {cache: 'no-cache'});
         runs = (await response.json()).workflows || [];
+        if (openOnLoad) { openRequested(openOnLoad); openOnLoad = null; return; }
         render();
     } catch (e) {
         document.getElementById('rl-body').innerHTML = `<tr><td colspan="6" class="rl-muted">Runs not loaded: ${esc(e.message)}</td></tr>`;
     }
+}
+
+function openRequested(id) {
+    history.replaceState(null, '', '/workflows');
+    const run = runs.find(w => idOf(w) === id);
+    if (!run) { location.replace(`/workflows/${encodeURIComponent(id)}`); return; }   // older than the list: its page
+    if ((run.labels || []).includes('test')) document.getElementById('rl-show-test').checked = true;
+    const index = filtered().findIndex(w => idOf(w) === id);
+    shown = Math.max(PAGE, Math.ceil((index + 1) / PAGE) * PAGE);
+    open.add(id);
+    render();
+    const row = document.querySelector(`tr.rl-row[data-run="${CSS.escape(id)}"]`);
+    if (row) { row.scrollIntoView({block: 'start'}); window.scrollBy(0, -80); }
 }
 
 function filtered() {

@@ -256,3 +256,48 @@ function reportHeight(id) {
     const start = () => new ResizeObserver(report).observe(content());
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 }
+
+// A long view (a result) at a set height: "Expand" below it - or a click on its
+// faded end - shows it whole, "Collapse" sets it back. `link`: an "Open in tab"
+// address shown beside it (always). Re-checks when its content changes size.
+function collapsible(box, {maxRem = 32, link = null} = {}) {
+    if (!box || box.dataset.collapsible) return;
+    box.dataset.collapsible = '1';
+    box.classList.add('gz-collapsible', 'gz-collapsed');
+    box.style.setProperty('--gz-collapse-h', `${maxRem}rem`);
+    const fade = document.createElement('div');
+    fade.className = 'gz-collapse-fade';
+    fade.textContent = 'Click to expand';
+    box.appendChild(fade);
+    const bar = document.createElement('div');
+    bar.className = 'gz-collapse-bar';
+    const button = document.createElement('button');
+    button.className = 'btn btn-secondary btn-sm';
+    bar.appendChild(button);
+    if (link) bar.insertAdjacentHTML('beforeend', `<a href="${esc(link)}" target="_blank">Open in tab ↗</a>`);
+    box.after(bar);
+    const limit = () => maxRem * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    let tall = false;
+    const update = () => {
+        if (!box.offsetParent) return;                       // hidden (another tab): measured when shown
+        tall = box.scrollHeight > limit() + 24;
+        box.classList.toggle('gz-collapse-needed', tall);
+        button.hidden = !tall;
+        bar.hidden = !tall && !link;
+        button.textContent = box.classList.contains('gz-collapsed') ? 'Expand ▾' : 'Collapse ▴';
+    };
+    const set = collapsed => {
+        box.classList.toggle('gz-collapsed', collapsed);
+        update();
+        if (typeof refreshCodeViews === 'function') refreshCodeViews(box);
+        if (collapsed && box.getBoundingClientRect().top < 0) box.scrollIntoView({block: 'start'});
+    };
+    button.addEventListener('click', () => set(!box.classList.contains('gz-collapsed')));
+    fade.addEventListener('click', () => set(false));
+    const sizes = new ResizeObserver(update);
+    const watch = () => [...box.children].forEach(c => c !== fade && sizes.observe(c));
+    watch();
+    new MutationObserver(() => { watch(); update(); }).observe(box, {childList: true, subtree: true});
+    sizes.observe(box);
+    update();
+}

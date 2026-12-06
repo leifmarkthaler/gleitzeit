@@ -9,6 +9,7 @@
     </div>
 
     <div id="td-page" hidden>
+        {% if not embed %}<a class="rd-back" href="/tasks">← All tasks</a>{% endif %}
         <header class="rd-header">
             <div class="rd-title">
                 <h1 id="td-name">…</h1>
@@ -24,7 +25,7 @@
                     <button class="btn btn-secondary btn-sm" onclick="toggleMenu(event)" aria-label="More">⋯</button>
                     <div id="td-menu-items" class="rd-menu-items" hidden>
                         <button onclick="copyToClipboard(TASK_ID)">Copy task id</button>
-                        <a id="td-run-link">Open its run</a>
+                        <a id="td-run-link" onclick="go(this.href); return false;">Open its run</a>
                     </div>
                 </div>
             </div>
@@ -70,7 +71,8 @@ async function load() {
     document.getElementById('td-name').textContent = name;
     document.title = `${name} - Gleitzeit`;
     document.getElementById('td-status').innerHTML = badge(state.status);
-    document.getElementById('td-run-link').href = `/workflows/${encodeURIComponent(runId)}`;
+    const runInList = `/workflows?open=${encodeURIComponent(runId)}`;        // the list, the run opened in it
+    document.getElementById('td-run-link').href = runInList;
 
     // meta: id, type, run, position in a map / loop, times
     const run = await getJson(`/api/workflows/${encodeURIComponent(runId)}`);
@@ -82,7 +84,7 @@ async function load() {
     const duration = begin && end ? (serverTime(end) - serverTime(begin)) / 1000 : null;
     const parts = [`<code>${esc(TASK_ID)}</code><button onclick="copyToClipboard(TASK_ID)" title="Copy">⧉</button>`,
                    esc(node.type || (node.method || '').split('/')[0] || ''),
-                   `in <a href="/workflows/${esc(encodeURIComponent(runId))}">${esc(runName)}</a>`];
+                   `in <a href="${esc(runInList)}" onclick="go(this.href); return false;">${esc(runName)}</a>`];
     if (scope) parts.push(scope);
     if (begin) parts.push(`started ${when(begin)}`);
     if (duration !== null) parts.push(seconds(duration));
@@ -135,12 +137,14 @@ async function renderResult(state) {
         const box = document.getElementById('td-result-view');
         if (isData(value)) { codeView(box, text); showEmbeddedJson(box, value); }
         else { box.innerHTML = `<pre class="code-block success scroll-block">${esc(text)}</pre>`; showEmbeddedJson(box, value); }
+        collapsible(box, {link: `/tasks/${encodeURIComponent(TASK_ID)}/result`});
         return;
     }
     panel.innerHTML = `<p class="rd-muted">Large result (${esc(sizeText(size))}) - the beginning:</p>
         <div id="td-result-view"><pre class="code-block success scroll-block">${esc(text.slice(0, 2000))} …</pre></div>
         <p class="rd-full-actions">${size > 5 * 1024 * 1024 ? '<span class="rd-muted">Too large to show here - </span>'
             : `<button class="btn btn-secondary btn-sm" id="td-show-all">Show all (${esc(sizeText(size))})</button>`} ${raw}</p>`;
+    collapsible(document.getElementById('td-result-view'));         // Open raw is there already
     const button = document.getElementById('td-show-all');
     if (button) button.onclick = () => {
         const box = document.getElementById('td-result-view');
@@ -193,7 +197,7 @@ async function loadEvents() {
         return `<tr><td>${when(e.timestamp)}</td><td>${esc(label(e.event_type || e.type))}</td><td class="rd-muted">${detail}</td></tr>`;
     }).join('');
     document.getElementById('td-events').innerHTML = events.length
-        ? `<table class="rd-table rd-events"><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<div class="rd-scrollbox"><table class="rd-table rd-events"><thead><tr><th>Time</th><th>Event</th><th>Detail</th></tr></thead><tbody>${rows}</tbody></table></div>`
         : '<p class="rd-muted">No events.</p>';
 }
 
@@ -203,7 +207,7 @@ async function loadLogs() {
     const rows = logs.map(l => `<tr><td>${when(l.timestamp)}</td><td>${esc(l.level)}</td><td>${esc(l.component || '')}</td>
                                 <td>${esc(l.message)}</td></tr>`).join('');
     document.getElementById('td-logs').innerHTML = logs.length
-        ? `<table class="rd-table rd-events"><thead><tr><th>Time</th><th>Level</th><th>Component</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table>`
+        ? `<div class="rd-scrollbox"><table class="rd-table rd-events"><thead><tr><th>Time</th><th>Level</th><th>Component</th><th>Message</th></tr></thead><tbody>${rows}</tbody></table></div>`
         : '<p class="rd-muted">No log entries for this task.</p>';
 }
 

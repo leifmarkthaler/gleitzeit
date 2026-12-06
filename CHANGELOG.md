@@ -45,6 +45,14 @@
   Input / Attempts / Definition / Events / Logs; Retry, Replay task, Replay run
   from here (for a map or loop instance: from its map or loop). New
   `GET /tasks/{id}/definition`.
+- **Long views stay short.** A long result (run and task) is shown at a set
+  height: *Expand* - or a click on its faded end - shows it whole, *Collapse*
+  sets it back, *Open in tab* has the value on its own. Logs, the timeline and
+  a task's events scroll in their own box, the header stays.
+- **From a task to its run in the list**: the run link of a task (task page,
+  task list) opens the workflow list with that run opened in it
+  (`/workflows?open=<id>`); the run and task pages have a link back to their
+  list.
 - **The task list is new** - like the workflow list: search (task, run, id),
   status chips, the test suite's runs hidden unless asked, a row opens the task
   in place; each task with its run, type, duration and start (the same way
