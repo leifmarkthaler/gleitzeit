@@ -69,6 +69,20 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **Users, groups and namespaces** - for applications, agents and people.
+  Today there is one API token: whoever has it sees and does everything. To
+  come: identities (a person, an application, an agent - each with its own
+  token or login), groups, and namespaces - an application's runs, results,
+  archive and blobs kept apart from another's; permissions per namespace
+  (submit, read, replay, cancel, delete, add tasks, see file contents). The
+  identity is recorded where it acts: who submitted a run, who added tasks
+  (the commit's author - today free text), who replayed, retried, signalled
+  or approved (human approval). Agents get their own identity and limits, so
+  an agent can be allowed to add tasks to its runs but not to others'. The UI
+  shows and filters by namespace and user. Touches the API auth, the run
+  index (per namespace), the archive layout, the audit design
+  (docs/design/audit.md - who did what) and labels (which today stand in for
+  some of this).
 - **Refine the Agents tab so it generalises to agent work at large**
   (docs/features/agents.md, core/agents.py). Today it is derived from rules
   that fit the patterns we have: model methods, a list of agent programs, name
