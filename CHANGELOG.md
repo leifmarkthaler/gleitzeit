@@ -79,6 +79,11 @@
   task list) opens the workflow list with that run opened in it
   (`/workflows?open=<id>`); the run and task pages have a link back to their
   list.
+- **The workflow list shows Duration and Started** (like the task list); a
+  running run's duration counts up. The run list entries (`GET
+  /workflows/list`) carry `started_at`, `finished_at`, `duration_s` - one rule
+  with the report (`core/run_times.py`); archived runs too (older archive
+  summaries: from their tasks).
 - **The task list is new** - like the workflow list: search (task, run, id),
   status chips, the test suite's runs hidden unless asked, a row opens the task
   in place; each task with its run, type, duration and start (the same way

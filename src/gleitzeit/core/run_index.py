@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .sharding import default_sharding
 from . import run_graph
+from .run_times import run_times
 
 ARCHIVE_COUNTS = b"{shard:0}:archive:counts"
 
@@ -86,6 +87,7 @@ def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "status": manifest.get("status") or state.get("status") or "unknown",
         "submitted_at": manifest.get("submitted_at") or state.get("submitted_at") or "",
         "completed_at": manifest.get("completed_at") or "",
+        **run_times({**state, "submitted_at": manifest.get("submitted_at") or state.get("submitted_at")}),
         "archived_at": manifest.get("archived_at") or "",
         "replay_of": (manifest.get("lineage") or {}).get("replay_of") or "",
         "labels": labels_in(state),
@@ -200,6 +202,7 @@ async def _live_entry(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
         "name": state.get("name", ""), "status": state.get("status", "unknown"),
         "created_at": state.get("submitted_at", ""), "submitted_at": state.get("submitted_at", ""),
         "completed_at": state.get("completed_at", ""), "description": state.get("description", ""),
+        **run_times(state),                                   # started_at, finished_at, duration_s - as the report
         "replay_of": state.get("replay_of", ""), "labels": labels_in(state),
         "task_count": int(state.get("total_tasks") or 0),
         "progress": {"total": int(state.get("total_tasks") or 0),
@@ -217,12 +220,19 @@ async def _archived_summary(redis, workflow_id: str) -> Optional[Dict[str, Any]]
 def _archived_entry(summary: Dict[str, Any]) -> Dict[str, Any]:
     tasks = summary.get("tasks", [])
     count = lambda s: sum(1 for t in tasks if t.get("status") == s)
+    if "duration_s" in summary:
+        times = {k: summary.get(k) for k in ("started_at", "finished_at", "duration_s")}
+    else:                                                     # a summary from before 0.3.3
+        starts = sorted(t["executed_at"] for t in tasks if t.get("executed_at"))
+        times = run_times({"submitted_at": summary.get("submitted_at"), "started_at": starts[0] if starts else None,
+                           "completed_at": summary.get("completed_at")})
     return {
         "workflow_id": summary["workflow_id"], "archived": True,
         "name": summary.get("name", ""), "status": summary.get("status", "unknown"),
         "created_at": summary.get("submitted_at", ""), "submitted_at": summary.get("submitted_at", ""),
         "completed_at": summary.get("completed_at", ""), "description": "",
         "replay_of": summary.get("replay_of", ""), "labels": summary.get("labels") or [], "task_count": len(tasks),
+        **times,
         "progress": {"total": len(tasks), "completed": count("completed"), "failed": count("failed"),
                      "running": 0},
     }

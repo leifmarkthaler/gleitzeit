@@ -110,3 +110,34 @@ async def test_backfill_live(r):
 
 def test_timestamps_are_utc():
     assert RI.utc_timestamp("1970-01-01T00:00:10") == 10.0
+
+
+async def test_run_times_in_the_list_as_in_the_report(r):
+    """started_at, finished_at, duration_s - one rule (core/run_times.py) for the
+    report and the list: live, archived, and an archive summary from before 0.3.3."""
+    from gleitzeit.core.run_times import run_times
+    state = {"status": "failed", "name": "timed", "submitted_at": "2026-12-02T10:00:00",
+             "loaded_at": "2026-12-02T10:00:01", "failed_at": "2026-12-02T10:00:31.5", "total_tasks": "1"}
+    wf = "workflow-timed"
+    await r.hset(sh.get_workflow_key("state", wf), mapping=state)
+    await RI.index_live(r, wf, state["submitted_at"])
+    runs, _ = await RI.list_runs(r, 10)
+    live_entry = next(x for x in runs if x["workflow_id"] == wf)
+    expected = {"started_at": "2026-12-02T10:00:01", "finished_at": "2026-12-02T10:00:31.5", "duration_s": 31.5}
+    assert {k: live_entry[k] for k in expected} == expected == run_times(state)
+
+    await RI.index_archived(r, {"workflow_id": "workflow-arch-timed", "name": "a", "status": "completed",
+                                "submitted_at": "2026-12-02T09:00:00", "completed_at": "2026-12-02T09:00:10",
+                                "state": {"submitted_at": "2026-12-02T09:00:00", "started_at": "2026-12-02T09:00:02",
+                                          "completed_at": "2026-12-02T09:00:10"},
+                                "definition": {"tasks": []}, "tasks": []})
+    runs, _ = await RI.list_runs(r, 10)
+    arch = next(x for x in runs if x["workflow_id"] == "workflow-arch-timed")
+    assert (arch["started_at"], arch["duration_s"]) == ("2026-12-02T09:00:02", 10.0)
+
+    # a summary written before the times were stored: the first task's start, completed_at
+    old = {"workflow_id": "workflow-arch-old", "name": "o", "status": "completed",
+           "submitted_at": "2026-12-02T08:00:00", "completed_at": "2026-12-02T08:00:05", "labels": [],
+           "tasks": [{"task_id": "t1", "key": "t", "status": "completed", "executed_at": "2026-12-02T08:00:01"}]}
+    e = RI._archived_entry(old)
+    assert (e["started_at"], e["finished_at"], e["duration_s"]) == ("2026-12-02T08:00:01", "2026-12-02T08:00:05", 5.0)

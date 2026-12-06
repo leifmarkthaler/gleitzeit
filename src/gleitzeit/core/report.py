@@ -14,7 +14,7 @@ import json
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from . import replay, run_result
+from . import replay, run_result, run_times
 from .blobs import THRESHOLD, is_ref
 
 REPORT_FORMAT = 1
@@ -23,16 +23,7 @@ PREVIEW_CHARS = 2000
 ERROR_CHARS = 2000
 
 
-def _time(value) -> Optional[datetime]:
-    try:
-        return datetime.fromisoformat(str(value)) if value else None
-    except ValueError:
-        return None
-
-
-def _seconds(start, end) -> Optional[float]:
-    a, b = _time(start), _time(end)
-    return round((b - a).total_seconds(), 3) if a and b else None
+_seconds = run_times.seconds
 
 
 def _cut(text: Any, limit: int) -> str:
@@ -144,15 +135,13 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     if submitted is None:
         submitted = replay.submittable(definition) if definition else _refused(state)
 
-    finished = state.get("completed_at") or state.get("failed_at") or state.get("cancelled_at")
-    started = state.get("loaded_at") or state.get("started_at")
+    times = run_times.run_times(state)
     report = {
         "report": REPORT_FORMAT,
         "describes": {"head": chain[-1] if chain else None, "version": len(chain) - 1 if chain else None},
         "run": {"id": wf, "name": state.get("name") or definition.get("name"), "status": state.get("status"),
                 "submitted_at": state.get("submitted_at") or manifest.get("submitted_at"),
-                "started_at": started, "finished_at": finished,
-                "duration_s": _seconds(state.get("submitted_at") or started, finished),
+                **times,
                 "replay_of": state.get("replay_of"), "labels": _labels(state)},
         "definition": {"address": address,
                        "as_submitted": submitted},
