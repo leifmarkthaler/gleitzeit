@@ -78,7 +78,9 @@
   or S3 -: reachable, archived runs, blobs and run histories with count and
   size, retention, backup). `GET /system/overview`, `GET /system/storage`.
   The old page (handlers, processes, metrics) is gone; its addresses lead
-  here.
+  here. *Logs* is the System page's fourth tab now (out of the top bar;
+  `/logs` leads there); a worker's "entries in Logs" opens it searched for
+  that worker.
 - **The workflow and result lists hide test runs on the server**
   (`GET /workflows/list` has `exclude_label`): hidden in the browser among
   the newest 1000, they pushed the other runs out - after a test suite run
@@ -89,7 +91,8 @@
   row opens the whole message, stack trace, metadata and ids; search; test
   runs hidden unless asked - on the server (`GET /system/logs` has
   `exclude_label`), since they make up most entries; *Load older*. Each log
-  entry from the API names its run (`workflow_name`).
+  entry from the API names its run (`workflow_name`). Switching levels
+  quickly no longer shows a slower earlier answer.
 - **Lists read faster**: Results shows each run's status; times, sizes,
   durations and tokens are gray and smaller; short formats everywhere -
   durations `0.4s`, `13s`, `2m 1s`, `1h 3m`, times `12s ago`, `5m ago`,

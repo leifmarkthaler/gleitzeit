@@ -270,9 +270,9 @@ const go = url => { (window.top || window).location.href = url; };       // the 
 
 // An embedded page (in a list row) tells its parent how tall its content is - the
 // content's, not the document's: that never shrinks below the frame's own height.
-function reportHeight(id) {
+function reportHeight(id, selector = '.rd') {
     if (window.parent === window) return;
-    const content = () => document.querySelector('.rd');
+    const content = () => document.querySelector(selector);
     const report = () => window.parent.postMessage(
         {gzRun: id, height: Math.ceil(content().getBoundingClientRect().height) + 8}, location.origin);
     const start = () => new ResizeObserver(report).observe(content());

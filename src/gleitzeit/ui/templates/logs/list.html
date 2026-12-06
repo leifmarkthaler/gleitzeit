@@ -1,11 +1,12 @@
-{% extends "base.html" %}
+{% extends "base_embed.html" if embed else "base.html" %}
 
 {% block title %}Logs - Gleitzeit{% endblock %}
 
+{# The System page's Logs tab embeds this page (/logs?embed=1); /logs alone leads there. #}
 {% block content %}
-<div class="container rl">
+<div class="container rl{{ ' rl-embedded' if embed }}">
     <div class="rl-head">
-        <h1>Logs</h1>
+        {% if not embed %}<h1>Logs</h1>{% endif %}
         <div class="rl-tools">
             <input id="rl-search" type="search" placeholder="Search message, component, run or task" autocomplete="off">
             <label class="rl-check" title="Log entries of runs submitted by the test suite (label: test)">
@@ -35,6 +36,8 @@
 </div>
 
 <style>
+.rl-embedded { padding: 0 0 0.5rem; max-width: none; }
+.rl-embedded .rl-head { justify-content: flex-end; }
 .lg-table { table-layout: fixed; }
 .lg-table .rl-toggle-col { width: 3.25rem; }
 .lg-time-col { width: 8.5rem; }
@@ -65,9 +68,11 @@
 </style>
 
 <script>
+const EMBEDDED = {{ (embed or False)|tojson }};
+if (EMBEDDED) document.addEventListener('DOMContentLoaded', () => reportHeight('logs', '.rl'));   // the System page sizes its frame
 const PAGE = 200;                           // entries per level and load
 const ALL_LEVELS = ['ERROR', 'WARNING', 'INFO'];
-let entries = [], level = '', limit = PAGE, runs = new Map(), totals = {};
+let entries = [], level = '', limit = PAGE, totals = {};
 const open = new Set();
 
 // a log's time: milliseconds (a number, or - error entries - a text of digits)
@@ -80,14 +85,6 @@ function timeCell(ts) {
     const clock = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
     const text = d >= today ? clock : `${p(d.getMonth() + 1)}-${p(d.getDate())} ${clock}`;
     return `<span title="${esc(agoText(d.toISOString().replace('Z', '')))} - ${esc(d.toISOString())} UTC">${text}</span>`;
-}
-
-// run names and labels - a log entry carries only the run id
-async function loadRuns() {
-    try {
-        const data = await (await fetch('/api/workflows/list?limit=1000', {cache: 'no-cache'})).json();
-        runs = new Map((data.workflows || []).map(w => [w.workflow_id, w]));
-    } catch (e) { /* ids only */ }
 }
 
 async function loadCounts() {
@@ -112,15 +109,20 @@ async function fetchLevel(lv, n) {
     return (data.logs || []).map(l => ({...l, level: l.level || lv}));
 }
 
-// one level, or the merge of errors, warnings and info - newest first
+// one level, or the merge of errors, warnings and info - newest first. Only the
+// latest request counts: a slower earlier one (another chip) must not overwrite it.
+let loadSeq = 0;
 async function loadLogs() {
+    const seq = ++loadSeq;
     try {
         const levels = level ? [level] : ALL_LEVELS;
         const lists = await Promise.all(levels.map(lv => fetchLevel(lv, limit)));
+        if (seq !== loadSeq) return;
         entries = lists.flat().sort((a, b) => logTime(b.timestamp) - logTime(a.timestamp));
         if (!level) entries = entries.slice(0, limit);
         render();
     } catch (e) {
+        if (seq !== loadSeq) return;
         document.getElementById('rl-body').innerHTML = `<tr><td colspan="6" class="rl-muted">Logs not loaded: ${esc(e.message)}</td></tr>`;
     }
 }
@@ -128,7 +130,7 @@ function loadOlder() { limit += PAGE; loadLogs(); }
 
 function filtered() {
     const q = document.getElementById('rl-search').value.trim().toLowerCase();
-    return entries.filter(l => !q || [l.message, l.component, l.workflow_id, l.task_id, l.operation, l.workflow_name, (runs.get(l.workflow_id) || {}).name]
+    return entries.filter(l => !q || [l.message, l.component, l.workflow_id, l.task_id, l.operation, l.workflow_name]
                 .some(v => (v || '').toLowerCase().includes(q)));
 }
 const idOf = l => String(l.log_id || `${l.timestamp}-${l.component}`);
@@ -143,9 +145,9 @@ function render() {
         return;
     }
     body.innerHTML = list.map(l => {
-        const id = idOf(l), isOpen = open.has(id), run = runs.get(l.workflow_id);
+        const id = idOf(l), isOpen = open.has(id);
         const runCell = l.workflow_id
-            ? `<a href="/workflows?open=${esc(encodeURIComponent(l.workflow_id))}" onclick="event.stopPropagation()" title="${esc(l.workflow_id)}">${esc(l.workflow_name || (run && run.name) || l.workflow_id.replace(/^workflow-/, '').slice(0, 8))}</a>`
+            ? `<a href="/workflows?open=${esc(encodeURIComponent(l.workflow_id))}" onclick="event.stopPropagation()" title="${esc(l.workflow_id)}">${esc(l.workflow_name || l.workflow_id.replace(/^workflow-/, '').slice(0, 8))}</a>`
               + (l.task_id ? `<a class="lg-task" href="/tasks/${esc(encodeURIComponent(l.task_id))}" onclick="event.stopPropagation()" title="task ${esc(l.task_id)}">${esc(String(l.task_id).slice(0, 8))}</a>` : '')
             : '<span class="rl-muted">-</span>';
         return `<tr class="rl-row lg-row ${esc(l.level)}${isOpen ? ' open' : ''}" data-log="${esc(id)}">
@@ -203,7 +205,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const q = sessionStorage.getItem('gz-log-search');
         if (q) { document.getElementById('rl-search').value = q; sessionStorage.removeItem('gz-log-search'); }
     } catch (e) { /* no search */ }
-    await loadRuns(); loadCounts(); loadLogs();
+    loadCounts(); loadLogs();
 });
 </script>
 {% endblock %}

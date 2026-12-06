@@ -14,10 +14,12 @@
         <button data-tab="overview">Overview</button>
         <button data-tab="workers">Workers <span class="rd-count" id="sy-worker-count"></span></button>
         <button data-tab="storage">Storage</button>
+        <button data-tab="logs">Logs</button>
     </nav>
     <section class="rd-card rd-panel" data-panel="overview" id="sy-overview"><p class="rd-muted">Loading…</p></section>
     <section class="rd-card rd-panel" data-panel="workers" id="sy-workers" hidden><p class="rd-muted">Loading…</p></section>
     <section class="rd-card rd-panel" data-panel="storage" id="sy-storage" hidden><p class="rd-muted">Loading…</p></section>
+    <section class="rd-card rd-panel" data-panel="logs" id="sy-logs" hidden></section>
 </div>
 
 <style>
@@ -41,6 +43,7 @@
 .sy-gone td { color: var(--text-tertiary, #94a3b8); }
 .sy-detail > td { white-space: normal !important; background: #f4f4f5; box-shadow: inset 3px 0 0 var(--primary-color); padding: 0.5rem 1rem 0.75rem 2.4rem !important; }
 .sy-wrow { cursor: pointer; }
+#sy-logs iframe { width: 100%; border: 0; height: 40rem; display: block; background: transparent; }
 .sy-wrow.open { background: #f4f4f5; }
 </style>
 
@@ -119,7 +122,7 @@ function renderWorkers() {
                 <dt>Process</dt><dd>${w.pid ? `pid ${esc(w.pid)}` : '-'}${gone ? ' - no longer running (an entry left behind)' : ''}</dd>
                 <dt>Shards</dt><dd>${esc((w.shards || []).join(', ') || '-')}</dd>
                 <dt>Started</dt><dd>${when(w.started_at)}</dd>
-                <dt>Its log</dt><dd><a href="/logs" onclick="sessionStorage.setItem('gz-log-search', ${esc(JSON.stringify(w.worker_type || ''))})">${esc(w.worker_type || 'worker')} entries on the Logs page</a></dd>
+                <dt>Its log</dt><dd><a href="#logs" onclick="return showLogsFor(${esc(JSON.stringify(w.worker_type || ''))})">${esc(w.worker_type || 'worker')} entries in Logs</a></dd>
               </dl></td></tr>` : '');
     }).join('');
     document.getElementById('sy-workers').innerHTML = WORKERS.length
@@ -168,7 +171,25 @@ async function loadStorage() {
     panel.innerHTML = html;
 }
 
-const LOADERS = {overview: loadOverview, workers: loadWorkers, storage: loadStorage};
+// ---- Logs: the Logs page, embedded (it grows with its content)
+async function loadLogsTab() {
+    const panel = document.getElementById('sy-logs');
+    panel.innerHTML = '<iframe src="/logs?embed=1" title="Logs"></iframe>';
+}
+window.addEventListener('message', event => {
+    if (event.origin !== location.origin || !event.data || event.data.gzRun !== 'logs') return;
+    const frame = document.querySelector('#sy-logs iframe');
+    if (frame) frame.style.height = `${Math.max(300, event.data.height)}px`;
+});
+// a worker's entries: the Logs tab, searched for its type
+function showLogsFor(term) {
+    try { sessionStorage.setItem('gz-log-search', term); } catch (e) { /* no search */ }
+    loaded.logs = false;                   // the frame is loaded again - it reads the search on load
+    showTab('logs');
+    return false;
+}
+
+const LOADERS = {overview: loadOverview, workers: loadWorkers, storage: loadStorage, logs: loadLogsTab};
 function showTab(name) {
     document.querySelectorAll('#sy-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.rd-panel').forEach(p => p.hidden = p.dataset.panel !== name);

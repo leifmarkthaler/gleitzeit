@@ -263,9 +263,13 @@ async def tasks_list(request: Request):
 
 
 @app.get("/logs", response_class=HTMLResponse)
-async def logs_list(request: Request):
-    """Logs list page"""
+async def logs_list(request: Request, embed: bool = False):
+    """The log - a tab of the System page, which embeds it (embed=1); /logs
+    alone leads there"""
+    if not embed:
+        return RedirectResponse(url="/system#logs", status_code=302)
     context = await get_base_context(request)
+    context["embed"] = True
     return templates.TemplateResponse(request, "logs/list.html", context)
 
 

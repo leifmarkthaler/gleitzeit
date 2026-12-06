@@ -22,7 +22,6 @@
                 <a href="/workflows" class="nav-link {% if 'workflows' in path and not on_results %}active{% endif %}">Workflows</a>
                 <a href="/tasks" class="nav-link {% if 'tasks' in path and not on_results %}active{% endif %}">Tasks</a>
                 <a href="/agents" class="nav-link {% if path.startswith('/agents') %}active{% endif %}">Agents</a>
-                <a href="/logs" class="nav-link {% if 'logs' in request.url.path %}active{% endif %}">Logs</a>
                 <a href="/system" class="nav-link {% if path.startswith('/system') %}active{% endif %}">System</a>
                 <div class="nav-divider"></div>
                 <span class="nav-status">
