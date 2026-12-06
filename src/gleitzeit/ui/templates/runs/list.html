@@ -88,8 +88,9 @@
 
 <script>
 const PAGE = 25;
-const RUNNING = ['running', 'pending', 'waiting', 'queued', 'submitted', 'loaded', 'scheduled', 'retrying'];
-const GROUPS = {completed: ['completed', 'completed_with_skips'], running: RUNNING, failed: ['failed'], cancelled: ['cancelled']};
+const RUNNING = {{ WORKFLOW_ACTIVE|tojson }};     // core/statuses.py
+const GROUPS = {completed: ['completed', 'completed_with_skips'], running: RUNNING,
+                failed: ['failed', 'completed_with_failures'], cancelled: ['cancelled']};
 let runs = [], shown = PAGE, status = '';
 const open = new Set();
 

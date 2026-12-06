@@ -131,7 +131,7 @@ if (EMBEDDED && window.parent !== window) {
     document.addEventListener('DOMContentLoaded', () => new ResizeObserver(report).observe(content()));
 }
 const go = url => { (window.top || window).location.href = url; };     // navigate the whole window
-const FINAL = ['completed', 'completed_with_skips', 'failed', 'cancelled'];
+const FINAL = {{ WORKFLOW_FINAL|tojson }};       // core/statuses.py - no copy here
 let REPORT = null;
 const loaded = {};
 
