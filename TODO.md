@@ -61,6 +61,12 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **Workflows that are easy to write** (draft: docs/design/authoring.md) -
+  model calls as prompt functions with `returns="json"` (no glue tasks, no
+  `name=` everywhere, one line to switch the model), conditions as lambdas
+  checked at build time, loops that carry a plain value. Step 2 of the
+  playground would shrink from 70 to about 35 lines - below the CrewAI
+  version. If it is not easy to write, people will not use it.
 - **Users, groups and namespaces** - for applications, agents and people.
   Today there is one API token: whoever has it sees and does everything. To
   come: identities (a person, an application, an agent - each with its own
