@@ -69,6 +69,17 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **Refine the Agents tab so it generalises to agent work at large**
+  (docs/features/agents.md, core/agents.py). Today it is derived from rules
+  that fit the patterns we have: model methods, a list of agent programs, name
+  patterns, loops as rounds. To revisit: a way for a workflow to say what is an
+  agent and which tasks are its tools (instead of guessing from names and
+  programs); agents that are services (HTTP), Python tasks calling models, or
+  sub-workflows; multi-agent patterns (debate, supervisor, handoffs) shown as
+  who talked to whom, not only as a list; token counts and models from agent
+  CLIs (claude --output-format json, ...); costs; grouping beyond loops (a
+  map of agents, a planner and what it planned). Builds on the audit design
+  below.
 - **What a run did - executions, files, agents** (draft:
   docs/design/audit.md). Every attempt's execution record (shell first: the
   command as executed, cwd, env names, exit code, full output - also of
