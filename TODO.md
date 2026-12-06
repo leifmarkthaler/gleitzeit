@@ -46,14 +46,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   item being a list) is refused at submit with a misleading message ("map
   takes its items from 'item' - add depends_on: [item]"). Support it, or say
   that it is not supported (a literal list `["${item}", ...]` works).
-- **Check the Claude Code review's findings** (examples/agentic/
-  claude_code_review.py on src/gleitzeit/core): `restart_process` restarts a
-  worker without its original env / cwd; `os.killpg` after the leader was
-  reaped. Each: confirm,
-  then fix with a test. (`retry:` values, the token file, `put_ref`, archive GC: fixed in 0.3.2.)
-
-## Configuration and docs
-
 - The shipped gleitzeit.yaml still has keys nothing reads (listed under "Not
   read" in docs/configuration.md) - remove them or make them work.
 

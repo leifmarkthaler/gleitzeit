@@ -27,6 +27,15 @@
   data and removed from Redis. The sweep now takes two passes: what a pass
   finds unreferenced is deleted by the next one, if still unreferenced.
   Unreferenced data is therefore removed a day later than before.
+- **Stopping a worker that had already exited could kill another process
+  group.** `gleitzeit serve` signals a worker's whole process group (to reach
+  its children). For a worker that had exited, it signalled the group of its
+  old PID - which may belong to another process by then, e.g. another worker
+  (each leads its own group). Now a group is only signalled while the PID is
+  free - then it holds only the worker's leftovers.
+- `restart_process` (process manager) restarted a process without the
+  environment and working directory it was started with (unused by Gleitzeit
+  itself - workers are restarted with their full settings).
 
 ### Changed
 

@@ -55,6 +55,8 @@ class ProcessInfo:
     log_file: Optional[Path] = None
     started_at: datetime = None
     port: Optional[int] = None
+    env: Optional[Dict[str, str]] = None      # as given to start_process - restart uses them again
+    cwd: Optional[Path] = None
 
 
 class AsyncProcessManager:
@@ -213,7 +215,9 @@ class AsyncProcessManager:
                 process=process,
                 log_file=log_file if self.file_logging_enabled else None,
                 started_at=datetime.now(),
-                port=port
+                port=port,
+                env=dict(env) if env else None,
+                cwd=cwd,
             )
 
             # Start streaming output only if file logging is enabled (this prevents deadlock!)
@@ -256,6 +260,13 @@ class AsyncProcessManager:
         such as subprocess-pool executors or uvicorn reloaders, which would otherwise
         be orphaned.
         """
+        if info.process is not None and info.process.returncode is not None and AsyncProcessManager._pid_in_use(info.pid):
+            # The process has exited and been reaped, and its PID belongs to another
+            # process now - which may lead a process group of that number (every
+            # worker does). Signalling "the group" would hit it. While the PID is
+            # free, a group of that number can only be this process's leftovers.
+            logger.debug(f"{info.name}: PID {info.pid} is in use by another process - not signalling its group")
+            return
         try:
             os.killpg(info.pid, sig)
         except ProcessLookupError:
@@ -266,6 +277,16 @@ class AsyncProcessManager:
                 info.process.send_signal(sig)
             except ProcessLookupError:
                 pass
+
+    @staticmethod
+    def _pid_in_use(pid: int) -> bool:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True                       # exists, someone else's
+        return True
 
     async def stop_process(self, name: str, timeout: float = 10.0) -> bool:
         """Stop a process (and its process group) gracefully, killing it after `timeout`."""
@@ -404,15 +425,14 @@ class AsyncProcessManager:
             return False
 
         info = self.processes[name]
-        command = info.command
-        port = info.port
 
         # Stop it first
         await self.stop_process(name)
 
-        # Start it again
+        # Start it again - with the environment and directory it was started with
+        # (they used to be dropped)
         try:
-            await self.start_process(name, command, port=port)
+            await self.start_process(name, info.command, env=info.env, port=info.port, cwd=info.cwd)
             return True
         except Exception as e:
             logger.error(f"Failed to restart {name}: {e}")
