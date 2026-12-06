@@ -11,7 +11,7 @@ and transparency should enjoy using it.
 Built on Redis, with a git-like run graph for replay and audit, and
 S3-compatible storage for persistence.
 
-**Version:** 0.3.1
+**Version:** 0.3.2
 **Python:** 3.11+
 **License:** MIT
 
@@ -89,7 +89,7 @@ archive) in containers, started and checked; it prints the URLs and the API
 token:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.3.1/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.3.2/scripts/install-docker.sh | sh
 ```
 
 With the package installed, `gleitzeit docker init --up` writes the same setup
@@ -274,4 +274,4 @@ MIT - see LICENSE.
 
 ---
 
-**Version 0.3.1**
+**Version 0.3.2**

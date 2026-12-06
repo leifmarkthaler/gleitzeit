@@ -1,6 +1,22 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
+
+Fixes: the findings of a code review of the core (each reproduced, then fixed
+with a test) - the token file, the archive's ref and clean-up, process
+groups, `retry:` values; a nested map over the outer element; no WebSocket
+log noise; a shipped configuration without settings that did nothing. The RAG
+example checks every quote against its source and records the index's
+lineage.
+
+**Upgrading:**
+- `retry:` values are checked at submit: a workflow with e.g. `delay: "ten"`,
+  `jitter: "yes"` or both `max_attempts` and `max_retries` is refused (it used
+  to be accepted and broke or changed the retry at run time).
+- Settings removed from the shipped gleitzeit.yaml did nothing before either;
+  a file of your own that has them still works. If a worker sets
+  `enabled_task_types`, remove it (docs/configuration.md).
+- The archive clean-up deletes unreferenced data one pass (a day) later.
 
 ### Fixed
 
