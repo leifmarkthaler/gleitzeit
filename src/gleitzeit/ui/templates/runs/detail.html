@@ -110,6 +110,11 @@
 .rd-menu-items > *:hover { background: var(--bg-secondary); }
 .rd-menu-items .rd-danger { color: var(--error-color); }
 .rd .CodeMirror { height: auto; border: 1px solid var(--border-color, #e2e8f0); border-radius: 0.375rem; font-size: 0.85rem; }
+/* JSON: keys and values in different colours (CodeMirror marks keys "property") */
+.rd .cm-s-default .cm-string.cm-property { color: #1e40af; }         /* keys */
+.rd .cm-s-default .cm-string { color: #047857; }                     /* text values */
+.rd .cm-s-default .cm-number { color: #7c3aed; }                     /* numbers */
+.rd .cm-s-default .cm-atom { color: #b45309; }                       /* true, false, null */
 .rd-markdown h2 { font-size: 1.3rem; margin: 0.5rem 0 0.75rem; }
 .rd-markdown h3 { font-size: 1.05rem; margin: 1.5rem 0 0.5rem; }
 .rd-markdown p { margin: 0.4rem 0; }
