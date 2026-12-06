@@ -201,21 +201,42 @@ function renderErrors(r) {
         }).join('') + (errors.length > 5 ? `<p class="rd-muted">and ${errors.length - 5} more - see Tasks</p>` : '');
 }
 
+// JSON read-only in CodeMirror: highlighted (keys and values in their colours),
+// line numbers, as tall as the content. Views drawn while their tab is hidden
+// are refreshed when it is shown.
+const codeViews = {};
+function jsonView(element, value, tab) {
+    const view = CodeMirror(element, {
+        value: JSON.stringify(value, null, 2), mode: {name: 'javascript', json: true},
+        readOnly: true, lineNumbers: true, lineWrapping: true, viewportMargin: Infinity,
+    });
+    (codeViews[tab] = codeViews[tab] || []).push(view);
+    return view;
+}
+const isData = v => v !== null && typeof v === 'object';
+
 function renderResult(r) {
     const res = r.result || {};
+    codeViews.result = [];
+    const holders = [];                              // [element id, value]: JSON, filled in below
     let body;
-    if (res.available && 'value' in res) body = `<pre class="code-block success scroll-block">${esc(pretty(res.value))}</pre>`;
+    if (res.available && 'value' in res && isData(res.value)) {
+        body = '<div id="rd-result-code"></div>'; holders.push(['rd-result-code', res.value]);
+    }
+    else if (res.available && 'value' in res) body = `<pre class="code-block success scroll-block">${esc(pretty(res.value))}</pre>`;
     else if (res.available) body = `<p class="rd-muted">Large result (${esc(res.size)} bytes) - the beginning:</p><pre class="code-block success scroll-block">${esc(res.preview)}</pre>`;
     else {
         const why = res.missing ? Object.entries(res.missing).map(([k, v]) => `${k}: ${v}`).join('; ') : res.reason;
         body = `<p>Not available: ${esc(why)}</p>`;
         if (res.value && Object.values(res.value).some(v => v !== null)) {
-            body += `<p class="rd-muted">Available parts:</p><pre class="code-block scroll-block">${esc(pretty(res.value))}</pre>`;
+            body += '<p class="rd-muted">Available parts:</p><div id="rd-result-parts"></div>';
+            holders.push(['rd-result-parts', res.value]);
         }
     }
     const source = res.from === 'result' ? `From <code>result: ${esc(pretty(res.reference))}</code>`
                  : res.from === 'leaves' ? 'From the tasks nothing depends on (the definition has no <code>result:</code>)' : '';
-    document.getElementById('rd-result').innerHTML = body + (source ? `<p class="rd-muted">${source}</p>` : '');
+    document.getElementById('rd-result').innerHTML = (source ? `<p class="rd-muted">${source}</p>` : '') + body;
+    holders.forEach(([id, value]) => jsonView(document.getElementById(id), value, 'result'));
 }
 
 function taskRow(t, errors, cls = '') {
@@ -263,18 +284,14 @@ function setGroup(name, open) {
 }
 function toggleGroup(name) { setGroup(name, !openGroups[name]); }
 
-let definitionView = null;
 function renderDefinition(r) {
     const d = r.definition || {};
     const panel = document.getElementById('rd-definition');
     if (!d.as_submitted) { panel.innerHTML = '<p class="rd-muted">Not available.</p>'; return; }
     panel.innerHTML = `<p class="rd-muted">As submitted${d.address ? ` - <code title="${esc(d.address)}">${esc(d.address.slice(0, 19))}…</code> (content address)` : ''}</p>
                        <div id="rd-definition-code"></div>`;
-    // read-only, highlighted, as tall as the definition (no scrollbar)
-    definitionView = CodeMirror(document.getElementById('rd-definition-code'), {
-        value: JSON.stringify(d.as_submitted, null, 2), mode: {name: 'javascript', json: true},
-        readOnly: true, lineNumbers: true, lineWrapping: true, viewportMargin: Infinity,
-    });
+    codeViews.definition = [];
+    jsonView(document.getElementById('rd-definition-code'), d.as_submitted, 'definition');
 }
 
 async function loadTimeline() {
@@ -404,7 +421,7 @@ function showTab(name) {
     document.querySelectorAll('#rd-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.rd-panel').forEach(p => p.hidden = p.dataset.panel !== name);
     if (LOADERS[name] && !loaded[name]) { loaded[name] = true; LOADERS[name]().catch(e => console.error(e)); }
-    if (name === 'definition' && definitionView) definitionView.refresh();   // drawn while hidden
+    (codeViews[name] || []).forEach(view => view.refresh());              // drawn while hidden
     history.replaceState(null, '', `#${name}`);
 }
 document.querySelectorAll('#rd-tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
