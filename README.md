@@ -13,7 +13,9 @@ S3-compatible storage for persistence.
 
 **Version:** 0.3.2
 **Python:** 3.11+
-**License:** MIT
+**License:** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use,
+research and noncommercial organisations; commercial use on request (see
+[License](#license))
 
 ---
 
@@ -270,7 +272,21 @@ gleitzeit serve --dev-mode           # auto-reload
 
 ## License
 
-MIT - see LICENSE.
+From 0.4.0, Gleitzeit is licensed under the
+[PolyForm Noncommercial License 1.0.0](LICENSE) - source-available, free for
+noncommercial use. Versions up to 0.3.2 remain under the MIT license they were
+released with.
+
+| Use | |
+|---|---|
+| Personal - research, experiments, study, hobby projects, without an anticipated commercial application | free |
+| Universities and schools, public research organisations, charities, public safety and health organisations, environmental organisations, government institutions | free |
+| Commercial use - in or for a company, also internally and for evaluation | needs a commercial license |
+
+**Commercial licenses** are available on request: open a
+[commercial license request](https://github.com/leifmarkthaler/gleitzeit/issues/new?template=commercial-license.md)
+on GitHub. Whether an organisation counts as noncommercial (a hospital, for
+instance, depends on who runs it) - ask the same way if in doubt.
 
 ---
 

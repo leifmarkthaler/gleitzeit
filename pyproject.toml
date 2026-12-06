@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64", "wheel"]
+requires = ["setuptools>=77", "wheel"]     # 77: the license as an SPDX expression (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,12 +8,12 @@ version = "0.3.2"
 description = "Event-driven workflow orchestration system with distributed task execution"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "MIT"}
+license = "PolyForm-Noncommercial-1.0.0"       # from 0.4.0; versions up to 0.3.2 are MIT
+license-files = ["LICENSE"]
 authors = [{name = "Leif Markthaler"}]
 keywords = ["workflow", "orchestration", "redis", "llm", "ollama", "automation"]
 classifiers = [
     "Development Status :: 3 - Alpha",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",

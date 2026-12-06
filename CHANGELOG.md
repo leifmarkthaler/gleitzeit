@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### License
+
+- **From 0.4.0, Gleitzeit is licensed under the PolyForm Noncommercial
+  License 1.0.0** (it was MIT). Free for personal use - research,
+  experiments, study, hobby projects - and for noncommercial organisations
+  (universities, public research, charities, public health and safety,
+  government); commercial use needs a commercial license, on request via
+  GitHub (README, *License*). Versions up to 0.3.2 remain MIT. The package
+  metadata names the license as `PolyForm-Noncommercial-1.0.0` (SPDX) and
+  ships the LICENSE file.
+
 ### Added
 
 - **A run's result and its report.** `result:` in a definition says what the
