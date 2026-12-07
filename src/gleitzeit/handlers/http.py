@@ -20,6 +20,19 @@ from ..core.errors import GleitzeitError, ErrorCode
 
 logger = logging.getLogger(__name__)
 
+# A rate limit shared by every worker, on every machine: the next free start
+# time per key, reserved atomically in Redis - on Redis's clock, so machines
+# whose clocks differ agree. Returns how long the caller waits (microseconds).
+_RESERVE_START_LUA = """
+local interval = tonumber(ARGV[1])
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000000 + tonumber(t[2])
+local start = math.max(now, tonumber(redis.call('GET', KEYS[1]) or '0'))
+redis.call('SET', KEYS[1], start + interval, 'PX', math.ceil((start + interval - now) / 1000) + 1000)
+return start - now
+"""
+RATE_LIMIT_PREFIX = "gleitzeit:ratelimit:"
+
 
 class HttpMethod(str, Enum):
     """HTTP methods"""
@@ -53,6 +66,13 @@ class HttpHandler(BaseHandler):
         super().__init__(config)
         self._session: Optional[aiohttp.ClientSession] = None
         self._rate_limiters: Dict[str, Dict[str, Any]] = {}       # key -> {lock, next start}
+        self._redis = None                 # set by the worker: rate limits shared by all workers
+        self._shared_limit_failed = False
+
+    def attach_redis(self, redis) -> None:
+        """The worker's Redis - `rate_limit` then holds across all workers and
+        machines (without it: per worker process)."""
+        self._redis = redis
 
     @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
@@ -320,13 +340,27 @@ class HttpHandler(BaseHandler):
         if 'rate_limit' not in params:
             return
 
-        rate_limit = params['rate_limit']  # requests per second (per worker process)
+        rate_limit = params['rate_limit']  # requests per second - across all workers
         rate_limit_key = params.get('rate_limit_key', params['url'])
         if not isinstance(rate_limit, (int, float)) or isinstance(rate_limit, bool) or rate_limit <= 0:
             raise GleitzeitError("rate_limit must be a number > 0 (requests per second)",
                                  code=ErrorCode.TASK_PARAMETER_ERROR, data={'rate_limit': rate_limit})
 
-        # Requests to one key start at least 1/rate_limit seconds apart: each
+        if self._redis is not None:
+            try:
+                wait_us = await self._redis.eval(_RESERVE_START_LUA, 1, RATE_LIMIT_PREFIX + str(rate_limit_key),
+                                                 int(1_000_000 / rate_limit))
+                if wait_us > 0:
+                    await asyncio.sleep(wait_us / 1_000_000)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:                  # Redis unreachable: limit this process at least
+                if not self._shared_limit_failed:
+                    logger.warning(f"Shared rate limit unavailable ({e}) - limiting per worker process")
+                    self._shared_limit_failed = True
+
+        # Per process (no Redis): requests to one key start at least 1/rate_limit seconds apart: each
         # reserves the next free start time. (A semaphore of rate_limit slots,
         # each held 1/rate_limit s, let rate_limit**2 requests start per second.)
         limiter = self._rate_limiters.setdefault(rate_limit_key, {"lock": asyncio.Lock(), "next": 0.0})

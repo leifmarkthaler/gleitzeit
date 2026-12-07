@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- **`rate_limit` holds across all workers.** An HTTP task's `rate_limit` (requests
+  per second per `rate_limit_key`) was kept in each worker process: with N
+  workers the API saw N times the limit, so it had to be divided by hand. The
+  next free start time is now reserved in Redis, on Redis's clock - one limit
+  for every worker on every machine (if Redis cannot be reached, per process
+  as before). Found fetching papers from PubMed (NCBI allows 3 requests/s).
+
 ### Fixed
 
 - **A replay did not see a changed map or loop body.** Whether a task changed

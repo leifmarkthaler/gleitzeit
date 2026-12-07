@@ -423,3 +423,65 @@ class TestHttpHandler:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+# ---------------------------------------------------------------- a rate limit shared by all workers
+
+def _rate_task(key, rate=4):
+    return Task(id="t", name="call", protocol="http/v1", method="http/get",
+                params={"url": "https://api.example.com/x", "rate_limit": rate, "rate_limit_key": key})
+
+
+@pytest_asyncio.fixture
+async def shared_redis():
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    r = aioredis.from_url(REDIS_URL, db=15)                      # a running `serve` uses database 0
+    await r.flushdb()
+    yield r
+    await r.flushdb()
+    await r.aclose()
+
+
+@pytest.mark.redis
+async def test_the_rate_limit_holds_across_worker_processes(shared_redis):
+    """Two handlers - two worker processes - with one limit: 4/s together.
+    It was per process: with N workers the API saw N times the limit."""
+    first, second = HttpHandler(), HttpHandler()
+    first.attach_redis(shared_redis)
+    second.attach_redis(shared_redis)
+    loop = asyncio.get_running_loop()
+    starts = []
+
+    async def call(handler):
+        await handler._apply_rate_limit(_rate_task("shared-api"))
+        starts.append(loop.time())
+    t0 = loop.time()
+    await asyncio.gather(*(call(first if i % 2 else second) for i in range(8)))
+    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:])]
+    assert min(gaps) >= 0.2                     # 1/4 s apart, minus scheduling slack
+    assert sorted(starts)[-1] - t0 >= 7 * 0.24  # 8 starts at 4/s: the last after ~1.75 s
+    assert await shared_redis.exists("gleitzeit:ratelimit:shared-api")
+
+
+@pytest.mark.redis
+async def test_different_keys_do_not_wait_for_each_other(shared_redis):
+    handler = HttpHandler()
+    handler.attach_redis(shared_redis)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    await asyncio.gather(*(handler._apply_rate_limit(_rate_task(f"api-{i}", rate=1)) for i in range(5)))
+    assert loop.time() - t0 < 0.5
+
+
+async def test_without_redis_the_limit_is_per_process():
+    class Broken:
+        async def eval(self, *args):
+            raise ConnectionError("Redis is down")
+    handler = HttpHandler()
+    handler.attach_redis(Broken())
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+    for _ in range(3):
+        await handler._apply_rate_limit(_rate_task("down", rate=5))
+    assert loop.time() - t0 >= 2 * 0.19                         # still limited - in this process
+    assert handler._shared_limit_failed is True

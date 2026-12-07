@@ -150,6 +150,11 @@ class TaskExecutionWorker(BaseWorker):
         logger.info(f"TaskExecutionWorker initialized with enabled types: {self.enabled_types}")
         logger.info(f"Available handlers: {list(self.handlers.keys())}")
 
+        # Handlers that coordinate across workers (a shared rate limit) get Redis
+        for handler in self.handlers.values():
+            if hasattr(handler, 'attach_redis'):
+                handler.attach_redis(self.redis)
+
         # Initialize handlers that support async initialization
         for protocol, handler in self.handlers.items():
             if hasattr(handler, 'async_init'):
