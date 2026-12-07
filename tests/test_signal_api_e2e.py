@@ -14,13 +14,17 @@ from test_e2e import finish, py, sig
 pytestmark = pytest.mark.api
 
 
-async def _waiting(c, wf):
+async def _waiting(c, wf, task="approve"):
+    """Until the task waits for its signal - the run is "waiting" as soon as the
+    task is dispatched, a moment before the task is registered for the signal
+    (a signal sent then is kept, but reaches no waiting task yet)."""
     status = None
     for _ in range(240):                     # under the suite's load (8 processes) it can take a while
-        if (status := getattr(await c.get_workflow_status(wf), "status", None)) == "waiting":
+        tasks = {t["name"]: t for t in await c.get_workflow_tasks(wf)}
+        if (status := (tasks.get(task) or {}).get("status")) == "waiting":
             return
         await asyncio.sleep(0.25)
-    raise AssertionError(f"not waiting after 60 s: {status}")
+    raise AssertionError(f"{task} not waiting after 60 s: {status}")
 
 
 def _approval(name):

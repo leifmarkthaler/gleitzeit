@@ -19,6 +19,9 @@ them by hash into an input folder (`input_dir` / `GLEITZEIT_INPUT_DIR`,
 <task>/<name>) - from S3 on any machine - and records which it read
 (`input_files`: task, name, sha256). A pattern without a file fails the task.
 
+HTTP uploads: `body_file: "render/report.pdf"` sends one file as the request
+body, `files: [...]` on an HTTP task sends them as multipart/form-data.
+
 Images for models: an Ollama or OpenAI-compatible task lists the images it
 looks at - `images: ["scan/*.png"]`, the same sources - and gets them with
 its prompt (Ollama: `images`, OpenAI: `image_url` parts). Recorded like files.
@@ -36,7 +39,7 @@ from .archive import FileSystemStore, ObjectStore, archive_settings, archive_sto
 PROTOCOLS = ("python/v1", "shell/v1", "http/v1")      # the tasks that get an output folder
 OUTPUT_PARAM = "_output_dir"                            # how the worker hands it to the handler
 ENV = "GLEITZEIT_OUTPUT_DIR"
-INPUT_PROTOCOLS = ("python/v1", "shell/v1")            # the tasks that can read files of the run
+INPUT_PROTOCOLS = ("python/v1", "shell/v1", "http/v1")  # the tasks that can read files of the run
 FILES_PARAM = "files"                                   # what a task reads: ["fetch/*.pdf", ...]
 INPUT_PARAM = "_input_dir"
 INPUT_ENV = "GLEITZEIT_INPUT_DIR"
@@ -44,7 +47,26 @@ IMAGE_PROTOCOLS = ("ollama/v1", "openai/v1")            # model tasks that can l
 IMAGES_PARAM = "images"                                 # what a model looks at: ["scan/*.png", ...]
 IMAGES_INTERNAL = "_images"                             # how the worker hands them over: [{name, mime, base64}]
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
-READ_PARAMS = (FILES_PARAM, IMAGES_PARAM)               # params that name files of the run
+BODY_FILE_PARAM = "body_file"                           # HTTP: one file as the request body
+INPUT_RECORDS = "_input_files"                          # the files read, with their paths (for HTTP)
+READ_PARAMS = (FILES_PARAM, IMAGES_PARAM, BODY_FILE_PARAM)   # params that name files of the run
+
+
+def http_problems(params: Dict[str, Any]) -> List[str]:
+    """What cannot go together in an HTTP task's body (the loader refuses it)."""
+    problems = []
+    if params.get(BODY_FILE_PARAM) is not None:
+        if isinstance(params[BODY_FILE_PARAM], list):
+            problems.append("body_file: one file ('task/name') - for several use files: (multipart)")
+        clash = [k for k in ("json", "data", FILES_PARAM) if params.get(k) is not None]
+        if clash:
+            problems.append(f"body_file is the whole body - not together with {', '.join(clash)}")
+    elif params.get(FILES_PARAM) is not None and params.get("json") is not None:
+        problems.append("files: are sent as multipart/form-data - not together with json "
+                        "(form fields: data)")
+    if params.get("file_field") is not None and params.get(FILES_PARAM) is None:
+        problems.append("file_field names the parts of files: - there are no files:")
+    return problems
 MAX_FILE_BYTES = 200 * 1024 * 1024                      # larger files are recorded, not stored
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
 

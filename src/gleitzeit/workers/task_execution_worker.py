@@ -477,7 +477,8 @@ class TaskExecutionWorker(BaseWorker):
             os.chmod(out_dir, 0o777)        # a container task runs as another user
             task.params[run_files.OUTPUT_PARAM] = out_dir
         try:
-            reads_files = task.protocol in run_files.INPUT_PROTOCOLS and task.params.get(run_files.FILES_PARAM)
+            reads_files = task.protocol in run_files.INPUT_PROTOCOLS and (
+                task.params.get(run_files.FILES_PARAM) or task.params.get(run_files.BODY_FILE_PARAM))
             sees_images = task.protocol in run_files.IMAGE_PROTOCOLS and task.params.get(run_files.IMAGES_PARAM)
             if reads_files or sees_images:
                 try:
@@ -485,9 +486,17 @@ class TaskExecutionWorker(BaseWorker):
                     if reads_files:                  # files: into an input folder
                         in_dir = tempfile.mkdtemp(prefix="gleitzeit-in-")
                         os.chmod(in_dir, 0o755)
-                        read = await run_files.resolve_inputs(self.redis, workflow_id, task_id,
-                                                              task.params[run_files.FILES_PARAM])
+                        read = []
+                        for param in (run_files.FILES_PARAM, run_files.BODY_FILE_PARAM):
+                            if task.params.get(param):
+                                found = await run_files.resolve_inputs(self.redis, workflow_id, task_id,
+                                                                       task.params[param])
+                                if param == run_files.BODY_FILE_PARAM and len(found) != 1:
+                                    raise ValueError(f"body_file: {task.params[param]!r} matches {len(found)} "
+                                                     f"files - name one")
+                                read += [{**r, "for": param} for r in found]
                         inputs += await run_files.materialize(in_dir, read)
+                        task.params[run_files.INPUT_RECORDS] = [r for r in inputs if "path" in r]
                         for root, dirs, names in os.walk(in_dir):      # readable for a container's user
                             for n in dirs:
                                 os.chmod(os.path.join(root, n), 0o755)
@@ -826,6 +835,12 @@ class TaskExecutionWorker(BaseWorker):
         signal_names = result.metadata.get('signal_names') or [result.metadata.get('signal_name', '')]
         signal_name = ','.join(signal_names)
 
+        # Register the task in the waiters set of every name it waits for; the
+        # SignalWorker matches incoming signals against these sets - before its
+        # status says "waiting", so a task shown waiting is one a signal reaches
+        for name in signal_names:
+            await self.redis.sadd(default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
+
         # Update task status
         await self.redis.hset(
             default_sharding.get_task_key(task_id, workflow_id).encode(),
@@ -836,11 +851,6 @@ class TaskExecutionWorker(BaseWorker):
                 b"waiting_since": datetime.utcnow().isoformat().encode()
             }
         )
-
-        # Register the task in the waiters set of every name it waits for; the
-        # SignalWorker matches incoming signals against these sets
-        for name in signal_names:
-            await self.redis.sadd(default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
 
         # Store metadata for SignalWorker (includes shard info)
         metadata_key = default_sharding.get_signal_key("metadata", workflow_id, task_id)

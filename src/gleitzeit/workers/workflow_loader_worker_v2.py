@@ -859,6 +859,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 for param in run_files.READ_PARAMS:
                     errors += [f"Task {names.get(task_id, task_id)}: {p}"
                                for p in run_files.spec_problems(params.get(param), param)]
+                if protocol == "http/v1":
+                    errors += [f"Task {names.get(task_id, task_id)}: {p}" for p in run_files.http_problems(params)]
 
         graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
         errors += graph_errors

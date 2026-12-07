@@ -75,6 +75,19 @@ async def _run_for(worker, seconds):
     await asyncio.wait_for(task, timeout=5)
 
 
+async def _run_until(worker, done, timeout=10.0):
+    """Run the worker until `done()` (an async check) holds - or `timeout`:
+    fixed sleeps were too short under the suite's load."""
+    await worker.initialize()
+    task = asyncio.create_task(worker.run())
+    loop = asyncio.get_event_loop()
+    end = loop.time() + timeout
+    while loop.time() < end and not await done():
+        await asyncio.sleep(0.05)
+    worker._running = False
+    await asyncio.wait_for(task, timeout=5)
+
+
 async def _pending(client, stream):
     rows = await client.xpending_range(stream, GROUP, min="-", max="+", count=100)
     return {(r["message_id"], r["consumer"]) for r in rows}
@@ -88,7 +101,10 @@ async def test_restarted_worker_reprocesses_message_it_was_holding(env):
     assert await _pending(client, stream) == {(msg_id, b"w-0")}
 
     worker = _worker(base, "w-0")          # same worker_id, i.e. the restarted worker
-    await _run_for(worker, 0.5)
+
+    async def done():
+        return bool(worker.processed) and not await _pending(client, stream)
+    await _run_until(worker, done)
 
     assert worker.processed == [(msg_id.decode(), "1")]
     assert await _pending(client, stream) == set()
@@ -101,7 +117,10 @@ async def test_dead_consumers_messages_are_claimed_and_processed(env):
     await asyncio.sleep(0.15)                                           # older than CLAIM_MIN_IDLE_MS
 
     worker = _worker(base, "w-1")
-    await _run_for(worker, 1.0)
+
+    async def done():
+        return bool(worker.processed) and not await _pending(client, stream)
+    await _run_until(worker, done)
 
     assert worker.processed == [(msg_id.decode(), "2")]
     assert await _pending(client, stream) == set()
@@ -129,7 +148,10 @@ async def test_failing_message_is_retried_then_dead_lettered(env):
     msg_id = await client.xadd(stream, {"n": "4"})
 
     worker = _worker(base, "w-3", result=False)   # processing always fails
-    await _run_for(worker, 2.0)
+
+    async def done():
+        return len(worker.processed) >= worker.MAX_DELIVERIES and not await _pending(client, stream)
+    await _run_until(worker, done)
 
     # delivered MAX_DELIVERIES times, then moved to the dead letter queue and ACKed
     assert [m for m, _ in worker.processed] == [msg_id.decode()] * worker.MAX_DELIVERIES
@@ -148,7 +170,10 @@ async def test_new_messages_are_still_read_after_draining(env):
     task = asyncio.create_task(worker.run())
     await asyncio.sleep(0.3)                      # startup drain done, now reading ">"
     ids = [await client.xadd(stream, {"n": str(i)}) for i in range(3)]
-    await asyncio.sleep(0.5)
+    for _ in range(200):                          # up to 10 s under the suite's load
+        if len(worker.processed) >= 3 and not await _pending(client, stream):
+            break
+        await asyncio.sleep(0.05)
     worker._running = False
     await asyncio.wait_for(task, timeout=5)
 
@@ -159,10 +184,14 @@ async def test_new_messages_are_still_read_after_draining(env):
 class SlowWorker(RecordingWorker):
     """Takes `delay` seconds per message whose n is "slow"."""
 
+    slow_seconds = 1.5
+    slow_done = False
+
     async def process_message(self, stream, message_id, data):
         self.processed.append((message_id, data.get("n")))
         if data.get("n") == "slow":
-            await asyncio.sleep(1.5)
+            await asyncio.sleep(self.slow_seconds)
+            self.slow_done = True
         return True
 
 
@@ -176,15 +205,19 @@ async def test_a_slow_message_does_not_hold_up_the_next_ones(env):
     """Messages are taken as slots free up - not a batch at a time."""
     base, stream, client, _ = env
     worker = _slow_worker(base, "w-5")
+    worker.slow_seconds = 4                      # room for the suite's load
     await worker.initialize()
     task = asyncio.create_task(worker.run())
     await asyncio.sleep(0.3)
     await client.xadd(stream, {"n": "slow"})
     await asyncio.sleep(0.2)
     fast = [await client.xadd(stream, {"n": f"fast{i}"}) for i in range(3)]
-    await asyncio.sleep(0.5)                     # the slow one is still running
-    done_while_slow = [m for m, n in worker.processed if n.startswith("fast")]
-    await asyncio.sleep(1.5)
+    done_while_slow = []
+    while not worker.slow_done and len(done_while_slow) < 3:     # what finished while the slow one ran
+        done_while_slow = [m for m, n in worker.processed if n.startswith("fast")]
+        await asyncio.sleep(0.05)
+    while not worker.slow_done:
+        await asyncio.sleep(0.1)
     worker._running = False
     await asyncio.wait_for(task, timeout=5)
     assert done_while_slow == [i.decode() for i in fast]

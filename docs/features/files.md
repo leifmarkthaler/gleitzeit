@@ -92,6 +92,35 @@ print(download.run("https://www.python.org/static/img/python-logo.png").result)
   content: another code that writes the same file does not run the items
   again, a changed file does.
 
+## Uploading files
+
+An HTTP task sends files of the run - one as the request body, or several as
+a form:
+
+```yaml partial
+- name: upload
+  type: http
+  method: http/put
+  depends_on: [render]
+  params:
+    url: "https://storage.example.org/reports/letter.pdf"
+    body_file: render/letter.pdf        # the body; Content-Type: application/pdf
+
+- name: submit
+  type: http
+  method: http/post
+  depends_on: [scan]
+  params:
+    url: "https://ocr.example.org/v1/documents"
+    files: ["scan/*.png"]              # multipart/form-data, each part named "file"
+    file_field: page
+    data: {language: de}               # form fields
+```
+
+In Python: `gz.http(url, "put", body_file=render["letter.pdf"])`,
+`gz.http(url, "post", files=[scan], data={...})`. Recorded like the other
+inputs (*Read by*).
+
 ## Images for models
 
 An Ollama or OpenAI-compatible task looks at images of the run - `images:`,
@@ -151,7 +180,6 @@ an archived run keeps them in its manifest.
 
 ## Not yet
 
-- Files for HTTP tasks (an upload as the request body).
 - OCR (text from scans and PDFs) for models without vision.
 - A file worker for what can be derived from files afterwards - previews, text
   from PDFs, search.

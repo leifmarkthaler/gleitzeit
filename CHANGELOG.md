@@ -20,6 +20,9 @@
   item's files, after the map: all items'. What a task read is recorded
   (`input_files`) and shown (*Read by*); a replay reuses a map item only if it
   would read the same files.
+- **HTTP uploads.** An HTTP task sends files of the run: `body_file:
+  render/letter.pdf` as the request body, `files: ["scan/*.png"]` as
+  multipart/form-data (`file_field`, form fields in `data`).
 - **Images for models.** Ollama and OpenAI-compatible tasks look at images of
   the run: `images: ["scan/*.png"]` (Python: `gz.ollama(..., images=[page])`)
   - sent as Ollama `images` / OpenAI `image_url` parts; only images, recorded
@@ -33,6 +36,11 @@
   between. A failure not processed yet now counts as in flight (120 s at most).
 - The event stream (`/ws/events`) could send a run's event before
   `connected`; the client now waits for the confirmations by type.
+- Cancelling a run reported too few cancelled tasks (12 open, "3 cancelled"):
+  they were counted after the cancel went out, while the worker was already
+  cancelling them.
+- A signal wait is registered before the task shows `waiting`: a signal sent
+  to a task shown waiting reaches it at once.
 
 ## 0.4.2
 

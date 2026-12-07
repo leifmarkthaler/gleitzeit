@@ -59,7 +59,8 @@ class HttpMethod(str, Enum):
 
 # Every method takes the same parameters (the handler reads them for all)
 _HTTP_OPTIONAL = ['headers', 'params', 'json', 'data', 'timeout', 'auth', 'expected_status',
-                  'extract_path', 'response_type', 'verify_ssl', 'rate_limit', 'rate_limit_key', 'save_as']
+                  'extract_path', 'response_type', 'verify_ssl', 'rate_limit', 'rate_limit_key', 'save_as',
+                  'files', 'body_file', 'file_field']
 
 
 @HandlerRegistry.register
@@ -278,6 +279,34 @@ class HttpHandler(BaseHandler):
                 return "" if v is None else v
             kwargs['params'] = {k: _query_value(v) for k, v in params['params'].items()}
 
+        # Files of the run (core/files.py): one as the body, or several as a form
+        inputs = params.get(run_files.INPUT_RECORDS) or []
+        in_dir = run_files.input_dir_of(params)
+        body = [r for r in inputs if r.get('for') == run_files.BODY_FILE_PARAM]
+        parts = [r for r in inputs if r.get('for') == run_files.FILES_PARAM]
+        if (body or parts) and not in_dir:
+            raise GleitzeitError("the task's files are not there - run it through a worker",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR)
+        if body:
+            with open(os.path.join(in_dir, body[0]['path']), 'rb') as f:
+                kwargs['data'] = f.read()
+            headers = dict(kwargs.get('headers') or {})
+            if not any(k.lower() == 'content-type' for k in headers):
+                headers['Content-Type'] = body[0].get('mime') or 'application/octet-stream'
+            kwargs['headers'] = headers
+            return await self._finish_request(kwargs, params)
+        if parts:
+            form = aiohttp.FormData()
+            for key, value in (params.get('data') or {}).items():
+                form.add_field(str(key), value if isinstance(value, str) else json.dumps(value))
+            field = params.get('file_field') or 'file'
+            for r in parts:
+                with open(os.path.join(in_dir, r['path']), 'rb') as f:
+                    form.add_field(field, f.read(), filename=r['name'].rsplit('/', 1)[-1],
+                                   content_type=r.get('mime') or 'application/octet-stream')
+            kwargs['data'] = form
+            return await self._finish_request(kwargs, params)
+
         # JSON body
         if 'json' in params:
             kwargs['json'] = params['json']
@@ -289,6 +318,10 @@ class HttpHandler(BaseHandler):
         elif 'data' in params:
             kwargs['data'] = params['data']
 
+        return await self._finish_request(kwargs, params)
+
+    async def _finish_request(self, kwargs: Dict[str, Any], params: Dict[str, Any]) -> Dict[str, Any]:
+        """Timeout, authentication and TLS - for every kind of body."""
         # Timeout
         timeout = params.get('timeout', 30)
         kwargs['timeout'] = aiohttp.ClientTimeout(total=timeout)

@@ -867,8 +867,16 @@ async def retry_workflow(
 async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") -> int:
     """Cancel a run: final status `cancelled`; the DependencyWorker cancels its
     open tasks (workflow:cancelled), and workers stop tasks that are running.
-    Returns how many tasks were still open."""
+    Returns how many tasks were still open - counted before the cancel goes
+    out: counted after it, the DependencyWorker had already cancelled some (12
+    open tasks were reported as 3)."""
     state_key = default_sharding.get_workflow_key("state", workflow_id)
+    ids = await run_graph.task_ids(redis, workflow_id)
+    pipe = redis.pipeline(transaction=False)
+    for task_id in ids:
+        pipe.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+    open_tasks = sum(1 for status in await pipe.execute()
+                     if not status or status.decode() not in TASK_FINAL)
     await mark_finished(redis, workflow_id)
     await redis.hset(
         state_key.encode(),
@@ -886,11 +894,6 @@ async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") ->
             b"timestamp": datetime.utcnow().isoformat().encode()
         }
     )
-    open_tasks = 0
-    for task_id in await run_graph.task_ids(redis, workflow_id):
-        status = await redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
-        if not status or status.decode() not in TASK_FINAL:
-            open_tasks += 1
     return open_tasks
 
 

@@ -300,12 +300,16 @@ async def test_files_of_a_task_not_upstream_are_refused():
             {"name": "read", "type": "python", "params": {"files": ["write"], "code": "result = 1"}},
             {"name": "typo", "type": "python", "depends_on": ["write"], "params": {"files": ["wirte/*"], "code": "result = 1"}},
             {"name": "bad", "type": "python", "depends_on": ["write"], "params": {"files": ["write/../x"], "code": "result = 1"}},
-            {"name": "http", "type": "http", "depends_on": ["write"], "params": {"url": "http://x", "files": ["write"]}}]}})
+            {"name": "http", "type": "http", "method": "http/post", "depends_on": ["write"],
+             "params": {"url": "http://x", "body_file": "write/a.txt", "json": {"a": 1}}},
+            {"name": "http_ok", "type": "http", "method": "http/post", "depends_on": ["write"],
+             "params": {"url": "http://x", "files": ["write"], "data": {"k": "v"}}}]}})
     errors = " | ".join(r["errors"])
     assert not r["valid"]
     assert "read: reads files of 'write' but does not depend on it" in errors
     assert "'wirte' is no task before this one" in errors and "not a path" in errors
-    assert "Task http" in errors                                  # HTTP tasks do not read files (yet)
+    assert "body_file is the whole body - not together with json" in errors
+    assert "Task http_ok" not in errors
 
 
 def _replayed(seed_text, comment=""):
@@ -428,3 +432,69 @@ async def test_images_are_checked_like_files():
     assert "look: reads files of 'scan' but does not depend on it" in errors
     assert "Task py" in errors                                     # Python tasks read files, not images
     assert "Task ok" not in errors
+
+
+# ---------------------------------------------------------------- HTTP uploads
+
+@pytest.fixture
+async def echo_server():
+    """A local service that says what it received: the body's type and hash,
+    or a form's fields and files."""
+    from aiohttp import web
+
+    async def echo(request):
+        if request.content_type.startswith("multipart/"):
+            fields, files = {}, []
+            async for part in (await request.multipart()):
+                data = await part.read()
+                if part.filename:
+                    files.append({"field": part.name, "filename": part.filename,
+                                  "type": part.headers.get("Content-Type"),
+                                  "sha256": "sha256:" + hashlib.sha256(data).hexdigest()})
+                else:
+                    fields[part.name] = data.decode()
+            return web.json_response({"form": fields, "files": files})
+        body = await request.read()
+        return web.json_response({"type": request.content_type, "size": len(body),
+                                  "sha256": "sha256:" + hashlib.sha256(body).hexdigest()})
+
+    app = web.Application()
+    app.router.add_route("*", "/echo", echo)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    yield f"http://127.0.0.1:{port}/echo"
+    await runner.cleanup()
+
+
+@pytest.mark.api
+async def test_http_tasks_upload_files_of_the_run(echo_server):
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "files-upload", "tasks": [
+            {"name": "write", "type": "python", "params": {"code": WRITE3}},
+            {"name": "put", "type": "http", "method": "http/put", "depends_on": ["write"],
+             "params": {"url": echo_server, "body_file": "write/c.csv"}},
+            {"name": "form", "type": "http", "method": "http/post", "depends_on": ["write"],
+             "params": {"url": echo_server, "files": ["write/*.txt"], "file_field": "doc",
+                        "data": {"run": "${workflow.id}", "n": 2}}},
+            {"name": "two", "type": "http", "method": "http/put", "depends_on": ["write"], "optional": True,
+             "params": {"url": echo_server, "body_file": "write/*.txt"}}]})).workflow_id
+        status, tasks = await finish(c, wf)
+        assert status == "completed_with_failures"                     # only "two" failed
+        r = await _results(c, wf)
+        files = {(f["task"], f["name"]): f for f in (await c._request("GET", f"/workflows/{wf}/files"))["files"]}
+        two = await c._request("GET", f"/tasks/{tasks['two']['task_id']}")
+    put = r["put"][1]["data"] if "data" in (r["put"][1] or {}) else r["put"][1]
+    assert put["type"] == "text/csv" and put["sha256"] == files[("write", "c.csv")]["sha256"]
+    form = r["form"][1]["data"] if "data" in (r["form"][1] or {}) else r["form"][1]
+    assert form["form"] == {"run": wf, "n": "2"}
+    assert [(f["field"], f["filename"], f["sha256"]) for f in form["files"]] == [
+        ("doc", "a.txt", files[("write", "a.txt")]["sha256"]), ("doc", "b.txt", files[("write", "b.txt")]["sha256"])]
+    assert set(files[("write", "a.txt")]["read_by"]) == {"form"}
+    assert "matches 2 files - name one" in str((two.get("state") or two).get("error"))   # one body, not two
+

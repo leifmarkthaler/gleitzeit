@@ -280,8 +280,17 @@ def shell(command: str, *args, name: Optional[str] = None, stdin=None, env=None,
 def http(url: str, method: str = "get", *, name: Optional[str] = None,
          timeout=None, retry=None,
          depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:
-    """An HTTP request (`type: http`); params as in the HTTP handler (headers, json, ...)."""
+    """An HTTP request (`type: http`); params as in the HTTP handler (headers, json, ...).
+
+    Files of the run: `body_file=page["report.pdf"]` sends one as the body,
+    `files=[render]` sends them as multipart/form-data (`file_field=`, form
+    fields in `data=`); `save_as="name"` keeps the response as a file."""
     graph = _graph("http()")
+    for key in ("files", "body_file"):
+        specs, file_deps = _files(params.pop(key, None), "http()")
+        if specs:
+            params[key] = specs[0] if key == "body_file" and len(specs) == 1 else specs
+            depends_on = list(depends_on or []) + [d for d in file_deps if d not in (depends_on or [])]
     return _add_task(graph, _common(graph, name, "http"), "http", {"url": url, **params},
                      method=f"http/{method.lower()}", depends_on=depends_on, timeout=timeout, retry=retry,
                      options=_options(join, optional, cancel_remaining))
