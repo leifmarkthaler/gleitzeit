@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **A replay did not see a changed map or loop body.** Whether a task changed
+  was decided by its type, parameters and dependencies only - not by the
+  tasks of a map's or loop's body, the map's list, `max_items`, the join rule
+  or the loop's limit. A corrected step inside a map counted as no change:
+  everything ran again; with another change in the same replay, the map's
+  old results were reused. Found replaying a paper download with a corrected
+  parser (playground). The body is now compared by its tasks' names.
+
 ## 0.4.1
 
 Model answers as checked data, and fixes found by using Gleitzeit in practice.

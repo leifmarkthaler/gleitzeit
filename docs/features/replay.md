@@ -64,8 +64,9 @@ replayed like any other task; their instances are created again. Which tasks
 run again:
 
 - the task given as `from_task`,
-- every task whose definition changed (protocol, method, params, dependencies)
-  and every new task,
+- every task whose definition changed (protocol, method, params, dependencies;
+  for a map or loop also its list, limits, join rule and the tasks of its
+  body) and every new task,
 - every validation task (cheap to re-evaluate; keeps skip/block decisions right),
 - every task that did not complete in the original run,
 - and everything downstream of any of these.

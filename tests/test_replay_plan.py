@@ -70,3 +70,56 @@ def test_submittable_uses_task_names():
     assert [t["name"] for t in s["tasks"]] == ["a", "b"] and not any("id" in t for t in s["tasks"])
     assert s["tasks"][1]["depends_on"] == ["a"] and "dependencies" not in s["tasks"][1]
     assert s["name"] == "wf" and "id" not in s
+
+
+def _with_map(body_code, run_id, join="all_done"):
+    """A loaded definition with a map whose body is fetch -> parse - ids differ per run, as when loaded."""
+    wf = loaded(A, D)
+    wf["tasks"].append({"id": f"{run_id}-papers", "key": "papers", "protocol": "python/v1", "method": "python/execute",
+                        "params": {}, "dependencies": ["id-a"], "map": "${a}", "max_items": 1000, "join": join,
+                        "tasks": [
+                            {"id": f"{run_id}-fetch", "key": "fetch", "protocol": "http/v1", "method": "http/get",
+                             "params": {"url": "https://x/${item}"}, "dependencies": []},
+                            {"id": f"{run_id}-parse", "key": "parse", "protocol": "python/v1",
+                             "method": "python/execute", "params": {"code": body_code}, "dependencies": ["fetch"]}]})
+    return wf
+
+
+def test_a_changed_map_body_is_a_change():
+    """It was not: the body was not part of the signature - a corrected parse
+    in a map counted as no change (everything ran again), or, with another
+    change, the map's old results were reused."""
+    original = _with_map("result = 1", "run1")
+    p = plan(original, _with_map("result = 2", "run2"), ALL | {"papers"})
+    assert p["changed"] == ["papers"] and p["rerun"] == ["papers"]
+    assert p["reuse"] == {"a": "id-a", "d": "id-d"}
+    fixed_d = _with_map("result = 2", "run2")
+    fixed_d["tasks"][1]["params"] = {"code": "result = 'other'"}
+    assert plan(original, fixed_d, ALL | {"papers"})["changed"] == ["d", "papers"]     # not reused
+
+
+def test_an_unchanged_body_with_new_ids_is_no_change():
+    p = plan(_with_map("result = 1", "run1"), _with_map("result = 1", "run2"), ALL | {"papers"}, from_task="d")
+    assert p["changed"] == [] and p["rerun"] == ["d"]
+
+
+def test_a_changed_join_rule_is_a_change():
+    p = plan(_with_map("result = 1", "run1"), _with_map("result = 1", "run2", join="any_succeeded"),
+             ALL | {"papers"})
+    assert p["changed"] == ["papers"]
+
+
+def test_a_changed_loop_body_or_limit_is_a_change():
+    def with_loop(code, max_iterations, run_id):
+        wf = loaded(A)
+        wf["tasks"].append({"id": f"{run_id}-polish", "key": "polish", "protocol": "python/v1",
+                            "method": "python/execute", "params": {}, "dependencies": ["id-a"],
+                            "loop": {"start": "${a}", "start_task": "id-a", "max_iterations": max_iterations,
+                                     "tasks": [{"id": f"{run_id}-improve", "key": "improve", "protocol": "python/v1",
+                                                "method": "python/execute", "params": {"code": code},
+                                                "dependencies": []}]}})
+        return wf
+    original = with_loop("result = 1", 2, "r1")
+    assert plan(original, with_loop("result = 1", 2, "r2"), {"a", "polish"}, from_task="a")["changed"] == []
+    assert plan(original, with_loop("result = 2", 2, "r2"), {"a", "polish"})["changed"] == ["polish"]
+    assert plan(original, with_loop("result = 1", 3, "r2"), {"a", "polish"})["changed"] == ["polish"]

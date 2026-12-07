@@ -53,11 +53,38 @@ def submittable(stored: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _signature(task: Dict[str, Any], key_of: Dict[str, str]) -> str:
-    """What makes a task's work the same: protocol, method, params, dependencies."""
-    return json.dumps({
+    """What makes a task's work the same: protocol, method, params, dependencies -
+    and for a map or loop what it runs: its list, limits, join rule and the
+    tasks of its body (by name; their ids differ per run). It used to leave the
+    body out: a corrected map body counted as unchanged - nothing changed, so
+    everything ran again; or, with another change in the same replay, the map's
+    old results were reused."""
+    return json.dumps(_shape(task, key_of), sort_keys=True, default=str)
+
+
+def _shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
+    shape = {
         "protocol": task.get("protocol"), "method": task.get("method"), "params": task.get("params"),
         "depends_on": sorted(key_of.get(d, d) for d in task.get("dependencies", [])),
-    }, sort_keys=True, default=str)
+    }
+    for field in ("map", "max_items", "join", "optional", "cancel_remaining"):
+        if task.get(field) is not None:
+            shape[field] = task[field]
+    if isinstance(task.get("tasks"), list):                      # a map's body
+        shape["body"] = _body(task["tasks"])
+    loop = task.get("loop")
+    if isinstance(loop, dict):
+        spec = {k: v for k, v in loop.items() if k not in ("tasks", "start_task")}
+        if loop.get("start_task"):
+            spec["start_task"] = key_of.get(loop["start_task"], loop["start_task"])
+        spec["body"] = _body(loop.get("tasks") or [])
+        shape["loop"] = spec
+    return shape
+
+
+def _body(tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """A body's tasks by name - their dependencies are local names already."""
+    return {b.get("key") or b.get("name") or b.get("id"): _shape(b, {}) for b in tasks}
 
 
 def plan(original: Dict[str, Any], new: Dict[str, Any], completed: Set[str],
