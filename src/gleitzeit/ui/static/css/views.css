@@ -255,3 +255,7 @@ body.embedded .gz-tools { top: 0; }
 .rd-chip-checks { text-decoration: none; cursor: pointer; }
 .rd-chip-checks.problem { background: rgba(239, 68, 68, 0.12); color: #b91c1c; border-color: rgba(239, 68, 68, 0.3); }
 .rd-chip-checks.warning { background: rgba(245, 158, 11, 0.14); color: #b45309; border-color: rgba(245, 158, 11, 0.3); }
+.rl-checks { margin-left: 0.35rem; text-decoration: none; font-size: 0.9rem; vertical-align: middle; }
+.rl-checks.problem { color: #b91c1c; }
+.rl-checks.warning { color: #d97706; }
+

@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from .sharding import default_sharding
-from . import run_graph
+from . import run_checks, run_graph
 from .run_times import run_times
 
 ARCHIVE_COUNTS = b"{shard:0}:archive:counts"
@@ -96,6 +96,7 @@ def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "archived_at": manifest.get("archived_at") or "",
         "replay_of": (manifest.get("lineage") or {}).get("replay_of") or "",
         "labels": labels_in(state),
+        "checks": run_checks.stored(state),
         "tasks": [{"task_id": t["task_id"], "key": t.get("key", t["task_id"]),
                    "type": (protocol.get(t["task_id"]) or "").split("/")[0],
                    "status": (t.get("state") or {}).get("status", ""),
@@ -210,6 +211,7 @@ async def _live_entry(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
         "completed_at": state.get("completed_at", ""), "description": state.get("description", ""),
         **run_times(state),                                   # started_at, finished_at, duration_s - as the report
         "replay_of": state.get("replay_of", ""), "labels": labels_in(state),
+        "checks": run_checks.stored(state),
         "task_count": int(state.get("total_tasks") or 0),
         "progress": {"total": int(state.get("total_tasks") or 0),
                      "completed": int(state.get("completed_tasks") or 0),
@@ -248,6 +250,7 @@ def _archived_entry(summary: Dict[str, Any]) -> Dict[str, Any]:
         "created_at": summary.get("submitted_at", ""), "submitted_at": summary.get("submitted_at", ""),
         "completed_at": summary.get("completed_at", ""), "description": "",
         "replay_of": summary.get("replay_of", ""), "labels": summary.get("labels") or [], "task_count": len(tasks),
+        "checks": summary.get("checks"),
         **times,
         "progress": {"total": len(tasks), "completed": count("completed"), "failed": count("failed"),
                      "running": 0},

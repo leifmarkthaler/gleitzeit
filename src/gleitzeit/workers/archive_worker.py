@@ -84,6 +84,16 @@ class ArchiveWorker(BaseWorker):
     async def process_message(self, stream: str, message_id: str, data: Dict) -> bool:
         return True
 
+    async def _backfill_checks(self):
+        """The checks of recent runs that finished before they existed (core/run_checks.backfill)."""
+        from ..core.run_checks import backfill
+        try:
+            done = await backfill(self.redis)
+            if done:
+                logger.info(f"Computed the checks of {done} finished run(s) from before checks existed")
+        except Exception as e:
+            logger.warning(f"Could not compute the checks of earlier runs: {e}")
+
     async def run(self):
         self._running = True
         heartbeat = asyncio.create_task(self._heartbeat_loop())
@@ -100,6 +110,7 @@ class ArchiveWorker(BaseWorker):
                 listed += await backfill_archived(self.redis, archive)
             if listed:
                 logger.info(f"Indexed {listed} run(s) for listing")
+            checking = asyncio.create_task(self._backfill_checks())   # in the background, alongside the rounds
             while self._running:
                 try:
                     await self.run_once(archive)

@@ -94,7 +94,13 @@ with how many and which:
 ```
 
 The workflow page shows them as a chip - "2 problems · 5 warnings" - that
-opens the report; the Markdown report has a *Checks* section.
+opens the report; the Markdown report has a *Checks* section. The lists
+(*Results*, *Workflows*) show a mark after the status - red for problems,
+orange for warnings - linking to the report: the summary is computed once
+when a run finishes and kept with it (`checks` in the run's state and in
+`GET /workflows/list`), so a list does not build every run's report. Runs that
+finished before checks existed get theirs when the archiver starts (the 500
+newest that are not test runs).
 
 **Computed, not stored.** The report is made from the run's data when it is
 asked for - live from Redis, archived from the run's manifest, the same code

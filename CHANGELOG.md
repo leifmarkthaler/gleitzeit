@@ -11,7 +11,9 @@
   without valid JSON, data a `json/validate` step found not valid, waits for
   a model's slot, skipped and blocked steps, reused results, a history that
   does not verify - each with its evidence, instances of one step combined.
-  The workflow page shows "2 problems · 5 warnings". Found useful
+  The workflow page shows "2 problems · 5 warnings", the lists a mark after
+  the status (the summary is computed once when a run finishes and kept with
+  it; earlier runs get theirs when the archiver starts). Found useful
   reviewing runs of a small local model by hand - now every run says it.
 
 - **A replay reuses the unchanged instances of a map or loop.** A map whose

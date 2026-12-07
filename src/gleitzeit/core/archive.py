@@ -360,15 +360,33 @@ def finished_index_key(shard: int) -> bytes:
 
 
 async def mark_finished(redis, workflow_id: str, when: Optional[float] = None) -> None:
-    """Record that a run reached a final status (for the archiver)."""
+    """Record that a run reached a final status (for the archiver) - and compute
+    its checks once, in the background (core/run_checks.record: the lists show
+    them; nothing in finishing the run waits for it)."""
     shard = default_sharding.get_shard(workflow_id)
     await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when or time.time()})
+    task = asyncio.ensure_future(_record_checks(redis, workflow_id))
+    _BACKGROUND.add(task)
+    task.add_done_callback(_BACKGROUND.discard)
+
+
+_BACKGROUND: set = set()          # running check computations (a reference keeps them alive)
+
+
+async def _record_checks(redis, workflow_id: str) -> None:
+    from .run_checks import record
+    try:
+        await asyncio.sleep(0.5)            # let the last task's state settle
+        await record(redis, workflow_id)
+    except Exception as e:                  # the checks are a convenience - never the run's problem
+        logger.warning(f"Could not compute the checks of {workflow_id}: {e}")
 
 
 async def unmark_finished(redis, workflow_id: str) -> None:
     """A finished run became active again (resume)."""
     shard = default_sharding.get_shard(workflow_id)
     await redis.zrem(finished_index_key(shard), workflow_id.encode())
+    await redis.hdel(default_sharding.get_workflow_key("state", workflow_id).encode(), b"checks")
 
 
 async def index_finished_runs(redis) -> int:

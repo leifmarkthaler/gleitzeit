@@ -99,3 +99,38 @@ def test_summary_counts_by_severity():
     f = entry("x", "failed", error="boom")
     t = entry("y", "completed", [{"status": "failed", "error": "Task timed out"}, {"status": "completed"}])
     assert summary(find([f, t], nodes_of(f, t))) == {"problem": 1, "warning": 1, "info": 0}
+
+
+def test_the_summary_kept_in_a_runs_state():
+    from gleitzeit.core.run_checks import stored
+    assert stored({"checks": json.dumps({"problem": 1, "warning": 0, "info": 2})}) == {"problem": 1, "warning": 0, "info": 2}
+    assert stored({}) is None and stored({"checks": "not json"}) is None
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.api
+async def test_a_finished_run_has_its_checks_in_the_lists():
+    """The checks are computed once when the run finishes and kept with it - the
+    lists show them without building every run's report."""
+    import asyncio
+    from gleitzeit.client import GleitzeitClient
+    from conftest import API_URL
+    from test_e2e import finish, py
+    from test_map_e2e import body_map, step
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "checks-in-lists", "tasks": [
+            py("items", "result = [1, 2, 3]"),
+            body_map("each", "${items}", [step("work", "assert inputs['n'] != 2\nresult = inputs['n']",
+                                               n="${item}")], deps=["items"], join="all_done"),
+        ]})).workflow_id
+        status, _ = await finish(c, wf)
+        assert status == "completed_with_failures"                              # a failure absorbed by the join
+        for _ in range(40):
+            runs = (await c._request("GET", "/workflows/list", params={"limit": 50, "exclude_label": ""}))["workflows"]
+            entry = next((w for w in runs if w["workflow_id"] == wf), {})
+            if entry.get("checks"):
+                break
+            await asyncio.sleep(0.25)
+    assert entry["checks"]["problem"] == 2              # work[1] failed, and the gap it leaves in each

@@ -170,3 +170,59 @@ def _combined(raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def summary(checks: List[Dict[str, Any]]) -> Dict[str, int]:
     """{problem: n, warning: n, info: n} - for a badge."""
     return {s: sum(1 for c in checks if c["severity"] == s) for s in SEVERITIES}
+
+
+async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
+    """Compute a finished run's checks once and keep their summary in its state
+    (`checks`) - the lists show it without building every run's report. The
+    checks of a finished run do not change; a resumed run's are recomputed
+    when it finishes again (archive.unmark_finished drops them)."""
+    from .archive import build_manifest
+    from .report import build_report
+    from .sharding import default_sharding
+    report = await build_report(await build_manifest(redis, workflow_id, events=False))
+    counts = report["outcome"]["checks"]
+    await redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(),
+                     b"checks", json.dumps(counts).encode())
+    return counts
+
+
+def stored(state: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """The summary kept in a run's state - None for a run from before it, or not finished."""
+    try:
+        value = json.loads(state.get("checks") or "null")
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+async def backfill(redis, newest: int = 500, scan: int = 20000) -> int:
+    """Compute the checks of finished runs that have none kept - runs that
+    finished before they existed: the newest `newest` that are not test runs
+    (the lists show the newest and hide test runs - a test suite finishes
+    hundreds); one at a time, at archiver start. Returns how many."""
+    from .archive import finished_index_key
+    from .run_index import labels_in
+    from .sharding import default_sharding
+    finished = []
+    for shard in range(default_sharding.num_shards):
+        finished += await redis.zrevrange(finished_index_key(shard), 0, scan - 1, withscores=True)
+    done = seen = 0
+    for raw, _ in sorted(finished, key=lambda e: -e[1])[:scan]:
+        if seen >= newest:
+            break
+        workflow_id = raw.decode() if isinstance(raw, bytes) else raw
+        state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
+        checks, labels = await redis.hmget(state_key, [b"checks", b"labels"])
+        if "test" in labels_in({"labels": (labels or b"[]").decode()}):
+            continue
+        seen += 1
+        if checks is not None or not await redis.exists(state_key):
+            continue
+        try:
+            await record(redis, workflow_id)
+            done += 1
+        except Exception:
+            continue                         # a run whose record is incomplete: no checks, no harm
+    return done
+

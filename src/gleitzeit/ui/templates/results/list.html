@@ -109,7 +109,7 @@ function render() {
               <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
               <td class="rl-name" title="${esc(w.name || '')}">${esc(w.name || 'unnamed')}${(w.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}
                   <a href="/workflows?open=${esc(encodeURIComponent(id))}" title="The run" onclick="event.stopPropagation()">↗</a></td>
-              <td>${listBadge(w.status)}</td>
+              <td>${listBadge(w.status)}${checksMark(w)}</td>
               <td class="rs-cell" data-preview="${esc(id)}">${previewCell(id)}</td>
               <td class="num" data-size="${esc(id)}">${sizeCell(id)}</td>
               <td class="rl-meta">${agoSpan(w.completed_at || w.created_at)}</td></tr>` + (isOpen ? detailRow(id) : '');

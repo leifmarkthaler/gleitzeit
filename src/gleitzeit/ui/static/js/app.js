@@ -437,3 +437,18 @@ function refreshAgo(root = document) {
         if (el.textContent !== text) el.textContent = text;
     });
 }
+
+// After a run's status in a list: what stands out in it (the checks of its
+// report, kept when it finished) - red for problems, orange for warnings, a
+// link to the report. Nothing for a clean run, or one from before checks.
+function checksMark(w) {
+    const c = (w && w.checks) || {};
+    if (!c.problem && !c.warning) return '';
+    const said = [];
+    if (c.problem) said.push(`${c.problem} problem${c.problem === 1 ? '' : 's'}`);
+    if (c.warning) said.push(`${c.warning} warning${c.warning === 1 ? '' : 's'}`);
+    const id = encodeURIComponent(w.workflow_id || w.id || '');
+    return `<a class="rl-checks ${c.problem ? 'problem' : 'warning'}" href="/workflows/${esc(id)}#report"
+        title="${esc(said.join(' · '))} - the checks in its report" onclick="event.stopPropagation()">⚠</a>`;
+}
+
