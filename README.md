@@ -7,7 +7,7 @@ systems and conventional workflows, built on **auditability by construction**.
 
 Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
-transparency. (It supports audits; it is not a certified compliance product.)
+transparency.
 
 **Version** 0.5.0 · **Python** 3.11+, with Redis · **License** [MIT](LICENSE)
 
