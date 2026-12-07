@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
+
+Model answers as checked data, and fixes found by using Gleitzeit in practice.
+Model and shell tasks take `extract: json`: the server finds the JSON in the
+answer and, if there is none, fails the task or asks again
+(`invalid_json: {retry: n}`) - every attempt recorded with its raw answer. A
+new task type, `json`, repairs almost-valid JSON (`json/repair`, reporting
+what it changed, refusing what it would have to make up) and checks data
+against a JSON Schema (`json/validate`) - each a step of its own in the run.
+Fixed: tasks can be added to a run whose loop has started, a definition the
+loader cannot check is refused instead of lost, submitted runs are listed at
+once. The README is shorter and shows the web UI.
 
 ### Added
 

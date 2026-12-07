@@ -18,7 +18,7 @@ handlers:
       #   code"). Fails the task if Docker / the image is not available.
       mode: subprocess
       container:
-        image: gleitzeit:0.3.2   # docker compose -f docker/docker-compose.yml build
+        image: gleitzeit:0.4.1   # docker compose -f docker/docker-compose.yml build
         network: none            # no network; e.g. "bridge" to allow outbound access
         memory: 512m
         cpus: 1.0

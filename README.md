@@ -11,7 +11,7 @@ Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
 transparency. 
 
-**Version** 0.4.0 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE)
+**Version** 0.4.1 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE)
 
 ---
 
@@ -86,7 +86,7 @@ Docker only (Gleitzeit, Redis and an S3 archive in containers; prints the
 URLs and the API token):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.4.0/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.4.1/scripts/install-docker.sh | sh
 ```
 
 ## Quick start
