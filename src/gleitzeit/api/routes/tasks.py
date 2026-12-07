@@ -56,6 +56,14 @@ async def _find_task_state(redis: aioredis.Redis, task_id: str) -> Tuple[Optiona
 
                 return key, decoded
 
+            # A task of the run that has not been dispatched yet has no state hash
+            # - it exists, it waits: "pending" (it was "Task not found", 404 -
+            # client.wait_for_task failed on a busy server where the first task
+            # had not started a second after submitting)
+            graph = await run_graph.load(redis, workflow_id)
+            if graph and graph.task(task_id):
+                return key, {"status": "pending", "workflow_id": workflow_id}
+
     # Not in Redis (any more): the archive. (This used to SCAN the whole
     # keyspace - on every request for an unknown task id.)
     manifest, task = await archived_task(task_id)

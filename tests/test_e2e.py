@@ -583,3 +583,22 @@ async def test_a_slow_task_does_not_hold_up_others():
         status, tasks = await finish(c, wf, timeout=60)
     assert status == "completed"
     assert tasks["d"]["result"] - start < 5          # the chain did not wait for the slow tasks
+
+
+async def test_a_task_that_has_not_started_is_pending_not_unknown():
+    """GET /tasks/{id} of a task that waits (not dispatched yet) said 404 "Task
+    not found" - client.wait_for_task failed when the server was busy."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "pending-task", "tasks": [
+            sig("gate", "signal/wait", signal_name="never-sent", timeout=60),
+            py("after", "result = 1", ["gate"])]})).workflow_id
+        try:
+            for _ in range(40):
+                tasks = {t["name"]: t for t in await c.get_workflow_tasks(wf)}
+                if "after" in tasks:
+                    break
+                await asyncio.sleep(0.25)
+            state = await c._request("GET", f"/tasks/{tasks['after']['task_id']}")
+            assert state["state"]["status"] == "pending" and state["workflow_id"] == wf
+        finally:
+            await c.cancel_workflow(wf)

@@ -63,6 +63,11 @@ with many runs; the test suite runs in parallel and cleans up after itself
 
 ### Fixed
 
+- **A task that had not started yet was "not found".** `GET /tasks/{id}` of a
+  task waiting for its dependencies answered 404 - it has no state until it is
+  dispatched; `client.wait_for_task` failed on a busy server. It is `pending`
+  now. Found by the release check (the suite in 8 processes).
+
 - **Every worker took 30 s to start on a Mac.** Identifying the machine
   called `socket.getfqdn()`, which asks for a reverse DNS lookup - on a Mac
   whose name DNS does not know it waits 30 s, at the start of every worker
