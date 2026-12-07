@@ -33,6 +33,7 @@ from typing import Any, Dict, List, Optional
 from .base import BaseHandler
 from .python import _PASSTHROUGH_ENV
 from .registry import HandlerRegistry
+from ..core import files as run_files
 from ..core.errors import ErrorCode, GleitzeitError, TaskTimeoutError
 from ..core.models import Task, TaskResult, TaskStatus
 
@@ -105,6 +106,9 @@ class ShellHandler(BaseHandler):
     async def _run(self, task: Task):
         params = task.params
         env = {k: os.environ[k] for k in _PASSTHROUGH_ENV if k in os.environ}
+        out_dir = run_files.output_dir_of(params)
+        if out_dir:                                  # files the program writes there are kept
+            env[run_files.ENV] = out_dir
         env.update({str(k): str(v) for k, v in (params.get('env') or {}).items()})
         argv = self._argv(params, env)
         cwd = os.path.expanduser(params['cwd']) if params.get('cwd') else None

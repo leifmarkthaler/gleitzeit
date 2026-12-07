@@ -130,6 +130,10 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     # what stands out - found from the record, without a model (core/run_checks.py)
     checks = run_checks.find(entries, nodes, history)
 
+    # the files the tasks produced (core/files.py) - by hash
+    from . import files as run_files
+    files = [{"task": e["key"], **record} for e in entries for record in run_files.records_of(e.get("state") or {})]
+
     # the definition as submitted: the history's v0 holds it, content-addressed - the
     # very object its address names (the loaded form, converted back, says
     # `protocol: shell/v1` where the author wrote `type: shell`)
@@ -152,6 +156,7 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
         "outcome": {"tasks": len(entries), **dict(sorted(counts.items())), "attempts": attempts_total,
                     "errors": errors, "checks": run_checks.summary(checks)},
         "checks": checks,
+        "files": files,
         "tasks": tasks[:MAX_TASKS],
         "history": history,
         "lineage": {"replay_of": (manifest.get("lineage") or {}).get("replay_of"),
@@ -234,6 +239,13 @@ def markdown(report: Dict[str, Any]) -> str:
         lines.append(f"| {t['name']} | {t.get('type') or ''} | {t['status']} | {d} | {t['attempts']} |")
     if report.get("tasks_omitted"):
         lines.append(f"| ... {report['tasks_omitted']} more | | | | |")
+
+    files = report.get("files") or []
+    if files:
+        lines += ["", "## Files", "", "| Task | File | Type | Size | SHA-256 |", "|---|---|---|---|---|"]
+        for f in files:
+            lines.append(f"| {f['task']} | {f['name']} | {f.get('mime') or ''} | {f.get('size') or 0} B "
+                         f"| `{(f.get('sha256') or 'not stored')[:23]}` |")
 
     head = report["describes"]
     lines += ["", "## History", "",

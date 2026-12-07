@@ -20,6 +20,7 @@ Semantics:
 """
 
 import json
+import os
 import sys
 import traceback
 from pathlib import Path
@@ -31,7 +32,9 @@ RESULT_FILE = "result.json"
 
 def run_user_code(code: str, inputs: dict) -> dict:
     """Execute task code and return the result envelope."""
-    namespace = {"__name__": "__main__", "inputs": inputs if inputs is not None else {}}
+    namespace = {"__name__": "__main__", "inputs": inputs if inputs is not None else {},
+                 # files written here are kept with the run (core/files.py); None outside a worker
+                 "output_dir": os.environ.get("GLEITZEIT_OUTPUT_DIR")}
     try:
         exec(compile(code, "<task>", "exec"), namespace)
     except BaseException as e:  # SystemExit etc. in task code are failures too

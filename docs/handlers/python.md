@@ -101,3 +101,11 @@ submit workflows.
 
 `container` mode fails the task if Docker or the image is unavailable - it never
 falls back to running the code on the host.
+
+## Files
+
+`output_dir` (and `GLEITZEIT_OUTPUT_DIR`) is an empty folder for the task's
+attempt: files written there are kept as files of the run - stored by their
+hash, shown in the UI's Files tab ([files](../features/files.md)). In
+container mode it is mounted at `/output`.
+

@@ -134,7 +134,7 @@ app = FastAPI(
 )
 
 # Import and include routers
-from .routes import workflows, tasks, system, health, websocket, metrics, workers
+from .routes import workflows, tasks, system, health, websocket, metrics, workers, files
 from .discovery import router as discovery_router
 
 # Everything needs the token, except the health probes (/health, /health/ready,
@@ -149,6 +149,7 @@ app.include_router(websocket.router, tags=["websocket"])
 app.include_router(discovery_router, tags=["discovery"], dependencies=_auth)
 app.include_router(metrics.router, tags=["metrics"], dependencies=_auth)
 app.include_router(workers.router, prefix="/workers", tags=["workers"], dependencies=_auth)
+app.include_router(files.router, tags=["files"], dependencies=_auth)
 
 
 @app.get("/")

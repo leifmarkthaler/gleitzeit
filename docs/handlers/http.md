@@ -53,6 +53,7 @@ method").
 | `extract_path` | - | A JSONPath (`$.data.items`): the result is its first match instead of the whole body |
 | `verify_ssl` | `true` | `false` skips certificate checks (test servers only) |
 | `rate_limit` | - | Requests per second: requests with the same key start at least 1/N s apart - across all workers and machines (kept in Redis, on Redis's clock); if Redis cannot be reached, per worker process |
+| `save_as` | - | Store the response body as a file of the run under this name ([files](../features/files.md)); the result is then `{file, size, content_type, status, url}` |
 | `rate_limit_key` | the URL | Requests sharing a key share the limit (e.g. one key per API) |
 
 Values can come from other tasks (`${login.access_token}`, a whole result

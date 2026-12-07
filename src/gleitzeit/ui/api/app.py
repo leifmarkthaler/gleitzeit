@@ -721,6 +721,26 @@ async def api_workflow_agents(workflow_id: str, summary: bool = False):
     return await _forward_get(f"/workflows/{workflow_id}/agents" + ("?summary=true" if summary else ""))
 
 
+@app.get("/api/workflows/{workflow_id}/files")
+async def api_workflow_files(workflow_id: str):
+    """The files a run's tasks produced (core/files.py)"""
+    return await _forward_get(f"/workflows/{workflow_id}/files")
+
+
+@app.get("/files/{sha256}")
+async def file_raw(sha256: str, name: str = "", download: bool = False):
+    """A file of a run, its bytes as they are - shown in the browser (images,
+    PDFs, text) or saved (download=true)."""
+    try:
+        response = await client.get(f"/files/{sha256}", params={"name": name, "download": str(download).lower()})
+    except Exception as e:
+        return Response(f"API not reachable: {e}", status_code=502, media_type="text/plain; charset=utf-8")
+    headers = {k: v for k, v in response.headers.items()
+               if k.lower() in ("content-disposition", "cache-control", "x-content-type-options")}
+    return Response(response.content, status_code=response.status_code, headers=headers,
+                    media_type=response.headers.get("content-type", "application/octet-stream"))
+
+
 @app.get("/workflows/{workflow_id}/result")
 async def workflow_result_raw(workflow_id: str):
     """The run's result, only the value - text as text, anything else as JSON -

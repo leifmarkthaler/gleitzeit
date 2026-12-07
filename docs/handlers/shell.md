@@ -49,6 +49,7 @@ shell explicitly and on purpose:
 | `cwd` | Working directory |
 | `parse` | `json`: also parse stdout into `result.json` (stdout must be JSON as a whole) |
 | `extract` | `json`: find the JSON in stdout (fences, text around it) - for a model run as a program; with `invalid_json` - [JSON answers](../workflows.md#json-answers) |
+| (environment) | `GLEITZEIT_OUTPUT_DIR`: a folder whose files are kept as files of the run ([files](../features/files.md)) |
 | `ok_exit_codes` | Exit codes that count as success (default `[0]`) |
 
 The task's `timeout` (default `handlers.shell.config.default_timeout`, else

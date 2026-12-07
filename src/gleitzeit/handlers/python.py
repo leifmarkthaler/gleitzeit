@@ -43,6 +43,7 @@ import logging
 
 from .base import BaseHandler
 from .registry import HandlerRegistry
+from ..core import files as run_files
 from .python_runner import CODE_FILE, INPUTS_FILE, RESULT_FILE
 from .. import __version__
 from ..core.models import Task, TaskResult, TaskStatus
@@ -203,11 +204,14 @@ class PythonHandler(BaseHandler):
             (work / CODE_FILE).write_text(code)
             (work / INPUTS_FILE).write_text(json.dumps(inputs or {}))
 
+            out_dir = run_files.output_dir_of(task.params)     # files the task writes there are kept
             if self.mode == 'container':
-                argv, proc_env, cleanup = self._container_command(task, work, env)
+                argv, proc_env, cleanup = self._container_command(task, work, env, out_dir)
             else:
                 argv = [sys.executable, "-m", "gleitzeit.handlers.python_runner", str(work)]
                 proc_env, cleanup = self._task_env(env), None
+                if out_dir:
+                    proc_env[run_files.ENV] = out_dir
 
             try:
                 process = await asyncio.create_subprocess_exec(
@@ -253,8 +257,8 @@ class PythonHandler(BaseHandler):
         env.update({str(k): str(v) for k, v in task_env.items()})
         return env
 
-    def _container_command(self, task: Task, work: Path,
-                           task_env: Dict[str, Any]) -> Tuple[List[str], Dict[str, str], Any]:
+    def _container_command(self, task: Task, work: Path, task_env: Dict[str, Any],
+                           out_dir: Optional[str] = None) -> Tuple[List[str], Dict[str, str], Any]:
         """`docker run` command for a hardened, single-use task container."""
         docker = shutil.which("docker")
         if not docker:
@@ -279,6 +283,8 @@ class PythonHandler(BaseHandler):
             "-v", f"{work}:/work",
             "--entrypoint", "python",
         ]
+        if out_dir:                       # the task's output folder, writable inside the read-only container
+            argv[-2:-2] = ["-v", f"{out_dir}:/output", "-e", f"{run_files.ENV}=/output"]
         for k, v in task_env.items():
             argv += ["-e", f"{k}={v}"]
         argv += [str(c["image"]), "-m", "gleitzeit.handlers.python_runner", "/work"]

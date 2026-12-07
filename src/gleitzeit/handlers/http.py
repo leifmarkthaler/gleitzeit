@@ -5,6 +5,7 @@ Provides HTTP client capabilities for external API integration.
 """
 
 import asyncio
+import os
 import aiohttp
 import json
 import time
@@ -15,6 +16,7 @@ from dataclasses import dataclass
 
 from .base import BaseHandler
 from .registry import HandlerRegistry
+from ..core import files as run_files
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.errors import GleitzeitError, ErrorCode
 
@@ -34,6 +36,17 @@ return start - now
 RATE_LIMIT_PREFIX = "gleitzeit:ratelimit:"
 
 
+def save_as_name(value: Any) -> str:
+    """A file name for save_as: relative, inside the output folder (a/b.xml is
+    fine, ../x or /etc/x are not)."""
+    name = str(value or "").strip().replace("\\", "/")
+    parts = [p for p in name.split("/") if p not in ("", ".")]
+    if not parts or name.startswith("/") or ".." in parts:
+        raise GleitzeitError(f"save_as must be a file name inside the output folder, not {value!r}",
+                             code=ErrorCode.TASK_PARAMETER_ERROR)
+    return "/".join(parts)
+
+
 class HttpMethod(str, Enum):
     """HTTP methods"""
     GET = "GET"
@@ -46,7 +59,7 @@ class HttpMethod(str, Enum):
 
 # Every method takes the same parameters (the handler reads them for all)
 _HTTP_OPTIONAL = ['headers', 'params', 'json', 'data', 'timeout', 'auth', 'expected_status',
-                  'extract_path', 'response_type', 'verify_ssl', 'rate_limit', 'rate_limit_key']
+                  'extract_path', 'response_type', 'verify_ssl', 'rate_limit', 'rate_limit_key', 'save_as']
 
 
 @HandlerRegistry.register
@@ -172,8 +185,11 @@ class HttpHandler(BaseHandler):
                         duration_seconds=asyncio.get_event_loop().time() - start_time
                     )
 
-                # Parse response
-                result = await self._parse_response(response, task)
+                # The body as a file of the run (save_as) - or parsed into the result
+                if task.params.get('save_as'):
+                    result = await self._save_response(response, task)
+                else:
+                    result = await self._parse_response(response, task)
 
                 # Record success metrics
                 if self.metrics:
@@ -394,6 +410,23 @@ class HttpHandler(BaseHandler):
                         'response': content[:500]  # First 500 chars
                     }
                 )
+
+    async def _save_response(self, response: aiohttp.ClientResponse, task: Task) -> Dict[str, Any]:
+        """`save_as: name`: the body goes into the task's output folder - a file
+        of the run (core/files.py), seen in the UI - instead of into the result,
+        which then says what was saved."""
+        name = save_as_name(task.params['save_as'])
+        out_dir = run_files.output_dir_of(task.params)
+        if not out_dir:
+            raise GleitzeitError("save_as needs the task's output folder - run the task through a worker",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR)
+        body = await response.read()
+        path = os.path.join(out_dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'wb') as f:
+            f.write(body)
+        return {'file': name, 'size': len(body), 'content_type': response.headers.get('Content-Type', ''),
+                'status': response.status, 'url': str(response.url)}
 
     async def _parse_response(self, response: aiohttp.ClientResponse, task: Task) -> Any:
         """Parse response based on configuration"""

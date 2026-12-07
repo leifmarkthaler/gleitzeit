@@ -1,0 +1,71 @@
+"""
+The files of runs (core/files.py): what the tasks wrote into their output
+folders, stored by hash.
+
+    GET /workflows/{id}/files   the run's files - task, name, hash, size, type
+    GET /files/{sha256}         a file's bytes (?name= for its type and download name,
+                                ?download=true to save it rather than show it)
+"""
+
+from typing import Any, Dict, List
+
+import redis.asyncio as aioredis
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+
+from ...core import files as run_files
+from ...core import run_graph
+from ...core.archive import archived_run
+from ...core.sharding import default_sharding
+from ..dependencies import get_redis
+
+router = APIRouter()
+
+
+async def run_files_of(redis, workflow_id: str) -> List[Dict[str, Any]]:
+    """Every file of a run, in task order - live from Redis, else from the archive."""
+    graph = await run_graph.load(redis, workflow_id)
+    out: List[Dict[str, Any]] = []
+    if graph:
+        pipe = redis.pipeline(transaction=False)
+        for t in graph.tasks:
+            pipe.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files")
+        for t, raw in zip(graph.tasks, await pipe.execute()):
+            for record in run_files.records_of({"files": raw}):
+                out.append({"task": t.get("key", t["id"]), "task_id": t["id"], **record})
+        return out
+    manifest = await archived_run(workflow_id)
+    if manifest is None:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    for entry in manifest.get("tasks", []):
+        for record in run_files.records_of(entry.get("state") or {}):
+            out.append({"task": entry["key"], "task_id": entry["task_id"], **record})
+    return out
+
+
+@router.get("/workflows/{workflow_id}/files")
+async def workflow_files(workflow_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """The files a run's tasks produced."""
+    files = await run_files_of(redis, workflow_id)
+    return {"workflow_id": workflow_id, "files": files, "count": len(files),
+            "bytes": sum(f.get("size") or 0 for f in files)}
+
+
+@router.get("/files/{sha256}")
+async def file_content(sha256: str, name: str = Query("", max_length=500), download: bool = False):
+    """A file's bytes, by its hash. `name` gives its type and the name to save it under."""
+    try:
+        data = await run_files.read(sha256)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if data is None:
+        raise HTTPException(status_code=404, detail="File not found")
+    filename = (name.rsplit("/", 1)[-1] or sha256.split(":")[-1][:16]).replace('"', "")
+    mime = run_files.mime_of(name) if name else "application/octet-stream"
+    if mime.startswith("text/") or mime in ("application/json", "application/xml"):
+        mime += "; charset=utf-8"
+    disposition = "attachment" if download else "inline"
+    return Response(data, media_type=mime, headers={
+        "Content-Disposition": f'{disposition}; filename="{filename}"',
+        "X-Content-Type-Options": "nosniff",
+        # a stored file never changes - its address is its content
+        "Cache-Control": "private, max-age=31536000, immutable"})

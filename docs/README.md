@@ -42,6 +42,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [features/retries.md](features/retries.md) - retries of transient errors
 - [features/run_history.md](features/run_history.md) - a run's versioned graph; adding tasks to a running workflow
 - [features/replay.md](features/replay.md) - resume, replay, attempts, lineage
+- [features/files.md](features/files.md) - the files a run's tasks produce: an output folder per task, stored by content, the Files tab
 - [features/archive.md](features/archive.md) - finished runs in an object store
 - [features/reports.md](features/reports.md) - a run's result (`result:`) and its report
 - [features/events.md](features/events.md) - workflow and task events, the timeline

@@ -6,6 +6,7 @@ Maintains clustering and sharding while enabling type-specific scaling.
 """
 
 import asyncio
+import os
 import json
 import logging
 import time
@@ -19,6 +20,7 @@ from ..core.models import Task, TaskResult, TaskStatus
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core import json_answer
+from ..core import files as run_files
 from ..core.task_record import finish_attempt, start_attempt
 from ..core.timers import schedule_timer
 from ..core.workflow_state import is_workflow_finished
@@ -383,7 +385,7 @@ class TaskExecutionWorker(BaseWorker):
                     task=task, status=TaskStatus.FAILED,
                     error="[TASK_PARAMETER_ERROR] Cannot resolve " + "; ".join(unresolved))
             else:
-                result = await self._execute_checked(handler, task, task_id, workflow_id, execution_id)
+                result = await self._execute_with_outputs(handler, task, task_id, workflow_id, execution_id)
                 if result is None:
                     # cancelled while it ran: stopped, recorded, nothing to report
                     logger.info(f"Task {task_id} was cancelled while running - stopped")
@@ -453,6 +455,30 @@ class TaskExecutionWorker(BaseWorker):
         except asyncio.CancelledError:          # the worker itself is stopping
             run.cancel()
             raise
+
+    async def _execute_with_outputs(self, handler, task, task_id: str, workflow_id: str, execution_id: str):
+        """Run the task with an empty output folder (Python, shell, HTTP tasks):
+        what is in it when the task completed becomes a file of the run -
+        stored by its hash, its records kept with the task (core/files.py)."""
+        import tempfile
+        out_dir = None
+        if task.protocol in run_files.PROTOCOLS:
+            out_dir = tempfile.mkdtemp(prefix="gleitzeit-out-")
+            os.chmod(out_dir, 0o777)        # a container task runs as another user
+            task.params[run_files.OUTPUT_PARAM] = out_dir
+        try:
+            result = await self._execute_checked(handler, task, task_id, workflow_id, execution_id)
+            if out_dir and result is not None and result.status == TaskStatus.COMPLETED:
+                try:
+                    records = await run_files.collect(out_dir)
+                    if records:
+                        await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
+                                              b"files", json.dumps(records).encode())
+                except Exception as e:             # files are kept as well as possible - never the task's failure
+                    logger.error(f"Task {task_id}: could not keep its files: {e}", exc_info=True)
+            return result
+        finally:
+            run_files.remove(out_dir)
 
     async def _execute_checked(self, handler, task, task_id: str, workflow_id: str, execution_id: str):
         """Run the handler - and, for a task with `extract: json`, find the JSON

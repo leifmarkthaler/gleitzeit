@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Files.** What a task produces besides its result becomes a file of the
+  run: Python, shell and HTTP tasks get an empty output folder per attempt
+  (`output_dir` in Python code, `$GLEITZEIT_OUTPUT_DIR`, an HTTP task's
+  `save_as`); what is in it when the task completed is stored by its SHA-256
+  in the archive's storage (a folder or S3) and recorded with the task. A run
+  lists them (`GET /workflows/{id}/files`, `GET /files/{sha256}`), the report
+  has them, the UI shows them - a Files tab with images, PDFs, text and JSON
+  shown in place. A replay that reuses a task reuses its files.
+  [files](docs/features/files.md)
+
 ## 0.4.2
 
 Found by using Gleitzeit for a real task - downloading papers from PubMed and

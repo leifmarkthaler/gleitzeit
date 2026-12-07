@@ -369,8 +369,8 @@ class DependencyWorker(BaseWorker):
             task_id = by_key.get(key)
             if not task_id:
                 continue
-            result = await self.redis.hget(
-                default_sharding.get_task_key(source_task_id, original).encode(), b"result")
+            result, source_files = await self.redis.hmget(
+                default_sharding.get_task_key(source_task_id, original).encode(), b"result", b"files")
             if result is None and key in carried:
                 result = json.dumps(carried[key]).encode()
             if result is None:
@@ -389,6 +389,8 @@ class DependencyWorker(BaseWorker):
                 b"completed_at": now,
                 b"reused_from": f"{original}/{source_task_id}".encode(),
                 b"workflow_id": workflow_id.encode(),
+                # its files too - records by hash, the contents are shared (core/files.py)
+                **({b"files": source_files} if source_files else {}),
             })
             await self.redis.sadd(default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
                                   task_id.encode())
@@ -1198,7 +1200,7 @@ class DependencyWorker(BaseWorker):
         if not source_id:
             return False                      # not in the original (or it is archived)
         source_key = default_sharding.get_task_key(source_id, original).encode()
-        status, result = await self.redis.hmget(source_key, b"status", b"result")
+        status, result, source_files = await self.redis.hmget(source_key, b"status", b"result", b"files")
         if status != b"completed" or result is None:
             return False
         source_task = source.task(source_id) or {}
@@ -1219,7 +1221,8 @@ class DependencyWorker(BaseWorker):
         now = datetime.utcnow().isoformat().encode()
         await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
             b"status": b"completed", b"result": result, b"completed_at": now, b"workflow_id": workflow_id.encode(),
-            b"reused_from": f"{original}/{source_id}".encode()})
+            b"reused_from": f"{original}/{source_id}".encode(),
+            **({b"files": source_files} if source_files else {})})          # its files: records by hash
         await self.redis.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
             b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
             b"worker_id": self.config.worker_id.encode(), b"timestamp": now})

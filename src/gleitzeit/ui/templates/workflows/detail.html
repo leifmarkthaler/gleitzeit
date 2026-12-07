@@ -41,6 +41,7 @@
             <button data-tab="result">Result</button>
             <button data-tab="tasks">Tasks <span class="rd-count" id="rd-task-count"></span></button>
             <button data-tab="agents" id="rd-agents-tab" hidden>Agents <span class="rd-count" id="rd-agent-count"></span></button>
+            <button data-tab="files" id="rd-files-tab" hidden>Files <span class="rd-count" id="rd-file-count"></span></button>
             <button data-tab="timeline">Timeline</button>
             <button data-tab="definition">Definition</button>
             <button data-tab="history">History</button>
@@ -50,6 +51,7 @@
         <section class="rd-card rd-panel" data-panel="result" id="rd-result"></section>
         <section class="rd-card rd-panel" data-panel="tasks" id="rd-tasks" hidden></section>
         <section class="rd-card rd-panel" data-panel="agents" id="rd-agents" hidden></section>
+        <section class="rd-card rd-panel" data-panel="files" id="rd-files" hidden></section>
         <section class="rd-card rd-panel" data-panel="timeline" id="rd-timeline" hidden></section>
         <section class="rd-card rd-panel" data-panel="definition" id="rd-definition" hidden></section>
         <section class="rd-card rd-panel" data-panel="history" id="rd-history" hidden></section>
@@ -463,6 +465,73 @@ async function checkAgents() {
 }
 
 
+// ---------------------------------------------------------------- files (core/files.py)
+
+let FILES = [];
+
+async function checkFiles() {
+    try {
+        const response = await fetch(api('/files'));
+        if (!response.ok) return;
+        FILES = (await response.json()).files || [];
+        document.getElementById('rd-files-tab').hidden = !FILES.length;
+        document.getElementById('rd-file-count').textContent = FILES.length ? `(${FILES.length})` : '';
+    } catch (e) { /* no tab */ }
+}
+
+const fileUrl = (f, download = false) =>
+    `/files/${encodeURIComponent(f.sha256)}?name=${encodeURIComponent(f.name)}${download ? '&download=true' : ''}`;
+
+async function loadFiles() {
+    const panel = document.getElementById('rd-files');
+    await checkFiles();
+    if (!FILES.length) { panel.innerHTML = '<p class="rd-muted">This run has no files.</p>'; return; }
+    const total = FILES.reduce((n, f) => n + (f.size || 0), 0);
+    panel.innerHTML = `<p class="rd-muted">${FILES.length} file${FILES.length === 1 ? '' : 's'} - ${sizeText(total)} - what the tasks
+        wrote into their output folder, stored by content (SHA-256). Click one to see it.</p>
+        <table class="rd-table rd-files"><thead><tr><th>Task</th><th>File</th><th>Type</th>
+        <th style="text-align:right">Size</th><th></th></tr></thead><tbody>${FILES.map((f, i) => `
+        <tr class="rd-file-row" data-file="${i}">
+            <td>${esc(f.task)}</td><td class="rd-file-name">${esc(f.name)}</td><td class="rd-muted">${esc(f.mime || '')}</td>
+            <td class="num">${sizeText(f.size || 0)}</td>
+            <td class="rd-file-actions">${f.stored === false ? `<span class="rd-muted" title="${esc(f.reason || '')}">not stored</span>` :
+                `<a href="${fileUrl(f)}" target="_blank" rel="noopener" title="Open in a new tab" onclick="event.stopPropagation()">↗</a>
+                 <a href="${fileUrl(f, true)}" title="Download" onclick="event.stopPropagation()">⤓</a>`}</td></tr>`).join('')}
+        </tbody></table><div id="rd-file-preview"></div>`;
+    panel.querySelectorAll('.rd-file-row').forEach(row => row.addEventListener('click', () => {
+        panel.querySelectorAll('.rd-file-row').forEach(r => r.classList.toggle('active', r === row));
+        previewFile(FILES[+row.dataset.file]);
+    }));
+}
+
+async function previewFile(f) {
+    const box = document.getElementById('rd-file-preview');
+    if (f.stored === false) { box.innerHTML = `<p class="rd-muted">Not stored: ${esc(f.reason || '')}</p>`; return; }
+    const url = fileUrl(f), mime = f.mime || '', title = `<h3 class="rd-file-title">${esc(f.task)} · ${esc(f.name)}</h3>`;
+    if (mime.startsWith('image/')) {
+        box.innerHTML = `${title}<img class="rd-file-image" src="${url}" alt="${esc(f.name)}">`;
+    } else if (mime === 'application/pdf') {
+        box.innerHTML = `${title}<iframe class="rd-file-pdf" src="${url}" title="${esc(f.name)}"></iframe>`;
+    } else if (mime.startsWith('text/') || /json|xml|yaml|csv/.test(mime)) {
+        if ((f.size || 0) > 5 * 1024 * 1024) {
+            box.innerHTML = `${title}<p class="rd-muted">Too large to show here (${sizeText(f.size)}) - <a href="${url}" target="_blank" rel="noopener">open it</a>.</p>`;
+            return;
+        }
+        box.innerHTML = `${title}<p class="rd-muted">Loading…</p>`;
+        const text = await (await fetch(url)).text();
+        let tree;
+        if (mime.includes('json')) { try { tree = JSON.parse(text); } catch (e) { tree = undefined; } }
+        box.innerHTML = `${title}<div class="gz-code rd-file-text"></div>`;
+        const code = box.querySelector('.rd-file-text');
+        codeView(code, tree !== undefined ? JSON.stringify(tree, null, 2) : text);
+        collapsible(code, {link: url, copy: text, tree, label: f.name});
+    } else {
+        box.innerHTML = `${title}<p class="rd-muted">No preview for ${esc(mime || 'this type')} -
+            <a href="${fileUrl(f, true)}">download it</a>.</p>`;
+    }
+}
+
+
 async function loadAgents() {
     const panel = document.getElementById('rd-agents');
     panel.innerHTML = '<p class="rd-muted">Loading…</p>';
@@ -548,7 +617,8 @@ document.getElementById('rd-agents').addEventListener('click', event => {
     if (row && !event.target.closest('a')) toggleAgent(row.dataset.agent);
 });
 
-const LOADERS = {timeline: loadTimeline, history: loadHistory, logs: loadLogs, report: loadReportTab, agents: loadAgents};
+const LOADERS = {timeline: loadTimeline, history: loadHistory, logs: loadLogs, report: loadReportTab, agents: loadAgents,
+                 files: loadFiles};
 function showTab(name) {
     document.querySelectorAll('#rd-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.rd-panel').forEach(p => p.hidden = p.dataset.panel !== name);
@@ -592,6 +662,7 @@ async function deleteRun() {
 async function refresh() {
     const r = await loadReport();
     checkAgents();
+    checkFiles();
     if (r && !FINAL.includes((r.run || {}).status) && !(r.run || {}).rejected) {
         Object.keys(loaded).forEach(k => loaded[k] = false);
         setTimeout(refresh, 5000);
@@ -600,7 +671,7 @@ async function refresh() {
 document.addEventListener('DOMContentLoaded', async () => {
     await refresh();
     const tab = location.hash.slice(1);
-    showTab(['result', 'tasks', 'agents', 'timeline', 'definition', 'history', 'logs', 'report'].includes(tab) ? tab : 'result');
+    showTab(['result', 'tasks', 'agents', 'files', 'timeline', 'definition', 'history', 'logs', 'report'].includes(tab) ? tab : 'result');
 });
 </script>
 {% endblock %}
