@@ -123,3 +123,22 @@ def test_a_changed_loop_body_or_limit_is_a_change():
     assert plan(original, with_loop("result = 1", 2, "r2"), {"a", "polish"}, from_task="a")["changed"] == []
     assert plan(original, with_loop("result = 2", 2, "r2"), {"a", "polish"})["changed"] == ["polish"]
     assert plan(original, with_loop("result = 1", 3, "r2"), {"a", "polish"})["changed"] == ["polish"]
+
+
+def test_maps_and_loops_with_gaps():
+    """A failed or cancelled instance leaves a gap in its map / loop - and in
+    the maps around it; skipped / blocked (a validation's decision) do not."""
+    from gleitzeit.core.replay import with_gaps
+    tasks = [
+        {"id": "m", "key": "papers"},
+        {"id": "m0", "key": "categorize[0]", "template": "m"},
+        {"id": "m1", "key": "categorize[1]", "template": "m"},
+        {"id": "outer", "key": "outer"},
+        {"id": "inner", "key": "inner[0]", "template": "outer"},
+        {"id": "i0", "key": "step[0][0]", "template": "inner"},
+        {"id": "g", "key": "gated"},
+        {"id": "g0", "key": "route[0]", "template": "g"},
+    ]
+    status = {"m0": "completed", "m1": "failed", "i0": "cancelled", "g0": "skipped"}
+    assert with_gaps(tasks, status) == {"papers", "inner[0]", "outer"}
+    assert with_gaps(tasks, {"m1": "completed", "i0": "blocked", "g0": "skipped"}) == set()

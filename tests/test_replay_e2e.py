@@ -318,3 +318,34 @@ async def test_a_changed_loop_body_reuses_what_did_not_change(tmp_path):
     assert status == "completed" and again["polish"]["result"]["stdout"] == "x!!"
     assert sorted(runs(log)) == ["critique", "revise", "revise"]          # not round 1's critique
     assert "reused_from" in again["critique#1"] and "reused_from" not in again["critique#2"]
+
+
+async def test_a_replay_fills_the_gaps_of_a_tolerant_map(tmp_path):
+    """join: all_done completes a map with None for a failed item. A replay
+    reused it as a whole - the gap stayed. Now the map runs again and only the
+    failed item does work; the others are reused."""
+    from test_map_e2e import body_map, step
+    log, fixed = tmp_path / "log", tmp_path / "fixed"
+
+    def workflow(summary_code):
+        return {"name": "replay-gaps", "tasks": [
+            py("items", "result = ['a', 'b', 'c']"),
+            body_map("papers", "${items}", [
+                {"name": "work", "type": "shell", "params": {"command": "sh", "args": [
+                    "-c", f"echo work >> {log}; if [ \"$0\" = b ] && [ ! -e {fixed} ]; then exit 3; fi; printf '%s!' \"$0\"",
+                    "${item}"]}},
+            ], deps=["items"], join="all_done"),
+            py("summary", summary_code, deps=["papers"]),
+        ]}
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, workflow("result = [p and p['stdout'] for p in inputs['papers']]"))
+        assert tasks["summary"]["result"] == ["a!", None, "c!"]                 # the gap
+        fixed.write_text("")                                                   # the cause is fixed
+        log.write_text("")
+        # only summary changed - papers completed (all_done) and used to be reused with its gap
+        replay = await c.replay_workflow(wf, workflow=workflow("result = [p and p['stdout'] for p in inputs['papers'] if p]"))
+        assert replay["changed"] == ["summary"] and "papers" in replay["rerun"] and "items" in replay["reused"]
+        status, again = await wait_replay(c, replay)
+    assert status == "completed" and again["summary"]["result"] == ["a!", "b!", "c!"]
+    assert runs(log) == ["work"]                                               # only item b ran
+    assert "reused_from" in again["work[0]"] and "reused_from" in again["work[2]"]

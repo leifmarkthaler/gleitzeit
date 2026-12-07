@@ -22,6 +22,13 @@
 
 ### Fixed
 
+- **A replay kept the gaps of a tolerant map.** A map with `join: all_done`
+  completes with `None` for a failed item; a replay reused that result as a
+  whole, so the item stayed missing even after its cause was fixed. A map or
+  loop with a failed or cancelled instance now runs again in a replay - and
+  with the reuse of unchanged instances only the failed items do work. Found
+  finishing a run whose categorization had failed for 2 of 10 papers.
+
 - **A replay did not see a changed map or loop body.** Whether a task changed
   was decided by its type, parameters and dependencies only - not by the
   tasks of a map's or loop's body, the map's list, `max_items`, the join rule

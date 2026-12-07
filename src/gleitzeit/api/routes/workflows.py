@@ -311,6 +311,16 @@ async def replay_workflow(
         for t in original.get("tasks", []):
             if await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status") == b"completed":
                 completed.add(t.get("key", t["id"]))
+        # a map / loop that completed with failed instances (a tolerant join)
+        # is not reused as a whole: it runs again, its completed instances are
+        # reused one by one - only the gaps run
+        graph = await run_graph.load(redis, workflow_id)
+        if graph:
+            status_of = {}
+            for t in graph.tasks:
+                raw = await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status")
+                status_of[t["id"]] = raw.decode() if raw else None
+            completed -= replay.with_gaps(graph.tasks, status_of)
     try:
         p = replay.plan(original, loaded, completed, request.from_task)
     except ValueError as e:

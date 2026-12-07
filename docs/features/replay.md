@@ -68,7 +68,10 @@ run again:
   for a map or loop also its list, limits, join rule and the tasks of its
   body) and every new task,
 - every validation task (cheap to re-evaluate; keeps skip/block decisions right),
-- every task that did not complete in the original run,
+- every task that did not complete in the original run - and every map or
+  loop with an instance that failed or was cancelled (a tolerant join,
+  `all_done`, completes with `None` for it): it runs again, its completed
+  instances are reused one by one, so only the gaps run,
 - and everything downstream of any of these.
 
 All other tasks are **reused**: they get the original's result and are not run

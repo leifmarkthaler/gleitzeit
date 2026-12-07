@@ -134,6 +134,31 @@ def plan(original: Dict[str, Any], new: Dict[str, Any], completed: Set[str],
     }
 
 
+# instance outcomes that leave a map / loop with a gap - not the decisions of a
+# validation (skipped, blocked): those are what the run was meant to do
+GAPS = {"failed", "cancelled"}
+
+
+def with_gaps(tasks: List[Dict[str, Any]], status_of: Dict[str, Optional[str]]) -> Set[str]:
+    """The keys of the maps and loops of a run that completed with a gap - an
+    instance failed or was cancelled (a tolerant join, `all_done`, completes
+    with None for it). A replay runs them again instead of reusing their
+    result: with instance reuse only the gaps run.
+
+    tasks: the run graph's tasks (with `template`, the collector an instance
+    belongs to - nested maps chain upwards); status_of: task id -> status."""
+    by_id = {t["id"]: t for t in tasks}
+    out: Set[str] = set()
+    for t in tasks:
+        if status_of.get(t["id"]) not in GAPS:
+            continue
+        parent = t.get("template")
+        while parent and parent in by_id:
+            out.add(by_id[parent].get("key") or parent)
+            parent = by_id[parent].get("template")
+    return out
+
+
 def plan_key(workflow_id: str) -> bytes:
     return default_sharding.get_workflow_key("replay", workflow_id).encode()
 
