@@ -225,17 +225,24 @@ what each run recorded:
   with the task that wrote and the tasks that read each one;
 - **System** - workers, storage (Redis and the archive) and logs.
 
-The latest results, one opened as a JSON tree:
+The latest results, one opened as a JSON tree - a research run's PubMed papers:
 
-![The results page of the web UI: the latest runs, one result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-results.png)
+![The results page of the web UI: the latest runs, a research run's result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-results.png)
 
-A run's history - each version of its graph, why it was made, its hash:
+A run's history - each version of its graph, why it was made, its hash (a
+literature search agent, each search round a new version):
 
 ![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-history.png)
 
-The model calls of its agents, round by round:
+The model calls of its agents, round by round - a supervisor delegating to
+specialist agents:
 
-![The model calls of a run's agents in the web UI: two agent loops, each round with its step and answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-agents.png)
+![The agents of a run in the web UI: a supervisor's agent loop, each round with the specialist it asked and the answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-agents.png)
+
+The files of a run - the papers' full texts, stored by their SHA-256, with
+the task that wrote and the task that read each one:
+
+![The files of a research run in the web UI: full texts as JSON and XML, the task that wrote and the task that read each, type and size](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-files.png)
 
 ## Documentation
 
