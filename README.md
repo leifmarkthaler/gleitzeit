@@ -33,6 +33,29 @@ replayable there.
 So two questions stay answerable after the run: *what was supposed to happen,
 and what actually happened?*
 
+## The web UI
+
+`gleitzeit serve` also starts a web UI (http://localhost:8004) that shows
+this record:
+
+- **Results** - the latest results at a glance, as text or an expandable JSON tree;
+- **Workflows** - every run with its result, tasks, timeline, the model calls
+  of its agents, its history (each graph version and why it was made), its
+  definition, report and logs; replay a run from here;
+- **Tasks** - each task's input, result and attempts (a model's invalid
+  answers included), its events and logs; replay a single task;
+- **Agents** - the model calls across runs: who was asked what, in which
+  round, with what answer;
+- **System** - workers, storage (Redis and the archive) and logs.
+
+A run's history - each version of its graph, why it was made, its hash:
+
+![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.1/docs/images/ui-history.png)
+
+The model calls of its agents, round by round:
+
+![The model calls of a run's agents in the web UI: two agent loops, each round with its step and answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.1/docs/images/ui-agents.png)
+
 ## Not tied to one framework
 
 A task can be a Gleitzeit agent step, a Python function (using LangChain,
