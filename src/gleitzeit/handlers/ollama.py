@@ -43,12 +43,12 @@ class OllamaHandler(BaseHandler):
                 'ollama/generate': {
                     'description': 'Generate text from a prompt',
                     'required': ['prompt', 'model'],
-                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw', 'think', 'format']
+                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw', 'think', 'format', 'images']
                 },
                 'ollama/chat': {
                     'description': 'Chat completion with conversation history',
                     'required': ['messages', 'model'],
-                    'optional': ['options', 'template', 'stream', 'think', 'format', 'tools']
+                    'optional': ['options', 'template', 'stream', 'think', 'format', 'tools', 'images']
                 },
                 'ollama/embeddings': {
                     'description': 'Embeddings: `input` - one text or a list, one call (/api/embed); '
@@ -232,6 +232,9 @@ class OllamaHandler(BaseHandler):
             'options': options,
             'stream': stream
         }
+        images = task.params.get('_images')            # images: files of the run (core/files.py)
+        if images:
+            request_data['images'] = [i['base64'] for i in images]
 
         if system:
             request_data['system'] = system
@@ -351,6 +354,16 @@ class OllamaHandler(BaseHandler):
                     code=ErrorCode.INVALID_PARAMS,
                     data={'task_id': task.id}
                 )
+
+        # images: files of the run (core/files.py) - with the last user message
+        images = task.params.get('_images')
+        if images:
+            messages = [dict(m) for m in messages]
+            last = next((m for m in reversed(messages) if m.get('role') == 'user'), None)
+            if last is None:
+                raise GleitzeitError("images need a user message to go with", code=ErrorCode.INVALID_PARAMS,
+                                     data={'task_id': task.id})
+            last['images'] = list(last.get('images') or []) + [i['base64'] for i in images]
 
         # Build request
         request_data = {

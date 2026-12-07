@@ -92,6 +92,33 @@ print(download.run("https://www.python.org/static/img/python-logo.png").result)
   content: another code that writes the same file does not run the items
   again, a changed file does.
 
+## Images for models
+
+An Ollama or OpenAI-compatible task looks at images of the run - `images:`,
+the same sources as `files:`:
+
+```yaml partial
+- name: describe
+  type: ollama
+  depends_on: [scan]
+  params:
+    model: qwen3.5:4b                   # a model with vision
+    prompt: What does this page show?
+    images: ["scan/*.png"]
+```
+
+```python
+page = render(letter)                                       # writes page.png
+gz.ollama("What does this page show?", "qwen3.5:4b", images=[page["*.png"]])
+gz.openai("What does this page show?", "gemini-flash-lite-latest", images=[page])
+```
+
+- Ollama gets them as `images` (with the prompt, or the last user message of a
+  chat), an OpenAI-compatible service as `image_url` parts (data URLs).
+- Only images (by their type), up to 20 MB each; another file fails the task.
+- Recorded like files: `input_files`, *Read by*; a replay compares them by
+  content.
+
 ## Stored by content
 
 Each file is stored once by its SHA-256 - however many runs or tasks have it -
@@ -125,7 +152,7 @@ an archived run keeps them in its manifest.
 ## Not yet
 
 - Files for HTTP tasks (an upload as the request body).
-- Images for models (`images:` on model tasks) and OCR.
+- OCR (text from scans and PDFs) for models without vision.
 - A file worker for what can be derived from files afterwards - previews, text
   from PDFs, search.
 - Files of an archived original carried into a replay (a live original's are).

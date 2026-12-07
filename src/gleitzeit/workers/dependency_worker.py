@@ -1223,8 +1223,10 @@ class DependencyWorker(BaseWorker):
         if missing or source_input is None or \
                 _same_input(source_input, protocol) != _same_input(resolved.get("params", {}), protocol):
             return False
-        # the files it reads (files:) must be the same too - by their content
-        specs = (resolved.get("params") or {}).get(run_files.FILES_PARAM)
+        # the files it reads (files:) and the images it looks at (images:) must be
+        # the same too - by their content
+        params_ = resolved.get("params") or {}
+        specs = [s for param in run_files.READ_PARAMS for s in run_files.specs_of(params_.get(param))]
         if specs:
             try:
                 now = run_files.input_signature(await run_files.resolve_inputs(self.redis, workflow_id, task_id, specs))

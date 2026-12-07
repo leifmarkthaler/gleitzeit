@@ -477,13 +477,26 @@ class TaskExecutionWorker(BaseWorker):
             os.chmod(out_dir, 0o777)        # a container task runs as another user
             task.params[run_files.OUTPUT_PARAM] = out_dir
         try:
-            if task.protocol in run_files.INPUT_PROTOCOLS and task.params.get(run_files.FILES_PARAM):
-                in_dir = tempfile.mkdtemp(prefix="gleitzeit-in-")
-                os.chmod(in_dir, 0o755)
+            reads_files = task.protocol in run_files.INPUT_PROTOCOLS and task.params.get(run_files.FILES_PARAM)
+            sees_images = task.protocol in run_files.IMAGE_PROTOCOLS and task.params.get(run_files.IMAGES_PARAM)
+            if reads_files or sees_images:
                 try:
-                    inputs = await run_files.resolve_inputs(self.redis, workflow_id, task_id,
-                                                            task.params[run_files.FILES_PARAM])
-                    inputs = await run_files.materialize(in_dir, inputs)
+                    inputs = []
+                    if reads_files:                  # files: into an input folder
+                        in_dir = tempfile.mkdtemp(prefix="gleitzeit-in-")
+                        os.chmod(in_dir, 0o755)
+                        read = await run_files.resolve_inputs(self.redis, workflow_id, task_id,
+                                                              task.params[run_files.FILES_PARAM])
+                        inputs += await run_files.materialize(in_dir, read)
+                        for root, dirs, names in os.walk(in_dir):      # readable for a container's user
+                            for n in dirs:
+                                os.chmod(os.path.join(root, n), 0o755)
+                        task.params[run_files.INPUT_PARAM] = in_dir
+                    if sees_images:                  # images: with the prompt
+                        seen = await run_files.resolve_inputs(self.redis, workflow_id, task_id,
+                                                              task.params[run_files.IMAGES_PARAM])
+                        task.params[run_files.IMAGES_INTERNAL] = await run_files.load_images(seen)
+                        inputs += seen
                 except ValueError as e:              # nothing to read: the definition or the run
                     return handler.create_result(task=task, status=TaskStatus.FAILED,
                                                  error=f"[TASK_PARAMETER_ERROR] {e}",
@@ -492,10 +505,6 @@ class TaskExecutionWorker(BaseWorker):
                     return handler.create_result(task=task, status=TaskStatus.FAILED,
                                                  error=f"[FILE_IO_ERROR] the task's files could not be read: {e}",
                                                  metadata={'error_code': 'FILE_IO_ERROR'})
-                for root, dirs, names in os.walk(in_dir):      # readable for a container's user
-                    for n in dirs:
-                        os.chmod(os.path.join(root, n), 0o755)
-                task.params[run_files.INPUT_PARAM] = in_dir
                 await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
                                       b"input_files", json.dumps(
                                           [{k: r[k] for k in ("task", "name", "sha256", "size")} for r in inputs]).encode())

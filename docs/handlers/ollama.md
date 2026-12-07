@@ -36,8 +36,8 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 
 | Method | Required | Optional | Result |
 |---|---|---|---|
-| `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
-| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format`, `tools` | `{response, message: {role, content}, model, created_at, ...durations and counts}` - `response` is the message's text |
+| `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format`, `images` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
+| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format`, `tools`, `images` | `{response, message: {role, content}, model, created_at, ...durations and counts}` - `response` is the message's text |
 | `ollama/embeddings` | `model`, and `input` or `prompt` | `options`, `truncate`, `keep_alive` | `input` - a text or a list of texts, one call: `{embeddings: [[...], ...], model, model_digest, dimensions}` (one vector per text, in order, normalised; `model_digest`: the exact model version, from the same Ollama - `null` when it cannot be found out). `prompt` - one text: `{embedding: [...], model}` |
 | `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
 | `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
@@ -65,6 +65,10 @@ the result - [JSON answers](../workflows.md#json-answers).
   returns them. Leave `stream` off with tools (a stream is collected as text).
   In Python `gz.ollama(prompt, model, tools=[...])` builds them from task
   functions - see [native tool calling](../patterns/agent.md#native-tool-calling-recommended-for-local-models).
+- `images: ["scan/*.png"]`: images of the run the model looks at - files
+  of tasks before it ([files](../features/files.md#images-for-models)), for a
+  model with vision (`ollama show <model>`: *vision*). Chat: they go with the
+  last user message.
 - `stream: true` changes nothing for the workflow: the handler collects the
   chunks into one result.
 - `context` is passed to Ollama, but the `generate` result does not include

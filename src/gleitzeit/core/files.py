@@ -18,6 +18,10 @@ files, a map body's task; inside a map item: that item's). The worker loads
 them by hash into an input folder (`input_dir` / `GLEITZEIT_INPUT_DIR`,
 <task>/<name>) - from S3 on any machine - and records which it read
 (`input_files`: task, name, sha256). A pattern without a file fails the task.
+
+Images for models: an Ollama or OpenAI-compatible task lists the images it
+looks at - `images: ["scan/*.png"]`, the same sources - and gets them with
+its prompt (Ollama: `images`, OpenAI: `image_url` parts). Recorded like files.
 """
 
 import hashlib
@@ -36,6 +40,11 @@ INPUT_PROTOCOLS = ("python/v1", "shell/v1")            # the tasks that can read
 FILES_PARAM = "files"                                   # what a task reads: ["fetch/*.pdf", ...]
 INPUT_PARAM = "_input_dir"
 INPUT_ENV = "GLEITZEIT_INPUT_DIR"
+IMAGE_PROTOCOLS = ("ollama/v1", "openai/v1")            # model tasks that can look at images
+IMAGES_PARAM = "images"                                 # what a model looks at: ["scan/*.png", ...]
+IMAGES_INTERNAL = "_images"                             # how the worker hands them over: [{name, mime, base64}]
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+READ_PARAMS = (FILES_PARAM, IMAGES_PARAM)               # params that name files of the run
 MAX_FILE_BYTES = 200 * 1024 * 1024                      # larger files are recorded, not stored
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
 
@@ -153,22 +162,23 @@ def parse_spec(spec: str):
     return source.strip(), (pattern.strip() or "*")
 
 
-def spec_problems(value: Any) -> List[str]:
-    """What is wrong with a task's `files:` (the loader refuses it)."""
+def spec_problems(value: Any, param: str = FILES_PARAM) -> List[str]:
+    """What is wrong with a task's `files:` / `images:` (the loader refuses it)."""
     if value is None:
         return []
+    example = "scan/*.png" if param == IMAGES_PARAM else "fetch/*.pdf"
     if not isinstance(value, (str, list)):
-        return ["files: a list of 'task' or 'task/pattern' (e.g. fetch/*.pdf)"]
+        return [f"{param}: a list of 'task' or 'task/pattern' (e.g. {example})"]
     problems = []
     for spec in specs_of(value):
         if not isinstance(spec, str) or not spec.strip():
-            problems.append(f"files: {spec!r} - write 'task' or 'task/pattern' (e.g. fetch/*.pdf)")
+            problems.append(f"{param}: {spec!r} - write 'task' or 'task/pattern' (e.g. {example})")
             continue
         source, pattern = parse_spec(spec)
         if not source:
-            problems.append(f"files: {spec!r} - which task's files? e.g. fetch/*.pdf")
+            problems.append(f"{param}: {spec!r} - which task's files? e.g. {example}")
         elif ".." in pattern.split("/") or pattern.startswith("/"):
-            problems.append(f"files: {spec!r} - a pattern inside the task's files, not a path")
+            problems.append(f"{param}: {spec!r} - a pattern inside the task's files, not a path")
     return problems
 
 
@@ -208,7 +218,7 @@ async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> L
         source, pattern = parse_spec(spec)
         tasks = _sources(graph, task_id, source)
         if not tasks:
-            raise ValueError(f"files: {spec!r} - no task '{source}' before this one")
+            raise ValueError(f"{spec!r} - no task '{source}' before this one")
         pipe = redis.pipeline(transaction=False)
         for t in tasks:
             pipe.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files")
@@ -224,7 +234,7 @@ async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> L
                     out.append({"task": t["key"], "name": record["name"], "sha256": record["sha256"],
                                 "size": record.get("size"), "mime": record.get("mime")})
         if not matched:
-            raise ValueError(f"files: {spec!r} - '{source}' has no stored file matching '{pattern}'")
+            raise ValueError(f"{spec!r} - '{source}' has no stored file matching '{pattern}'")
     return out
 
 
@@ -234,9 +244,9 @@ async def materialize(directory: str, inputs: List[Dict[str, Any]]) -> List[Dict
     out = []
     for record in inputs:
         data = await read(record["sha256"])
-        if data is None:
-            raise ValueError(f"file {record['task']}/{record['name']} ({record['sha256'][:19]}...) "
-                             f"is not in the storage")
+        if data is None:                       # the storage, not the definition: retried
+            raise OSError(f"file {record['task']}/{record['name']} ({record['sha256'][:19]}...) "
+                          f"is not in the storage")
         if "sha256:" + hashlib.sha256(data).hexdigest() != record["sha256"]:
             raise ValueError(f"file {record['task']}/{record['name']}: its content does not match its hash")
         path = Path(directory) / record["task"] / record["name"]
@@ -255,4 +265,26 @@ def input_signature(inputs: List[Dict[str, Any]]) -> List[List[str]]:
     """What a task read, for comparing two runs (a replay reuses a map item
     only if it would read the same files)."""
     return sorted([r["task"], r["name"], r["sha256"]] for r in inputs)
+
+
+async def load_images(inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The images a model task looks at, as base64 - each checked against its
+    hash; anything but an image, or one too large, is an error."""
+    import base64
+    out = []
+    for record in inputs:
+        mime = record.get("mime") or mime_of(record["name"])
+        if not mime.startswith("image/"):
+            raise ValueError(f"images: {record['task']}/{record['name']} is {mime}, not an image")
+        if (record.get("size") or 0) > MAX_IMAGE_BYTES:
+            raise ValueError(f"images: {record['task']}/{record['name']} is larger than "
+                             f"{MAX_IMAGE_BYTES // (1024 * 1024)} MB")
+        data = await read(record["sha256"])
+        if data is None:
+            raise OSError(f"image {record['task']}/{record['name']} is not in the storage")
+        if "sha256:" + hashlib.sha256(data).hexdigest() != record["sha256"]:
+            raise ValueError(f"image {record['task']}/{record['name']}: its content does not match its hash")
+        out.append({"name": f"{record['task']}/{record['name']}", "mime": mime,
+                    "base64": base64.b64encode(data).decode()})
+    return out
 

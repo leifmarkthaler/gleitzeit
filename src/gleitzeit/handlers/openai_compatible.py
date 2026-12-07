@@ -61,7 +61,7 @@ class OpenAICompatibleHandler(BaseHandler):
                 'openai/chat': {
                     'description': 'A chat completion: a prompt or messages, optionally with tools',
                     'required': ['model'],
-                    'optional': ['prompt', 'messages', 'system', 'endpoint', 'keep_thoughts'] + list(_PASSED_ON),
+                    'optional': ['prompt', 'messages', 'system', 'endpoint', 'keep_thoughts', 'images'] + list(_PASSED_ON),
                 },
                 'openai/models': {
                     'description': 'The models an endpoint offers',
@@ -192,6 +192,16 @@ class OpenAICompatibleHandler(BaseHandler):
                 raise GleitzeitError("openai/chat needs a prompt or messages", code=ErrorCode.TASK_PARAMETER_ERROR)
             messages = ([{'role': 'system', 'content': params['system']}] if params.get('system') else []) \
                 + [{'role': 'user', 'content': str(params['prompt'])}]
+        images = params.get('_images')                  # images: files of the run (core/files.py)
+        if images:
+            messages = [dict(m) for m in messages]
+            last = next((m for m in reversed(messages) if m.get('role') == 'user'), None)
+            if last is None:
+                raise GleitzeitError("images need a user message to go with", code=ErrorCode.TASK_PARAMETER_ERROR)
+            content = last.get('content')
+            parts = list(content) if isinstance(content, list) else [{'type': 'text', 'text': str(content or '')}]
+            last['content'] = parts + [{'type': 'image_url', 'image_url': {'url': f"data:{i['mime']};base64,{i['base64']}"}}
+                                       for i in images]
         body = {'model': params['model'], 'messages': messages}
         body.update({key: params[key] for key in _PASSED_ON if params.get(key) is not None})
         reply = await self._request('POST', name, endpoint, '/chat/completions', task, body)

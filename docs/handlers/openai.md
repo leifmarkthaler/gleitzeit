@@ -64,7 +64,7 @@ handlers:
 
 | Method | Parameters | Result |
 |---|---|---|
-| `openai/chat` (default) | `model`; `prompt` (with an optional `system`) or `messages`; optional `endpoint`, `temperature`, `max_tokens`, `top_p`, `stop`, `seed`, `tools`, `tool_choice`, `response_format`, `keep_thoughts` | `{response, message, model, finish_reason, usage, endpoint}` |
+| `openai/chat` (default) | `model`; `prompt` (with an optional `system`) or `messages`; optional `endpoint`, `temperature`, `max_tokens`, `top_p`, `stop`, `seed`, `tools`, `tool_choice`, `response_format`, `keep_thoughts`, `images` | `{response, message, model, finish_reason, usage, endpoint}` |
 | `openai/models` | optional `endpoint` | the endpoint's model ids |
 
 `openai/chat` also takes `extract: json` and `invalid_json`: the JSON in the
@@ -79,6 +79,9 @@ answer, checked on the server, as `json` in the result -
   removed from `response` and `message.content` unless `keep_thoughts: true`.
 - `tools`: tool definitions in the OpenAI format; in Python
   `gz.openai(prompt, model, tools=[...])` builds them from task functions.
+- `images: ["scan/*.png"]`: images of the run the model looks at
+  ([files](../features/files.md#images-for-models)) - sent with the last user
+  message as `image_url` parts (data URLs).
 
 ## Errors and retries
 

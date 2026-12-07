@@ -295,8 +295,15 @@ def ollama(prompt, model: str, *, name: Optional[str] = None,
     With `tools` (task functions, see tool_specs) the prompt goes to the chat
     API, which lets the model call them: the result is .message, with
     .message.tool_calls when it asks for a tool, .message.content when it
-    answers - what gz.agent reads. `system` becomes the system message."""
+    answers - what gz.agent reads. `system` becomes the system message.
+
+    `images=`: images of the run it looks at - a task's result (`scan`: all
+    its files, `scan["*.png"]`) or "scan/*.png" - for a model with vision."""
     graph = _graph("ollama()")
+    specs, image_deps = _files(params.pop("images", None), "ollama()")
+    if specs:
+        params["images"] = specs
+        depends_on = list(depends_on or []) + [d for d in image_deps if d not in (depends_on or [])]
     if tools:
         system = params.pop("system", None)
         messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": prompt}]
@@ -332,8 +339,13 @@ def openai(prompt, model: str, *, endpoint: Optional[str] = None, name: Optional
     gleitzeit.yaml (handlers.openai.config.endpoints; default: the configured
     default). Result: .response (the text), .message (with .tool_calls when
     `tools` - task functions, see tool_specs - are given). Other keyword
-    arguments: temperature, max_tokens, top_p, stop, seed, response_format."""
+    arguments: temperature, max_tokens, top_p, stop, seed, response_format.
+    `images=`: images of the run it looks at (as for gz.ollama)."""
     graph = _graph("openai()")
+    specs, image_deps = _files(params.pop("images", None), "openai()")
+    if specs:
+        params["images"] = specs
+        depends_on = list(depends_on or []) + [d for d in image_deps if d not in (depends_on or [])]
     payload: Dict[str, Any] = {"prompt": prompt, "model": model, **params}
     for key, value in (("endpoint", endpoint), ("system", system),
                        ("tools", tool_specs(tools) if tools else None)):

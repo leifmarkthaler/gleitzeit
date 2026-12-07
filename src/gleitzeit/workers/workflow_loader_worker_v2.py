@@ -856,8 +856,9 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     errors.append(f"Task {names.get(task_id, task_id)}: {problem}")
                 errors += [f"Task {names.get(task_id, task_id)}: {p}" for p in json_answer.problems(method, params)]
                 from ..core import files as run_files
-                errors += [f"Task {names.get(task_id, task_id)}: {p}"
-                           for p in run_files.spec_problems(params.get(run_files.FILES_PARAM))]
+                for param in run_files.READ_PARAMS:
+                    errors += [f"Task {names.get(task_id, task_id)}: {p}"
+                               for p in run_files.spec_problems(params.get(param), param)]
 
         graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
         errors += graph_errors
@@ -1127,10 +1128,13 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     errors.append(f"Task {me}: uses ${{{ref}}} but does not depend on '{head}' - "
                                   f"add depends_on: [{head}] (otherwise it may run first)")
 
-            # files: the files of a task upstream - or of a body task of a map upstream
+            # files: / images: the files of a task upstream - or of a body task of a map upstream
             from ..core import files as run_files
-            specs = run_files.specs_of((task.get('params') or {}).get(run_files.FILES_PARAM))
-            if specs and not run_files.spec_problems(specs):
+            params_ = task.get('params') or {}
+            specs = [(param, spec) for param in run_files.READ_PARAMS
+                     for spec in run_files.specs_of(params_.get(param))
+                     if not run_files.spec_problems(params_.get(param), param)]
+            if specs:
                 upstream = ancestors(tid) if upstream is None else upstream
                 me = names.get(tid, tid)
                 body_of = {}                     # body task name -> its map, for the maps upstream
@@ -1141,18 +1145,18 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                             body_of[body.get('name') or body.get('key')] = up_id
                 # a map item's tasks (make[0]) are named in files: as in the body (make)
                 body_names = {t.get('body_key'): t['id'] for t in tasks if t.get('body_key') and t.get('id')}
-                for spec in specs:
+                for param, spec in specs:
                     source, _ = run_files.parse_spec(spec)
                     target = by_key.get(source) or body_names.get(source)
                     if target == tid:
-                        errors.append(f"Task {me}: files: '{spec}' - a task cannot read its own files")
+                        errors.append(f"Task {me}: {param}: '{spec}' - a task cannot read its own files")
                     elif target in upstream or source in body_of:
                         continue
                     elif target is not None:
                         errors.append(f"Task {me}: reads files of '{source}' but does not depend on it - "
                                       f"add depends_on: [{source}] (otherwise it may run first)")
                     else:
-                        errors.append(f"Task {me}: files: '{spec}' - '{source}' is no task before this one")
+                        errors.append(f"Task {me}: {param}: '{spec}' - '{source}' is no task before this one")
         return errors, warnings
 
     def generate_workflow_id(self) -> str:

@@ -20,6 +20,10 @@
   item's files, after the map: all items'. What a task read is recorded
   (`input_files`) and shown (*Read by*); a replay reuses a map item only if it
   would read the same files.
+- **Images for models.** Ollama and OpenAI-compatible tasks look at images of
+  the run: `images: ["scan/*.png"]` (Python: `gz.ollama(..., images=[page])`)
+  - sent as Ollama `images` / OpenAI `image_url` parts; only images, recorded
+  like files.
 
 ### Fixed
 

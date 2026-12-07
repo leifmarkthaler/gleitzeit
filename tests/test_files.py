@@ -341,3 +341,90 @@ async def test_a_replay_reuses_a_map_item_only_if_it_reads_the_same_files():
         assert await items(c, same["workflow_id"]) == {"use[0]": ("A1", True), "use[1]": ("A2", True)}
         other = await c.replay_workflow(wf, workflow=_replayed("B"))
         assert await items(c, other["workflow_id"]) == {"use[0]": ("B1", False), "use[1]": ("B2", False)}
+
+
+# ---------------------------------------------------------------- images for models
+
+IMG = [{"name": "scan/page.png", "mime": "image/png", "base64": "iVBORw0KGgo="}]
+
+
+def test_ollama_sends_the_images_with_the_prompt_or_the_last_user_message():
+    from test_ollama_embed import run as ollama_run
+    from unittest.mock import AsyncMock, Mock, patch
+    from gleitzeit.core.models import Task
+    from gleitzeit.handlers.ollama import OllamaHandler
+    import asyncio as aio
+
+    def sent(method, params):
+        response = AsyncMock(status=200)
+        response.json = AsyncMock(return_value={"response": "ok", "message": {"role": "assistant", "content": "ok"},
+                                                "done": True, "model": "m"})
+        post_cm = AsyncMock(__aenter__=AsyncMock(return_value=response), __aexit__=AsyncMock(return_value=None))
+        tags = AsyncMock(status=200, json=AsyncMock(return_value={"models": []}))
+        get_cm = AsyncMock(__aenter__=AsyncMock(return_value=tags), __aexit__=AsyncMock(return_value=None))
+        session = AsyncMock(post=Mock(return_value=post_cm), get=Mock(return_value=get_cm))
+        session_cm = AsyncMock(__aenter__=AsyncMock(return_value=session), __aexit__=AsyncMock(return_value=None))
+        task = Task(id="t1", workflow_id="w1", name="look", protocol="ollama/v1", method=method,
+                    params={"model": "m", "_images": IMG, **params})
+        with patch("aiohttp.ClientSession", return_value=session_cm):
+            aio.run(OllamaHandler({"base_url": "http://o:11434"}).execute(task))
+        return session.post.call_args.kwargs["json"]
+
+    assert sent("ollama/generate", {"prompt": "What is it?"})["images"] == ["iVBORw0KGgo="]
+    body = sent("ollama/chat", {"messages": [{"role": "system", "content": "Brief."},
+                                             {"role": "user", "content": "What is it?"}]})
+    assert body["messages"][0] == {"role": "system", "content": "Brief."}
+    assert body["messages"][1] == {"role": "user", "content": "What is it?", "images": ["iVBORw0KGgo="]}
+
+
+@pytest.mark.asyncio
+async def test_openai_sends_the_images_as_image_url_parts(monkeypatch):
+    from test_openai_handler import ENDPOINTS, call, task
+    from gleitzeit.handlers.openai_compatible import OpenAICompatibleHandler
+    monkeypatch.setenv("TEST_GEMINI_KEY", "k")
+    reply = {"choices": [{"message": {"role": "assistant", "content": "a page"}}]}
+    result, _, kwargs = await call(OpenAICompatibleHandler(ENDPOINTS), task(prompt="What is it?", _images=IMG), reply=reply)
+    assert result.result["response"] == "a page"
+    assert kwargs["json"]["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "What is it?"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}]}]
+
+
+async def test_only_images_are_shown_to_a_model(store):
+    data = b"\x89PNG\r\n\x1a\nfake"
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    await store.put(run_files.object_key(digest), data)
+    (image,) = await run_files.load_images([{"task": "scan", "name": "p.png", "sha256": digest, "size": len(data)}])
+    assert image["mime"] == "image/png" and image["name"] == "scan/p.png"
+    with pytest.raises(ValueError, match="not an image"):
+        await run_files.load_images([{"task": "n", "name": "n.txt", "sha256": digest, "size": 4}])
+
+
+def test_images_in_the_python_api():
+    import gleitzeit as gz
+
+    @gz.workflow
+    def look():
+        page = gz.shell("true", name="scan")
+        gz.ollama("What is it?", "m", images=[page["*.png"]], name="a")
+        return gz.openai("What is it?", "m", images=page, name="b")
+
+    tasks = {t["name"]: t for t in look.to_dict()["tasks"]}
+    assert tasks["a"]["params"]["images"] == ["scan/*.png"] and "scan" in tasks["a"]["depends_on"]
+    assert tasks["b"]["params"]["images"] == ["scan"] and "scan" in tasks["b"]["depends_on"]
+
+
+@pytest.mark.api
+async def test_images_are_checked_like_files():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    async with GleitzeitClient(API_URL) as c:
+        r = await c._request("POST", "/workflows/validate", json_data={"workflow": {"name": "x", "tasks": [
+            {"name": "scan", "type": "python", "params": {"code": "result = 1"}},
+            {"name": "look", "type": "ollama", "params": {"model": "m", "prompt": "?", "images": ["scan"]}},
+            {"name": "py", "type": "python", "depends_on": ["scan"], "params": {"images": ["scan"], "code": "result = 1"}},
+            {"name": "ok", "type": "openai", "depends_on": ["scan"], "params": {"model": "m", "prompt": "?", "images": ["scan/*.png"]}}]}})
+    errors = " | ".join(r["errors"])
+    assert "look: reads files of 'scan' but does not depend on it" in errors
+    assert "Task py" in errors                                     # Python tasks read files, not images
+    assert "Task ok" not in errors

@@ -102,7 +102,9 @@ function - for tests, no Gleitzeit needed.
 Files: what the function writes into `output_dir` is kept as a file of the
 run; `files=` gives it files of tasks before it - `summarize(files=[paper])`
 (all of that task's files) or `paper["*.pdf"]` - at `input_files` (paths) in
-`input_dir`. `gz.shell(..., files=...)` too. See [files](features/files.md).
+`input_dir`. `gz.shell(..., files=...)` too; `gz.ollama(..., images=[page])`
+and `gz.openai(..., images=...)` show images of the run to a model. See
+[files](features/files.md).
 
 A task's name is its function name (`count`, `count_2`, ... when used several
 times); pass `name=` to choose: `total(data, name="sum_a")`, or set a default
