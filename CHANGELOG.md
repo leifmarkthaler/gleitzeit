@@ -29,6 +29,11 @@
   files of the run). NCBI's rate limit across all workers - 3/s, 10/s with an
   API key (`NCBI_API_KEY` or `~/.gleitzeit/ncbi_api_key`, never in a task or
   the record). [docs/handlers/pubmed.md](docs/handlers/pubmed.md)
+- **Example: literature search**
+  ([examples/agentic/16_literature_search.py](examples/agentic/16_literature_search.py)):
+  an agent searches OpenAlex, PubMed and arXiv with `@gz.task` tools (each
+  search a task of the run), picks the most relevant, and each pick is
+  verified in OpenAlex.
 - **Example: image classification**
   ([examples/agentic/15_image_classification.py](examples/agentic/15_image_classification.py)):
   photos downloaded as files of the run, labelled by a local vision model in a

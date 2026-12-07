@@ -689,3 +689,21 @@ def test_a_map_body_depending_on_a_task_outside_is_not_changed_by_reloading():
     assert p["changed"] == [] and set(p["rerun"]) == {"sources", "each"}       # a plain replay: all, not "changed"
     p = replay.plan(first, again, {"sources", "each"}, "each")
     assert p["changed"] == [] and p["rerun"] == ["each"]
+
+
+def test_the_literature_search_example_is_a_valid_workflow():
+    """examples/agentic/16_literature_search.py builds a workflow the server accepts - for each kind of model."""
+    import asyncio as aio
+    import importlib.util
+    import os
+    from gleitzeit.api.routes.workflows import _check_workflow
+    path = os.path.join(os.path.dirname(__file__), "..", "examples", "agentic", "16_literature_search.py")
+    spec = importlib.util.spec_from_file_location("example_16", path)
+    example = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example)
+    for model in ("ollama:qwen3.5:4b", "claude-cli:haiku", "openai:gemini-3.5-flash"):
+        example.MODEL = model
+        _, errors, _ = aio.run(_check_workflow(example.literature_search.to_dict(example.TOPIC, 5, 4)))
+        assert not errors, (model, errors)
+    assert example.lookup_url.fn({"title": "t", "doi": "10.48550/arxiv.2512.19769"}).endswith("doi:10.48550/arXiv.2512.19769")
+    assert example.lookup_url.fn({"title": "t", "arxiv": "arXiv:2508.02866"}).endswith("doi:10.48550/arXiv.2508.02866")

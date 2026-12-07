@@ -24,10 +24,11 @@ CLI (shell handler) and a local model via Ollama.
 | [14_rag_simple.py](14_rag_simple.py) | **RAG in a few lines**: embed the passages and the question, take the nearest, answer with citations - the short version of 14 (local models) | `gz.embed`, two Python tasks | it is Python |
 | [14_rag.py](14_rag.py) | **auditable hybrid RAG**: an `index` run embeds Gleitzeit's docs in parallel batches and records the run, the embedding model's digest and a hash per passage; an `ask` run searches (hybrid: meaning and words), quotes evidence per passage in parallel, **checks every quote against its passage** (no model), answers with citations, **checks the citations** (no model) and the grounding (a model) - three separate signals; each answer traceable to the exact text, index and model version (local models) | `gz.embed`, `gz.map` over batches and passages, a checking task, `format` (JSON) | it is Python |
 | [15_image_classification.py](15_image_classification.py) | **image classification**: download photos, a vision model labels each one (JSON, checked on the server), a table of the labels; the photos and tables are files of the run, shown in the UI with which model call read them (local model) | `gz.map` with `gz.http(save_as=)` and `gz.ollama(images=)`, `extract: json`, `output_dir` | it is Python |
+| [16_literature_search.py](16_literature_search.py) | **literature search**: an agent searches OpenAlex, PubMed and arXiv - each search a task of the run - picks the most relevant (JSON, checked against a schema) and every pick is verified in OpenAlex, title compared (a model can misremember an identifier); `found.md` / `found.json` (any model: local, Claude CLI, Gemini) | `gz.agent` with `@gz.task` tools, `gz.validate_json`, `gz.map` with `gz.http(save_as=)` | it is Python |
 | [claude_code_review.py](claude_code_review.py) | a code review: one Claude Code session per file, in parallel, allowed only to read; then a summary | `map` over files, `shell` (`claude -p --tools Read,Grep,Glob`) | it is Python |
 
 The Python column names the function that builds the same pattern
-([PYTHON_API.md](../../docs/PYTHON_API.md)); 01-10 are YAML, 11-15 (and 14_rag_simple) and the
+([PYTHON_API.md](../../docs/PYTHON_API.md)); 01-10 are YAML, 11-16 (and 14_rag_simple) and the
 Claude Code review are Python.
 
 ## With Gemma 4 (Google AI Studio)
