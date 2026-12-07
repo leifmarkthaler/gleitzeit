@@ -66,6 +66,17 @@ handlers:
       #     api_key_env: GEMINI_API_KEY
       #     api_key_file: ~/.gleitzeit/gemini_api_key
 
+  # PubMed / PMC (type: pubmed) - NCBI's E-utilities, 3 requests/s across all
+  # workers, 10/s with an API key: NCBI_API_KEY or api_key_file - never in a task.
+  pubmed:
+    execution:
+      mode: native
+    config:
+      timeout: 60
+      tool: gleitzeit                  # identifies the requests to NCBI
+      # email: you@example.org         # optional - NCBI may contact you about problems
+      # api_key_file: ~/.gleitzeit/ncbi_api_key   # the default; optional
+
   # HTTP handler configuration
   http:
     execution:

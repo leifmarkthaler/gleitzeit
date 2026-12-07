@@ -325,6 +325,54 @@ def ollama(prompt, model: str, *, name: Optional[str] = None,
                      depends_on=depends_on, timeout=timeout, retry=retry, options=_options(join, optional, cancel_remaining))
 
 
+class _PubMed:
+    """PubMed and PMC as steps (`type: pubmed`, docs/handlers/pubmed.md):
+    `gz.pubmed.search(query, open_access=True, limit=50)` -> .records
+    ([{pmid, pmcid, doi}]), `gz.pubmed.fulltext(record.pmcid)` -> the paper's
+    metadata, its text as files of the run (paper.xml, paper.json),
+    `gz.pubmed.summary(pmids)`, `gz.pubmed.abstract(pmids)`."""
+
+    @staticmethod
+    def _task(method: str, base: str, params: Dict[str, Any], name, timeout, retry, depends_on,
+              join, optional, cancel_remaining) -> Ref:
+        graph = _graph(f"pubmed.{base}()")
+        return _add_task(graph, _common(graph, name, base), "pubmed", params, method=f"pubmed/{method}",
+                         depends_on=depends_on, timeout=timeout, retry=retry,
+                         options=_options(join, optional, cancel_remaining))
+
+    def search(self, query, *, open_access: bool = False, limit: int = 20, sort: Optional[str] = None,
+               min_date=None, max_date=None, name: Optional[str] = None, timeout=None, retry=None,
+               depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
+        """A PubMed query; `open_access=True`: only papers in the PMC open-access subset."""
+        params = {"query": query, "open_access": open_access, "limit": limit}
+        for key, value in (("sort", sort), ("min_date", min_date), ("max_date", max_date)):
+            if value is not None:
+                params[key] = value
+        return self._task("search", "search", params, name, timeout, retry, depends_on, join, optional,
+                          cancel_remaining)
+
+    def fulltext(self, pmcid, *, name: Optional[str] = None, timeout=None, retry=None,
+                 depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
+        """An open-access full text from PMC - kept as paper.xml and paper.json."""
+        return self._task("fulltext", "fulltext", {"pmcid": pmcid}, name, timeout, retry, depends_on, join,
+                          optional, cancel_remaining)
+
+    def summary(self, pmids, *, name: Optional[str] = None, timeout=None, retry=None,
+                depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
+        """Title, journal, year, authors, DOI per PubMed id."""
+        return self._task("summary", "summary", {"pmids": pmids}, name, timeout, retry, depends_on, join,
+                          optional, cancel_remaining)
+
+    def abstract(self, pmids, *, name: Optional[str] = None, timeout=None, retry=None,
+                 depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
+        """Title and abstract per PubMed id - also for papers that are not open access."""
+        return self._task("abstract", "abstract", {"pmids": pmids}, name, timeout, retry, depends_on, join,
+                          optional, cancel_remaining)
+
+
+pubmed = _PubMed()
+
+
 def embed(texts, model: str, *, name: Optional[str] = None, timeout=None, retry=None,
           depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:
     """Embeddings from a local Ollama model (`ollama/embeddings`, one call):

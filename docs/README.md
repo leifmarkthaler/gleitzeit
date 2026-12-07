@@ -59,6 +59,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [handlers/vllm.md](handlers/vllm.md) - `type: vllm`: models served by vLLM
 - [handlers/validation.md](handlers/validation.md) - `type: validation`: checks, skip, assert, gate
 - [handlers/json.md](handlers/json.md) - `type: json`: JSON tools - repairing almost-valid JSON, checking JSON against a schema
+- [handlers/pubmed.md](handlers/pubmed.md) - `type: pubmed`: PubMed and PMC - search, summaries, abstracts, open-access full texts as files of the run; NCBI's rate limit, an optional API key
 
 ## Internals
 

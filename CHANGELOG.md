@@ -23,6 +23,12 @@
 - **HTTP uploads.** An HTTP task sends files of the run: `body_file:
   render/letter.pdf` as the request body, `files: ["scan/*.png"]` as
   multipart/form-data (`file_field`, form fields in `data`).
+- **PubMed handler** (`type: pubmed`, `gz.pubmed`): `pubmed/search` (a
+  query, `open_access`, records with PMID, PMC id, DOI), `pubmed/summary`,
+  `pubmed/abstract`, `pubmed/fulltext` (the JATS XML and the parsed paper as
+  files of the run). NCBI's rate limit across all workers - 3/s, 10/s with an
+  API key (`NCBI_API_KEY` or `~/.gleitzeit/ncbi_api_key`, never in a task or
+  the record). [docs/handlers/pubmed.md](docs/handlers/pubmed.md)
 - **Example: image classification**
   ([examples/agentic/15_image_classification.py](examples/agentic/15_image_classification.py)):
   photos downloaded as files of the run, labelled by a local vision model in a

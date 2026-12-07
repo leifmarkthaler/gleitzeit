@@ -16,10 +16,11 @@ from .builder import (task, workflow, shell, http, ollama, embed, openai, repair
 from .builder import map_ as map  # gz.map(fn, items) - like Python's map; import gleitzeit as gz
 from .builder import all_ as all  # gz.all(*results) - shadows the builtin only as gleitzeit.all
 from .builder import first, quorum, approval, when, agent, tool_specs
+from .builder import pubmed  # gz.pubmed.search / fulltext / summary / abstract
 
 __all__ = [
     "task", "workflow", "shell", "http", "ollama", "embed", "openai", "repair_json", "validate_json", "python", "custom", "map", "loop",
-    "first", "quorum", "all", "approval", "when", "agent", "tool_specs",
+    "first", "quorum", "all", "approval", "when", "agent", "tool_specs", "pubmed",
     "item", "item_index", "iteration",
     "run_file", "run_file_async", "Run", "DefinitionError", "TaskFailed",
     "BaseWorker",
