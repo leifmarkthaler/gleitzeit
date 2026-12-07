@@ -4,6 +4,14 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Tests
 
+- **CI on GitHub (0.5.1)** - a GitHub Actions workflow on every push and
+  pull request: Redis as a service, build the wheel and install it into a
+  fresh environment (newest dependencies - not the checkout, so a broken
+  fresh install shows), `gleitzeit serve` in the background, the suite
+  (`-n 8`); tests needing Docker, Ollama, Claude or S3 skip themselves.
+  Python 3.11 and 3.12. Then make "CI passes" a required check on the
+  release branch (now only protected against force pushes and deletion).
+  Afterwards: switch the classifier to `4 - Beta`?
 - **Crash recovery end to end** - against a running `gleitzeit serve`, kill
   the right worker at the right moment and check the run still completes
   correctly (each task's attempts recorded):
