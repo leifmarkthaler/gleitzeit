@@ -476,14 +476,49 @@ async function showFilePreview(box, f, title = `${f.task} · ${f.name}`) {
         }
         box.innerHTML = `${head}<p class="rd-muted">Loading…</p>`;
         const text = await (await fetch(url)).text();
-        let tree;
-        if (mime.includes('json')) { try { tree = JSON.parse(text); } catch (e) { tree = undefined; } }
+        let tree, shown = text;
+        if (mime.includes('json')) { try { tree = JSON.parse(text); shown = JSON.stringify(tree, null, 2); } catch (e) { tree = undefined; } }
+        else if (mime.includes('xml')) shown = prettyXml(text);
         box.innerHTML = `${head}<div class="gz-code rd-file-text"></div>`;
         const code = box.querySelector('.rd-file-text');
-        codeView(code, tree !== undefined ? JSON.stringify(tree, null, 2) : text);
+        codeView(code, shown);
         collapsible(code, {link: url, copy: text, tree, label: f.name});
     } else {
         box.innerHTML = `${head}<p class="rd-muted">No preview for ${esc(mime || 'this type')} -
             <a href="${fileUrl(f, true)}">download it</a>.</p>`;
     }
 }
+
+// XML indented for reading - one element per line; an element with text in it
+// (a paragraph with <italic> inside) stays on one line, as written. Not XML: as it is.
+function prettyXml(text) {
+    let doc;
+    try { doc = new DOMParser().parseFromString(text, 'application/xml'); } catch (e) { return text; }
+    if (doc.getElementsByTagName('parsererror').length) return text;
+    const serializer = new XMLSerializer(), lines = [];
+    const decl = text.match(/^\s*<\?xml[^>]*\?>/);
+    if (decl) lines.push(decl[0].trim());
+    const quote = v => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const open = el => `<${el.nodeName}${Array.from(el.attributes).map(a => ` ${a.name}="${quote(a.value)}"`).join('')}`;
+    const walk = (node, depth) => {
+        const pad = '  '.repeat(depth);
+        if (node.nodeType === Node.ELEMENT_NODE) {
+            const kids = Array.from(node.childNodes).filter(k => !(k.nodeType === Node.TEXT_NODE && !k.nodeValue.trim()));
+            const hasText = kids.some(k => k.nodeType === Node.TEXT_NODE || k.nodeType === Node.CDATA_SECTION_NODE);
+            if (!kids.length) lines.push(`${pad}${open(node)}/>`);
+            else if (hasText) lines.push(pad + serializer.serializeToString(node).replace(/ xmlns(:\w+)?="[^"]*"/g, (m) => node.getAttributeNode(m.trim().split('=')[0]) ? m : ''));
+            else {
+                lines.push(`${pad}${open(node)}>`);
+                kids.forEach(k => walk(k, depth + 1));
+                lines.push(`${pad}</${node.nodeName}>`);
+            }
+        } else if (node.nodeType === Node.TEXT_NODE) {
+            if (node.nodeValue.trim()) lines.push(pad + serializer.serializeToString(node).trim());
+        } else {
+            lines.push(pad + serializer.serializeToString(node));      // a comment, a DOCTYPE, an instruction
+        }
+    };
+    Array.from(doc.childNodes).forEach(n => walk(n, 0));
+    return lines.join('\n');
+}
+
