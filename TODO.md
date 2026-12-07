@@ -61,6 +61,15 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **Chaining workflows** - one run's result as the next run's input, without
+  files in between (the playground: step 1's procedures -> step 2's phrases,
+  today via output/*.json by hand). To think through: a workflow step that
+  runs another workflow (`gz.run(step1, ...)` / `type: workflow` - the child
+  run linked to its parent, its result the step's result), or a chain
+  `step1 >> step2` submitted as one; lineage both ways in the report and the
+  UI (parent / child runs); replay of a chain from any link, reusing the
+  earlier runs' results; failure, cancel and labels across the chain; the
+  child as its own run (its own report, Agents tab) or inline.
 - **Workflows that are easy to write** (draft: docs/design/authoring.md) -
   model calls as prompt functions with `returns="json"` (no glue tasks, no
   `name=` everywhere, one line to switch the model), conditions as lambdas
