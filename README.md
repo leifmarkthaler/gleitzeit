@@ -2,51 +2,53 @@
 
 **Auditable agentic orchestration.**
 
-Gleitzeit is a lightweight, distributed orchestration engine for building
-transparent, reproducible and accountable agentic systems and conventional
-workflows. It is designed with scientific research, healthcare and other
-regulated AI applications in mind - but anyone who values control, simplicity
-and transparency should enjoy using it.
+Gleitzeit is a lightweight, distributed orchestration engine for agentic
+systems and conventional workflows. Its central principle is **auditability
+by construction**: a run does not just get logged - it produces a persistent,
+verifiable and replayable record of what happened.
 
-Built on Redis, with a git-like run graph for replay and audit, and
-S3-compatible storage for persistence.
+Designed with scientific research, healthcare and other regulated AI
+applications in mind - for anyone who values control, simplicity and
+transparency. 
 
-**Version:** 0.4.0
-**Python:** 3.11+
-**License:** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use,
-research and noncommercial organisations; commercial use on request (see
-[License](#license))
+**Version** 0.4.0 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE)
 
 ---
 
-## What it does
+## What a run records
 
-You describe a workflow - its tasks and what they depend on - in YAML or as
-Python functions. Gleitzeit runs it on its workers and keeps a complete record
-of the run.
+- the workflow as submitted, and how its graph changed while it ran - every
+  map item, loop iteration and task added by an agent or a person, with who
+  added it and why;
+- each task's input, result and attempts, failures and retries included;
+- how a run relates to its replays.
 
-**Build** conventional pipelines and agentic systems from the same parts:
+The graph's history is git-like: append-only commits, content-addressed with
+SHA-256 and verifiable. A finished run can be **replayed** from any task, with
+changed parameters or a changed definition - unaffected results are reused,
+the original stays as it was, the replay is a new run linked to it. Finished
+runs move to the filesystem or S3-compatible storage and stay readable and
+replayable there.
 
-- tasks that run Python, shell commands, HTTP requests, checks, timers - and
-  language models, local (Ollama) or any OpenAI-compatible service;
-- parallel by default, with join rules: wait for all, for any, for the first
-  (a race) or for N of them (a quorum);
-- map (one task, or a chain of tasks, per item), loops with a limit
-  (critique and revise), branching, approval by a person, and agent loops in
-  which the model calls tools - all of them nest.
+So two questions stay answerable after the run: *what was supposed to happen,
+and what actually happened?*
 
-**Run** them reliably: workers keep no state of their own, so more workers -
-also on more machines - mean more throughput; temporary errors are retried, the
-work of a crashed worker is picked up, model servers sit behind circuit
-breakers.
+## Not tied to one framework
 
-**Audit** every run: its graph is a git-like, hash-chained history - each task
-with its input, output and attempts, and for every map item, loop iteration or
-task added at run time the reason it exists. Verify it, resume a failed run,
-replay any run from any task; finished runs go to S3-compatible storage.
+A task can be a Gleitzeit agent step, a Python function (using LangChain,
+LangGraph, Pydantic AI or anything else), a call to a local or remote model,
+an HTTP request or a shell command - the Claude Code CLI, say. Gleitzeit
+records each task's input, result and attempts; what happens *inside* a task
+is recorded as far as the task reports it.
 
-An agentic workflow - per question a draft from a local model, then two rounds
-of improvement, all questions in parallel:
+Gleitzeit also brings its own agentic building blocks:
+
+- models through Ollama, any OpenAI-compatible service or the Claude Code CLI, with tool calling;
+- agent loops and planning - an agent decides the subtasks, a worker runs each;
+- parallel agents with join rules: all, any, the first (a race), N of them (a quorum);
+- reflection loops with a limit, branching, approval by a person; maps and loops nest;
+- model answers as checked data - JSON found and checked on the server,
+  repaired or validated against a schema as steps of their own.
 
 ```python
 import gleitzeit as gz
@@ -55,8 +57,7 @@ def ask(prompt, name):
     return gz.ollama(prompt, "qwen3.5:4b", think=False, name=name)
 
 def improve(previous):
-    return ask("Make this answer clearer. Answer with the improved answer only: "
-               f"{previous.response}", name="improve")
+    return ask(f"Make this answer clearer: {previous.response}", name="improve")
 
 def answer(question):
     draft = ask(f"Answer in two sentences: {question}", name="draft")
@@ -64,49 +65,37 @@ def answer(question):
 
 @gz.workflow
 def answers(questions):
-    return gz.map(answer, questions)
+    return gz.map(answer, questions)        # all questions in parallel
 
 run = answers.run(["What is a message queue?", "Why hash a history?"])
 print([r.response for r in run.result])
 ```
 
-All of it - tasks, map, loops, join rules, branching, agents, reading a run's
-history - in Python: [Workflows in Python](docs/PYTHON_API.md).
-
 ## Install
 
-With pip (Python 3.11+) and a Redis:
-
 ```bash
-pip install gleitzeit
+pip install gleitzeit                                     # Python 3.11+
 
 # Redis, if none is running (check: redis-cli ping -> PONG)
 brew install redis && brew services start redis          # macOS
-sudo apt install redis-server                             # Debian / Ubuntu (starts it)
+sudo apt install redis-server                             # Debian / Ubuntu
 docker run -d --name redis -p 6379:6379 redis:7-alpine    # anywhere with Docker
 ```
 
-With Docker only (no Python needed) - Gleitzeit, Redis and RustFS (the
-archive) in containers, started and checked; it prints the URLs and the API
-token:
+Docker only (Gleitzeit, Redis and an S3 archive in containers; prints the
+URLs and the API token):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.4.0/scripts/install-docker.sh | sh
 ```
 
-With the package installed, `gleitzeit docker init --up` writes the same setup
-into `./gleitzeit-docker` and starts it. From source: `pip install -e .` (or
-`uv sync`).
-
 ## Quick start
-
-**1. Start Gleitzeit** (installed as above, with a Redis running):
 
 ```bash
 gleitzeit serve                  # API on :8000, web UI on :8004, all workers
 ```
 
-**2. A workflow in YAML** - `hello.yaml`:
+A workflow in YAML - `hello.yaml`:
 
 ```yaml
 name: hello
@@ -121,10 +110,10 @@ tasks:
 ```
 
 ```bash
-gleitzeit submit --show-result hello.yaml        # runs it, prints the result: 45
+gleitzeit submit --show-result hello.yaml        # 45
 ```
 
-**3. The same in Python** - functions become tasks, passing a result makes a
+The same in Python - functions become tasks, passing a result makes a
 dependency:
 
 ```python
@@ -145,149 +134,58 @@ def hello():
 print(hello.run().result)        # 45
 ```
 
-How this works, and everything else you can write in Python:
-[Workflows in Python](docs/PYTHON_API.md).
-
-**4. With a language model** - one call per city, in parallel (needs
-[Ollama](https://ollama.com) and `ollama pull qwen3.5:4b`):
+With a language model - one call per city, in parallel, each answer as
+checked JSON (the server asks again, up to twice, if an answer has none):
 
 ```python
 def fun_fact(city):
-    return gz.ollama(f"One fun fact about {city}, in one sentence.", "qwen3.5:4b",
-                     think=False, name="fun_fact")
+    return gz.ollama(f'One fun fact about {city}. Answer as JSON: {{"fact": "..."}}',
+                     "qwen3.5:4b", think=False, extract="json", invalid_json={"retry": 2},
+                     name="fun_fact")
 
 @gz.workflow
 def facts(cities):
     return gz.map(fun_fact, cities)
 
 for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
-    print(fact.response)
+    print(fact.json["fact"])
 ```
 
-Give each step a name (`name=`): the names are what the run's history, the
-UI and `run.tasks` show - `fun_fact[0]`, `fun_fact[1]`, ... - which matters
-most for agents with several steps.
-
-With [Claude Code](https://docs.anthropic.com/en/docs/claude-code) instead
-(installed and logged in) - a `claude -p` call is a shell task:
-
-```python
-def fun_fact(city):
-    return gz.shell("claude", "-p", f"One fun fact about {city}, in one sentence.",
-                    "--model", "haiku", "--tools", "", timeout=180, name="fun_fact")
-
-@gz.workflow
-def facts(cities):
-    return gz.map(fun_fact, cities)
-
-for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
-    print(fact.stdout)
-```
-
-**5. See what was recorded** - every run is in the web UI
-(http://localhost:8004, log in with the token `gleitzeit token` prints), and
-on the command line:
-
-```bash
-gleitzeit workflow list                          # recent runs
-gleitzeit workflow status <run id>               # one run, task by task
-curl -H "X-API-Key: $(gleitzeit token)" \
-     "http://localhost:8000/workflows/<run id>/history?verify=true"
-```
-
-The history shows each version of the run's graph and why it was made - for
-`facts`: the submitted workflow, then the map adding `fun_fact[0]`,
-`fun_fact[1]`, `fun_fact[2]` - each with its content hash, and
-`"verified": true`.
-
-Change one prompt and replay the run: only that step runs again, the rest is
-reused, and the new run is linked to the old one -
-[11_audit_and_replay.py](examples/agentic/11_audit_and_replay.py) shows it
-end to end and compares both runs.
-
-More: [docs/getting-started.md](docs/getting-started.md); the agentic patterns
-with Claude, with a local model or with Gemma 4:
-[examples/agentic/](examples/agentic/README.md).
-
-## Features
-
-| | |
-|---|---|
-| Workflow definitions: fields, `${task.field}` references, statuses | [docs/workflows.md](docs/workflows.md) |
-| Workflows in Python: `gz.map`, `gz.loop`, `gz.first`, `gz.quorum`, `gz.approval`, `gz.when`, `gz.agent`, auditing a run | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
-| Join rules: `all_done`, `any_succeeded`, `{min_succeeded: N}`, `first_succeeded`, `optional` | [docs/patterns/join_rules.md](docs/patterns/join_rules.md) |
-| Map: one task or a chain of tasks per item | [docs/patterns/map.md](docs/patterns/map.md) |
-| Loops with a limit | [docs/patterns/loop.md](docs/patterns/loop.md) |
-| Branching: run only the matching branch | [docs/patterns/branching.md](docs/patterns/branching.md) |
-| Planner: an agent decides the subtasks, a worker per subtask | [docs/patterns/planner.md](docs/patterns/planner.md) |
-| Agent loop: the model picks a tool each round until it answers (`gz.agent`) | [docs/patterns/agent.md](docs/patterns/agent.md) |
-| Signals: wait for a person or another run | [docs/features/signals.md](docs/features/signals.md) |
-| Timers | [docs/features/timers.md](docs/features/timers.md) |
-| Retries of transient errors | [docs/features/retries.md](docs/features/retries.md) |
-| Run history: tasks added to a running workflow | [docs/features/run_history.md](docs/features/run_history.md) |
-| Replay, resume, attempts, lineage | [docs/features/replay.md](docs/features/replay.md) |
-| Archive of finished runs | [docs/features/archive.md](docs/features/archive.md) |
-| Live events | [docs/features/events.md](docs/features/events.md) |
-| Task types: `python`, `shell`, `http`, `ollama`, `openai` (any OpenAI-compatible service), `vllm`, `validation` | [docs/handlers/](docs/README.md#handlers) |
-| Multi-agent examples: fan-out, race, vote, reflection, router, approval, planner | [examples/agentic/](examples/agentic/README.md) |
-
-## Command line
-
-| Command | Does |
-|---|---|
-| `gleitzeit serve` | start API, UI and workers on this machine (`--workers-only` on more machines) |
-| `gleitzeit stop` | stop the services on this machine |
-| `gleitzeit token` | print the API token |
-| `gleitzeit submit FILE` | submit a workflow file (`--wait`, `--show-result`) |
-| `gleitzeit workflow list` / `workflow status ID` | recent runs; one run and its tasks |
-| `gleitzeit signal send ID NAME --payload '{...}'` | send a signal to a waiting run |
-| `gleitzeit ps` / `gleitzeit logs` | running services; their logs |
-| `gleitzeit worker list` / `worker stop ID` | workers; stop one |
-| `gleitzeit docker init --up` | write and start a Docker setup |
-
-All commands and options: [docs/cli.md](docs/cli.md).
-
-## Security
-
-One API token protects the API and the UI; whoever has it has full access
-([docs/authentication.md](docs/authentication.md)). API and UI speak plain
-HTTP - put a TLS proxy in front before exposing them beyond localhost, and keep
-Redis private. Python and shell tasks run as the user running Gleitzeit: only
-run workflows you trust ([docs/configuration.md](docs/configuration.md) has
-the container mode and the shell allow-list).
+Every run is in the web UI (http://localhost:8004; the token:
+`gleitzeit token`) and on the command line (`gleitzeit workflow list`,
+`gleitzeit workflow status <run>`). Replaying a run with one prompt changed:
+[11_audit_and_replay.py](examples/agentic/11_audit_and_replay.py). More:
+[getting started](docs/getting-started.md),
+[agentic examples](examples/agentic/README.md).
 
 ## Documentation
 
-All documentation: [docs/README.md](docs/README.md). Examples:
-[examples/](examples/README.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+| | |
+|---|---|
+| Workflow definitions, references, statuses, JSON answers | [docs/workflows.md](docs/workflows.md) |
+| Workflows in Python | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
+| Patterns: join rules, map, loops, branching, planner, agent loop | [docs/patterns/](docs/README.md) |
+| Task types: `python`, `shell`, `http`, `ollama`, `openai`, `vllm`, `validation`, `json` | [docs/handlers/](docs/README.md#handlers) |
+| Run history, replay, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
+| Command line | [docs/cli.md](docs/cli.md) |
+| Everything | [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md) |
+
+## Security
+
+One API token protects the API and the UI ([authentication](docs/authentication.md)).
+Both speak plain HTTP - put a TLS proxy in front before exposing them beyond
+localhost, and keep Redis private. Python and shell tasks run as the user
+running Gleitzeit: only run workflows you trust (container mode and a shell
+allow-list: [configuration](docs/configuration.md)).
 
 ## Development
 
 ```bash
 pip install -e ".[test]"
 pytest                               # tests needing Redis or a running server are skipped without them
-pytest -m "not api and not redis"    # unit tests only
 gleitzeit serve --dev-mode           # auto-reload
 ```
 
 ## License
 
-From 0.4.0, Gleitzeit is licensed under the
-[PolyForm Noncommercial License 1.0.0](LICENSE) - source-available, free for
-noncommercial use. Versions up to 0.3.2 remain under the MIT license they were
-released with.
-
-| Use | |
-|---|---|
-| Personal - research, experiments, study, hobby projects, without an anticipated commercial application | free |
-| Universities and schools, public research organisations, charities, public safety and health organisations, environmental organisations, government institutions | free |
-| Commercial use - in or for a company, also internally and for evaluation | needs a commercial license |
-
-**Commercial licenses** are available on request: open a
-[commercial license request](https://github.com/leifmarkthaler/gleitzeit/issues/new?template=commercial-license.md)
-on GitHub. Whether an organisation counts as noncommercial (a hospital, for
-instance, depends on who runs it) - ask the same way if in doubt.
-
----
-
-**Version 0.4.0**
+[PolyForm Noncommercial 1.0.0](LICENSE).
