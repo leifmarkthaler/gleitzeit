@@ -46,6 +46,13 @@
 
 ### Fixed
 
+- **The lists were slow with many test runs.** Hiding the test suite's runs
+  (what the UI does) read every candidate run's whole state, one request
+  each, again for every larger window - with ~7,000 runs in Redis, 50 runs
+  took 4 s, the Workflows page 3 s, Tasks 1 s. Status and labels are now read
+  for all candidates in one round trip, each run once, a run's tasks
+  together, the full entries only for the page: 0.2 s.
+
 - **A new page with an old script.** The UI's scripts and stylesheets carried
   a version written by hand (`app.js?v=17`); when it was not raised, browsers
   kept the old file - the Workflows list failed with "Can't find variable:

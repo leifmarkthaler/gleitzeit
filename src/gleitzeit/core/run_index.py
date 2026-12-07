@@ -200,8 +200,12 @@ async def _newest(redis, count: int) -> List[Tuple[float, str, bool]]:
 
 
 async def _live_entry(redis, workflow_id: str) -> Optional[Dict[str, Any]]:
-    state = {_t(k): _t(v) for k, v in
-             (await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode())).items()}
+    raw = await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode())
+    return _live_entry_from(workflow_id, raw)
+
+
+def _live_entry_from(workflow_id: str, raw: Dict) -> Optional[Dict[str, Any]]:
+    state = {_t(k): _t(v) for k, v in (raw or {}).items()}
     if not state:
         return None
     return {
@@ -261,33 +265,85 @@ async def list_runs(redis, limit: int = 100, offset: int = 0, status: Optional[s
                     exclude_labels: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], int]:
     """A page of runs (live and archived), newest first, and the total. Runs
     with one of `exclude_labels` are left out before paging (the UI hides the
-    test suite's runs); the total is then the matches found."""
+    test suite's runs); the total is then the matches found.
+
+    A filter looks at status and labels only - read for all candidates in one
+    pipeline - and builds the full entries just for the page. It used to read
+    every candidate's whole state, one request each, again for every larger
+    window: with a few thousand test runs in Redis, 50 runs without them took
+    4 s (tens of thousands of round trips)."""
     exclude = set(exclude_labels or ())
     filtering = bool(status or exclude)
     total = 0
     if not filtering:
         for shard in range(default_sharding.num_shards):
             total += await redis.zcard(live_index_key(shard)) + await redis.zcard(archived_index_key(shard))
-    page, matched, window = [], 0, offset + limit
+    chosen: List[Tuple[str, bool, Optional[Dict[str, Any]]]] = []      # (run, archived, its summary)
+    seen: set = set()
+    matched, window, exhausted = 0, offset + limit, False
     while True:
         candidates = await _newest(redis, window)
-        page, matched = [], 0
-        for _, wf, archived in candidates:
-            if archived:
-                summary = await _archived_summary(redis, wf)
-                entry = _archived_entry(summary) if summary else None
-            else:
-                entry = await _live_entry(redis, wf)
-            if entry is None or (status and entry["status"] != status) or (exclude & set(entry.get("labels") or [])):
+        fresh = [(wf, archived) for _, wf, archived in candidates if wf not in seen]
+        seen.update(wf for wf, _ in fresh)
+        for (wf, archived), facts in zip(fresh, await _facts(redis, fresh)):
+            if facts is None:
+                continue
+            run_status, labels, summary = facts
+            if (status and run_status != status) or (exclude & set(labels)):
                 continue
             matched += 1
-            if matched > offset and len(page) < limit:
-                page.append(entry)
+            if matched > offset and len(chosen) < limit:
+                chosen.append((wf, archived, summary))
         exhausted = len(candidates) < window
-        if len(page) >= limit or exhausted or not filtering:
+        if len(chosen) >= limit or exhausted or not filtering:
             break
         window *= 4      # a filter needs more candidates
+    page = await _entries(redis, chosen)
     return page, (total if not filtering else matched + (0 if exhausted else 1))
+
+
+async def _pipelined(redis, calls) -> List[Any]:
+    """[(method, args), ...] in one round trip where the client has pipelines."""
+    if not calls:
+        return []
+    if hasattr(redis, "pipeline"):
+        pipe = redis.pipeline(transaction=False)
+        for method, args in calls:
+            getattr(pipe, method)(*args)
+        return await pipe.execute()
+    return [await getattr(redis, method)(*args) for method, args in calls]
+
+
+async def _facts(redis, runs: List[Tuple[str, bool]]):
+    """For filtering: (status, labels, summary of an archived run) per run, None if gone."""
+    calls = [("hget", (summaries_key(default_sharding.get_shard(wf)), wf.encode())) if archived else
+             ("hmget", (default_sharding.get_workflow_key("state", wf).encode(), [b"status", b"labels"]))
+             for wf, archived in runs]
+    out = []
+    for (wf, archived), value in zip(runs, await _pipelined(redis, calls)):
+        if archived:
+            summary = json.loads(value) if value else None
+            out.append((summary.get("status", "unknown"), summary.get("labels") or [], summary) if summary else None)
+        else:
+            run_status, labels = value
+            if run_status is None and labels is None:
+                out.append(None)
+            else:
+                out.append((_t(run_status) or "unknown", labels_in({"labels": _t(labels) or "[]"}), None))
+    return out
+
+
+async def _entries(redis, chosen) -> List[Dict[str, Any]]:
+    """The full list entries of the page - the live runs' states in one round trip."""
+    live = [wf for wf, archived, _ in chosen if not archived]
+    states = dict(zip(live, await _pipelined(
+        redis, [("hgetall", (default_sharding.get_workflow_key("state", wf).encode(),)) for wf in live])))
+    page = []
+    for wf, archived, summary in chosen:
+        entry = _archived_entry(summary) if archived else _live_entry_from(wf, states.get(wf))
+        if entry is not None:
+            page.append(entry)
+    return page
 
 
 def _task_entry(task_id, wf, run_name, labels, name, task_type, status, executed_at, finished_at,
@@ -335,12 +391,13 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
         graph = await run_graph.load(redis, wf)
         # as the report (core/report.py): type, begin and end the same way
         fields = ("status", "completed_at", "executed_at", "started_at", "failed_at", "cancelled_at")
-        for t in (graph.tasks if graph else ()):
+        wanted = [t for t in (graph.tasks if graph else ())
+                  if not agents or agent_rules.detect(t, t.get("key", t["id"]), rule) is not None]   # not an agent: not read
+        read = fields + (("result",) if agents else ())
+        all_values = await _pipelined(redis, [("hmget", (default_sharding.get_task_key(t["id"], wf).encode(),
+                                                         [f.encode() for f in read])) for t in wanted])
+        for t, values in zip(wanted, all_values):         # a run's tasks in one round trip
             key = t.get("key", t["id"])
-            if agents and agent_rules.detect(t, key, rule) is None:
-                continue                                      # not an agent: not even read
-            values = await redis.hmget(default_sharding.get_task_key(t["id"], wf).encode(),
-                                       [f.encode() for f in fields + (("result",) if agents else ())])
             h = dict(zip(fields, (_t(v) or "" for v in values)))
             agent = None
             if agents:
@@ -359,18 +416,23 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
         runs = [(0.0, workflow_id, not live)]
     else:
         runs = None
-    page, matched, window = [], 0, max(10, (offset + limit) // 2)
+    # as list_runs: the runs' names and labels in one round trip, each run read
+    # once however far the window grows (every window started from scratch,
+    # one request per run and per task - a second for the Tasks page)
+    page, matched, window, seen = [], 0, max(10, (offset + limit) // 2), set()
     while True:
         candidates = runs if runs is not None else await _newest(redis, window)
-        page, matched = [], 0
-        for _, wf, archived in candidates:
-            name, labels = "", []
+        fresh = [(wf, archived) for _, wf, archived in candidates if wf not in seen]
+        seen.update(wf for wf, _ in fresh)
+        infos = await _pipelined(redis, [
+            ("hget", (summaries_key(default_sharding.get_shard(wf)), wf.encode())) if archived else
+            ("hmget", (default_sharding.get_workflow_key("state", wf).encode(), [b"name", b"labels"]))
+            for wf, archived in fresh])
+        for (wf, archived), info in zip(fresh, infos):
             if archived:
-                labels = (await _archived_summary(redis, wf) or {}).get("labels") or []
+                name, labels = "", (json.loads(info) if info else {}).get("labels") or []
             else:
-                raw_name, raw_labels = await redis.hmget(default_sharding.get_workflow_key("state", wf).encode(),
-                                                         [b"name", b"labels"])
-                name, labels = _t(raw_name) or "", labels_in({"labels": _t(raw_labels)})
+                name, labels = _t(info[0]) or "", labels_in({"labels": _t(info[1])})
             if exclude & set(labels):
                 continue
             async for task in tasks_of(wf, archived, name, labels):
