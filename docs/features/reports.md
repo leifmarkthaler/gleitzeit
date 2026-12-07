@@ -95,8 +95,9 @@ with how many and which:
 
 The workflow page shows them as a chip - "2 problems · 5 warnings" - that
 opens the report; the Markdown report has a *Checks* section. The lists
-(*Results*, *Workflows*) show a mark after the status - red for problems,
-orange for warnings - linking to the report: the summary is computed once
+(*Results*, *Workflows*) show a mark after a status that looks clean - red
+for problems, orange for warnings, not after "failed" or "cancelled", which
+say it already - linking to the report: the summary is computed once
 when a run finishes and kept with it (`checks` in the run's state and in
 `GET /workflows/list`), so a list does not build every run's report. Runs that
 finished before checks existed get theirs when the archiver starts (the 500

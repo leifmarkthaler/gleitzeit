@@ -440,10 +440,12 @@ function refreshAgo(root = document) {
 
 // After a run's status in a list: what stands out in it (the checks of its
 // report, kept when it finished) - red for problems, orange for warnings, a
-// link to the report. Nothing for a clean run, or one from before checks.
+// link to the report. Only after a status that looks clean - "failed" and
+// "cancelled" say it already. Nothing for a clean run, or one from before checks.
 function checksMark(w) {
     const c = (w && w.checks) || {};
     if (!c.problem && !c.warning) return '';
+    if (['failed', 'cancelled'].includes(w.status)) return '';
     const said = [];
     if (c.problem) said.push(`${c.problem} problem${c.problem === 1 ? '' : 's'}`);
     if (c.warning) said.push(`${c.warning} warning${c.warning === 1 ? '' : 's'}`);
