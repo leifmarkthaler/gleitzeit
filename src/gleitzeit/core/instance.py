@@ -165,10 +165,7 @@ class InstanceIdentity:
     def _get_machine_info(self) -> MachineInfo:
         """Get comprehensive machine information"""
         hostname = socket.gethostname()
-        try:
-            fqdn = socket.getfqdn()
-        except:
-            fqdn = hostname
+        fqdn = _fqdn(hostname)
 
         # Get all IP addresses
         all_ips = []
@@ -456,6 +453,21 @@ _current_instance: Optional[InstanceIdentity] = None
 def get_current_instance() -> Optional[InstanceIdentity]:
     """Get the current instance identity (if initialized)"""
     return _current_instance
+
+
+def _fqdn(hostname: str) -> str:
+    """The machine's full name, for display (`gleitzeit ps`): the resolver's
+    canonical name, else the hostname. Not socket.getfqdn(): it asks for a
+    reverse lookup, which on a Mac whose name DNS does not know waits 30 s -
+    at the start of every worker process (a UI restart took 30 s; nine tests
+    that create an instance took 30 s each, half the test suite's time)."""
+    try:
+        for *_, canonical, _ in socket.getaddrinfo(hostname, None, 0, 0, 0, socket.AI_CANONNAME):
+            if canonical:
+                return canonical
+    except OSError:
+        pass
+    return hostname
 
 
 def initialize_instance(instance_name: Optional[str] = None,

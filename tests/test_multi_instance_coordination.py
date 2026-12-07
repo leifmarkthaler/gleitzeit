@@ -508,3 +508,20 @@ class TestMultiInstanceIntegration:
         status2_retry = await election2.try_elect()
         assert status2_retry == LeaderStatus.BECAME_LEADER
         assert election2.is_leader is True
+
+
+def test_creating_an_instance_does_not_wait_for_dns():
+    """socket.getfqdn() waited 30 s on a Mac whose name DNS does not know -
+    every worker start, and nine tests here (half the suite's time)."""
+    import socket
+    import time
+    from unittest.mock import patch
+    import gleitzeit.core.instance as inst
+
+    def slow(*args, **kwargs):
+        raise AssertionError("socket.getfqdn() must not be called (it can block for 30 s)")
+    with patch.object(socket, "getfqdn", slow):
+        started = time.monotonic()
+        instance = inst.initialize_instance(instance_name="quick")
+    assert time.monotonic() - started < 5
+    assert instance.machine_info.fqdn

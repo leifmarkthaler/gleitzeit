@@ -46,6 +46,13 @@
 
 ### Fixed
 
+- **Every worker took 30 s to start on a Mac.** Identifying the machine
+  called `socket.getfqdn()`, which asks for a reverse DNS lookup - on a Mac
+  whose name DNS does not know it waits 30 s, at the start of every worker
+  process (`serve`, a restarted UI, a worker brought back). The full name
+  comes from the resolver's canonical name now (milliseconds). The test suite
+  lost 5 of its 11 minutes with it.
+
 - **The lists were slow with many test runs.** Hiding the test suite's runs
   (what the UI does) read every candidate run's whole state, one request
   each, again for every larger window - with ~7,000 runs in Redis, 50 runs
