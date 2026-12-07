@@ -134,3 +134,23 @@ async def test_a_finished_run_has_its_checks_in_the_lists():
                 break
             await asyncio.sleep(0.25)
     assert entry["checks"]["problem"] == 2              # work[1] failed, and the gap it leaves in each
+
+
+@pytest.mark.redis
+async def test_the_checks_never_bring_back_a_runs_deleted_state():
+    """Computed in the background: the run may be archived (its keys deleted)
+    meanwhile - writing the summary made its state again, the run looked live."""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core import run_checks
+    r = aioredis.from_url(REDIS_URL, db=15)
+    await r.flushdb()
+    try:
+        await r.eval(run_checks._SET_IF_THERE, 1, b"{shard:1}:workflow:state:gone", '{"problem": 1}')
+        assert await r.exists(b"{shard:1}:workflow:state:gone") == 0
+        await r.hset(b"{shard:1}:workflow:state:here", b"status", b"completed")
+        await r.eval(run_checks._SET_IF_THERE, 1, b"{shard:1}:workflow:state:here", '{"problem": 1}')
+        assert await r.hget(b"{shard:1}:workflow:state:here", b"checks") == b'{"problem": 1}'
+    finally:
+        await r.flushdb()
+        await r.aclose()

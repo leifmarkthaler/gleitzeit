@@ -182,9 +182,18 @@ async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
     from .sharding import default_sharding
     report = await build_report(await build_manifest(redis, workflow_id, events=False))
     counts = report["outcome"]["checks"]
-    await redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(),
-                     b"checks", json.dumps(counts).encode())
+    # only into a state that is still there: computed in the background, the run
+    # may have been archived (its keys deleted) meanwhile - a plain HSET made
+    # the state again, with just this field, and the run looked live
+    await redis.eval(_SET_IF_THERE, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
+                     json.dumps(counts))
     return counts
+
+
+_SET_IF_THERE = """
+if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('HSET', KEYS[1], 'checks', ARGV[1]) return 1 end
+return 0
+"""
 
 
 def stored(state: Dict[str, Any]) -> Optional[Dict[str, int]]:
