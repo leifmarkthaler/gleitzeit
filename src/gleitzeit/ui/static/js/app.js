@@ -491,6 +491,15 @@ const FILE_LABELS = {image: 'Image', pdf: 'PDF', text: 'Text', table: 'Table', d
 const fileIcon = f => { const k = fileKind(f);
     return `<span class="gz-file-icon gz-file-${k}" title="${FILE_LABELS[k]}"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${FILE_ICONS[k]}</svg></span>`; };
 
+// a type for records that have none (input files recorded before they kept it)
+function guessMime(name) {
+    const ext = (name || '').toLowerCase().split('.').pop();
+    return {png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+            svg: 'image/svg+xml', pdf: 'application/pdf', json: 'application/json', xml: 'application/xml',
+            csv: 'text/csv', txt: 'text/plain', md: 'text/plain', html: 'text/html', yaml: 'text/plain',
+            yml: 'text/plain'}[ext] || 'application/octet-stream';
+}
+
 const fileUrl = (f, download = false) =>
     `/files/${encodeURIComponent(f.sha256)}?name=${encodeURIComponent(f.name)}${download ? '&download=true' : ''}`;
 

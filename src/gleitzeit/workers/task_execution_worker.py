@@ -516,7 +516,8 @@ class TaskExecutionWorker(BaseWorker):
                                                  metadata={'error_code': 'FILE_IO_ERROR'})
                 await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
                                       b"input_files", json.dumps(
-                                          [{k: r[k] for k in ("task", "name", "sha256", "size")} for r in inputs]).encode())
+                                          [{k: r.get(k) for k in ("task", "name", "sha256", "size", "mime")}
+                                           for r in inputs]).encode())
             result = await self._execute_checked(handler, task, task_id, workflow_id, execution_id)
             if out_dir and result is not None and result.status == TaskStatus.COMPLETED:
                 try:

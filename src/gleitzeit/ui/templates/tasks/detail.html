@@ -37,6 +37,7 @@
         <nav class="rd-tabs" id="td-tabs">
             <button data-tab="result">Result</button>
             <button data-tab="input">Input</button>
+            <button data-tab="files">Files <span class="rd-count" id="td-file-count"></span></button>
             <button data-tab="attempts">Attempts</button>
             <button data-tab="definition">Definition</button>
             <button data-tab="events">Events</button>
@@ -44,6 +45,7 @@
         </nav>
         <section class="rd-card rd-panel" data-panel="result" id="td-result"></section>
         <section class="rd-card rd-panel" data-panel="input" id="td-input" hidden></section>
+        <section class="rd-card rd-panel" data-panel="files" id="td-files" hidden></section>
         <section class="rd-card rd-panel" data-panel="attempts" id="td-attempts" hidden></section>
         <section class="rd-card rd-panel" data-panel="definition" id="td-definition" hidden></section>
         <section class="rd-card rd-panel" data-panel="events" id="td-events" hidden></section>
@@ -113,6 +115,7 @@ async function load() {
     if (FROM_TASK !== a.key) from.textContent = `Replay run from ${FROM_TASK}`;
 
     renderInput(a);
+    renderFiles(state, name);
     renderDefinition(node);
     document.getElementById('td-page').hidden = false;
     await renderResult(state);
@@ -165,6 +168,49 @@ function renderInput(a) {
     const box = document.getElementById('td-input-view');
     codeView(box, JSON.stringify(a.input, null, 2));
     showEmbeddedJson(box, a.input);
+}
+
+// the files it read (files: / images: / body_file:) and wrote (its output folder) - core/files.py
+function renderFiles(state, name) {
+    const panel = document.getElementById('td-files');
+    const list = v => { try { const x = typeof v === 'string' ? JSON.parse(v) : v; return Array.isArray(x) ? x : []; }
+                        catch (e) { return []; } };
+    const read = list(state.input_files).map(r => ({...r, mime: r.mime || guessMime(r.name), from: r.task}));
+    const wrote = list(state.files).map(r => ({...r, task: name}));
+    const all = [...read, ...wrote];
+    document.getElementById('td-file-count').textContent = all.length ? `(${all.length})` : '';
+    if (!all.length) {
+        panel.innerHTML = '<p class="rd-muted">This task read no files of the run and wrote none.</p>';
+        return;
+    }
+    const rows = (files, offset, withSource) => files.map((f, i) => `
+        <tr class="rd-file-row" data-file="${offset + i}">
+            ${withSource ? `<td>${esc(f.from)}</td>` : ''}
+            <td class="rd-file-name">${fileIcon(f)}${esc(f.name)}</td><td class="rd-muted">${esc(f.mime || '')}</td>
+            <td class="num">${sizeText(f.size || 0)}</td>
+            <td class="rd-file-actions">${f.stored === false ? '<span class="rd-muted">not stored</span>' :
+                `<a href="${fileUrl(f)}" target="_blank" rel="noopener" title="Open in a new tab" onclick="event.stopPropagation()">↗</a>
+                 <a href="${fileUrl(f, true)}" title="Download" onclick="event.stopPropagation()">⤓</a>`}</td></tr>`).join('');
+    panel.innerHTML =
+        (read.length ? `<h3 class="sy-h">Read</h3><p class="rd-muted">Files of tasks before it, given to it -
+            the same content, checked by its SHA-256.</p>
+            <table class="rd-table rd-files"><thead><tr><th>From task</th><th>File</th><th>Type</th>
+            <th style="text-align:right">Size</th><th></th></tr></thead><tbody>${rows(read, 0, true)}</tbody></table>` : '') +
+        (wrote.length ? `<h3 class="sy-h">Written</h3><p class="rd-muted">What it wrote into its output folder - files of the run.</p>
+            <table class="rd-table rd-files"><thead><tr><th>File</th><th>Type</th>
+            <th style="text-align:right">Size</th><th></th></tr></thead><tbody>${rows(wrote, read.length, false)}</tbody></table>` : '') +
+        '<div id="td-file-preview"></div>';
+    const close = () => {
+        document.getElementById('td-file-preview').replaceWith(Object.assign(document.createElement('div'), {id: 'td-file-preview'}));
+        panel.querySelectorAll('.rd-file-row').forEach(r => r.classList.remove('active'));
+    };
+    panel.querySelectorAll('.rd-file-row').forEach(row => row.addEventListener('click', () => {
+        if (row.classList.contains('active')) { close(); return; }
+        close();
+        row.classList.add('active');
+        const f = all[+row.dataset.file];
+        showFilePreview(document.getElementById('td-file-preview'), f, `${f.from || f.task} · ${f.name}`, close);
+    }));
 }
 
 function renderDefinition(node) {
@@ -256,7 +302,7 @@ document.getElementById('td-replay-from').addEventListener('click', async () => 
 document.addEventListener('DOMContentLoaded', async () => {
     await load();
     const tab = location.hash.slice(1);
-    showTab(['result', 'input', 'attempts', 'definition', 'events', 'logs'].includes(tab) ? tab : 'result');
+    showTab(['result', 'input', 'files', 'attempts', 'definition', 'events', 'logs'].includes(tab) ? tab : 'result');
 });
 </script>
 {% endblock %}
