@@ -102,9 +102,16 @@ def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
                    "status": (t.get("state") or {}).get("status", ""),
                    "completed_at": (t.get("state") or {}).get("completed_at", ""),
                    "executed_at": (t.get("state") or {}).get("executed_at", ""),
+                   **_files_field(t.get("state") or {}),                        # the files page, once archived
                    **summary_fields(defined.get(t["task_id"]) or {})}           # agents found once archived
                   for t in manifest.get("tasks", [])],
     }
+
+
+def _files_field(state: Dict[str, Any]) -> Dict[str, Any]:
+    from . import files as run_files
+    records = run_files.records_of(state)
+    return {"files": records} if records else {}
 
 
 async def index_archived(redis, manifest: Dict[str, Any]) -> bool:
@@ -444,6 +451,59 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
             if len(page) >= limit:
                 break
         exhausted = runs is not None or len(candidates) < window
+        if len(page) >= limit or exhausted:
+            return page, not exhausted or matched > offset + limit
+        window *= 4
+
+
+async def list_files(redis, limit: int = 100, offset: int = 0,
+                     exclude_labels: Optional[List[str]] = None) -> Tuple[List[Dict[str, Any]], bool]:
+    """A page of the files of the newest runs (core/files.py), newest run
+    first - live and archived, runs with one of `exclude_labels` left out.
+    Each: the file's record with its run and task. Returns (files, more)."""
+    from . import files as run_files
+    exclude = set(exclude_labels or ())
+
+    async def files_of(wf: str, archived: bool):
+        if archived:
+            summary = await _archived_summary(redis, wf) or {}
+            for t in summary.get("tasks", []):
+                for record in t.get("files") or ():
+                    yield t["task_id"], t["key"], t.get("completed_at", ""), record
+            return
+        graph = await run_graph.load(redis, wf)
+        tasks = list(graph.tasks if graph else ())
+        values = await _pipelined(redis, [("hmget", (default_sharding.get_task_key(t["id"], wf).encode(),
+                                                     [b"files", b"completed_at"])) for t in tasks])
+        for t, (raw, done) in zip(tasks, values):
+            for record in run_files.records_of({"files": raw}):
+                yield t["id"], t.get("key", t["id"]), _t(done) or "", record
+
+    page, matched, window, seen = [], 0, max(10, (offset + limit) // 4), set()
+    while True:
+        candidates = await _newest(redis, window)
+        fresh = [(wf, archived) for _, wf, archived in candidates if wf not in seen]
+        seen.update(wf for wf, _ in fresh)
+        infos = await _pipelined(redis, [
+            ("hget", (summaries_key(default_sharding.get_shard(wf)), wf.encode())) if archived else
+            ("hmget", (default_sharding.get_workflow_key("state", wf).encode(), [b"name", b"labels"]))
+            for wf, archived in fresh])
+        for (wf, archived), info in zip(fresh, infos):
+            if archived:
+                summary = json.loads(info) if info else {}
+                name, labels = summary.get("name", ""), summary.get("labels") or []
+            else:
+                name, labels = _t(info[0]) or "", labels_in({"labels": _t(info[1])})
+            if exclude & set(labels):
+                continue
+            async for task_id, key, done, record in files_of(wf, archived):
+                matched += 1
+                if matched > offset and len(page) < limit:
+                    page.append({"workflow_id": wf, "workflow_name": name, "labels": labels, "archived": archived,
+                                 "task_id": task_id, "task": key, "completed_at": done, **record})
+            if len(page) >= limit:
+                break
+        exhausted = len(candidates) < window
         if len(page) >= limit or exhausted:
             return page, not exhausted or matched > offset + limit
         window *= 4

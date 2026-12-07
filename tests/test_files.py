@@ -184,3 +184,20 @@ def test_a_worker_on_another_machine_with_s3_is_fine():
     class S3Like:            # anything but a local folder
         pass
     assert run_files.not_shared_warning(["redis.lab.internal"], S3Like()) is None
+
+
+@pytest.mark.api
+async def test_the_files_of_the_newest_runs():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(a_run())).workflow_id
+        assert (await finish(c, wf))[0] == "completed"
+        listed = (await c._request("GET", "/files?limit=1000"))["files"]
+        mine = {(f["task"], f["name"]) for f in listed if f["workflow_id"] == wf}
+        assert mine == set(await _files(c, wf))
+        f = next(f for f in listed if f["workflow_id"] == wf)
+        assert f["workflow_name"] == "files" and "test" in f["labels"] and f["sha256"].startswith("sha256:")
+        hidden = (await c._request("GET", "/files?limit=1000&exclude_label=test"))["files"]
+        assert not any(f["workflow_id"] == wf for f in hidden)

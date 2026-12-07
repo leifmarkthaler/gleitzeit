@@ -277,6 +277,24 @@ async def agents_list(request: Request):
     return templates.TemplateResponse(request, "agents/list.html", context)
 
 
+@app.get("/files", response_class=HTMLResponse)
+async def files_page(request: Request):
+    """The files of the newest runs (core/files.py); a row shows the file in place"""
+    context = await get_base_context(request)
+    return templates.TemplateResponse(request, "files/list.html", context)
+
+
+@app.get("/api/files")
+async def api_files(limit: int = 100, exclude_label: Optional[List[str]] = Query(None)):
+    """The files of the newest runs, newest first"""
+    params = {"limit": limit, **({"exclude_label": exclude_label} if exclude_label else {})}
+    try:
+        response = await client.get("/files", params=params)
+        return JSONResponse(response.json(), status_code=response.status_code)
+    except Exception as e:
+        return JSONResponse({"detail": f"API not reachable: {e}"}, status_code=502)
+
+
 @app.get("/tasks", response_class=HTMLResponse)
 async def tasks_list(request: Request):
     """Tasks list page"""

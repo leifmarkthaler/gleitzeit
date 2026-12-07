@@ -41,7 +41,7 @@
             <button data-tab="result">Result</button>
             <button data-tab="tasks">Tasks <span class="rd-count" id="rd-task-count"></span></button>
             <button data-tab="agents" id="rd-agents-tab" hidden>Agents <span class="rd-count" id="rd-agent-count"></span></button>
-            <button data-tab="files" id="rd-files-tab" hidden>Files <span class="rd-count" id="rd-file-count"></span></button>
+            <button data-tab="files" id="rd-files-tab">Files <span class="rd-count" id="rd-file-count"></span></button>
             <button data-tab="timeline">Timeline</button>
             <button data-tab="definition">Definition</button>
             <button data-tab="history">History</button>
@@ -474,13 +474,9 @@ async function checkFiles() {
         const response = await fetch(api('/files'));
         if (!response.ok) return;
         FILES = (await response.json()).files || [];
-        document.getElementById('rd-files-tab').hidden = !FILES.length;
         document.getElementById('rd-file-count').textContent = FILES.length ? `(${FILES.length})` : '';
     } catch (e) { /* no tab */ }
 }
-
-const fileUrl = (f, download = false) =>
-    `/files/${encodeURIComponent(f.sha256)}?name=${encodeURIComponent(f.name)}${download ? '&download=true' : ''}`;
 
 async function loadFiles() {
     const panel = document.getElementById('rd-files');
@@ -500,37 +496,9 @@ async function loadFiles() {
         </tbody></table><div id="rd-file-preview"></div>`;
     panel.querySelectorAll('.rd-file-row').forEach(row => row.addEventListener('click', () => {
         panel.querySelectorAll('.rd-file-row').forEach(r => r.classList.toggle('active', r === row));
-        previewFile(FILES[+row.dataset.file]);
+        showFilePreview(document.getElementById('rd-file-preview'), FILES[+row.dataset.file]);
     }));
 }
-
-async function previewFile(f) {
-    const box = document.getElementById('rd-file-preview');
-    if (f.stored === false) { box.innerHTML = `<p class="rd-muted">Not stored: ${esc(f.reason || '')}</p>`; return; }
-    const url = fileUrl(f), mime = f.mime || '', title = `<h3 class="rd-file-title">${esc(f.task)} · ${esc(f.name)}</h3>`;
-    if (mime.startsWith('image/')) {
-        box.innerHTML = `${title}<img class="rd-file-image" src="${url}" alt="${esc(f.name)}">`;
-    } else if (mime === 'application/pdf') {
-        box.innerHTML = `${title}<iframe class="rd-file-pdf" src="${url}" title="${esc(f.name)}"></iframe>`;
-    } else if (mime.startsWith('text/') || /json|xml|yaml|csv/.test(mime)) {
-        if ((f.size || 0) > 5 * 1024 * 1024) {
-            box.innerHTML = `${title}<p class="rd-muted">Too large to show here (${sizeText(f.size)}) - <a href="${url}" target="_blank" rel="noopener">open it</a>.</p>`;
-            return;
-        }
-        box.innerHTML = `${title}<p class="rd-muted">Loading…</p>`;
-        const text = await (await fetch(url)).text();
-        let tree;
-        if (mime.includes('json')) { try { tree = JSON.parse(text); } catch (e) { tree = undefined; } }
-        box.innerHTML = `${title}<div class="gz-code rd-file-text"></div>`;
-        const code = box.querySelector('.rd-file-text');
-        codeView(code, tree !== undefined ? JSON.stringify(tree, null, 2) : text);
-        collapsible(code, {link: url, copy: text, tree, label: f.name});
-    } else {
-        box.innerHTML = `${title}<p class="rd-muted">No preview for ${esc(mime || 'this type')} -
-            <a href="${fileUrl(f, true)}">download it</a>.</p>`;
-    }
-}
-
 
 async function loadAgents() {
     const panel = document.getElementById('rd-agents');

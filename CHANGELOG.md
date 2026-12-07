@@ -10,8 +10,8 @@
   `save_as`); what is in it when the task completed is stored by its SHA-256
   in the archive's storage (a folder or S3) and recorded with the task. A run
   lists them (`GET /workflows/{id}/files`, `GET /files/{sha256}`), the report
-  has them, the UI shows them - a Files tab with images, PDFs, text and JSON
-  shown in place. A replay that reuses a task reuses its files.
+  has them, the UI shows them - a Files page for all runs (`GET /files`) and a
+  Files tab on each run, images, PDFs, text and JSON shown in place. A replay that reuses a task reuses its files.
   [files](docs/features/files.md)
 
 ## 0.4.2

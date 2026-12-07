@@ -2,12 +2,13 @@
 The files of runs (core/files.py): what the tasks wrote into their output
 folders, stored by hash.
 
+    GET /files                  the files of the newest runs (paged; exclude_label=test)
     GET /workflows/{id}/files   the run's files - task, name, hash, size, type
     GET /files/{sha256}         a file's bytes (?name= for its type and download name,
                                 ?download=true to save it rather than show it)
 """
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -15,6 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from ...core import files as run_files
 from ...core import run_graph
 from ...core.archive import archived_run
+from ...core.run_index import list_files
 from ...core.sharding import default_sharding
 from ..dependencies import get_redis
 
@@ -48,6 +50,15 @@ async def workflow_files(workflow_id: str, redis: aioredis.Redis = Depends(get_r
     files = await run_files_of(redis, workflow_id)
     return {"workflow_id": workflow_id, "files": files, "count": len(files),
             "bytes": sum(f.get("size") or 0 for f in files)}
+
+
+@router.get("/files")
+async def files_list(limit: int = 100, offset: int = 0, exclude_label: Optional[List[str]] = Query(None),
+                     redis: aioredis.Redis = Depends(get_redis)):
+    """The files of the newest runs, newest first - live and archived."""
+    limit = max(1, min(limit, 1000))
+    files, more = await list_files(redis, limit, max(0, offset), exclude_label)
+    return {"files": files, "more": more, "limit": limit, "offset": offset}
 
 
 @router.get("/files/{sha256}")

@@ -454,3 +454,36 @@ function checksMark(w) {
         title="${esc(said.join(' · '))} - the checks in its report" onclick="event.stopPropagation()">⚠</a>`;
 }
 
+
+// ---------------------------------------------------------------- files of runs (core/files.py)
+
+const fileUrl = (f, download = false) =>
+    `/files/${encodeURIComponent(f.sha256)}?name=${encodeURIComponent(f.name)}${download ? '&download=true' : ''}`;
+
+// a file shown in place: an image, a PDF, text / CSV / XML / JSON (as text or a tree)
+async function showFilePreview(box, f, title = `${f.task} · ${f.name}`) {
+    const head = `<h3 class="rd-file-title">${esc(title)}</h3>`;
+    if (f.stored === false) { box.innerHTML = `${head}<p class="rd-muted">Not stored: ${esc(f.reason || '')}</p>`; return; }
+    const url = fileUrl(f), mime = f.mime || '';
+    if (mime.startsWith('image/')) {
+        box.innerHTML = `${head}<img class="rd-file-image" src="${url}" alt="${esc(f.name)}">`;
+    } else if (mime === 'application/pdf') {
+        box.innerHTML = `${head}<iframe class="rd-file-pdf" src="${url}" title="${esc(f.name)}"></iframe>`;
+    } else if (mime.startsWith('text/') || /json|xml|yaml|csv/.test(mime)) {
+        if ((f.size || 0) > 5 * 1024 * 1024) {
+            box.innerHTML = `${head}<p class="rd-muted">Too large to show here (${sizeText(f.size)}) - <a href="${url}" target="_blank" rel="noopener">open it</a>.</p>`;
+            return;
+        }
+        box.innerHTML = `${head}<p class="rd-muted">Loading…</p>`;
+        const text = await (await fetch(url)).text();
+        let tree;
+        if (mime.includes('json')) { try { tree = JSON.parse(text); } catch (e) { tree = undefined; } }
+        box.innerHTML = `${head}<div class="gz-code rd-file-text"></div>`;
+        const code = box.querySelector('.rd-file-text');
+        codeView(code, tree !== undefined ? JSON.stringify(tree, null, 2) : text);
+        collapsible(code, {link: url, copy: text, tree, label: f.name});
+    } else {
+        box.innerHTML = `${head}<p class="rd-muted">No preview for ${esc(mime || 'this type')} -
+            <a href="${fileUrl(f, true)}">download it</a>.</p>`;
+    }
+}

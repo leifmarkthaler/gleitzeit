@@ -1,0 +1,143 @@
+{% extends "base.html" %}
+
+{% block title %}Files - Gleitzeit{% endblock %}
+
+{% block content %}
+<div class="container rl">
+    <div class="rl-head">
+        <h1>Files</h1>
+        <div class="rl-tools">
+            <input id="rl-search" type="search" placeholder="Search file, task or run" autocomplete="off">
+            <label class="rl-check" title="Files of runs submitted by the test suite (label: test)">
+                <input type="checkbox" id="rl-show-test"> Show test runs</label>
+            <button class="btn btn-secondary btn-sm" onclick="loadFiles()">Refresh</button>
+        </div>
+    </div>
+    <div class="rl-chips" id="rl-chips">
+        <button data-kind="" class="active">All</button>
+        <button data-kind="image">Images</button>
+        <button data-kind="pdf">PDFs</button>
+        <button data-kind="text">Text and data</button>
+        <button data-kind="other">Other</button>
+    </div>
+    <p class="rl-muted fl-summary" id="fl-summary"></p>
+
+    <div class="rl-card">
+        <table class="rl-table fl-table">
+            <thead><tr><th class="rl-toggle-col"></th><th>File</th><th>Task</th><th>Run</th><th>Type</th>
+                       <th class="num">Size</th><th>Created</th><th></th></tr></thead>
+            <tbody id="rl-body"><tr><td colspan="8" class="rl-muted">Loading…</td></tr></tbody>
+        </table>
+        <div class="rl-more" id="rl-more" hidden><button class="btn btn-secondary btn-sm" onclick="showMore()">Show more</button>
+            <span class="rl-muted" id="rl-count"></span></div>
+    </div>
+    <p class="rl-muted rl-note" id="rl-note"></p>
+</div>
+
+<style>
+.rl-run a { color: inherit; }
+.rl-run a:hover { color: var(--primary-color); }
+.rl-note { margin-top: 0.75rem; }
+.fl-summary { margin: -0.25rem 0 0.75rem; }
+.fl-table td { vertical-align: middle; white-space: nowrap; }
+.fl-table .rl-run, .fl-table .fl-task { max-width: 13rem; overflow: hidden; text-overflow: ellipsis; }
+.fl-table .rl-name { max-width: 22rem; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono, ui-monospace, monospace); font-size: 0.88rem; }
+.fl-detail > td { padding: 0.25rem 1rem 1rem 3.25rem; background: var(--rl-open-bg); box-shadow: inset 3px 0 0 var(--primary-color);
+                  border-bottom: 1px solid var(--rl-open-border); white-space: normal; }
+.fl-detail .rd-file-title { margin-top: 0.6rem; }
+</style>
+
+<script>
+const PAGE = 50, LIMIT = 1000;
+let files = [], more = false, shown = PAGE, kind = '';
+const open = new Set();
+const keyOf = f => `${f.task_id}/${f.name}`;
+const kindOf = f => { const m = f.mime || '';
+    return m.startsWith('image/') ? 'image' : m === 'application/pdf' ? 'pdf'
+         : (m.startsWith('text/') || /json|xml|yaml|csv/.test(m)) ? 'text' : 'other'; };
+
+// the files of the newest runs (GET /files - core/run_index.py list_files)
+async function loadFiles() {
+    const showTest = document.getElementById('rl-show-test').checked;
+    try {
+        const response = await fetch(`/api/files?limit=${LIMIT}${showTest ? '' : '&exclude_label=test'}`, {cache: 'no-cache'});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || response.statusText);
+        files = data.files || [];
+        more = !!data.more;
+        render();
+    } catch (e) {
+        document.getElementById('rl-body').innerHTML = `<tr><td colspan="8" class="rl-muted">Files not loaded: ${esc(e.message)}</td></tr>`;
+    }
+}
+
+function filtered() {
+    const q = document.getElementById('rl-search').value.trim().toLowerCase();
+    return files.filter(f => (!kind || kindOf(f) === kind) &&
+        (!q || [f.name, f.task, f.workflow_name, f.workflow_id, f.sha256, f.mime].some(v => (v || '').toLowerCase().includes(q))));
+}
+
+function render() {
+    const list = filtered();
+    const body = document.getElementById('rl-body');
+    const runs = new Set(list.map(f => f.workflow_id)).size, total = list.reduce((n, f) => n + (f.size || 0), 0);
+    document.getElementById('fl-summary').textContent = list.length
+        ? `${list.length} file${list.length === 1 ? '' : 's'} · ${sizeText(total)} · from ${runs} run${runs === 1 ? '' : 's'}` : '';
+    document.getElementById('rl-note').textContent = more ? `The newest ${LIMIT} files - older ones are on their run's Files tab.` : '';
+    if (!list.length) {
+        body.innerHTML = `<tr><td colspan="8" class="rl-muted">No files. A Python, shell or HTTP task keeps what it writes into its output folder
+            (<code>output_dir</code>, <code>$GLEITZEIT_OUTPUT_DIR</code>, <code>save_as</code> - docs/features/files.md).</td></tr>`;
+        document.getElementById('rl-more').hidden = true;
+        return;
+    }
+    body.innerHTML = list.slice(0, shown).map(f => {
+        const k = keyOf(f), isOpen = open.has(k);
+        const run = `<a href="/workflows/${esc(encodeURIComponent(f.workflow_id))}#files" onclick="event.stopPropagation()" title="${esc(f.workflow_id)}">${esc(f.workflow_name || f.workflow_id.replace(/^workflow-/, '').slice(0, 8))}</a>`;
+        return `<tr class="rl-row${isOpen ? ' open' : ''}" data-key="${esc(k)}">
+              <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
+              <td class="rl-name" title="${esc(f.name)}">${esc(f.name)}${(f.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}${f.archived ? '<span class="rl-archived" title="In the archive - still readable">archived</span>' : ''}</td>
+              <td class="fl-task"><a href="/tasks/${esc(encodeURIComponent(f.task_id))}" onclick="event.stopPropagation()">${esc(f.task)}</a></td>
+              <td class="rl-run" title="${esc(f.workflow_name || '')}">${run}</td>
+              <td class="rl-muted">${esc(f.mime || '')}</td>
+              <td class="num">${sizeText(f.size || 0)}</td>
+              <td class="rl-meta">${agoSpan(f.completed_at)}</td>
+              <td class="rd-file-actions">${f.stored === false ? '<span class="rl-muted">not stored</span>' :
+                  `<a href="${fileUrl(f)}" target="_blank" rel="noopener" title="Open in a new tab" onclick="event.stopPropagation()">↗</a>
+                   <a href="${fileUrl(f, true)}" title="Download" onclick="event.stopPropagation()">⤓</a>`}</td></tr>`
+            + (isOpen ? `<tr class="fl-detail" data-detail="${esc(k)}"><td colspan="8"></td></tr>` : '');
+    }).join('');
+    document.getElementById('rl-more').hidden = list.length <= shown;
+    document.getElementById('rl-count').textContent = `${Math.min(shown, list.length)} of ${list.length}`;
+    list.slice(0, shown).forEach(f => { if (open.has(keyOf(f))) fillDetail(f); });
+}
+
+function fillDetail(f) {
+    const cell = document.querySelector(`tr.fl-detail[data-detail="${CSS.escape(keyOf(f))}"] > td`);
+    if (cell && !cell.dataset.filled) { cell.dataset.filled = '1'; showFilePreview(cell, f, f.name); }
+}
+
+function toggle(k) {
+    const f = files.find(x => keyOf(x) === k);
+    if (!f) return;
+    if (open.has(k)) open.delete(k); else open.add(k);
+    render();
+}
+
+document.getElementById('rl-body').addEventListener('click', event => {
+    const row = event.target.closest('tr.rl-row');
+    if (row && !event.target.closest('a')) toggle(row.dataset.key);
+});
+document.getElementById('rl-search').addEventListener('input', () => { shown = PAGE; render(); });
+document.getElementById('rl-show-test').addEventListener('change', () => { shown = PAGE; loadFiles(); });
+document.querySelectorAll('#rl-chips button').forEach(b => b.addEventListener('click', () => {
+    document.querySelectorAll('#rl-chips button').forEach(x => x.classList.toggle('active', x === b));
+    kind = b.dataset.kind; shown = PAGE; render();
+}));
+function showMore() { shown += PAGE; render(); }
+
+// refresh by itself only while no file is open - redrawing would close it
+setInterval(() => { if (!open.size && !document.hidden) loadFiles(); }, 15000);
+setInterval(() => { if (!document.hidden) refreshAgo(document.getElementById('rl-body')); }, 5000);
+document.addEventListener('DOMContentLoaded', loadFiles);
+</script>
+{% endblock %}

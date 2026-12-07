@@ -66,9 +66,11 @@ an archived run keeps them in its manifest.
 
 | | |
 |---|---|
+| `GET /files` | the files of the newest runs, newest first (`exclude_label=test` leaves out the test suite's) |
 | `GET /workflows/{id}/files` | the run's files: task, name, `sha256`, size, type - `count`, `bytes` |
 | `GET /files/{sha256}?name=...` | a file's bytes, typed by its name; `&download=true` to save it |
 | the report (`files`, Markdown: *Files*) | every file with its task and hash |
+| the UI: **Files** (after Agents) | the files of all runs - search, by type (images, PDFs, text and data), each shown in place |
 | the UI: the run's **Files** tab | the files with their task, size, type; images, PDFs, text, CSV, JSON (as text or a tree) shown, others downloaded |
 
 ## Not yet
