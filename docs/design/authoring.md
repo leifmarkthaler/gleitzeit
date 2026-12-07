@@ -96,7 +96,13 @@ verdict = critique(procedure=procedure, phrases=draft)     # one step, named "cr
 The expected answer is a pydantic model; Gleitzeit enforces it:
 
 ```python
-Text = Annotated[str, gz.placeholders_only(PLACEHOLDERS)]      # a reusable rule
+def allowed_placeholders_only(text: str) -> str:               # an ordinary pydantic validator
+    unknown = set(re.findall(r"\[[^\[\]]+\]", text)) - set(PLACEHOLDERS)
+    if unknown:
+        raise ValueError(f"nicht erlaubte Platzhalter: {', '.join(sorted(unknown))}")
+    return text
+
+Text = Annotated[str, AfterValidator(allowed_placeholders_only)]
 
 class OpName(BaseModel):
     kurz: str
@@ -116,11 +122,18 @@ class Verdict(BaseModel):
 write = model.prompt("""...""", returns=Phrases)
 ```
 
+- **Plain pydantic** - no Gleitzeit helpers in a schema: rules are ordinary
+  validators (`AfterValidator`, `field_validator`, `model_validator`), testable
+  without Gleitzeit; their messages are the ones the model gets when an
+  answer is repaired.
 - **Validated on the worker** - the step's result is the validated data. The
-  classes are shipped with the definition as source, like `@gz.task`
-  functions are today, so custom rules (validators, `Annotated` constraints)
-  run on the server too. YAML: `returns: {schema: <JSON Schema>}` - the
-  standard constraints, no custom rules.
+  classes are shipped with the definition as source **together with the
+  functions and constants they use** (`allowed_placeholders_only`,
+  `PLACEHOLDERS`), like `@gz.task` functions are today; imports must be
+  available on the worker. Something that cannot be shipped (a function from
+  a package the worker does not have) is reported at build time. YAML:
+  `returns: {schema: <JSON Schema>}` - the standard constraints, no custom
+  rules.
 - **Invalid answers are repaired, not just flagged**: the model is asked again
   with the validation errors ("op_bericht: at least 2 items", "[Score] is not
   an allowed placeholder") - `repair=2` by default. Every invalid attempt
@@ -134,9 +147,8 @@ write = model.prompt("""...""", returns=Phrases)
 - **Fields known at build time**: with `returns=Verdict`, `verdict.aproved`
   is an error when the workflow is built, and editors complete
   `verdict.approved`.
-- **Reusable rules** for common checks: `gz.placeholders_only(...)`,
-  `gz.no_urls()`, `gz.language("de")` - plain pydantic validators, nothing
-  special about them.
+- **Reusable rules** are ordinary Python - a validator function in a module
+  of one's own, imported where needed; Gleitzeit adds no rule library.
 - Plain-Python checks stay possible (`@gz.task`) for what is not about one
   answer's shape - a catalog's totals, a comparison across items.
 
