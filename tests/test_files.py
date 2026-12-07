@@ -567,3 +567,27 @@ def test_files_of_a_body_task_after_its_map_in_the_python_api():
         return after(depends_on=["make"], name="after")            # not through files= - still refused
     with pytest.raises(gz.DefinitionError, match="inside a map"):
         wrong.to_dict(["a"])
+
+
+async def test_a_pattern_without_a_match_says_which_files_there_are(tmp_path, store, monkeypatch):
+    from gleitzeit.core import run_graph
+
+    class Graph:
+        tasks = [{"id": "s", "key": "sources"}, {"id": "me", "key": "me", "dependencies": ["s"]}]
+
+    class Redis:
+        def pipeline(self, transaction=False):
+            class Pipe:
+                def hget(self, *a):
+                    pass
+
+                async def execute(self):
+                    return [json.dumps([{"name": "sources/pub-1.json", "stored": True, "sha256": "sha256:" + "0" * 64}])]
+            return Pipe()
+
+    import json
+    async def load(redis, wf):
+        return Graph()
+    monkeypatch.setattr(run_graph, "load", load)
+    with pytest.raises(ValueError, match="it has: sources/pub-1.json"):
+        await run_files.resolve_inputs(Redis(), "wf", "me", ["sources/pub-1.json"])

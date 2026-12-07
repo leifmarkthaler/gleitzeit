@@ -244,9 +244,10 @@ async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> L
         pipe = redis.pipeline(transaction=False)
         for t in tasks:
             pipe.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files")
-        matched = 0
+        matched, available = 0, []
         for t, raw in zip(tasks, await pipe.execute()):
             for record in records_of({"files": raw}):
+                available.append(record["name"])
                 if not record.get("stored") or not fnmatch.fnmatchcase(record["name"], pattern):
                     continue
                 matched += 1
@@ -256,7 +257,10 @@ async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> L
                     out.append({"task": t["key"], "name": record["name"], "sha256": record["sha256"],
                                 "size": record.get("size"), "mime": record.get("mime")})
         if not matched:
-            raise ValueError(f"{spec!r} - '{source}' has no stored file matching '{pattern}'")
+            names = sorted(set(available))
+            has = (f" - it has: {', '.join(names[:8])}{' ...' if len(names) > 8 else ''}" if names
+                   else " - it has no files")
+            raise ValueError(f"{spec!r} - '{source}' has no stored file matching '{pattern}'{has}")
     return out
 
 
