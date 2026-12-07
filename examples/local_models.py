@@ -64,8 +64,10 @@ def lines(answer):
 
 @gz.task
 def verdict(critique):
-    """Whether a critique approves: the workflow decides, not the model."""
-    return {"approved": critique["response"].strip().upper().startswith("APPROVED")}
+    """Whether a critique approves: the workflow decides, not the model. The first word,
+    compared exactly - a small model often adds a sentence after it ("NOT APPROVED" is not)."""
+    words = critique["response"].split()
+    return {"approved": bool(words) and words[0].strip(".,:;!*\"'").upper() == "APPROVED"}
 
 
 @gz.task
@@ -76,7 +78,10 @@ def keep(text):
 
 @gz.task
 def category(answer):
-    return {"category": "bug" if "bug" in answer["response"].lower() else "question"}
+    """bug, question - or unclear: the first word, compared exactly ("not a bug" is no bug)."""
+    words = answer["response"].split()
+    word = words[0].strip(".,:;!*\"'").lower() if words else ""
+    return {"category": word if word in ("bug", "question") else "unclear"}
 
 
 @gz.task
@@ -153,11 +158,16 @@ def judge(i):
 
 @gz.task
 def majority(judgements):
-    """A strict majority of all judges (a failed one is None) - or no decision."""
-    votes = [j["response"].strip().lower().startswith("yes") for j in judgements if j]
-    yes, no = sum(votes), len(votes) - sum(votes)
+    """A strict majority of all judges - or no decision. A judge that failed or answered
+    neither yes nor no is counted as invalid, not as a no."""
+    answers = []
+    for j in judgements:
+        words = j["response"].split() if j else []
+        answers.append(words[0].strip(".,:;!*\"'").lower() if words else "")
+    yes, no = answers.count("yes"), answers.count("no")
     need = len(judgements) // 2 + 1
-    return {"positive": yes >= need if (yes >= need or no >= need) else None, "yes": yes, "no": no}
+    return {"positive": True if yes >= need else False if no >= need else None,
+            "yes": yes, "no": no, "invalid": len(answers) - yes - no}
 
 
 @gz.workflow
@@ -225,7 +235,8 @@ result = {"topics": topics, "added": [t["name"] for t in added["tasks"]]}
 def dynamic_planner():
     """The agent changes the graph itself: a task adds tasks to its own run."""
     plan = llm("List 3 subtopics of workflow orchestration. One per line, nothing else.", name="plan")
-    gz.python(_DISPATCH, name="dispatch", run="${workflow.id}", plan=plan.response, model=MODEL)
+    gz.python(_DISPATCH, name="dispatch", run="${workflow.id}", plan=plan.response,
+              model=MODEL.removeprefix("ollama:"))
 
 
 @gz.workflow
@@ -270,7 +281,12 @@ def text(value):
 async def run_approval(auto_approve):
     workflow_id = approval.submit()
     async with GleitzeitClient() as client:
-        while (await client.get_workflow_status(workflow_id)).status != "waiting":
+        deadline = time.time() + 600           # the draft takes seconds; it may also fail
+        while (status := (await client.get_workflow_status(workflow_id)).status) != "waiting":
+            if status not in ("pending", "running", "scheduled", "paused"):
+                return status, f"(ended before the approval: {status})"
+            if time.time() > deadline:
+                return status, "(not waiting for the approval after 10 minutes)"
             await asyncio.sleep(1)
         if auto_approve:
             await client.send_signal(workflow_id, "publish", {"approved": True})

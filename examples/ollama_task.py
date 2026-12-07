@@ -22,6 +22,8 @@ import urllib.request
 
 from gleitzeit.client import GleitzeitClient
 
+# Only to pick a model: the task runs on a worker, with the Ollama of its configuration
+# (gleitzeit.yaml) - the same one as here on one machine, maybe not with remote workers.
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 
 

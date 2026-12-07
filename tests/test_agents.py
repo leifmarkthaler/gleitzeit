@@ -175,3 +175,13 @@ async def test_tasks_added_while_running_are_changes_and_marked():
     (agent,) = view["agents"]
     assert agent["task"] == "summary_agent" and agent["added"] == {"version": 1, "author": "planner"}
     assert agent["answer"]["text"] == "all done"
+
+
+def test_model_of_a_program_reads_m_as_the_model_except_for_aider():
+    """-m is the model for codex or gemini; for aider it is the message - not a model."""
+    from gleitzeit.core.agents import model_of
+    def node(command, *args):
+        return {"method": "shell/exec", "params": {"command": command, "args": list(args)}}
+    assert model_of(node("codex", "exec", "-m", "gpt-5", "fix it")) == "gpt-5"
+    assert model_of(node("aider", "-m", "fix the bug", "x.py")) is None
+    assert model_of(node("/usr/local/bin/aider", "--model", "sonnet", "-m", "fix")) == "sonnet"

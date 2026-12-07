@@ -67,9 +67,19 @@
   (`local_models.py --model openai:<model>` instead); new: files, JSON
   answers, research sources. The RAG index is kept in
   `~/.gleitzeit/docs-index.json`, not next to the example.
+- After a review of the examples: the code review reads a snapshot of the
+  files (copied as files of the run, by SHA-256 - a replay reviews the same
+  contents); the RAG index run keeps the index as a file of the run (an ask
+  records its SHA-256); exact first-word checks and invalid votes counted
+  apart in `local_models.py`; the approval wait stops when the run ends or
+  after 10 minutes; a confidence between 0 and 1 in the image schema.
 
 ### Fixed
 
+- The agents view took aider's `-m` (its message) for the model; `-m` is the
+  model for codex or gemini, not for aider.
+- `rag.py`: a citation like `[1-2-3]` failed the check task - it is reported
+  as not a citation.
 - An HTTP answer that is neither JSON nor text (an empty 401 body without a
   Content-Type, an image) failed the task - bytes cannot be stored as a
   result. It is text when it decodes as UTF-8, else

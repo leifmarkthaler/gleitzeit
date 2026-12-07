@@ -12,7 +12,9 @@ a researcher, a risk analyst and a cost estimator - each a model call with
 its own instructions. Each round the supervisor picks one specialist and
 says what to ask it (native tool calling); the specialist's answer is added
 to the supervisor's notes; when the supervisor has what it needs, it answers
-with its recommendation.
+with its recommendation. Which specialists it asks is the model's choice -
+the prompt asks for all three, nothing enforces it (the history shows whom
+it asked).
 
 Every delegation is its own task in the run: the history shows which
 specialist was asked what, in which round, and what it answered - the

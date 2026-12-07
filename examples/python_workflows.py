@@ -75,7 +75,8 @@ def word_counts(texts):
 @gz.workflow
 def with_programs():
     """Python tasks and command-line programs together."""
-    data = summary(square(numbers(3)), cube(numbers(3)))
+    n = numbers(3)                                                                 # one task, used twice
+    data = summary(square(n), cube(n))
     gz.shell("echo", f"squares={data.squares} cubes={data.cubes}", name="say")   # fields: data.squares
     gz.shell("wc", "-c", stdin=as_text(data), name="size")                       # a result as stdin
 

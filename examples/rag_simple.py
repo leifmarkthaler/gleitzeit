@@ -40,11 +40,18 @@ def best(texts, vectors, question, k=3):
     return "\n\n".join(f"[{n}] {texts[i]}" for n, i in enumerate(top, 1))
 
 
+@gz.task
+def as_documents(texts):
+    """The passages as nomic-embed-text wants them embedded."""
+    return ["search_document: " + text for text in texts]
+
+
 @gz.workflow
 def rag(question, folder):
     texts = passages(folder)
-    vectors = gz.embed(texts, "nomic-embed-text", name="embed_passages")
-    query = gz.embed(question, "nomic-embed-text", name="embed_question")
+    # nomic-embed-text wants to know which is which: a passage or a question
+    vectors = gz.embed(as_documents(texts), "nomic-embed-text", name="embed_passages")
+    query = gz.embed("search_query: " + question, "nomic-embed-text", name="embed_question")
     evidence = best(texts, vectors, query)
     return gz.ollama(f"Question: {question}\n\nPassages:\n{evidence}\n\nAnswer in at most three sentences, "
                      "using only the passages, and cite them as [1], [2], ...", "qwen3.5:4b",

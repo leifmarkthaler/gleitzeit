@@ -18,7 +18,7 @@ index  1. passages - the markdown files, one passage per section (a long
                      batch, a failed batch is retried on its own);
        3. save     - the index file, with the run that built it, the
                      embedding model and its digest; the run records the
-                     file's SHA-256.
+                     file's SHA-256 and keeps a copy as a file of the run.
 
 ask    1. embed the question;
        2. search   - hybrid: by meaning (cosine of the embeddings) and by
@@ -57,6 +57,12 @@ passages. For millions, replace `search` alone with a vector index (usearch,
 FAISS, a vector database) and a search engine for the words. The index is a
 local file: the workers that read it must be on this machine (shared
 storage, e.g. S3, is planned with search as a task - docs/design/search.md).
+
+The index file is mutable: `index` again replaces it, and a replayed search
+reads the new one. Each ask records the SHA-256 of the index it read, so the
+difference shows - and the index run keeps every version as a file of the
+run, under that SHA-256 (the run's Files tab, `GET /files/sha256:<hash>`):
+the index an answer came from can be fetched and searched again.
 
 Needs: Gleitzeit running (`gleitzeit serve`, on this machine - its workers
 read the docs and write the index) and Ollama with a chat and an embedding
@@ -168,6 +174,8 @@ def save(batches, vectors, path, run):
     with open(tmp, "wb") as f:
         f.write(data)
     os.replace(tmp, path)                     # replaced in one step: a search reads one version
+    with open(os.path.join(output_dir, "index.json"), "wb") as f:
+        f.write(data)                         # kept as a file of this run, by the same SHA-256
     return {"path": path, "passages": len(index["passages"]), "model": model, "model_digest": digest,
             "dimensions": index["dimensions"], "sha256": hashlib.sha256(data).hexdigest()}
 
@@ -339,8 +347,10 @@ def citations(answer, evidence):
                     cited.update(range(first, last + 1))
                 else:
                     malformed.append(m.group(0))        # [3-1], [1-999]
-            else:
+            elif part.strip().isdigit():
                 cited.add(int(part))
+            else:
+                malformed.append(m.group(0))            # [1-2-3]
     unknown = sorted(n for n in cited if not 1 <= n <= count)
     problems = ([f"cites [{n}], there are {count} pieces of evidence" for n in unknown]
                 + [f"not a citation: {m}" for m in malformed]

@@ -86,14 +86,15 @@ def candidates(state):
 
 @gz.task
 def distinct_so_far(state):
-    """How many different publications the searches have returned so far (by DOI, else title)."""
-    import re
-    seen = set()
+    """How many different publications the searches have returned so far - counted
+    as `candidates` merges them (the academic search's own merging)."""
+    from gleitzeit.handlers.academic import merge
+    by_tool = {}
     for step in state["steps"]:
         result = step.get("result")
-        for found in (result.get("candidates") if isinstance(result, dict) else []) or []:
-            seen.add((found.get("doi") or "").lower() or " ".join(re.findall(r"[a-z0-9]+", (found.get("title") or "").lower())))
-    return len(seen - {""})
+        if isinstance(result, dict) and result.get("candidates"):
+            by_tool.setdefault(step["tool"], []).extend(result["candidates"])
+    return len(merge(by_tool))
 
 
 @gz.task

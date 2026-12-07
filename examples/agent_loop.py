@@ -65,6 +65,8 @@ def agent_loop(question):
 if __name__ == "__main__":
     run = agent_loop.run("How much higher is Mount Everest than Mont Blanc, in metres? "
                          "Give the difference doubled.", timeout=900)
+    if not run.ok:
+        raise SystemExit(f"{run.status}: {run.errors}")
     state = run.result
     print(run.status, "- answer:", state["answer"])
     for step in state["steps"]:

@@ -45,4 +45,6 @@ def planner(subject):
 if __name__ == "__main__":
     run = planner.run("workflow orchestration", timeout=600)
     print(run.status)
+    if run.status == "completed_with_failures":          # a subtopic failed - the summary is without it
+        print("left out:", run.errors)
     print(run.result.stdout.strip() if run.ok else run.errors)

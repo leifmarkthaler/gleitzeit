@@ -88,6 +88,9 @@ async def main():
         print(f"\n3. replay {second}")
         print(f"   changed: {replay.get('changed')}  runs again: {replay.get('rerun')}")
         print(f"   reused:  {replay.get('reused')}")
+        # what this example shows - checked, not only printed: only the report runs again
+        assert replay.get("rerun") == ["report"], replay.get("rerun")
+        assert "report" not in (replay.get("reused") or []) and replay.get("reused"), replay.get("reused")
         status = (await client.wait_for_workflow(second, timeout=600)).status
         lineage = await client.get_lineage(second)
         print(f"   {status}; replay of {lineage['workflow'].get('replay_of')}")

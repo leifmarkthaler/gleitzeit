@@ -171,13 +171,31 @@ def test_save_refuses_what_does_not_fit_together(tmp_path, vectors, message):
         rag.save.fn([batch("a b c"), batch("d e f")], vectors, str(tmp_path / "i.json"), "workflow-1")
 
 
-def test_save_records_the_digest_the_embedding_reported_and_leaves_no_temporary_file(tmp_path):
+@pytest.fixture(autouse=True)
+def output_dir(tmp_path, monkeypatch):
+    """A task's output folder - the worker provides it as a global."""
+    folder = tmp_path / "output"
+    folder.mkdir()
+    monkeypatch.setattr(rag, "output_dir", str(folder), raising=False)
+    return folder
+
+
+def test_save_records_the_digest_the_embedding_reported_and_leaves_no_temporary_file(tmp_path, output_dir):
     path = tmp_path / "i.json"
     out = rag.save.fn([batch("a b c"), batch("d e f")], [embedded([1, 0]), embedded([0, 1])], str(path), "workflow-1")
     index = json.loads(path.read_text())
     assert out["model_digest"] == index["model_digest"] == "d1" and index["built_by_run"] == "workflow-1"
     assert index["dimensions"] == 2 and len(index["passages"]) == len(index["vectors"]) == 2
-    assert [p.name for p in tmp_path.iterdir()] == ["i.json"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["i.json", "output"]
+    # the same bytes kept as a file of the run: the SHA-256 an ask records finds it after a rebuild
+    copy = (output_dir / "index.json").read_bytes()
+    assert copy == path.read_bytes() and hashlib.sha256(copy).hexdigest() == out["sha256"]
+
+
+@pytest.mark.parametrize("response", ["[1-2-3]", "[1,,2]", "[2 3]"])
+def test_a_malformed_citation_is_reported_not_a_crash(response):
+    out = rag.citations.fn({"response": f"An answer {response}."}, {"evidence": [{}, {}, {}]})
+    assert out["valid"] is False and f"not a citation: {response}" in out["problems"]
 
 
 # ---------------------------------------------------------------- search: the model's version (0.3.3)

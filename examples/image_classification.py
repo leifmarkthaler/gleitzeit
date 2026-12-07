@@ -38,7 +38,7 @@ PROMPT = ("Classify the photo: its label (one of " + ", ".join(CATEGORIES) + "),
 LABEL = {"type": "object",                      # the answer's shape - the model is held to it
          "properties": {"label": {"type": "string", "enum": CATEGORIES},
                         "description": {"type": "string"},
-                        "confidence": {"type": "number"}},
+                        "confidence": {"type": "number", "minimum": 0, "maximum": 1}},
          "required": ["label", "description", "confidence"]}
 
 
@@ -67,7 +67,10 @@ def summary(photos, answers):
         writer.writerows(rows)
     counts = collections.Counter(r["label"] for r in rows)
     lines = ["# Image classification", "", "| Photo | Label | Confidence | Description |", "|---|---|---|---|"]
-    lines += [f"| {r['photo']} | {r['label']} | {r['confidence']} | {r['description']} |" for r in rows]
+    def cell(value):                  # a | or a line break in a model's text would break the table
+        return str(value).replace("|", "\\|").replace("\n", " ")
+    lines += ["| " + " | ".join(cell(r[k]) for k in ("photo", "label", "confidence", "description")) + " |"
+              for r in rows]
     lines += ["", "By label: " + ", ".join(f"{k} {v}" for k, v in counts.most_common())]
     with open(os.path.join(output_dir, "summary.md"), "w") as f:
         f.write("\n".join(lines) + "\n")

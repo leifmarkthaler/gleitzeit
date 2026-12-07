@@ -103,7 +103,9 @@ def model_of(node: Dict[str, Any]) -> Optional[str]:
     if params.get("model"):
         return str(params["model"])
     if node.get("method") == "shell/exec":
-        return _flag([str(a) for a in params.get("args") or []], "--model", "-m")
+        # -m is the model for codex, gemini, llm - for aider it is the message (the prompt)
+        short = () if os.path.basename(str(params.get("command") or "")) == "aider" else ("-m",)
+        return _flag([str(a) for a in params.get("args") or []], "--model", *short)
     return None
 
 
