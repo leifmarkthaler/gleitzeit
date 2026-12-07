@@ -93,6 +93,56 @@ verdict = critique(procedure=procedure, phrases=draft)     # one step, named "cr
 
 ## 2. Results with a shape - checks instead of check tasks
 
+### Two stages, kept apart
+
+Checking a model's answer is two different questions (decided 2026-12-07):
+
+**Stage 1 - is it valid JSON?** Mechanical, the same for every workflow -
+done by the server, in the task itself (`extract: json`), never by user
+code. The workflow says what happens when it is not:
+
+```python
+write = model.prompt("""...""", returns="json", invalid_json=gz.retry(3))   # ask again, up to 3 times
+write = model.prompt("""...""", returns="json", invalid_json="fail")        # the task fails at once
+```
+
+```yaml
+- name: write
+  type: ollama
+  params: {prompt: "...", extract: json, invalid_json: {retry: 3}}   # or: invalid_json: fail
+```
+
+- Tolerant parsing first (```fences```, text around the JSON); only what is
+  still not JSON counts as invalid.
+- `retry`: the same prompt again, plus the note that the last answer was
+  not valid JSON (and where the parser stopped). Each attempt is recorded
+  with its raw text; after the last one the task fails with "no valid JSON
+  after 3 attempts".
+- Separate from the task's ordinary `retry` (a crashed program, a timeout) -
+  an invalid answer is not an infrastructure failure, and the two counts
+  are configured and reported apart.
+- Where the provider can constrain the output to a schema (Claude CLI
+  `--json-schema`, Ollama `format=`, OpenAI structured outputs) stage 1
+  cannot fail in the first place - the constraint is used when a shape is
+  known (stage 2).
+
+**Stage 2 - does the valid JSON say what it must?** Required fields, counts,
+allowed values, rules of the domain. A step of its own on top of stage 1,
+written in one of three ways:
+
+| | how | good for |
+|---|---|---|
+| explicitly | plain functions on the answer, raising `ValueError` with a message (`rules=[...]`) | rules code can check - free, exact, the same every time |
+| the pydantic way | a schema class, its validators (`returns=Model`) | shapes and rules in one place, fields known at build time |
+| a validator model | a (small) model step judging the answer (`judge=[...]`) | what only a model can judge - "no patient data", tone, plausibility |
+
+They combine (`returns=Model, rules=[...], judge=[...]` - in that order;
+the cheap ones first, the model last). What happens when stage 2 fails is
+the workflow's choice again: `invalid=gz.repair(2)` (ask again with the
+messages), `"fail"`, or `"keep"` (the answer with its `problems`).
+
+### Writing the shape and the rules
+
 What a good answer must satisfy is part of the prompt's step, not a task of
 its own. Two ways, the same behaviour - pick what reads better to you:
 
@@ -354,7 +404,9 @@ on the workers; every invalid answer and its repair in the record.
 
 ## Order
 
-1. `extract: json` on model and shell tasks (server side, YAML too).
+1. Stage 1 on the server: `extract: json` on model and shell tasks, with
+   `invalid_json: fail | {retry: n}` (YAML and Python), each attempt
+   recorded - small, useful alone.
 2. `gz.model(...)`, `model.prompt(template, returns="text" | "json", **bound)`
    and the function form; `model.use`; `run(labels=)` - builder only.
 3. Checks on a step's answer: `expect=` (a dict of types), `gz.checks`,
