@@ -91,7 +91,45 @@ verdict = critique(procedure=procedure, phrases=draft)     # one step, named "cr
 - Underneath: the existing task types (`shell`, `ollama`, `openai`) plus a new
   `extract: json` on their results (YAML too).
 
-## 2. Results with a shape - schemas instead of check tasks
+## 2. Results with a shape - checks instead of check tasks
+
+What a good answer must satisfy is part of the prompt's step, not a task of
+its own. Two ways, the same behaviour - pick what reads better to you:
+
+| | the template way | the pydantic way |
+|---|---|---|
+| the answer's shape | a JSON example in the prompt text - visible, verbose | a pydantic class; the shape is generated and appended to the prompt |
+| the rules | `checks=[...]` - plain functions on the parsed answer | validators in the class |
+| example | `step2_templates.py` | `step2_schemas.py` |
+
+Both: run on the worker; an answer that does not pass is repaired (the model
+gets the messages); `on_invalid=`; every attempt in the record. Mixing is
+fine - `returns=Model, checks=[...]` runs the class first, then the
+functions.
+
+### The template way - checks as plain functions
+
+```python
+def all_sections(phrases):
+    missing = [key for key in SECTIONS if not phrases.get(key)]
+    if missing:
+        raise ValueError(f"Abschnitte fehlen oder sind leer: {', '.join(missing)}")
+
+write = model.prompt("""
+    ...
+    Antworte NUR mit JSON: {{"op_bezeichnung": {{...}}, "op_bericht": ["..."], ...}}
+    """, returns="json", checks=[all_sections, allowed_placeholders_only])
+```
+
+- A check gets the parsed answer and raises `ValueError` with a message when
+  something is wrong - nothing to return, no Gleitzeit in it, testable on
+  its own. Several checks: all run, all messages go to the repair.
+- Shipped to the worker like `@gz.task` functions, with the functions and
+  constants they use (`SECTIONS`, `texts`).
+- Fields of the result are not known at build time (no schema) -
+  `verdict.aproved` is found when the run runs. The price of the light way.
+
+### The pydantic way - schemas
 
 The expected answer is a pydantic model; Gleitzeit enforces it:
 
@@ -216,9 +254,10 @@ the same definition. `gz.refine` is `@gz.repeat` + `unless=` + `.or_else()`.
 
 ## 5. Step 2, rewritten
 
-playground/entlassbrief/`step2_schemas.py` (the stages before it:
-`step2_proposed.py` - decorators, the loop by hand; `step2_templates.py` -
-templates and `gz.refine`, the check by hand):
+playground/entlassbrief/`step2_schemas.py` - the pydantic way;
+`step2_templates.py` is the same workflow the template way (JSON examples in
+the prompts, `checks=[...]`). The stage before both: `step2_proposed.py` -
+decorators, the loop by hand.
 
 ```python
 write = model.prompt("""
@@ -286,9 +325,10 @@ on the workers; every invalid answer and its repair in the record.
 1. `extract: json` on model and shell tasks (server side, YAML too).
 2. `gz.model(...)`, `model.prompt(template, returns="text" | "json", **bound)`
    and the function form; `model.use`; `run(labels=)` - builder only.
-3. Schemas: `returns=Model` - shipped as source, validated on the worker,
-   repair, `on_invalid`, the shape appended to the prompt, fields known at
-   build time; JSON Schema for YAML.
+3. Checks on a step's answer: `checks=[...]` (plain functions) and
+   `returns=Model` (pydantic) - shipped as source, run on the worker, repair
+   with the messages, `on_invalid`; for schemas the shape appended to the
+   prompt and fields known at build time; JSON Schema for YAML.
 4. Conditions on references, `when=` / `unless=`, `.or_else()`.
 5. `@gz.for_each`, `@gz.repeat`, `gz.stop_when`.
 6. `gz.refine`, then the other patterns (vote, debate, route).
@@ -303,6 +343,10 @@ Each step is useful on its own and keeps today's API.
   (2026-12-07): yes - it reads top to bottom; one sentence in the docs.
 - **`returns="json"` / a schema - the result is the data, or `{text, data}`?**
   The data; the raw answer stays in the step's record for the audit.
+- **Two ways for checks - one too many?** No: the template way is what many
+  start with (the prompt shows everything), the pydantic way what grows
+  with a project; both are a few lines in the builder over the same
+  mechanism (run on the worker, repair, record).
 - **Schemas: where does validation run?** On the worker (the result is
   validated before it is stored), with the classes shipped as source. A
   schema with imports the worker does not have fails at build time where it
