@@ -3,52 +3,93 @@
 **Auditable agentic orchestration.**
 
 Gleitzeit is a lightweight, distributed orchestration engine for agentic
-systems and conventional workflows. Its central principle is **auditability
-by construction**: a run does not just get logged - it produces a persistent,
-verifiable and replayable record of what happened.
+systems and conventional workflows, built on **auditability by construction**.
 
 Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
-transparency. 
+transparency. (It supports audits; it is not a certified compliance product.)
 
 **Version** 0.4.1 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use and public research
 
 ---
 
-## What a run records
+## Auditable execution by design
 
-- the workflow as submitted, and how its graph changed while it ran - every
-  map item, loop iteration and task added by an agent or a person, with who
-  added it and why;
-- each task's input, result and attempts, failures and retries included;
-- how a run relates to its replays.
+In Gleitzeit, the execution history is part of every workflow - not an
+optional logging or tracing layer.
 
-The graph's history is git-like: append-only commits, content-addressed with
-SHA-256 and verifiable. A finished run can be **replayed** from any task, with
-changed parameters or a changed definition - unaffected results are reused,
-the original stays as it was, the replay is a new run linked to it. Finished
-runs move to the filesystem or S3-compatible storage and stay readable and
-replayable there.
+Every run preserves:
 
-So two questions stay answerable after the run: *what was supposed to happen,
-and what actually happened?*
+- **Workflow definition** - the original workflow as submitted.
+- **Graph evolution** - every structural change during execution, including
+  dynamically generated tasks, map expansions, loop iterations and tasks added
+  by agents or humans, with attribution and cause.
+- **Task execution** - inputs, outputs, execution attempts, failures and retries.
+- **Run lineage** - relationships between original runs and subsequent replays.
 
-## Not tied to one framework
+Each run's report also lists what stands out in it - failures, incomplete
+items, retries, timeouts, answers that did not fit their schema - found from
+the record itself, without a model.
 
-A task can be a Gleitzeit agent step, a Python function (using LangChain,
-LangGraph, Pydantic AI or anything else), a call to a local or remote model,
-an HTTP request or a shell command - the Claude Code CLI, say. Gleitzeit
-records each task's input, result and attempts; what happens *inside* a task
-is recorded as far as the task reports it.
+The workflow graph is versioned using a Git-like, append-only commit history.
+Commits are content-addressed using SHA-256, making the graph's evolution
+independently verifiable.
 
-Gleitzeit also brings its own agentic building blocks:
+### Replay and reproducibility
 
-- models through Ollama, any OpenAI-compatible service or the Claude Code CLI, with tool calling;
-- agent loops and planning - an agent decides the subtasks, a worker runs each;
-- parallel agents with join rules: all, any, the first (a race), N of them (a quorum);
-- reflection loops with a limit, branching, approval by a person; maps and loops nest;
-- model answers as checked data - JSON found and checked on the server,
-  repaired or validated against a schema as steps of their own.
+A completed workflow can be replayed from any task, with modified parameters
+or a modified workflow definition.
+
+Unaffected results are reused. The original run remains unchanged, and the
+replay creates a new run with explicit lineage to its predecessor.
+
+Completed runs are archived to the filesystem or S3-compatible object storage,
+where they remain accessible, inspectable and replayable.
+
+This makes it possible to reconstruct not only what a workflow produced, but
+how it arrived at that result - even when its execution path was determined
+dynamically by agents.
+
+**What was intended, what changed, who changed it, and what actually happened
+remain traceable.**
+
+## Framework-independent orchestration
+
+Gleitzeit does not require a particular agent framework or model provider.
+
+A task can execute:
+
+- A native Gleitzeit agent.
+- A Python function, including LangChain, LangGraph or Pydantic AI components.
+- A local or remote language model.
+- An HTTP request.
+- A shell command or external agent, such as Claude Code.
+
+All tasks share the same execution and audit model, regardless of their
+implementation. Internal task activity is recorded to the extent that the task
+exposes it.
+
+### Native agentic capabilities
+
+Gleitzeit also provides its own building blocks for agentic workflows:
+
+- **Model integration** - Ollama, OpenAI-compatible endpoints and Claude Code
+  CLI, with tool calling; a limit per model endpoint, shared by all workers, so
+  a local model is not overrun.
+- **Dynamic planning** - agents generate subtasks that are executed
+  independently by workers.
+- **Parallel execution** - fan-out and fan-in with all, any, race and quorum
+  join strategies.
+- **Reflection loops** - critique and revise with a limit, conditional
+  branching, nested maps and loops.
+- **Human-in-the-loop** - approval steps within workflow execution.
+- **Structured outputs** - server-side JSON extraction, schema validation and
+  repair as explicit workflow steps.
+
+These capabilities operate within the same versioned, auditable execution model.
+
+For example - per question a draft and two rounds of improvement, all
+questions in parallel:
 
 ```python
 import gleitzeit as gz
