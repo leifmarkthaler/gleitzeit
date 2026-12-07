@@ -71,20 +71,23 @@ def _shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
         if task.get(field) is not None:
             shape[field] = task[field]
     if isinstance(task.get("tasks"), list):                      # a map's body
-        shape["body"] = _body(task["tasks"])
+        shape["body"] = _body(task["tasks"], key_of)
     loop = task.get("loop")
     if isinstance(loop, dict):
         spec = {k: v for k, v in loop.items() if k not in ("tasks", "start_task")}
         if loop.get("start_task"):
             spec["start_task"] = key_of.get(loop["start_task"], loop["start_task"])
-        spec["body"] = _body(loop.get("tasks") or [])
+        spec["body"] = _body(loop.get("tasks") or [], key_of)
         shape["loop"] = spec
     return shape
 
 
-def _body(tasks: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """A body's tasks by name - their dependencies are local names already."""
-    return {b.get("key") or b.get("name") or b.get("id"): _shape(b, {}) for b in tasks}
+def _body(tasks: List[Dict[str, Any]], key_of: Dict[str, str]) -> Dict[str, Any]:
+    """A body's tasks by name - their dependencies on each other are local
+    names; one on a task outside the body (`files: ["sources/..."]`) is that
+    task's id, new with every load - by its name too (else the map counted as
+    changed in every replay, its items all ran again)."""
+    return {b.get("key") or b.get("name") or b.get("id"): _shape(b, key_of) for b in tasks}
 
 
 def plan(original: Dict[str, Any], new: Dict[str, Any], completed: Set[str],

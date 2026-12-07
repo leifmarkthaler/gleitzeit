@@ -393,11 +393,15 @@ async def test_approval_waits_for_a_signal():
 
     wf_id = await wf.submit_async(api_url=API_URL)
     async with GleitzeitClient(API_URL) as c:
+        status = None
         for _ in range(240):                         # under the suite's load it can take a while
-            if (status := (await c.get_workflow_status(wf_id)).status) == "waiting":
+            # the task itself waiting - the run is "waiting" as soon as the task is
+            # dispatched, a moment before it is registered for the signal
+            tasks = {t["name"]: t["status"] for t in await c.get_workflow_tasks(wf_id)}
+            if (status := tasks.get("ok-to-go") or next((v for k, v in tasks.items() if "approval" in k), None)) == "waiting":
                 break
             await asyncio.sleep(0.25)
-        assert status == "waiting", f"the run never waited for the approval: {status}"
+        assert status == "waiting", f"the approval never waited: {status} ({tasks})"
         sent = await c.send_signal(wf_id, "ok-to-go", {"approved": True})
         status = (await c.wait_for_workflow(wf_id, timeout=30)).status
         tasks = {t["name"]: t for t in await c.get_workflow_tasks(wf_id)}

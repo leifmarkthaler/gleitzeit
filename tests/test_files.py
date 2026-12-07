@@ -645,6 +645,12 @@ async def test_a_replay_that_reuses_a_single_task_map_reads_its_items_files_by_t
         status, tasks = await finish(c, replay["workflow_id"])
         assert status == "completed", tasks["after"]
         assert await c.get_task_result(tasks["after"]["task_id"], replay["workflow_id"]) == ["again", "x", "y"]
+        # a replay of the replay: the map is reused there too - its files come from the first run
+        again = await c.replay_workflow(replay["workflow_id"], workflow=definition(
+            "result = ['third'] + sorted(open(p).read() for p in input_files)"))
+        status, tasks = await finish(c, again["workflow_id"])
+        assert status == "completed", tasks["after"]
+        assert await c.get_task_result(tasks["after"]["task_id"], again["workflow_id"]) == ["third", "x", "y"]
 
 
 @pytest.mark.api
@@ -661,3 +667,25 @@ async def test_files_of_a_map_without_items_are_none_not_an_error():
              "params": {"files": ["made/*.txt"], "code": "result = len(input_files)"}}]})).workflow_id
         status, tasks = await finish(c, wf)
     assert status == "completed" and tasks["after"]["result"] == 0
+
+
+def test_a_map_body_depending_on_a_task_outside_is_not_changed_by_reloading():
+    """grounded in the body reads sources/<id>.json - a dependency on the outer
+    task `sources`, stored by its id, new with each load. The replay planner
+    took the map for changed every time (its items all ran again)."""
+    import asyncio as aio
+    from gleitzeit.api.routes.workflows import _check_workflow
+    from gleitzeit.core import replay
+    definition = {"name": "x", "tasks": [
+        {"name": "sources", "type": "python", "params": {"code": "result = [{'id': 'a'}]"}},
+        {"name": "each", "depends_on": ["sources"], "map": "${sources}", "tasks": [
+            {"name": "use", "type": "python", "depends_on": ["sources"],
+             "params": {"files": ["sources/${item.id}.json"], "code": "result = 1"}}]}]}
+    first, errors, _ = aio.run(_check_workflow(definition))
+    assert not errors, errors
+    again, errors, _ = aio.run(_check_workflow(replay.submittable(first)))
+    assert not errors, errors
+    p = replay.plan(first, again, {"sources", "each"}, None)
+    assert p["changed"] == [] and set(p["rerun"]) == {"sources", "each"}       # a plain replay: all, not "changed"
+    p = replay.plan(first, again, {"sources", "each"}, "each")
+    assert p["changed"] == [] and p["rerun"] == ["each"]

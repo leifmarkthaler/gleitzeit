@@ -248,6 +248,14 @@ async def _in_original(redis, graph, workflow_id: str, task_id: str, source: str
         original, original_id = (reused.decode() if isinstance(reused, bytes) else reused).split("/", 1)
         prefix = (f"{source}[",)
         original_graph = await run_graph.load(redis, original)
+        for _ in range(20):     # a replay of a replay: the map may be reused there too - to where it ran
+            if original_graph is None or any(x.get("template") == original_id for x in original_graph.tasks):
+                break
+            earlier = await redis.hget(default_sharding.get_task_key(original_id, original).encode(), b"reused_from")
+            if not earlier:
+                break
+            original, original_id = (earlier.decode() if isinstance(earlier, bytes) else earlier).split("/", 1)
+            original_graph = await run_graph.load(redis, original)
         if original_graph is not None:
             items = [x for x in original_graph.tasks if x.get("template") == original_id
                      and (x.get("body_key") == source or t.get("key") == source or (x.get("key") or "").startswith(prefix))]

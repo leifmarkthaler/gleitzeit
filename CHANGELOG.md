@@ -51,6 +51,11 @@
   items are not part of the replay; their files are now taken from the
   original run's items (live or archived).
 - A file pattern without a match says which files the task has.
+- Replay: a map whose body depends on a task outside it (e.g. reads its
+  files) counted as changed in every replay - the dependency is stored by its
+  id, new with each load - and all its items ran again; compared by name now.
+  A replay of a replay finds the files of a map reused twice in the run where
+  it ran.
 - Files of a map that ran with no items are none - not an error (a step after
   it read `files: ["texts/paper.json"]` and failed when no item was there).
 - Cancelling a run reported too few cancelled tasks (12 open, "3 cancelled"):
