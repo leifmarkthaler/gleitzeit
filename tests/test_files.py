@@ -513,3 +513,21 @@ def test_uploads_in_the_python_api():
     assert tasks["put"]["params"]["body_file"] == "render/letter.pdf" and "render" in tasks["put"]["depends_on"]
     assert tasks["post"]["params"]["files"] == ["render"] and tasks["post"]["params"]["file_field"] == "doc"
     assert "render" in tasks["post"]["depends_on"]
+
+
+def test_the_image_classification_example_is_a_valid_workflow():
+    """examples/agentic/15_image_classification.py builds a workflow the server accepts."""
+    import asyncio as aio
+    import importlib.util
+    import os
+    from gleitzeit.api.routes.workflows import _check_workflow
+    path = os.path.join(os.path.dirname(__file__), "..", "examples", "agentic", "15_image_classification.py")
+    spec = importlib.util.spec_from_file_location("example_15", path)
+    example = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(example)
+    definition = example.image_classification.to_dict(example.PHOTOS[:2])
+    _, errors, _ = aio.run(_check_workflow(definition))
+    assert not errors, errors
+    body = next(t for t in definition["tasks"] if t.get("map"))["tasks"]
+    classify = next(t for t in body if t["name"] == "classify")
+    assert classify["params"]["images"] == ["download"] and classify["params"]["extract"] == "json"

@@ -23,6 +23,10 @@
 - **HTTP uploads.** An HTTP task sends files of the run: `body_file:
   render/letter.pdf` as the request body, `files: ["scan/*.png"]` as
   multipart/form-data (`file_field`, form fields in `data`).
+- **Example: image classification**
+  ([examples/agentic/15_image_classification.py](examples/agentic/15_image_classification.py)):
+  photos downloaded as files of the run, labelled by a local vision model in a
+  JSON schema, collected in a table (`labels.csv`, `summary.md`).
 - **Images for models.** Ollama and OpenAI-compatible tasks look at images of
   the run: `images: ["scan/*.png"]` (Python: `gz.ollama(..., images=[page])`)
   - sent as Ollama `images` / OpenAI `image_url` parts; only images, recorded
