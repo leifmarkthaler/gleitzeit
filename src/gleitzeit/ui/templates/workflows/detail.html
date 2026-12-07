@@ -488,7 +488,7 @@ async function loadFiles() {
         <table class="rd-table rd-files"><thead><tr><th>Task</th><th>File</th><th>Type</th>
         <th style="text-align:right">Size</th><th></th></tr></thead><tbody>${FILES.map((f, i) => `
         <tr class="rd-file-row" data-file="${i}">
-            <td>${esc(f.task)}</td><td class="rd-file-name">${esc(f.name)}</td><td class="rd-muted">${esc(f.mime || '')}</td>
+            <td>${esc(f.task)}</td><td class="rd-file-name">${fileIcon(f)}${esc(f.name)}</td><td class="rd-muted">${esc(f.mime || '')}</td>
             <td class="num">${sizeText(f.size || 0)}</td>
             <td class="rd-file-actions">${f.stored === false ? `<span class="rd-muted" title="${esc(f.reason || '')}">not stored</span>` :
                 `<a href="${fileUrl(f)}" target="_blank" rel="noopener" title="Open in a new tab" onclick="event.stopPropagation()">↗</a>

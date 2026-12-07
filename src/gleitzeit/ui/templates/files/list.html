@@ -35,8 +35,8 @@
 </div>
 
 <style>
-.rl-run a { color: inherit; }
-.rl-run a:hover { color: var(--primary-color); }
+.rl-run a, .fl-task a { color: inherit; }
+.rl-run a:hover, .fl-task a:hover { color: var(--primary-color); }
 .rl-note { margin-top: 0.75rem; }
 .fl-summary { margin: -0.25rem 0 0.75rem; }
 .fl-table td { vertical-align: middle; white-space: nowrap; }
@@ -52,9 +52,8 @@ const PAGE = 50, LIMIT = 1000;
 let files = [], more = false, shown = PAGE, kind = '';
 const open = new Set();
 const keyOf = f => `${f.task_id}/${f.name}`;
-const kindOf = f => { const m = f.mime || '';
-    return m.startsWith('image/') ? 'image' : m === 'application/pdf' ? 'pdf'
-         : (m.startsWith('text/') || /json|xml|yaml|csv/.test(m)) ? 'text' : 'other'; };
+const CHIP = {image: 'image', pdf: 'pdf', text: 'text', table: 'text', data: 'text', code: 'text'};
+const kindOf = f => CHIP[fileKind(f)] || 'other';
 
 // the files of the newest runs (GET /files - core/run_index.py list_files)
 async function loadFiles() {
@@ -95,7 +94,7 @@ function render() {
         const run = `<a href="/workflows/${esc(encodeURIComponent(f.workflow_id))}#files" onclick="event.stopPropagation()" title="${esc(f.workflow_id)}">${esc(f.workflow_name || f.workflow_id.replace(/^workflow-/, '').slice(0, 8))}</a>`;
         return `<tr class="rl-row${isOpen ? ' open' : ''}" data-key="${esc(k)}">
               <td><button class="rl-toggle" aria-label="${isOpen ? 'Close' : 'Open'}" aria-expanded="${isOpen}">${isOpen ? '−' : '+'}</button></td>
-              <td class="rl-name" title="${esc(f.name)}">${esc(f.name)}${(f.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}${f.archived ? '<span class="rl-archived" title="In the archive - still readable">archived</span>' : ''}</td>
+              <td class="rl-name" title="${esc(f.name)}">${fileIcon(f)}${esc(f.name)}${(f.labels || []).map(l => `<span class="rl-label">${esc(l)}</span>`).join('')}${f.archived ? '<span class="rl-archived" title="In the archive - still readable">archived</span>' : ''}</td>
               <td class="fl-task"><a href="/tasks/${esc(encodeURIComponent(f.task_id))}" onclick="event.stopPropagation()">${esc(f.task)}</a></td>
               <td class="rl-run" title="${esc(f.workflow_name || '')}">${run}</td>
               <td class="rl-muted">${esc(f.mime || '')}</td>

@@ -457,6 +457,40 @@ function checksMark(w) {
 
 // ---------------------------------------------------------------- files of runs (core/files.py)
 
+// what a file is, by its type and name - for its icon
+function fileKind(f) {
+    const m = f.mime || '', ext = (f.name || '').toLowerCase().split('.').pop();
+    if (m.startsWith('image/')) return 'image';
+    if (m === 'application/pdf') return 'pdf';
+    if (/^(csv|tsv|xlsx?|ods|parquet)$/.test(ext)) return 'table';
+    if (/^(json|jsonl|xml|ya?ml|toml)$/.test(ext) || /json|xml|yaml/.test(m)) return 'data';
+    if (/^(py|js|ts|sh|bash|r|sql|html?|css|java|go|rs|c|cpp|h|rb|ipynb)$/.test(ext)) return 'code';
+    if (/^(zip|gz|tgz|tar|bz2|xz|7z)$/.test(ext)) return 'archive';
+    if (m.startsWith('audio/')) return 'audio';
+    if (m.startsWith('video/')) return 'video';
+    if (m.startsWith('text/') || /^(txt|md|log|rst)$/.test(ext)) return 'text';
+    return 'other';
+}
+
+const FILE_PAGE = '<path d="M4 1.5h5.5L13 5v9.5H4z"/><path d="M9.5 1.5V5H13"/>';
+const FILE_ICONS = {
+    image: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><circle cx="5.8" cy="6.2" r="1.2"/><path d="m2.5 12 3.8-3.8 2.7 2.7 1.8-1.8 2.7 2.7"/>',
+    pdf: FILE_PAGE + '<path d="M6 8.5h5M6 10.5h5M6 12.5h3"/>',
+    text: FILE_PAGE + '<path d="M6 8.5h5M6 10.5h5M6 12.5h3.5"/>',
+    table: '<rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M2 6.2h12M2 9.8h12M6.5 2.5v11"/>',
+    data: '<path d="M5.5 2.5c-1.5 0-2 .7-2 2v1.8c0 .9-.6 1.7-1.5 1.7.9 0 1.5.8 1.5 1.7v1.8c0 1.3.5 2 2 2M10.5 2.5c1.5 0 2 .7 2 2v1.8c0 .9.6 1.7 1.5 1.7-.9 0-1.5.8-1.5 1.7v1.8c0 1.3-.5 2-2 2"/>',
+    code: '<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5M9 3l-2 10"/>',
+    archive: '<rect x="2" y="2.5" width="12" height="3" rx="1"/><path d="M3 5.5v8h10v-8M6.5 8h3"/>',
+    audio: '<path d="M6 12V3.5l7-1.5V10.5"/><circle cx="4.5" cy="12" r="1.5"/><circle cx="11.5" cy="10.5" r="1.5"/>',
+    video: '<rect x="2" y="4" width="9" height="8" rx="1.5"/><path d="m11 7 3-2v6l-3-2"/>',
+    other: FILE_PAGE,
+};
+const FILE_LABELS = {image: 'Image', pdf: 'PDF', text: 'Text', table: 'Table', data: 'Data', code: 'Code',
+                     archive: 'Archive', audio: 'Audio', video: 'Video', other: 'File'};
+
+const fileIcon = f => { const k = fileKind(f);
+    return `<span class="gz-file-icon gz-file-${k}" title="${FILE_LABELS[k]}"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${FILE_ICONS[k]}</svg></span>`; };
+
 const fileUrl = (f, download = false) =>
     `/files/${encodeURIComponent(f.sha256)}?name=${encodeURIComponent(f.name)}${download ? '&download=true' : ''}`;
 
