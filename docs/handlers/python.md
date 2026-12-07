@@ -109,3 +109,7 @@ attempt: files written there are kept as files of the run - stored by their
 hash, shown in the UI's Files tab ([files](../features/files.md)). In
 container mode it is mounted at `/output`.
 
+`files: ["fetch/*.pdf"]` gives the task files of tasks before it:
+`input_dir`/<task>/<name> (`GLEITZEIT_INPUT_DIR`), their paths in
+`input_files`; in container mode read-only at `/input`.
+

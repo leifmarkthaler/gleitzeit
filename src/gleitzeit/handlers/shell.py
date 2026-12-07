@@ -61,7 +61,7 @@ class ShellHandler(BaseHandler):
                 'shell/exec': {
                     'description': 'Run a program with arguments (no shell)',
                     'required': ['command'],
-                    'optional': ['args', 'stdin', 'env', 'cwd', 'parse', 'ok_exit_codes', 'timeout'],
+                    'optional': ['args', 'stdin', 'env', 'cwd', 'parse', 'ok_exit_codes', 'timeout', 'files'],
                 },
             },
         }
@@ -109,6 +109,9 @@ class ShellHandler(BaseHandler):
         out_dir = run_files.output_dir_of(params)
         if out_dir:                                  # files the program writes there are kept
             env[run_files.ENV] = out_dir
+        in_dir = run_files.input_dir_of(params)
+        if in_dir:                                   # the files it reads (files:)
+            env[run_files.INPUT_ENV] = in_dir
         env.update({str(k): str(v) for k, v in (params.get('env') or {}).items()})
         argv = self._argv(params, env)
         cwd = os.path.expanduser(params['cwd']) if params.get('cwd') else None

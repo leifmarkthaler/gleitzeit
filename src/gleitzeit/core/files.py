@@ -11,6 +11,13 @@ graph and the report refer to it by hash; the UI shows it (docs/features/files.m
 
 Only what a task writes into its output folder is kept - nothing else on the
 disk: a file of the run is one a task meant to produce.
+
+Files as inputs: a Python or shell task lists the files it reads -
+`files: ["fetch/*.pdf", "render"]` (a task upstream, a map: all its items'
+files, a map body's task; inside a map item: that item's). The worker loads
+them by hash into an input folder (`input_dir` / `GLEITZEIT_INPUT_DIR`,
+<task>/<name>) - from S3 on any machine - and records which it read
+(`input_files`: task, name, sha256). A pattern without a file fails the task.
 """
 
 import hashlib
@@ -25,6 +32,10 @@ from .archive import FileSystemStore, ObjectStore, archive_settings, archive_sto
 PROTOCOLS = ("python/v1", "shell/v1", "http/v1")      # the tasks that get an output folder
 OUTPUT_PARAM = "_output_dir"                            # how the worker hands it to the handler
 ENV = "GLEITZEIT_OUTPUT_DIR"
+INPUT_PROTOCOLS = ("python/v1", "shell/v1")            # the tasks that can read files of the run
+FILES_PARAM = "files"                                   # what a task reads: ["fetch/*.pdf", ...]
+INPUT_PARAM = "_input_dir"
+INPUT_ENV = "GLEITZEIT_INPUT_DIR"
 MAX_FILE_BYTES = 200 * 1024 * 1024                      # larger files are recorded, not stored
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
 
@@ -114,7 +125,134 @@ def records_of(state: Dict[str, Any]) -> List[Dict[str, Any]]:
     return value if isinstance(value, list) else []
 
 
+def input_dir_of(params: Dict[str, Any]) -> Optional[str]:
+    """The input folder with the files the task reads (`files:`), None if none."""
+    value = params.get(INPUT_PARAM)
+    return value if isinstance(value, str) and os.path.isdir(value) else None
+
+
 def output_dir_of(params: Dict[str, Any]) -> Optional[str]:
     """The output folder the worker gave a task (None if none) - for its handler."""
     value = params.get(OUTPUT_PARAM)
     return value if isinstance(value, str) and os.path.isdir(value) else None
+
+
+# ---------------------------------------------------------------- files as inputs
+
+def specs_of(value: Any) -> List[str]:
+    """`files:` as a list of strings (one string is a list of one)."""
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else list(value) if isinstance(value, list) else [value]
+
+
+def parse_spec(spec: str):
+    """"fetch" -> ("fetch", "*"); "fetch/*.pdf" -> ("fetch", "*.pdf");
+    "fetch/papers/*.xml" -> ("fetch", "papers/*.xml")."""
+    source, _, pattern = str(spec).strip().partition("/")
+    return source.strip(), (pattern.strip() or "*")
+
+
+def spec_problems(value: Any) -> List[str]:
+    """What is wrong with a task's `files:` (the loader refuses it)."""
+    if value is None:
+        return []
+    if not isinstance(value, (str, list)):
+        return ["files: a list of 'task' or 'task/pattern' (e.g. fetch/*.pdf)"]
+    problems = []
+    for spec in specs_of(value):
+        if not isinstance(spec, str) or not spec.strip():
+            problems.append(f"files: {spec!r} - write 'task' or 'task/pattern' (e.g. fetch/*.pdf)")
+            continue
+        source, pattern = parse_spec(spec)
+        if not source:
+            problems.append(f"files: {spec!r} - which task's files? e.g. fetch/*.pdf")
+        elif ".." in pattern.split("/") or pattern.startswith("/"):
+            problems.append(f"files: {spec!r} - a pattern inside the task's files, not a path")
+    return problems
+
+
+def _sources(graph, task_id: str, source: str) -> List[Dict[str, Any]]:
+    """The tasks `source` names for `task_id`: by its name among the tasks
+    upstream - a map's items (its instances), a map body's task (in the same
+    item, inside an item)."""
+    by_id = {t["id"]: t for t in graph.tasks}
+    up, stack = set(), list((by_id.get(task_id) or {}).get("dependencies") or [])
+    while stack:
+        tid = stack.pop()
+        if tid not in up and tid in by_id:
+            up.add(tid)
+            stack.extend(by_id[tid].get("dependencies") or [])
+    maps = {tid for tid in up if "map" in by_id[tid] or by_id[tid].get("type") == "map"}
+    pool = [by_id[t] for t in up] + [t for t in graph.tasks if t.get("template") in maps and t["id"] not in up]
+    found = []
+    for t in pool:
+        template = by_id.get(t.get("template") or "") or {}
+        if t.get("key") == source or t.get("body_key") == source or (template.get("key") == source and template["id"] in maps):
+            found.append(t)
+    return sorted(found, key=lambda t: (t.get("item_index") is None, t.get("item_index") or 0, t.get("key") or ""))
+
+
+async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> List[Dict[str, Any]]:
+    """The files a task's `files:` names - [{task, name, sha256, size, mime}],
+    each once. A spec naming no task upstream, or no file, is an error."""
+    import fnmatch
+    import json
+    from . import run_graph
+    from .sharding import default_sharding
+    graph = await run_graph.load(redis, workflow_id)
+    if graph is None:
+        raise ValueError("the run's graph is not there")
+    out, seen = [], set()
+    for spec in specs_of(value):
+        source, pattern = parse_spec(spec)
+        tasks = _sources(graph, task_id, source)
+        if not tasks:
+            raise ValueError(f"files: {spec!r} - no task '{source}' before this one")
+        pipe = redis.pipeline(transaction=False)
+        for t in tasks:
+            pipe.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files")
+        matched = 0
+        for t, raw in zip(tasks, await pipe.execute()):
+            for record in records_of({"files": raw}):
+                if not record.get("stored") or not fnmatch.fnmatchcase(record["name"], pattern):
+                    continue
+                matched += 1
+                key = (t["key"], record["name"])
+                if key not in seen:
+                    seen.add(key)
+                    out.append({"task": t["key"], "name": record["name"], "sha256": record["sha256"],
+                                "size": record.get("size"), "mime": record.get("mime")})
+        if not matched:
+            raise ValueError(f"files: {spec!r} - '{source}' has no stored file matching '{pattern}'")
+    return out
+
+
+async def materialize(directory: str, inputs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Write the inputs into `directory`/<task>/<name>; each record gets its `path`."""
+    import asyncio
+    out = []
+    for record in inputs:
+        data = await read(record["sha256"])
+        if data is None:
+            raise ValueError(f"file {record['task']}/{record['name']} ({record['sha256'][:19]}...) "
+                             f"is not in the storage")
+        if "sha256:" + hashlib.sha256(data).hexdigest() != record["sha256"]:
+            raise ValueError(f"file {record['task']}/{record['name']}: its content does not match its hash")
+        path = Path(directory) / record["task"] / record["name"]
+        if Path(directory).resolve() not in path.resolve().parents:
+            raise ValueError(f"file name {record['name']!r} is outside the input folder")
+
+        def write(p=path, d=data):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(d)
+        await asyncio.to_thread(write)
+        out.append({**record, "path": str(path.relative_to(directory))})
+    return out
+
+
+def input_signature(inputs: List[Dict[str, Any]]) -> List[List[str]]:
+    """What a task read, for comparing two runs (a replay reuses a map item
+    only if it would read the same files)."""
+    return sorted([r["task"], r["name"], r["sha256"]] for r in inputs)
+

@@ -91,7 +91,7 @@ class PythonHandler(BaseHandler):
                 'python/execute': {
                     'description': 'Execute Python code block',
                     'required': ['code'],
-                    'optional': ['inputs', 'timeout', 'env']
+                    'optional': ['inputs', 'timeout', 'env', 'files']
                 },
                 'python/eval': {
                     'description': 'Evaluate Python expression',
@@ -205,13 +205,16 @@ class PythonHandler(BaseHandler):
             (work / INPUTS_FILE).write_text(json.dumps(inputs or {}))
 
             out_dir = run_files.output_dir_of(task.params)     # files the task writes there are kept
+            in_dir = run_files.input_dir_of(task.params)       # files it reads (files:)
             if self.mode == 'container':
-                argv, proc_env, cleanup = self._container_command(task, work, env, out_dir)
+                argv, proc_env, cleanup = self._container_command(task, work, env, out_dir, in_dir)
             else:
                 argv = [sys.executable, "-m", "gleitzeit.handlers.python_runner", str(work)]
                 proc_env, cleanup = self._task_env(env), None
                 if out_dir:
                     proc_env[run_files.ENV] = out_dir
+                if in_dir:
+                    proc_env[run_files.INPUT_ENV] = in_dir
 
             try:
                 process = await asyncio.create_subprocess_exec(
@@ -258,7 +261,8 @@ class PythonHandler(BaseHandler):
         return env
 
     def _container_command(self, task: Task, work: Path, task_env: Dict[str, Any],
-                           out_dir: Optional[str] = None) -> Tuple[List[str], Dict[str, str], Any]:
+                           out_dir: Optional[str] = None,
+                           in_dir: Optional[str] = None) -> Tuple[List[str], Dict[str, str], Any]:
         """`docker run` command for a hardened, single-use task container."""
         docker = shutil.which("docker")
         if not docker:
@@ -285,6 +289,8 @@ class PythonHandler(BaseHandler):
         ]
         if out_dir:                       # the task's output folder, writable inside the read-only container
             argv[-2:-2] = ["-v", f"{out_dir}:/output", "-e", f"{run_files.ENV}=/output"]
+        if in_dir:                        # the files it reads, read-only
+            argv[-2:-2] = ["-v", f"{in_dir}:/input:ro", "-e", f"{run_files.INPUT_ENV}=/input"]
         for k, v in task_env.items():
             argv += ["-e", f"{k}={v}"]
         argv += [str(c["image"]), "-m", "gleitzeit.handlers.python_runner", "/work"]

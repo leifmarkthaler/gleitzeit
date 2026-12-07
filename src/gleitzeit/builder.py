@@ -223,6 +223,25 @@ def _add_task(graph: _Graph, task_id: str, task_type: str, params: Dict[str, Any
     return graph.add(task)
 
 
+def _files(files, where: str):
+    """`files=`: what a task reads of the run's files (core/files.py) - a task's
+    result (`fetch`: all its files, `fetch["*.pdf"]`: some) or "fetch/*.pdf".
+    Returns (the specs, the tasks they make it depend on)."""
+    if files is None:
+        return None, []
+    specs, deps = [], []
+    for f in (files if isinstance(files, (list, tuple)) else [files]):
+        if isinstance(f, Ref):
+            specs.append("/".join((f._task,) + tuple(f._path)))
+            deps.append(f._task)
+        elif isinstance(f, str) and f.strip():
+            specs.append(f.strip())
+            deps.append(f.strip().split("/", 1)[0])
+        else:
+            raise DefinitionError(f"{where}: files= takes tasks' results or 'task/pattern' strings, not {f!r}")
+    return specs, deps
+
+
 # ---------------------------------------------------------------- task types
 
 def _common(graph: _Graph, name: Optional[str], base: str):
@@ -231,16 +250,23 @@ def _common(graph: _Graph, name: Optional[str], base: str):
 
 def shell(command: str, *args, name: Optional[str] = None, stdin=None, env=None, cwd=None,
           parse: Optional[str] = None, ok_exit_codes=None, timeout=None, retry=None,
-          extract: Optional[str] = None, invalid_json=None,
+          extract: Optional[str] = None, invalid_json=None, files=None,
           depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
     """A command-line program (`type: shell`). Result: .stdout, .stderr, .exit_code.
 
     `extract="json"`: the JSON in stdout as .json - tolerant of text around it,
     for a model run as a program (`claude -p`); `invalid_json="fail"` (default)
     or `{"retry": n}` when there is none. (`parse="json"`: stdout must be JSON
-    as a whole, no retry - for programs that write JSON.)"""
+    as a whole, no retry - for programs that write JSON.)
+
+    `files=`: files of the run it reads, in $GLEITZEIT_INPUT_DIR/<task>/<name>
+    (docs/features/files.md)."""
     graph = _graph("shell()")
     params: Dict[str, Any] = {"command": command, "args": list(args)}
+    specs, file_deps = _files(files, "shell()")
+    if specs:
+        params["files"] = specs
+        depends_on = list(depends_on or []) + [d for d in file_deps if d not in (depends_on or [])]
     for key, value in (("stdin", stdin), ("env", env), ("cwd", cwd), ("parse", parse),
                        ("ok_exit_codes", ok_exit_codes), ("extract", extract),
                        ("invalid_json", invalid_json)):
@@ -979,15 +1005,20 @@ class TaskFunction:
                                     f"result = {fn.__name__}(**inputs[{_ARGS!r}])", ""]).lstrip()
 
     def __call__(self, *args, name: Optional[str] = None, depends_on=None, join=None, optional=None,
-                 cancel_remaining=None, **kwargs) -> Ref:
+                 cancel_remaining=None, files=None, **kwargs) -> Ref:
         """Add the function as a task; `join=`, `optional=`, `cancel_remaining=`
         as in docs/patterns/join_rules.md. With a join rule that lets it run
         without all of its dependencies, an argument that is another task's
-        result is None if that task did not complete."""
+        result is None if that task did not complete. `files=`: files of the
+        run it reads - `fetch` (all of that task's), `fetch["*.pdf"]` - in
+        `input_dir`/<task>/<name> (`input_files`: their paths)."""
+        specs, file_deps = _files(files, f"{self.fn.__name__}()")
+        if specs:
+            depends_on = list(depends_on or []) + [d for d in file_deps if d not in (depends_on or [])]
         return self._task(args, kwargs, name, depends_on,
-                          _options(join, optional, cancel_remaining), f"{self.fn.__name__}()")
+                          _options(join, optional, cancel_remaining), f"{self.fn.__name__}()", specs)
 
-    def _task(self, args, kwargs, name, depends_on, options, where) -> Ref:
+    def _task(self, args, kwargs, name, depends_on, options, where, files=None) -> Ref:
         graph = _graph(where)
         try:
             bound = self.signature.bind(*args, **kwargs)
@@ -1007,6 +1038,8 @@ class TaskFunction:
         params: Dict[str, Any] = {"code": code, "inputs": {_ARGS: arguments}}
         if self.env:
             params["env"] = self.env
+        if files:
+            params["files"] = files
         return _add_task(graph, task_id, "python", params, depends_on=depends_on,
                          timeout=self.timeout, retry=self.retry, options=options)
 

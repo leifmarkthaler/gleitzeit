@@ -20,6 +20,7 @@ from ..core.replay import plan_key
 from ..core.resolution import _Missing, _NOT_A_REFERENCE, _resolve_reference, resolve_task_parameters
 from ..core.statuses import TASK_FINAL
 from ..core import commits, joins, loops, mapping, run_graph, run_progress
+from ..core import files as run_files
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_status,
                                    is_workflow_finished)
 from ..core.cache import LRUCache
@@ -369,8 +370,8 @@ class DependencyWorker(BaseWorker):
             task_id = by_key.get(key)
             if not task_id:
                 continue
-            result, source_files = await self.redis.hmget(
-                default_sharding.get_task_key(source_task_id, original).encode(), b"result", b"files")
+            result, source_files, source_inputs = await self.redis.hmget(
+                default_sharding.get_task_key(source_task_id, original).encode(), b"result", b"files", b"input_files")
             if result is None and key in carried:
                 result = json.dumps(carried[key]).encode()
             if result is None:
@@ -391,6 +392,7 @@ class DependencyWorker(BaseWorker):
                 b"workflow_id": workflow_id.encode(),
                 # its files too - records by hash, the contents are shared (core/files.py)
                 **({b"files": source_files} if source_files else {}),
+                **({b"input_files": source_inputs} if source_inputs else {}),
             })
             await self.redis.sadd(default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
                                   task_id.encode())
@@ -1208,7 +1210,8 @@ class DependencyWorker(BaseWorker):
         if not source_id:
             return False                      # not in the original (or it is archived)
         source_key = default_sharding.get_task_key(source_id, original).encode()
-        status, result, source_files = await self.redis.hmget(source_key, b"status", b"result", b"files")
+        status, result, source_files, source_inputs = await self.redis.hmget(
+            source_key, b"status", b"result", b"files", b"input_files")
         if status != b"completed" or result is None:
             return False
         source_task = source.task(source_id) or {}
@@ -1220,6 +1223,16 @@ class DependencyWorker(BaseWorker):
         if missing or source_input is None or \
                 _same_input(source_input, protocol) != _same_input(resolved.get("params", {}), protocol):
             return False
+        # the files it reads (files:) must be the same too - by their content
+        specs = (resolved.get("params") or {}).get(run_files.FILES_PARAM)
+        if specs:
+            try:
+                now = run_files.input_signature(await run_files.resolve_inputs(self.redis, workflow_id, task_id, specs))
+                then = run_files.input_signature(json.loads(source_inputs)) if source_inputs else None
+            except Exception:
+                return False
+            if now != then:
+                return False
         try:
             value = json.loads(result)
             if contains_ref(value):
@@ -1230,7 +1243,8 @@ class DependencyWorker(BaseWorker):
         await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
             b"status": b"completed", b"result": result, b"completed_at": now, b"workflow_id": workflow_id.encode(),
             b"reused_from": f"{original}/{source_id}".encode(),
-            **({b"files": source_files} if source_files else {})})          # its files: records by hash
+            **({b"files": source_files} if source_files else {}),           # its files: records by hash
+            **({b"input_files": source_inputs} if source_inputs else {})})
         await self.redis.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
             b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
             b"worker_id": self.config.worker_id.encode(), b"timestamp": now})

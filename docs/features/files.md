@@ -3,7 +3,7 @@
 What a task produces besides its result - a downloaded paper, a rendered
 letter, an image, a table - becomes a **file of the run**: stored by its
 content, recorded with the task, listed for the run, shown in the UI, and part
-of the report.
+of the report. Tasks after it can read it.
 
 ## Writing files
 
@@ -43,6 +43,55 @@ def render(letter):
 - Only what is in the output folder is kept - nothing else on the disk. Files
   of a failed attempt are not kept.
 
+## Reading files
+
+A Python or shell task lists the files of the run it reads - `files:`, each
+`task` (all of its files) or `task/pattern`:
+
+```yaml partial
+- name: summarize
+  type: python
+  depends_on: [fetch]
+  params:
+    files: ["fetch/*.pdf"]
+    code: |
+      import os
+      result = [os.path.getsize(p) for p in input_files]     # input_dir/fetch/<name>
+```
+
+```python
+import gleitzeit as gz
+
+@gz.task
+def sizes():
+    import os
+    return {os.path.relpath(p, input_dir): os.path.getsize(p) for p in input_files}
+
+@gz.workflow
+def download(url):
+    image = gz.http(url, save_as="image.png", name="fetch")
+    return sizes(files=[image])            # or image["*.png"], or "fetch/*.png"
+
+print(download.run("https://www.python.org/static/img/python-logo.png").result)
+# {'fetch/image.png': 15770}
+```
+
+- The worker loads them by hash from the storage into an input folder,
+  `<task>/<name>`: `input_dir` and `input_files` (their paths) in Python code,
+  `$GLEITZEIT_INPUT_DIR` for a shell program; in container mode mounted
+  read-only (`/input`). With an S3 archive this works on any machine.
+- A source is a task upstream (it must depend on it - like `${task}`), a map
+  (the files of all its items), or a map body's task: inside a map item that
+  item's (`make` in item 3 is `make[3]`), after the map all items' -
+  `make[0]/item.txt`, `make[1]/item.txt`, ...
+- A pattern that matches no stored file fails the task at once (not retried);
+  the storage not reachable is retried.
+- What a task read is recorded with it (`input_files`: task, name, SHA-256);
+  the Files tab shows who read each file (*Read by*).
+- A replay reuses a map item only if it would read the same files - by
+  content: another code that writes the same file does not run the items
+  again, a changed file does.
+
 ## Stored by content
 
 Each file is stored once by its SHA-256 - however many runs or tasks have it -
@@ -75,8 +124,7 @@ an archived run keeps them in its manifest.
 
 ## Not yet
 
-- Files as inputs of other tasks (`${task.files...}`) - a file of one task
-  handed to the next, also on another machine.
+- Files for HTTP tasks (an upload as the request body).
 - Images for models (`images:` on model tasks) and OCR.
 - A file worker for what can be derived from files afterwards - previews, text
   from PDFs, search.

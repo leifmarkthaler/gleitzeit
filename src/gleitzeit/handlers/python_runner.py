@@ -32,9 +32,14 @@ RESULT_FILE = "result.json"
 
 def run_user_code(code: str, inputs: dict) -> dict:
     """Execute task code and return the result envelope."""
+    input_dir = os.environ.get("GLEITZEIT_INPUT_DIR")
     namespace = {"__name__": "__main__", "inputs": inputs if inputs is not None else {},
                  # files written here are kept with the run (core/files.py); None outside a worker
-                 "output_dir": os.environ.get("GLEITZEIT_OUTPUT_DIR")}
+                 "output_dir": os.environ.get("GLEITZEIT_OUTPUT_DIR"),
+                 # the files the task reads (files:) - input_dir/<task>/<name>
+                 "input_dir": input_dir,
+                 "input_files": sorted(str(p) for p in Path(input_dir).rglob("*") if p.is_file())
+                                if input_dir and os.path.isdir(input_dir) else []}
     try:
         exec(compile(code, "<task>", "exec"), namespace)
     except BaseException as e:  # SystemExit etc. in task code are failures too

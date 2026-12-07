@@ -201,3 +201,143 @@ async def test_the_files_of_the_newest_runs():
         assert f["workflow_name"] == "files" and "test" in f["labels"] and f["sha256"].startswith("sha256:")
         hidden = (await c._request("GET", "/files?limit=1000&exclude_label=test"))["files"]
         assert not any(f["workflow_id"] == wf for f in hidden)
+
+
+# ---------------------------------------------------------------- files as inputs
+
+def test_input_specs():
+    assert run_files.parse_spec("fetch") == ("fetch", "*")
+    assert run_files.parse_spec("fetch/papers/*.xml") == ("fetch", "papers/*.xml")
+    assert run_files.spec_problems(["fetch/*.pdf", "render"]) == []
+    assert run_files.spec_problems("fetch") == []
+    for bad in (["fetch/../x"], [""], [3], {"a": 1}, ["/abs"]):
+        assert run_files.spec_problems(bad), bad
+
+
+def test_files_in_the_python_api():
+    import gleitzeit as gz
+    from gleitzeit.builder import _files, Ref
+    specs, deps = _files([Ref("fetch"), Ref("fetch")["*.pdf"], "render/out/*.png"], "t()")
+    assert specs == ["fetch", "fetch/*.pdf", "render/out/*.png"] and set(deps) == {"fetch", "render"}
+    with pytest.raises(gz.DefinitionError):
+        _files([3], "t()")
+
+
+WRITE3 = "import os\nfor n in ('a.txt','b.txt','c.csv'):\n    open(os.path.join(output_dir, n), 'w').write(n.upper())\nresult = 'w'"
+
+
+def reading_run():
+    return {"name": "files-in", "tasks": [
+        {"name": "write", "type": "python", "params": {"code": WRITE3}},
+        {"name": "read_py", "type": "python", "depends_on": ["write"], "params": {
+            "files": ["write/*.txt"],
+            "code": "import os\nresult = [[os.path.relpath(p, input_dir), open(p).read()] for p in input_files]"}},
+        {"name": "read_sh", "type": "shell", "depends_on": ["write"], "params": {
+            "files": "write", "command": "sh",
+            "args": ["-c", 'cd "$GLEITZEIT_INPUT_DIR" && find . -type f | sort | tr "\\n" " "']}},
+        {"name": "items", "type": "python", "params": {"code": "result = ['x', 'y']"}},
+        {"name": "per_item", "depends_on": ["items"], "map": "${items}", "tasks": [
+            {"name": "make", "type": "python", "params": {"inputs": {"item": "${item}"}, "code":
+                "import os\nopen(os.path.join(output_dir, 'item.txt'), 'w').write(inputs['item'])\nresult = 1"}},
+            {"name": "use", "type": "python", "depends_on": ["make"], "params": {
+                "files": ["make/*.txt"], "code": "result = [open(p).read() for p in input_files]"}}]},
+        {"name": "after_map", "type": "python", "depends_on": ["per_item"], "params": {
+            "files": ["make"], "code": "import os\nresult = sorted(os.path.relpath(p, input_dir) for p in input_files)"}},
+    ]}
+
+
+async def _results(c, wf):
+    out = {}
+    for t in await c.get_workflow_tasks(wf):
+        out[t["name"]] = (t["status"], await c.get_task_result(t["task_id"], wf) if t["status"] == "completed" else None)
+    return out
+
+
+@pytest.mark.api
+async def test_tasks_read_files_of_tasks_before_them():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(reading_run())).workflow_id
+        status, _ = await finish(c, wf)
+        r = await _results(c, wf)
+        files = await c._request("GET", f"/workflows/{wf}/files")
+    assert status == "completed"
+    assert r["read_py"][1] == [["write/a.txt", "A.TXT"], ["write/b.txt", "B.TXT"]]          # by pattern
+    assert r["read_sh"][1]["stdout"].split() == ["./write/a.txt", "./write/b.txt", "./write/c.csv"]
+    assert r["use[0]"][1] == ["x"] and r["use[1]"][1] == ["y"]          # in a map item: that item's file
+    assert r["after_map"][1] == ["make[0]/item.txt", "make[1]/item.txt"]                  # after it: every item's
+    read_by = {(f["task"], f["name"]): f["read_by"] for f in files["files"]}
+    assert set(read_by[("write", "a.txt")]) == {"read_py", "read_sh"} and read_by[("write", "c.csv")] == ["read_sh"]
+    assert set(read_by[("make[0]", "item.txt")]) == {"use[0]", "after_map"}
+
+
+@pytest.mark.api
+async def test_a_pattern_without_a_file_fails_the_task_at_once():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "files-missing", "tasks": [
+            {"name": "write", "type": "python", "params": {"code": WRITE3}},
+            {"name": "read", "type": "python", "depends_on": ["write"], "retry": {"max_attempts": 3},
+             "params": {"files": ["write/*.pdf"], "code": "result = 1"}}]})).workflow_id
+        status, tasks = await finish(c, wf)
+        task = await c._request("GET", f"/tasks/{tasks['read']['task_id']}")
+    state = task.get("state") or task
+    assert status == "failed" and "no stored file matching '*.pdf'" in str(state.get("error"))
+    assert int(state.get("retry_count") or 0) == 0                     # not retried: it would not change
+
+
+@pytest.mark.api
+async def test_files_of_a_task_not_upstream_are_refused():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    async with GleitzeitClient(API_URL) as c:
+        r = await c._request("POST", "/workflows/validate", json_data={"workflow": {"name": "x", "tasks": [
+            {"name": "write", "type": "python", "params": {"code": WRITE3}},
+            {"name": "read", "type": "python", "params": {"files": ["write"], "code": "result = 1"}},
+            {"name": "typo", "type": "python", "depends_on": ["write"], "params": {"files": ["wirte/*"], "code": "result = 1"}},
+            {"name": "bad", "type": "python", "depends_on": ["write"], "params": {"files": ["write/../x"], "code": "result = 1"}},
+            {"name": "http", "type": "http", "depends_on": ["write"], "params": {"url": "http://x", "files": ["write"]}}]}})
+    errors = " | ".join(r["errors"])
+    assert not r["valid"]
+    assert "read: reads files of 'write' but does not depend on it" in errors
+    assert "'wirte' is no task before this one" in errors and "not a path" in errors
+    assert "Task http" in errors                                  # HTTP tasks do not read files (yet)
+
+
+def _replayed(seed_text, comment=""):
+    seed = f"import os\n{comment}\nopen(os.path.join(output_dir, 's.txt'), 'w').write({seed_text!r})\nresult = 1"
+    return {"name": "files-replay", "tasks": [
+        {"name": "seed", "type": "python", "params": {"code": seed}},
+        {"name": "items", "type": "python", "params": {"code": "result = [1, 2]"}},
+        {"name": "per_item", "depends_on": ["items", "seed"], "map": "${items}", "tasks": [
+            {"name": "use", "type": "python", "params": {"files": ["seed"], "inputs": {"i": "${item}"},
+             "code": "result = open(input_files[0]).read() + str(inputs['i'])"}}]}]}
+
+
+@pytest.mark.api
+async def test_a_replay_reuses_a_map_item_only_if_it_reads_the_same_files():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+
+    async def items(c, wf):
+        assert (await finish(c, wf))[0] == "completed"
+        out = {}
+        for t in await c.get_workflow_tasks(wf):
+            if t["name"].startswith("use["):
+                state = await c._request("GET", f"/tasks/{t['task_id']}")
+                out[t["name"]] = (await c.get_task_result(t["task_id"], wf),
+                                  bool((state.get("state") or state).get("reused_from")))
+        return out
+
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(_replayed("A"))).workflow_id
+        assert await items(c, wf) == {"use[0]": ("A1", False), "use[1]": ("A2", False)}
+        same = await c.replay_workflow(wf, workflow=_replayed("A", "# other code, same file"))
+        assert await items(c, same["workflow_id"]) == {"use[0]": ("A1", True), "use[1]": ("A2", True)}
+        other = await c.replay_workflow(wf, workflow=_replayed("B"))
+        assert await items(c, other["workflow_id"]) == {"use[0]": ("B1", False), "use[1]": ("B2", False)}

@@ -468,14 +468,37 @@ class TaskExecutionWorker(BaseWorker):
     async def _execute_with_outputs(self, handler, task, task_id: str, workflow_id: str, execution_id: str):
         """Run the task with an empty output folder (Python, shell, HTTP tasks):
         what is in it when the task completed becomes a file of the run -
-        stored by its hash, its records kept with the task (core/files.py)."""
+        stored by its hash, its records kept with the task (core/files.py).
+        A task with `files:` gets the files it reads in an input folder first."""
         import tempfile
-        out_dir = None
+        out_dir = in_dir = None
         if task.protocol in run_files.PROTOCOLS:
             out_dir = tempfile.mkdtemp(prefix="gleitzeit-out-")
             os.chmod(out_dir, 0o777)        # a container task runs as another user
             task.params[run_files.OUTPUT_PARAM] = out_dir
         try:
+            if task.protocol in run_files.INPUT_PROTOCOLS and task.params.get(run_files.FILES_PARAM):
+                in_dir = tempfile.mkdtemp(prefix="gleitzeit-in-")
+                os.chmod(in_dir, 0o755)
+                try:
+                    inputs = await run_files.resolve_inputs(self.redis, workflow_id, task_id,
+                                                            task.params[run_files.FILES_PARAM])
+                    inputs = await run_files.materialize(in_dir, inputs)
+                except ValueError as e:              # nothing to read: the definition or the run
+                    return handler.create_result(task=task, status=TaskStatus.FAILED,
+                                                 error=f"[TASK_PARAMETER_ERROR] {e}",
+                                                 metadata={'error_code': 'TASK_PARAMETER_ERROR'})
+                except Exception as e:               # the storage - may come back: retried
+                    return handler.create_result(task=task, status=TaskStatus.FAILED,
+                                                 error=f"[FILE_IO_ERROR] the task's files could not be read: {e}",
+                                                 metadata={'error_code': 'FILE_IO_ERROR'})
+                for root, dirs, names in os.walk(in_dir):      # readable for a container's user
+                    for n in dirs:
+                        os.chmod(os.path.join(root, n), 0o755)
+                task.params[run_files.INPUT_PARAM] = in_dir
+                await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
+                                      b"input_files", json.dumps(
+                                          [{k: r[k] for k in ("task", "name", "sha256", "size")} for r in inputs]).encode())
             result = await self._execute_checked(handler, task, task_id, workflow_id, execution_id)
             if out_dir and result is not None and result.status == TaskStatus.COMPLETED:
                 try:
@@ -488,6 +511,7 @@ class TaskExecutionWorker(BaseWorker):
             return result
         finally:
             run_files.remove(out_dir)
+            run_files.remove(in_dir)
 
     async def _execute_checked(self, handler, task, task_id: str, workflow_id: str, execution_id: str):
         """Run the handler - and, for a task with `extract: json`, find the JSON

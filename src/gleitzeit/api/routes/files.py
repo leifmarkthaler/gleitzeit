@@ -24,23 +24,32 @@ router = APIRouter()
 
 
 async def run_files_of(redis, workflow_id: str) -> List[Dict[str, Any]]:
-    """Every file of a run, in task order - live from Redis, else from the archive."""
+    """Every file of a run, in task order - live from Redis, else from the
+    archive - each with `read_by`: the tasks that read it (files:)."""
     graph = await run_graph.load(redis, workflow_id)
     out: List[Dict[str, Any]] = []
+    readers: Dict[tuple, List[str]] = {}
+
+    def add(key, task_id, state):
+        for record in run_files.records_of(state):
+            out.append({"task": key, "task_id": task_id, **record})
+        for read in run_files.records_of({"files": state.get("input_files")}):
+            readers.setdefault((read.get("task"), read.get("name")), []).append(key)
+
     if graph:
         pipe = redis.pipeline(transaction=False)
         for t in graph.tasks:
-            pipe.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files")
-        for t, raw in zip(graph.tasks, await pipe.execute()):
-            for record in run_files.records_of({"files": raw}):
-                out.append({"task": t.get("key", t["id"]), "task_id": t["id"], **record})
-        return out
-    manifest = await archived_run(workflow_id)
-    if manifest is None:
-        raise HTTPException(status_code=404, detail="Workflow not found")
-    for entry in manifest.get("tasks", []):
-        for record in run_files.records_of(entry.get("state") or {}):
-            out.append({"task": entry["key"], "task_id": entry["task_id"], **record})
+            pipe.hmget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files", b"input_files")
+        for t, (raw, inputs) in zip(graph.tasks, await pipe.execute()):
+            add(t.get("key", t["id"]), t["id"], {"files": raw, "input_files": inputs})
+    else:
+        manifest = await archived_run(workflow_id)
+        if manifest is None:
+            raise HTTPException(status_code=404, detail="Workflow not found")
+        for entry in manifest.get("tasks", []):
+            add(entry["key"], entry["task_id"], entry.get("state") or {})
+    for f in out:
+        f["read_by"] = readers.get((f["task"], f["name"]), [])
     return out
 
 

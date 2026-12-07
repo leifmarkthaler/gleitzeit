@@ -11,8 +11,15 @@
   in the archive's storage (a folder or S3) and recorded with the task. A run
   lists them (`GET /workflows/{id}/files`, `GET /files/{sha256}`), the report
   has them, the UI shows them - a Files page for all runs (`GET /files`) and a
-  Files tab on each run, images, PDFs, text and JSON shown in place. A replay that reuses a task reuses its files.
-  [files](docs/features/files.md)
+  Files tab on each run, images, PDFs, text and JSON shown in place. A replay
+  that reuses a task reuses its files. [files](docs/features/files.md)
+- **Files as inputs.** A Python or shell task reads files of tasks before it:
+  `files: ["fetch/*.pdf"]` (Python API: `files=[fetch]`, `fetch["*.pdf"]`) -
+  loaded by hash into an input folder (`input_dir`, `input_files`,
+  `$GLEITZEIT_INPUT_DIR`), from S3 on any machine. Inside a map item: that
+  item's files, after the map: all items'. What a task read is recorded
+  (`input_files`) and shown (*Read by*); a replay reuses a map item only if it
+  would read the same files.
 
 ### Fixed
 

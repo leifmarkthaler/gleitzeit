@@ -485,10 +485,12 @@ async function loadFiles() {
     const total = FILES.reduce((n, f) => n + (f.size || 0), 0);
     panel.innerHTML = `<p class="rd-muted">${FILES.length} file${FILES.length === 1 ? '' : 's'} - ${sizeText(total)} - what the tasks
         wrote into their output folder, stored by content (SHA-256). Click one to see it.</p>
-        <table class="rd-table rd-files"><thead><tr><th>Task</th><th>File</th><th>Type</th>
+        <table class="rd-table rd-files"><thead><tr><th>Task</th><th>File</th><th>Type</th><th>Read by</th>
         <th style="text-align:right">Size</th><th></th></tr></thead><tbody>${FILES.map((f, i) => `
         <tr class="rd-file-row" data-file="${i}">
             <td>${esc(f.task)}</td><td class="rd-file-name">${fileIcon(f)}${esc(f.name)}</td><td class="rd-muted">${esc(f.mime || '')}</td>
+            <td class="rd-muted rd-file-readers" title="${esc((f.read_by || []).join(', '))}">${(f.read_by || []).length
+                ? esc(f.read_by.length > 3 ? `${f.read_by.slice(0, 3).join(', ')} +${f.read_by.length - 3}` : f.read_by.join(', ')) : ''}</td>
             <td class="num">${sizeText(f.size || 0)}</td>
             <td class="rd-file-actions">${f.stored === false ? `<span class="rd-muted" title="${esc(f.reason || '')}">not stored</span>` :
                 `<a href="${fileUrl(f)}" target="_blank" rel="noopener" title="Open in a new tab" onclick="event.stopPropagation()">↗</a>

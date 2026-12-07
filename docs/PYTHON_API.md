@@ -99,6 +99,11 @@ error, not retried. With several machines, install the same packages on each.
 Arguments are JSON values or references. `total.fn(...)` calls the plain
 function - for tests, no Gleitzeit needed.
 
+Files: what the function writes into `output_dir` is kept as a file of the
+run; `files=` gives it files of tasks before it - `summarize(files=[paper])`
+(all of that task's files) or `paper["*.pdf"]` - at `input_files` (paths) in
+`input_dir`. `gz.shell(..., files=...)` too. See [files](features/files.md).
+
 A task's name is its function name (`count`, `count_2`, ... when used several
 times); pass `name=` to choose: `total(data, name="sum_a")`, or set a default
 with `@gz.task(name=...)`. Two tasks with the same explicit name are a

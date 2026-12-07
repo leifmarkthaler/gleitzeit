@@ -157,17 +157,15 @@ async def test_wait_for_task():
         response = await client.submit_workflow(slow_workflow)
         workflow_id = response.workflow_id
 
-        # Wait a moment for task to be created
-        await asyncio.sleep(0.2)
-
-        # Get task ID from API
-        try:
+        # The run's tasks are listed once the loader has taken it - under the
+        # suite's load that can take a while (skipping after 0.2 s hid the test)
+        tasks = []
+        for _ in range(120):
             tasks = await client.get_workflow_tasks(workflow_id)
-        except Exception as e:
-            pytest.skip(f"Could not retrieve workflow tasks: {e}")
-
-        if not tasks:
-            pytest.skip("No tasks found in workflow")
+            if tasks:
+                break
+            await asyncio.sleep(0.25)
+        assert tasks, "the run's tasks were not listed within 30 s"
 
         task_id = tasks[0].get('task_id')
         if not task_id:
