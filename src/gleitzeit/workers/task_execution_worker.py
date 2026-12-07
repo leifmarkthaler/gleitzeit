@@ -262,6 +262,7 @@ class TaskExecutionWorker(BaseWorker):
 
             # Create Task object from data
             task = Task(**task_data)
+            task.workflow_id = task.workflow_id or workflow_id      # handlers may mark it (queued)
 
             # Check if we handle this protocol
             if task.protocol not in self.handlers:

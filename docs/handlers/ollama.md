@@ -88,6 +88,7 @@ handlers:
     config:
       base_url: http://localhost:11434   # the Ollama server
       timeout: 300                       # seconds, for tasks without timeout:
+      max_concurrent: 2                  # requests at once - across all workers (unset: no limit)
       default_options:                   # used when a task gives no options
         temperature: 0.7
       circuit_breaker:
@@ -100,17 +101,26 @@ handlers:
 `model` is required on every task that uses a model - there is no default
 model. Each task execution worker talks to one `base_url`.
 
+**`max_concurrent`** - how many requests this Ollama gets at once, across all
+workers and machines (kept in Redis). Ollama works through requests one by
+one (or a few, `OLLAMA_NUM_PARALLEL`); without a limit the others wait in its
+queue - and that wait counts against their timeout, so with many tasks at once
+some time out while Ollama is only busy. With `max_concurrent`, a task waits
+in Gleitzeit instead, with status `queued`; once it gets a slot it is
+`running`, and its timeout and duration start then. For a local model, set it
+to Ollama's own parallelism (1 to 4).
+
 ## Errors and retries
 
 | Error | Retried |
 |---|---|
 | Ollama answers with an error, e.g. an unknown model (`[PROVIDER_ERROR] Ollama API error (status 404): ...`) | 4xx no, 5xx yes |
 | Ollama not reachable (`[CONNECTION_REFUSED]`) | yes |
-| The request timed out (`Task timed out after 300s`) | yes |
+| The request timed out (`Task timed out after 300s`) | yes - it does not count for the circuit breaker (a busy model is slow, not down) |
 | Invalid `messages` (`[INVALID_PARAMS]`) | no |
 
-After `failure_threshold` failed `generate` requests in a row the circuit
-breaker opens: while it is open, every Ollama task on that worker fails at once
+After `failure_threshold` failed requests in a row - connection errors and
+server errors, not timeouts - the circuit breaker opens: while it is open, every Ollama task on that worker fails at once
 without calling the server, until `reset_timeout` has passed
 ([circuit breaker](../features/circuit_breaker.md)). Retry settings:
 [retries](../features/retries.md).

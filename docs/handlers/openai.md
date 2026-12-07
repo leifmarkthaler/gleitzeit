@@ -40,6 +40,7 @@ handlers:
           api_key_file: ~/.gleitzeit/gemini_api_key
         vllm:
           base_url: http://localhost:8001/v1
+          max_concurrent: 4         # requests at once, across all workers (unset: no limit)
         openai:
           base_url: https://api.openai.com/v1
           api_key_env: OPENAI_API_KEY
@@ -47,6 +48,10 @@ handlers:
 
 - `base_url` includes the API version path; the handler adds `/chat/completions`
   or `/models`.
+- `max_concurrent` (per endpoint): how many requests it gets at once, across
+  all workers - the others wait in Gleitzeit (status `queued`), their timeout
+  starts when they get a slot. For a local server (vLLM, LM Studio) that works
+  through requests a few at a time.
 - The key: `api_key_env` (the environment of `gleitzeit serve` - its workers
   inherit it), else `api_key_file` (a file only you can read: `umask 077;
   printf '%s' 'KEY' > ~/.gleitzeit/gemini_api_key`), else `api_key` in the

@@ -34,12 +34,18 @@ from .base import BaseHandler
 from .registry import HandlerRegistry
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.errors import GleitzeitError, ErrorCode
+from ..core.concurrency import Slots
 from ..core.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
 
 logger = logging.getLogger(__name__)
 
 _THOUGHT = re.compile(r"<thought>.*?</thought>\s*", re.S)
 _PASSED_ON = ("temperature", "max_tokens", "top_p", "stop", "seed", "tools", "tool_choice", "response_format")
+
+
+class EndpointTimeout(GleitzeitError):
+    """An endpoint that did not answer in time - busy, not down: it does not
+    open the circuit breaker (the task is retried)."""
 
 
 @HandlerRegistry.register
@@ -75,6 +81,11 @@ class OpenAICompatibleHandler(BaseHandler):
         self.default_endpoint = self.config.get('default') or next(iter(endpoints), None)
         self.timeout = self.config.get('timeout', 300)
         self._breakers: Dict[str, CircuitBreaker] = {}
+        self.slots = Slots()           # an endpoint's max_concurrent, across all workers
+
+    def attach_redis(self, redis) -> None:
+        """The worker's Redis: an endpoint's max_concurrent holds across all workers."""
+        self.slots.attach_redis(redis)
 
     # ------------------------------------------------------------------ endpoints
 
@@ -112,7 +123,9 @@ class OpenAICompatibleHandler(BaseHandler):
                 success_threshold=settings.get('success_threshold', 2),
                 reset_timeout=settings.get('reset_timeout', 60),
                 half_open_max_calls=settings.get('half_open_max_calls', 3),
-                failure_exceptions=(aiohttp.ClientError, asyncio.TimeoutError, GleitzeitError)))
+                # not timeouts: a busy endpoint is slow, not down (they are retried)
+                failure_exceptions=(aiohttp.ClientError, GleitzeitError),
+                exclude_exceptions=(asyncio.TimeoutError, EndpointTimeout)))
         return self._breakers[name]
 
     # ------------------------------------------------------------------ tasks
@@ -129,7 +142,9 @@ class OpenAICompatibleHandler(BaseHandler):
             if task.method == 'openai/models':
                 result = await breaker.call(self._models, task, name, endpoint)
             elif task.method == 'openai/chat':
-                result = await breaker.call(self._chat, task, name, endpoint)
+                async with self.slots.slot(f"openai:{name}", endpoint.get('max_concurrent'), task,
+                                           task.timeout or self.timeout):
+                    result = await breaker.call(self._chat, task, name, endpoint)
             else:
                 raise GleitzeitError(f"Unknown method: {task.method}", code=ErrorCode.METHOD_NOT_SUPPORTED)
             return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result,
@@ -163,7 +178,7 @@ class OpenAICompatibleHandler(BaseHandler):
                                              code=ErrorCode.PROVIDER_ERROR, data={'status': response.status})
                     return await response.json()
         except asyncio.TimeoutError:
-            raise GleitzeitError(f"Endpoint '{name}' did not answer within {timeout.total}s",
+            raise EndpointTimeout(f"Endpoint '{name}' did not answer within {timeout.total}s",
                                  code=ErrorCode.PROVIDER_TIMEOUT, data={'endpoint': name})
         except aiohttp.ClientError as e:
             raise GleitzeitError(f"Endpoint '{name}' ({endpoint['base_url']}) is not reachable: {e}",

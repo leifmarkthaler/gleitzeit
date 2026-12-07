@@ -1,0 +1,117 @@
+"""
+How many tasks a model endpoint gets at once - across all workers and machines.
+
+A local model (Ollama on a laptop) works through requests one by one; the rest
+wait in its queue - and that wait counted against each task's timeout: tasks
+timed out while the model was busy, the circuit breaker took the busy model
+for a failed one (found extracting papers with qwen3.5:4b, 10 at once).
+
+With `max_concurrent: N` on a handler / endpoint, a task waits in Gleitzeit
+instead, with status `queued`, until one of N slots is free; then it is
+`running` and its time starts (`started_at`, its timeout, the duration the UI
+shows). The slots are held in Redis - a sorted set of holders, each with a
+lease (the task's timeout plus a margin) so a crashed worker's slot frees
+itself - and taken atomically on Redis's clock. Without Redis: per process.
+"""
+
+import asyncio
+import contextlib
+import logging
+import uuid
+from datetime import datetime
+from typing import Any, Dict, Optional
+
+from .sharding import default_sharding
+
+logger = logging.getLogger(__name__)
+
+PREFIX = "gleitzeit:slots:"
+LEASE_MARGIN_S = 120
+
+# KEYS[1] the slot set; ARGV: limit, lease (ms), holder. 1 if taken, else 0.
+_ACQUIRE = """
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
+if redis.call('ZCARD', KEYS[1]) < tonumber(ARGV[1]) then
+    redis.call('ZADD', KEYS[1], now + tonumber(ARGV[2]), ARGV[3])
+    redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2]) + 60000)
+    return 1
+end
+return 0
+"""
+
+# The task is running now - unless it was cancelled while it waited.
+_START = """
+if redis.call('HGET', KEYS[1], 'status') ~= 'queued' then return 0 end
+redis.call('HSET', KEYS[1], 'status', 'running', 'started_at', ARGV[1], 'queued_s', ARGV[2])
+return 1
+"""
+
+
+class Slots:
+    """Slots per key, shared through Redis once attached (`attach_redis`)."""
+
+    def __init__(self):
+        self._redis = None
+        self._local: Dict[str, asyncio.Semaphore] = {}
+        self._failed = False
+
+    def attach_redis(self, redis) -> None:
+        self._redis = redis
+
+    @contextlib.asynccontextmanager
+    async def slot(self, key: str, limit: Optional[int], task: Any = None, timeout: float = 300):
+        """Hold one of `limit` slots of `key` while the block runs (no limit: none)."""
+        if not limit:
+            yield
+            return
+        if self._redis is not None:
+            holder = uuid.uuid4().hex
+            try:
+                await self._acquire(key, int(limit), holder, task, timeout)
+            except (asyncio.CancelledError, CancelledWhileQueued):
+                raise
+            except Exception as e:                       # Redis unreachable: limit this process
+                if not self._failed:
+                    logger.warning(f"Shared concurrency limit unavailable ({e}) - limiting per process")
+                    self._failed = True
+            else:
+                try:
+                    yield
+                finally:
+                    with contextlib.suppress(Exception):
+                        await self._redis.zrem(PREFIX + key, holder)
+                return
+        semaphore = self._local.setdefault(key, asyncio.Semaphore(int(limit)))
+        async with semaphore:
+            yield
+
+    async def _acquire(self, key: str, limit: int, holder: str, task: Any, timeout: float) -> None:
+        lease_ms = int((float(timeout or 300) + LEASE_MARGIN_S) * 1000)
+        task_key = _task_key(task)
+        waited, delay, queued = 0.0, 0.1, False
+        while not await self._redis.eval(_ACQUIRE, 1, PREFIX + key, limit, lease_ms, holder):
+            if not queued and task_key:
+                await self._redis.hset(task_key, mapping={b"status": b"queued",
+                                                          b"queued_at": datetime.utcnow().isoformat().encode()})
+                queued = True
+            await asyncio.sleep(delay)
+            waited += delay
+            delay = min(delay * 1.5, 1.0)
+        if queued and task_key:
+            started = await self._redis.eval(_START, 1, task_key, datetime.utcnow().isoformat(), f"{waited:.1f}")
+            if not started:                 # cancelled while it waited: give the slot back, do not run
+                await self._redis.zrem(PREFIX + key, holder)
+                raise CancelledWhileQueued("the task was cancelled while it waited for a free slot")
+
+
+class CancelledWhileQueued(RuntimeError):
+    """Not run: cancelled while waiting (the worker records it as cancelled)."""
+
+
+def _task_key(task: Any) -> Optional[bytes]:
+    task_id, workflow_id = getattr(task, "id", None), getattr(task, "workflow_id", None)
+    if not task_id or not workflow_id:
+        return None
+    return default_sharding.get_task_key(task_id, workflow_id).encode()

@@ -41,6 +41,7 @@ handlers:
     config:
       base_url: http://localhost:11434
       timeout: 300
+      # max_concurrent: 2              # requests at once, across all workers (a local model: 1-4)
       circuit_breaker:                 # always on
         failure_threshold: 3
         success_threshold: 2

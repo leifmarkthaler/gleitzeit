@@ -1,7 +1,7 @@
 # Circuit breaker
 
 When an LLM server is down, every task that calls it would wait for a
-connection error or a timeout. The Ollama and vLLM handlers therefore wrap
+connection error. The Ollama and vLLM handlers therefore wrap
 their calls in a circuit breaker: after a few failures in a row the circuit
 **opens** and further tasks fail at once, until a test call shows the server is
 back.
@@ -48,8 +48,12 @@ Under `handlers.ollama.config.circuit_breaker` and
 | `reset_timeout` | 60 | seconds open before half-open |
 | `half_open_max_calls` | 3 | test calls at a time in half-open |
 
-The breaker is always on (an `enabled` key is not read), and every exception
-of a call counts as a failure. There is one breaker per server URL in each
+The breaker is always on (an `enabled` key is not read). Connection errors and
+server errors count as failures - **timeouts do not**: a model that is busy
+working through other requests answers slowly but is not down, and counting
+its timeouts made a busy local model look failed (every task refused at once).
+A timed-out task is retried; to keep tasks from waiting in a model's own queue
+at all, limit them with `max_concurrent` ([ollama](../handlers/ollama.md)). There is one breaker per server URL in each
 task execution worker process, kept in memory: each process opens and closes
 its own circuit, and a restarted worker starts closed.
 

@@ -15,6 +15,7 @@ from .base import BaseHandler
 from .registry import HandlerRegistry
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.errors import GleitzeitError, ErrorCode
+from ..core.concurrency import Slots
 from ..core.circuit_breaker import CircuitBreaker, CircuitBreakerConfig, CircuitOpenError
 
 logger = logging.getLogger(__name__)
@@ -84,6 +85,11 @@ class OllamaHandler(BaseHandler):
         self.timeout = self.config.get('timeout', 300)
         self.default_model = self.config.get('default_model', 'llama2')
         self.default_options = self.config.get('default_options', {})
+        # How many requests this Ollama gets at once - across all workers (core/concurrency.py);
+        # unset: no limit. The others wait in Gleitzeit (status queued) - their timeout starts
+        # when Ollama takes them, not while they wait in its queue.
+        self.max_concurrent = self.config.get('max_concurrent')
+        self.slots = Slots()
 
         # Initialize circuit breaker for Ollama service
         circuit_config = self.config.get('circuit_breaker', {})
@@ -94,10 +100,17 @@ class OllamaHandler(BaseHandler):
                 success_threshold=circuit_config.get('success_threshold', 2),
                 reset_timeout=circuit_config.get('reset_timeout', 60),
                 half_open_max_calls=circuit_config.get('half_open_max_calls', 3),
-                # Connection errors and timeouts should trigger circuit breaker
-                failure_exceptions=(aiohttp.ClientError, asyncio.TimeoutError, Exception)
+                # Connection errors and server errors open it - not timeouts: a busy
+                # Ollama (requests waiting in its queue) is slow, not down; counting
+                # them made a busy local model look failed (every task refused at once)
+                failure_exceptions=(aiohttp.ClientError, Exception),
+                exclude_exceptions=(asyncio.TimeoutError,)
             )
         )
+
+    def attach_redis(self, redis) -> None:
+        """The worker's Redis: max_concurrent holds across all workers."""
+        self.slots.attach_redis(redis)
 
     async def execute(self, task: Task) -> TaskResult:
         """Execute Ollama task"""
@@ -127,15 +140,17 @@ class OllamaHandler(BaseHandler):
             # Validate task
             await self.validate(task)
 
-            # Execute based on method
-            if task.method == 'ollama/generate':
-                result = await self._generate(task)
-            elif task.method == 'ollama/chat':
-                result = await self._chat(task)
-                # the text in .response, as for generate and every other LLM handler
-                result.setdefault('response', (result.get('message') or {}).get('content') or '')
-            elif task.method == 'ollama/embeddings':
-                result = await self._embeddings(task)
+            # Execute based on method - a model call waits for a free slot first
+            if task.method in ('ollama/generate', 'ollama/chat', 'ollama/embeddings'):
+                async with self.slots.slot(self.base_url, self.max_concurrent, task, task.timeout or self.timeout):
+                    if task.method == 'ollama/generate':
+                        result = await self._generate(task)
+                    elif task.method == 'ollama/chat':
+                        result = await self._chat(task)
+                        # the text in .response, as for generate and every other LLM handler
+                        result.setdefault('response', (result.get('message') or {}).get('content') or '')
+                    else:
+                        result = await self._embeddings(task)
             elif task.method == 'ollama/list_models':
                 result = await self._list_models(task)
             elif task.method == 'ollama/pull_model':
