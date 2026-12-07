@@ -1009,52 +1009,68 @@ class AsyncServiceManager:
         """Immediately SIGKILL all managed process groups (second Ctrl+C)."""
         self.process_manager.kill_all_now()
 
+    # waits between attempts to bring back a worker that keeps failing to start
+    RESTART_BACKOFF_START = 5.0
+    RESTART_BACKOFF_MAX = 300.0
+
     async def monitor_loop(self, auto_restart=True, max_restarts: int = 3, window_seconds: float = 300):
         """
-        Monitor worker processes and restart dead ones.
+        Monitor worker processes and restart dead ones - until they are back.
 
         A worker is restarted with the exact configuration it was started with
-        (including CLI overrides). At most `max_restarts` restarts per worker within
-        `window_seconds`; after that it is left down and an error is logged.
+        (including CLI overrides): at once for its first `max_restarts` deaths
+        within `window_seconds`, then with growing waits (5 s, 10 s, 20 s, ... up
+        to 5 min) - it is never given up. It used to be: a restart that failed
+        (the worker died at once - Redis refusing writes for a while) dropped the
+        worker from the watched processes, so it was never tried again; after 3
+        deaths in 5 minutes it was left down. The reconciliation worker stayed
+        down that way, and with it the detection of lost tasks.
         """
-        restart_times: Dict[str, List[float]] = {}
+        state = {"restarts": {}, "down": {}}
         loop = asyncio.get_running_loop()
-
         while True:
-            status = await self.process_manager.monitor_processes()
-
-            for name, info in status.items():
-                if info.get('status') != 'dead':
-                    continue
-
-                if info.get('exit_code') == EXIT_STOPPED:
-                    logger.info(f"Worker {name} was stopped on request - not restarting it")
-                    continue
-
-                logger.error(f"Worker {name} died with exit code {info.get('exit_code')}")
-                if not auto_restart or name not in self.worker_specs:
-                    continue
-
-                now = loop.time()
-                recent = [t for t in restart_times.get(name, []) if now - t < window_seconds]
-                if len(recent) >= max_restarts:
-                    logger.error(
-                        f"{name} died {len(recent)} times within {window_seconds:.0f}s - "
-                        f"not restarting it again"
-                    )
-                    restart_times[name] = recent
-                    continue
-
-                recent.append(now)
-                restart_times[name] = recent
-                worker_config, index = self.worker_specs[name]
-                logger.info(f"Restarting {name} (restart {len(recent)}/{max_restarts} in window)")
-                try:
-                    await self.start_worker(worker_config, index)
-                except Exception as e:
-                    logger.error(f"Failed to restart {name}: {e}")
-
+            await self._monitor_once(state, loop.time(), auto_restart, max_restarts, window_seconds)
             await asyncio.sleep(5)
+
+    async def _monitor_once(self, state: Dict[str, Any], now: float, auto_restart: bool = True,
+                            max_restarts: int = 3, window_seconds: float = 300) -> None:
+        """One round: note the workers that died, start those whose time has come.
+
+        state["restarts"]: name -> times it was restarted; state["down"]: name ->
+        (when to try next, the wait after a failed try) for workers to bring back."""
+        restarts: Dict[str, List[float]] = state["restarts"]
+        down: Dict[str, Any] = state["down"]
+        status = await self.process_manager.monitor_processes()
+        for name, info in status.items():
+            if info.get('status') != 'dead' or name in down:
+                continue
+            if info.get('exit_code') == EXIT_STOPPED:
+                logger.info(f"Worker {name} was stopped on request - not restarting it")
+                continue
+            logger.error(f"Worker {name} died with exit code {info.get('exit_code')}")
+            if not auto_restart or name not in self.worker_specs:
+                continue
+            recent = [t for t in restarts.get(name, []) if now - t < window_seconds]
+            restarts[name] = recent
+            if len(recent) < max_restarts:
+                down[name] = (now, self.RESTART_BACKOFF_START)
+            else:
+                logger.error(f"{name} died {len(recent)} times within {window_seconds:.0f}s - "
+                             f"restarting it in {self.RESTART_BACKOFF_START:.0f}s")
+                down[name] = (now + self.RESTART_BACKOFF_START, self.RESTART_BACKOFF_START * 2)
+
+        for name, (when, wait) in list(down.items()):
+            if when > now:
+                continue
+            worker_config, index = self.worker_specs[name]
+            restarts.setdefault(name, []).append(now)
+            logger.info(f"Restarting {name}")
+            try:
+                await self.start_worker(worker_config, index)
+                del down[name]
+            except Exception as e:
+                logger.error(f"Failed to restart {name}: {e} - trying again in {wait:.0f}s")
+                down[name] = (now + wait, min(wait * 2, self.RESTART_BACKOFF_MAX))
 
 
 # Export for use in CLI

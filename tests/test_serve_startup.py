@@ -202,7 +202,7 @@ class _DeadProcesses:
 
 
 @pytest.mark.asyncio
-async def test_monitor_restarts_with_effective_config_and_gives_up(monkeypatch):
+async def test_monitor_restarts_with_effective_config_then_backs_off(monkeypatch):
     mgr = _service_manager()
     effective = {'worker_type': 'api', 'extra': {'host': '127.0.0.1', 'port': 9000}}
     mgr.worker_specs = {'worker_api-0': (effective, 0)}
@@ -228,9 +228,63 @@ async def test_monitor_restarts_with_effective_config_and_gives_up(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await mgr.monitor_loop(max_restarts=3, window_seconds=300)
 
-    # Died on all 6 polls, but restarted only 3 times - with the CLI-overridden config
+    # Died on all 6 polls, restarted at once 3 times - with the CLI-overridden
+    # config; the 4th waits (backoff), it is not given up
     assert len(restarts) == 3
     assert all(cfg is effective and idx == 0 for cfg, idx in restarts)
+
+
+class _Watched:
+    """A process list as the real one: a worker that failed to start is not in it."""
+    def __init__(self):
+        self.report = {}
+
+    async def monitor_processes(self):
+        report, self.report = self.report, {}
+        return report
+
+
+@pytest.mark.asyncio
+async def test_a_worker_whose_restart_fails_is_tried_again_until_it_is_back():
+    """The restart failed (Redis refused writes: the worker died at once) and
+    dropped the worker from the watched processes - it was never tried again,
+    lost-task detection stayed down. Now: again after 5 s, 10 s, 20 s, ..."""
+    mgr = _service_manager()
+    mgr.worker_specs = {'worker_reconciliation-0': ({'worker_type': 'reconciliation'}, 0)}
+    mgr.process_manager = _Watched()
+    tries, fail_until = [], 3
+
+    async def start_worker(config, index=0):
+        tries.append(now)
+        if len(tries) <= fail_until:
+            raise RuntimeError("Process worker_reconciliation-0 failed to start")
+    mgr.start_worker = start_worker
+
+    state = {"restarts": {}, "down": {}}
+    mgr.process_manager.report = {'worker_reconciliation-0': {'status': 'dead', 'exit_code': 1}}
+    for now in range(0, 60):                                     # one round per second
+        await mgr._monitor_once(state, float(now))
+    assert tries == [0, 5, 15, 35]                               # 5 s, then 10 s, then 20 s later
+    assert state["down"] == {}                                   # back - nothing left to bring back
+
+
+@pytest.mark.asyncio
+async def test_the_wait_between_tries_stops_growing_at_five_minutes():
+    mgr = _service_manager()
+    mgr.worker_specs = {'worker_x-0': ({}, 0)}
+    mgr.process_manager = _Watched()
+    tries = []
+
+    async def start_worker(config, index=0):
+        tries.append(now)
+        raise RuntimeError("still failing")
+    mgr.start_worker = start_worker
+    state = {"restarts": {}, "down": {}}
+    mgr.process_manager.report = {'worker_x-0': {'status': 'dead', 'exit_code': 1}}
+    for now in range(0, 3000):
+        await mgr._monitor_once(state, float(now))
+    gaps = [b - a for a, b in zip(tries, tries[1:])]
+    assert gaps[:6] == [5, 10, 20, 40, 80, 160] and set(gaps[7:]) == {300}
 
 
 # --------------------------------------------------------------------------- stop_all

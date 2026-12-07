@@ -48,8 +48,11 @@ core/async_process_manager.py). At start it:
    (the worker's config is stored in Redis for an hour so the child can read
    it).
 
-It then watches the children and restarts a crashed worker, at most 3 times
-in 5 minutes (`monitor_loop`). A worker stopped on request is not restarted.
+It then watches the children and restarts a crashed worker until it is back
+(`monitor_loop`): at once for its first 3 deaths in 5 minutes, then with
+growing waits (5 s, 10 s, ... up to 5 minutes) - also when a restart itself
+fails, e.g. while Redis refuses writes. A worker stopped on request is not
+restarted.
 `--api-only`, `--workers-only` and `--no-ui` select which processes this
 machine runs; see [deployment](deployment.md) for several machines on one
 Redis and [cli](cli.md) for the commands.

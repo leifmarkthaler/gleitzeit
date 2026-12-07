@@ -44,10 +44,22 @@ def attempts_key(task_id: str, workflow_id: str) -> str:
 @_best_effort
 async def start_attempt(redis, workflow_id: str, task_id: str,
                         worker_id: str, execution_id: str) -> int:
-    """Record the start of an attempt. Returns the attempt number."""
+    """Record the start of an attempt. Returns the attempt number.
+
+    An earlier attempt still "running" was interrupted - its worker stopped or
+    restarted, and the task is taken up again: it is closed as `interrupted`
+    (it stayed "running" in the record for good)."""
     task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
+    key = attempts_key(task_id, workflow_id).encode()
+    last = await redis.lindex(key, -1)
+    if last is not None:
+        entry = json.loads(last)
+        if entry.get("status") == "running":
+            entry.update(status="interrupted", finished_at=datetime.utcnow().isoformat(),
+                         error="interrupted - the task was taken up again (its worker stopped or restarted)")
+            await redis.lset(key, -1, json.dumps(entry))
     attempt = await redis.hincrby(task_key, b"attempts", 1)
-    await redis.rpush(attempts_key(task_id, workflow_id).encode(), json.dumps({
+    await redis.rpush(key, json.dumps({
         "attempt": attempt,
         "execution_id": execution_id,
         "worker_id": worker_id,

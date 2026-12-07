@@ -55,3 +55,24 @@ async def test_lost_task_is_reported_once_with_resolved_input(env):
     attempt, = await get_attempts(r, WF, "stuck")
     assert attempt["status"] == "lost" and "worker died" in attempt["error"]
     assert (await get_attempts(r, WF, "busy"))[0]["status"] == "running"     # within its timeout
+
+
+@pytest.mark.redis
+async def test_an_interrupted_attempt_is_closed_when_the_task_is_taken_up_again():
+    """A worker stopped or restarted mid-task and took it up again: the old
+    attempt stayed "running" in the record for good, next to the new one."""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.task_record import finish_attempt, get_attempts, start_attempt
+    r = aioredis.from_url(REDIS_URL, db=15)
+    await r.flushdb()
+    try:
+        await start_attempt(r, "wf-int", "t1", "task_execution-0", "exec-1")     # interrupted here
+        await start_attempt(r, "wf-int", "t1", "task_execution-0", "exec-2")     # taken up again
+        await finish_attempt(r, "wf-int", "t1", "completed")
+        attempts = await get_attempts(r, "wf-int", "t1")
+        assert [a["status"] for a in attempts] == ["interrupted", "completed"]
+        assert "taken up again" in attempts[0]["error"] and attempts[0]["finished_at"]
+    finally:
+        await r.flushdb()
+        await r.aclose()

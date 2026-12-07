@@ -86,7 +86,10 @@ with the states of their tasks.
 ## Supervision
 
 `gleitzeit serve` starts the worker processes and restarts a crashed one with
-the same id. A worker stopped on purpose (`gleitzeit worker stop ID`, or
+the same id - until it is back: at once for its first 3 deaths in 5 minutes,
+then with growing waits (5 s, 10 s, ... up to 5 minutes), also when a restart
+itself fails (a worker that cannot start while Redis refuses writes comes back
+once Redis does). A worker stopped on purpose (`gleitzeit worker stop ID`, or
 `POST /system/workers/{id}/stop`) is not restarted; `--restart` (or
 `POST /system/workers/{id}/restart`) restarts it, e.g. to reset in-memory
 state such as a circuit breaker. If `serve` itself was killed and workers of
