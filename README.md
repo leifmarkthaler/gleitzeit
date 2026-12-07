@@ -1,6 +1,6 @@
 # Gleitzeit
 
-**Auditable agentic orchestration.**
+**Auditable agentic workflows.**
 
 Gleitzeit is a lightweight, distributed orchestration engine for agentic
 systems and conventional workflows, built on **auditability by construction**.
