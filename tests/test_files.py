@@ -498,3 +498,18 @@ async def test_http_tasks_upload_files_of_the_run(echo_server):
     assert set(files[("write", "a.txt")]["read_by"]) == {"form"}
     assert "matches 2 files - name one" in str((two.get("state") or two).get("error"))   # one body, not two
 
+
+
+def test_uploads_in_the_python_api():
+    import gleitzeit as gz
+
+    @gz.workflow
+    def send():
+        page = gz.shell("true", name="render")
+        gz.http("http://x/put", "put", body_file=page["letter.pdf"], name="put")
+        return gz.http("http://x/post", "post", files=[page], data={"k": "v"}, file_field="doc", name="post")
+
+    tasks = {t["name"]: t for t in send.to_dict()["tasks"]}
+    assert tasks["put"]["params"]["body_file"] == "render/letter.pdf" and "render" in tasks["put"]["depends_on"]
+    assert tasks["post"]["params"]["files"] == ["render"] and tasks["post"]["params"]["file_field"] == "doc"
+    assert "render" in tasks["post"]["depends_on"]
