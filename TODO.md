@@ -83,6 +83,18 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   UI (parent / child runs); replay of a chain from any link, reusing the
   earlier runs' results; failure, cancel and labels across the chain; the
   child as its own run (its own report, Agents tab) or inline.
+- **Export a run - with its files** - a run as one package to keep, send
+  or open elsewhere: the definition, the history (versions, causes, hashes),
+  each task's input, result and attempts, the report, and the files of the
+  run (by name, with their SHA-256 - written out as files, e.g.
+  `<task>/<name>`). `gleitzeit export <run> [-o folder|zip]`, `GET
+  /workflows/{id}/export`, a button in the UI; also for archived runs. The
+  package verifiable on its own (hashes, as `history?verify=true`) and
+  importable as a read-only run on another Gleitzeit. Also covers "the
+  findings on my disk" without a copy step in the workflow
+  (`gleitzeit export <run> --files 'summary/*'`). To decide: zip or folder,
+  results as JSON files or one manifest, files of a replay's reused tasks
+  included or referenced.
 - **Workflows that are easy to write** (draft: docs/design/authoring.md) -
   model calls as prompt functions with `returns="json"` (no glue tasks, no
   `name=` everywhere, one line to switch the model), conditions as lambdas
