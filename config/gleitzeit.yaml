@@ -77,6 +77,27 @@ handlers:
       # email: you@example.org         # optional - NCBI may contact you about problems
       # api_key_file: ~/.gleitzeit/ncbi_api_key   # the default; optional
 
+  # OpenAlex, arXiv, Crossref (type: openalex / arxiv / crossref) and the academic
+  # search across them and PubMed (type: academic) - each source's rate limit
+  # across all workers. An email puts OpenAlex / Crossref requests in their
+  # "polite pool"; none is sent unless set here.
+  openalex:
+    config:
+      timeout: 60
+      # email: you@example.org
+  arxiv:
+    config:
+      timeout: 60                      # arXiv: one request every 3 seconds (its terms)
+  crossref:
+    config:
+      timeout: 60
+      # email: you@example.org
+  academic:
+    config:
+      timeout: 60
+      # email: you@example.org         # for OpenAlex and Crossref
+      # pubmed: {api_key_file: ~/.gleitzeit/ncbi_api_key}
+
   # HTTP handler configuration
   http:
     execution:

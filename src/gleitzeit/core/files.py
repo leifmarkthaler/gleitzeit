@@ -36,7 +36,7 @@ from typing import Any, Dict, List, Optional
 
 from .archive import FileSystemStore, ObjectStore, archive_settings, archive_store
 
-PROTOCOLS = ("python/v1", "shell/v1", "http/v1", "pubmed/v1")   # the tasks that get an output folder
+PROTOCOLS = ("python/v1", "shell/v1", "http/v1", "pubmed/v1", "arxiv/v1", "academic/v1")  # tasks with an output folder
 OUTPUT_PARAM = "_output_dir"                            # how the worker hands it to the handler
 ENV = "GLEITZEIT_OUTPUT_DIR"
 INPUT_PROTOCOLS = ("python/v1", "shell/v1", "http/v1")  # the tasks that can read files of the run

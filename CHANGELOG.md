@@ -29,6 +29,15 @@
   files of the run). NCBI's rate limit across all workers - 3/s, 10/s with an
   API key (`NCBI_API_KEY` or `~/.gleitzeit/ncbi_api_key`, never in a task or
   the record). [docs/handlers/pubmed.md](docs/handlers/pubmed.md)
+- **Scholarly sources and academic search** - `type: openalex`, `arxiv`,
+  `crossref` (search, a work / paper by its id, an arXiv PDF as a file of the
+  run) in one record format with PubMed; `type: academic`: `academic/search`
+  across them (merged by DOI or title, each source's total, a failing source
+  recorded) and `academic/lookup` (DOI first - a DOI with another
+  publication's title or a different DOI is not verified - then the title,
+  subtitles aside). Each source's rate limit across all workers (arXiv: one
+  request every 3 s). Python: `gz.openalex`, `gz.arxiv`, `gz.crossref`,
+  `gz.academic`. [docs/handlers/academic.md](docs/handlers/academic.md)
 - **Example: literature search**
   ([examples/agentic/16_literature_search.py](examples/agentic/16_literature_search.py)):
   an agent searches OpenAlex, PubMed, arXiv and Crossref with `@gz.task`

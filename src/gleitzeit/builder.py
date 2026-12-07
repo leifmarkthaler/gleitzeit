@@ -373,6 +373,44 @@ class _PubMed:
 pubmed = _PubMed()
 
 
+class _Source:
+    """A scholarly source's methods as steps - gz.openalex, gz.arxiv, gz.crossref,
+    gz.academic (docs/handlers/academic.md). Each method takes its parameters by
+    name, e.g. gz.openalex.search("workflow provenance", limit=20),
+    gz.academic.lookup(doi="10.1145/...", title="...")."""
+
+    def __init__(self, source: str, methods: Dict[str, Optional[str]]):
+        self._source, self._methods = source, methods       # method -> its first positional parameter
+
+    def __getattr__(self, method: str):
+        if method.startswith("_") or method not in self._methods:
+            raise AttributeError(f"gz.{self._source} has no method {method} "
+                                 f"(it has: {', '.join(self._methods)})")
+        first = self._methods[method]
+
+        def step(*args, name: Optional[str] = None, timeout=None, retry=None, depends_on=None, join=None,
+                 optional=None, cancel_remaining=None, **params) -> Ref:
+            if args:
+                if not first or len(args) > 1:
+                    raise DefinitionError(f"gz.{self._source}.{method}: give its parameters by name")
+                params = {first: args[0], **params}
+            graph = _graph(f"{self._source}.{method}()")
+            return _add_task(graph, _common(graph, name, method if method != "search" else self._source), self._source,
+                             params, method=f"{self._source}/{method}", depends_on=depends_on, timeout=timeout,
+                             retry=retry, options=_options(join, optional, cancel_remaining))
+        step.__name__ = method
+        return step
+
+    def __repr__(self):
+        return f"<gz.{self._source}: {', '.join(self._methods)}>"
+
+
+openalex = _Source("openalex", {"search": "query", "work": None})
+arxiv = _Source("arxiv", {"search": "query", "paper": "id", "pdf": "id"})
+crossref = _Source("crossref", {"search": "query", "work": "doi"})
+academic = _Source("academic", {"search": "query", "lookup": None})
+
+
 def embed(texts, model: str, *, name: Optional[str] = None, timeout=None, retry=None,
           depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:
     """Embeddings from a local Ollama model (`ollama/embeddings`, one call):

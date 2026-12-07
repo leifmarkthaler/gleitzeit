@@ -83,6 +83,12 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   UI (parent / child runs); replay of a chain from any link, reusing the
   earlier runs' results; failure, cancel and labels across the chain; the
   child as its own run (its own report, Agents tab) or inline.
+- **Replay after a decision** - a replay runs validation tasks (`gz.when`,
+  routers) again - they decide which branch runs and which is skipped - and so
+  everything after them, even when they decide as before: a replay of example
+  16 with only its report changed asked the model to pick again. Reuse what
+  follows a validation when it decides the same way (its result compared with
+  the original's), run it only when the decision changed.
 - **Composite tools for agents** (`@gz.tool`) - a tool that is a small
   workflow: `gz.http(...)` with retry and rate limit, then a normalizing step -
   one tool for the agent, several recorded tasks for Gleitzeit (each retried

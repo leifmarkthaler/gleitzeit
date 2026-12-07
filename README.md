@@ -233,7 +233,7 @@ The model calls of its agents, round by round:
 | Workflow definitions, references, statuses, JSON answers | [docs/workflows.md](docs/workflows.md) |
 | Workflows in Python | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
 | Patterns: join rules, map, loops, branching, planner, agent loop | [docs/patterns/](docs/README.md) |
-| Task types: `python`, `shell`, `http`, `ollama`, `openai`, `vllm`, `validation`, `json`, `pubmed` | [docs/handlers/](docs/README.md#handlers) |
+| Task types: `python`, `shell`, `http`, `ollama`, `openai`, `vllm`, `validation`, `json`, `pubmed`, `openalex`, `arxiv`, `crossref`, `academic` | [docs/handlers/](docs/README.md#handlers) |
 | Run history, replay, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
 | Command line | [docs/cli.md](docs/cli.md) |
 | Everything | [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md) |

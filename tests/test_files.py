@@ -706,15 +706,15 @@ def test_the_literature_search_example_is_a_valid_workflow():
         assert not errors, (model, errors)
     # candidates: duplicates merged by DOI or title, a published DOI before an arXiv one
     state = {"steps": [
-        {"tool": "openalex_search", "input": "q", "result": [{"title": "PROV-AGENT: Unified", "doi": "10.1/pub"}]},
-        {"tool": "arxiv_search", "input": "q", "result": [{"title": "PROV-AGENT: unified", "doi": "10.48550/arxiv.1"}]},
+        {"tool": "openalex_search", "input": "q", "result": {"candidates": [{"title": "PROV-AGENT: Unified", "doi": "10.1/pub"}]}},
+        {"tool": "arxiv_search", "input": "q", "result": {"candidates": [{"title": "PROV-AGENT: unified", "doi": "10.48550/arxiv.1"}]}},
         {"tool": "done", "input": "ok"}]}
     (c,) = example.candidates.fn(state)
     assert c["id"] == "c01" and c["doi"] == "10.1/pub" and c["found_by"] == ["arxiv_search", "openalex_search"]
     # picks only from the candidates: an unknown id is rejected, not added
     selection = example.chosen.fn([c], {"picks": [{"id": "c01", "why": "a"}, {"id": "c07", "why": "b"}]}, 3)
     assert [p["id"] for p in selection["picks"]] == ["c01"] and selection["rejected"][0]["reason"] == "not a candidate"
-    assert c["versions"] == ["10.1/pub", "10.48550/arxiv.1"] and selection["wanted"] == 1 and selection["missing"] == 0
-    assert example.distinct_so_far.fn({"steps": [{"tool": "x", "result": {"results": [
+    assert set(c["versions"]) == {"10.1/pub", "10.48550/arxiv.1"} and selection["wanted"] == 1 and selection["missing"] == 0
+    assert example.distinct_so_far.fn({"steps": [{"tool": "x", "result": {"candidates": [
         {"doi": "10.1/A", "title": "a"}, {"doi": "10.1/a", "title": "a"}, {"title": "B b"}]}}]}) == 2
     assert example.chosen.fn([], {"picks": []}, 10) == {"picks": [], "rejected": [], "wanted": 0, "missing": 0}
