@@ -715,3 +715,6 @@ def test_the_literature_search_example_is_a_valid_workflow():
     selection = example.chosen.fn([c], {"picks": [{"id": "c01", "why": "a"}, {"id": "c07", "why": "b"}]}, 3)
     assert [p["id"] for p in selection["picks"]] == ["c01"] and selection["rejected"][0]["reason"] == "not a candidate"
     assert c["versions"] == ["10.1/pub", "10.48550/arxiv.1"] and selection["wanted"] == 1 and selection["missing"] == 0
+    assert example.distinct_so_far.fn({"steps": [{"tool": "x", "result": {"results": [
+        {"doi": "10.1/A", "title": "a"}, {"doi": "10.1/a", "title": "a"}, {"title": "B b"}]}}]}) == 2
+    assert example.chosen.fn([], {"picks": []}, 10) == {"picks": [], "rejected": [], "wanted": 0, "missing": 0}

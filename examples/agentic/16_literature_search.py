@@ -37,7 +37,7 @@ MODEL = "ollama:qwen3.5:4b"
 TOPIC = "agentic orchestration of LLM workflows, provenance and reproducibility of workflow runs"
 
 PICKS = {"type": "object", "required": ["picks"], "additionalProperties": False,
-         "properties": {"picks": {"type": "array", "minItems": 1, "items": {
+         "properties": {"picks": {"type": "array", "items": {
              "type": "object", "required": ["id", "why"], "additionalProperties": False,
              "properties": {"id": {"type": "string", "pattern": "^c[0-9]+$"}, "why": {"type": "string"}}}}}}
 
@@ -45,7 +45,7 @@ PICKS = {"type": "object", "required": ["picks"], "additionalProperties": False,
 # ---------------------------------------------------------------- the tools: each call is a task of the run
 
 @gz.task
-def openalex_search(query: str) -> list:
+def openalex_search(query: str) -> dict:
     """Search scholarly works in OpenAlex. Returns the total number of hits and up to 8: title, year, venue, DOI, citations, abstract start."""
     import json
     import urllib.parse
@@ -65,7 +65,7 @@ def openalex_search(query: str) -> list:
 
 
 @gz.task
-def pubmed_search(query: str) -> list:
+def pubmed_search(query: str) -> dict:
     """Search PubMed, the open-access subset of PMC. Returns the total number of hits and up to 8: PMID, title, journal, year, DOI, PMC id."""
     import json
     import urllib.parse
@@ -89,7 +89,7 @@ def pubmed_search(query: str) -> list:
 
 
 @gz.task
-def arxiv_search(query: str) -> list:
+def arxiv_search(query: str) -> dict:
     """Search arXiv preprints. Returns the total number of hits and up to 8: arXiv id, title, year, summary start."""
     import urllib.parse
     import urllib.request
@@ -109,7 +109,7 @@ def arxiv_search(query: str) -> list:
 
 
 @gz.task
-def crossref_search(query: str) -> list:
+def crossref_search(query: str) -> dict:
     """Search Crossref (journal articles, proceedings, books by DOI). Returns the total number of hits and up to 8: title, year, venue, DOI, abstract start."""
     import json
     import re
@@ -168,11 +168,25 @@ def candidates(state):
 
 
 @gz.task
+def distinct_so_far(state):
+    """How many different publications the searches have returned so far (by DOI, else title)."""
+    import re
+    seen = set()
+    for step in state["steps"]:
+        result = step.get("result")
+        for found in (result.get("results") if isinstance(result, dict) else []) or []:
+            seen.add((found.get("doi") or "").lower() or " ".join(re.findall(r"[a-z0-9]+", (found.get("title") or "").lower())))
+    return len(seen - {""})
+
+
+@gz.task
 def pick_prompt(topic, n, found):
     """The candidates as a numbered list for the model."""
     lines = [f"{c['id']}: {c['title']} ({c.get('year') or '?'}, {c.get('venue') or '?'})"
              + (f" - {c['abstract'][:200]}" if c.get("abstract") else "") for c in found]
     wanted = min(n, len(found))
+    if not found:
+        return 'The searches found nothing. Answer with JSON only: {"picks": []}'
     return (f"Pick exactly {wanted} different publications most relevant to: {topic}\n\nChoose only from these "
             'candidates, by their id. Answer with JSON only: {"picks": [{"id": "c07", "why": "one sentence"}, ...]}'
             "\n\n" + "\n".join(lines))
@@ -227,8 +241,15 @@ def compare(pick):
     found_doi = (work.get("doi") or "").replace("https://doi.org/", "").lower()
     a, b = words(pick["title"]), words(work["title"])
     similarity = len(a & b) / max(1, len(a | b))
-    if pick.get("doi") and found_doi == pick["doi"].lower():
-        verified, reason = True, "DOI matches"
+    versions = [v.lower() for v in pick.get("versions") or []] + [(pick.get("doi") or "").lower()]
+    if pick.get("doi") and found_doi:
+        if found_doi in versions:
+            verified, reason = True, "DOI matches"
+        elif pick["doi"].lower().startswith("10.48550/") and similarity >= 0.8:
+            # OpenAlex merges a preprint with its published version - under the published DOI
+            verified, reason = True, f"published version of the preprint ({found_doi})"
+        else:
+            verified, reason = False, f"DOI mismatch ({found_doi})"           # another publication: never by title
     else:
         verified, reason = similarity >= 0.8, f"title similarity {similarity:.2f}"
     inverted = work.get("abstract_inverted_index") or {}
@@ -306,11 +327,14 @@ def ask(text, name, model_spec, as_json=False):
 
 
 def scout(state, model):
-    """One round: the model chooses the next search - or is done."""
+    """One round: how many different publications so far - then the model
+    chooses the next search, or is done."""
+    count = distinct_so_far(state, name="distinct")
     return ask("You search for scholarly publications on the question in the state below, with the tools listed "
-               "there. Use different queries and several tools; stop when the searches have returned about 30 "
-               'relevant publications. Reply with exactly one JSON object and nothing else: {"tool": "<a tool '
-               'name>" | "done", "input": "<the search query>"} - with "done", "input" is a one-line summary.\n\n'
+               f"there. So far the searches have found {count} different publications. Use different queries and "
+               "several tools; stop when there are about 30 different relevant ones. Reply with exactly one JSON "
+               'object and nothing else: {"tool": "<a tool name>" | "done", "input": "<the search query>"} - '
+               'with "done", "input" is a one-line summary.\n\n'
                f"State (question, tools, searches so far with their results):\n{state}", "decide", model)
 
 
