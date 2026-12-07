@@ -203,7 +203,10 @@ answer and checks it is valid:
 
 - The text is `response` for model tasks, `stdout` for shell tasks. The JSON
   may stand alone, in a ```` ```json ```` fence or with text around it; it is
-  added to the result as `json` - `${critique.json.approved}`.
+  added to the result as `json` - `${critique.json.approved}`. Several JSON
+  values in one answer count as no valid JSON (which one is meant is
+  unclear), and so does an object that is broken - a part of it is never
+  taken for the answer.
 - No valid JSON in the answer: `invalid_json: fail` (the default) fails the
   task at once; `invalid_json: {retry: n}` (n from 1 to 10) asks again up to
   n times - a `prompt` or `messages` gets a note that the last answer was not

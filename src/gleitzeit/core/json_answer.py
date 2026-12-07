@@ -101,8 +101,9 @@ def text_of(method: str, result: Any) -> str:
 
 
 def extract(text: str) -> Any:
-    """The JSON in a text: the whole text, a ```fenced``` block, or the first
-    object / array in it. ValueError (with where parsing stopped) if none."""
+    """The JSON in a text: the whole text, a ```fenced``` block, or the one
+    object / array standing in it. ValueError (with the reason) if there is
+    none - or several, since which one is meant is unclear then."""
     stripped = text.strip()
     if not stripped:
         raise ValueError("the answer is empty")
@@ -110,19 +111,41 @@ def extract(text: str) -> Any:
         return json.loads(stripped)
     except ValueError as e:
         first_error = e
+    fenced = []
     for block in _FENCE.findall(stripped):
         try:
-            return json.loads(block.strip())
+            fenced.append(json.loads(block.strip()))
         except ValueError:
             pass
-    decoder = json.JSONDecoder()
-    for match in re.finditer(r"[\[{]", stripped):
-        try:
-            value, _ = decoder.raw_decode(stripped, match.start())
-            return value
-        except ValueError:
-            continue
+    found = fenced or _standing(stripped)
+    if len(found) == 1:
+        return found[0]
+    if found:
+        raise ValueError(f"{len(found)} JSON values in the answer - which one is meant is unclear")
     raise ValueError(f"no valid JSON in the answer ({first_error})")
+
+
+def _standing(text: str) -> List[Any]:
+    """The objects and arrays standing in a text - not ones *inside* a broken
+    object: in `{approved: true, fixes: []}` the `[]` is a fragment, not the
+    answer. Brackets of the text around (`[Höhe]`) are counted, not taken."""
+    decoder, values, depth, i = json.JSONDecoder(), [], 0, 0
+    while i < len(text):
+        char = text[i]
+        if char in "[{":
+            if depth == 0:
+                try:
+                    value, end = decoder.raw_decode(text, i)
+                    values.append(value)
+                    i = end
+                    continue
+                except ValueError:
+                    pass
+            depth += 1
+        elif char in "]}":
+            depth = max(0, depth - 1)
+        i += 1
+    return values
 
 
 NOTE = ("Your previous answer was not valid JSON ({error}). "

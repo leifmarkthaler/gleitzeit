@@ -39,6 +39,27 @@ def test_no_valid_json_is_an_error_with_a_reason(text):
     assert str(e.value)
 
 
+@pytest.mark.parametrize("text", [
+    '{approved: true, fixes: []}',                      # unquoted keys: the [] inside is not the answer
+    '{"approved": true, "fixes": ["a" "b"], "x": {"y": 1}}',
+    'Ergebnis: {"fixes": [1, 2], approved}',
+])
+def test_a_fragment_of_a_broken_object_is_not_taken_for_the_answer(text):
+    """It was: the search found `[]` inside the broken object and returned it -
+    wrong data, no error."""
+    with pytest.raises(ValueError, match="no valid JSON"):
+        json_answer.extract(text)
+
+
+@pytest.mark.parametrize("text", [
+    'Entwurf: {"approved": false}\nFinal: {"approved": true}',
+    '```json\n{"a": 1}\n```\nOr:\n```json\n{"a": 2}\n```',
+])
+def test_several_json_values_are_unclear(text):
+    with pytest.raises(ValueError, match="2 JSON values in the answer"):
+        json_answer.extract(text)
+
+
 def test_the_text_answer_per_method():
     assert json_answer.text_of("ollama/generate", {"response": "x"}) == "x"
     assert json_answer.text_of("openai/chat", {"response": "x", "message": {}}) == "x"
