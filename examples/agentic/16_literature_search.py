@@ -16,7 +16,8 @@ search a step of the run.
                  version too), numbered c01, c02, ... - deterministic
 3. pick        - the model picks n of the candidates by their id, with a reason
                  (JSON, checked against a schema); chosen - an id that is not
-                 a candidate is rejected: the model cannot add a publication
+                 a candidate is rejected: the model cannot add a publication;
+                 no candidates - no model call (gz.when)
 4. verify      - per pick: OpenAlex looked up (kept as a file), the title
                  compared, the full abstract taken
 5. found.md / found.json - the picks, what was rejected, every search
@@ -185,8 +186,6 @@ def pick_prompt(topic, n, found):
     lines = [f"{c['id']}: {c['title']} ({c.get('year') or '?'}, {c.get('venue') or '?'})"
              + (f" - {c['abstract'][:200]}" if c.get("abstract") else "") for c in found]
     wanted = min(n, len(found))
-    if not found:
-        return 'The searches found nothing. Answer with JSON only: {"picks": []}'
     return (f"Pick exactly {wanted} different publications most relevant to: {topic}\n\nChoose only from these "
             'candidates, by their id. Answer with JSON only: {"picks": [{"id": "c07", "why": "one sentence"}, ...]}'
             "\n\n" + "\n".join(lines))
@@ -212,6 +211,12 @@ def chosen(found, picks, n):
         rejected.append({"id": p["id"], "why": p["why"], "reason": reason})
     wanted = min(n, len(found))
     return {"picks": out, "rejected": rejected, "wanted": wanted, "missing": max(0, wanted - len(out))}
+
+
+@gz.task
+def nothing_found(found):
+    """No candidates: nothing to pick - no model call."""
+    return {"picks": [], "rejected": [], "wanted": 0, "missing": 0}
 
 
 @gz.task
@@ -246,17 +251,20 @@ def compare(pick):
         if found_doi in versions:
             verified, reason = True, "DOI matches"
         elif pick["doi"].lower().startswith("10.48550/") and similarity >= 0.8:
-            # OpenAlex merges a preprint with its published version - under the published DOI
-            verified, reason = True, f"published version of the preprint ({found_doi})"
+            # OpenAlex lists the preprint under another DOI with the same title: the preprint exists;
+            # that DOI is probably its published version - a title is no proof of that
+            verified, reason = True, f"preprint found - probably published as {found_doi} (titles match)"
         else:
             verified, reason = False, f"DOI mismatch ({found_doi})"           # another publication: never by title
     else:
         verified, reason = similarity >= 0.8, f"title similarity {similarity:.2f}"
     inverted = work.get("abstract_inverted_index") or {}
     abstract = " ".join(word for _, word in sorted((i, k) for k, v in inverted.items() for i in v))
+    probable = found_doi if verified and pick.get("doi") and found_doi and found_doi not in versions else None
     return {**pick, "verified": verified, "reason": reason, "title_similarity": round(similarity, 2),
             "title": work["title"], "year": work.get("publication_year") or pick.get("year"),
-            "doi": (work.get("doi") or "").replace("https://doi.org/", "") or pick.get("doi"),
+            "doi": pick.get("doi") or found_doi or None,              # the one that was found, not a probable one
+            **({"probably_published_as": probable} if probable else {}),
             "venue": ((work.get("primary_location") or {}).get("source") or {}).get("display_name") or pick.get("venue"),
             "authors": [a["author"]["display_name"] for a in work.get("authorships", []) if a.get("author")],
             "abstract": abstract or pick.get("abstract")}
@@ -355,9 +363,13 @@ def literature_search(topic, model=MODEL, n=10, rounds=12):
                      tools=[openalex_search, pubmed_search, arxiv_search, crossref_search],
                      question=f"Find publications on: {topic}", max_rounds=rounds, name="search")
     pool = candidates(found)
-    answer = ask(pick_prompt(topic, n, pool), "pick", model, as_json=True)
-    picks = gz.validate_json(answer.json, PICKS, name="picks")
-    selection = chosen(pool, picks.json, n)
+
+    def pick(pool):                        # the model picks among the candidates, by id
+        answer = ask(pick_prompt(topic, n, pool), "pick", model, as_json=True)
+        picks = gz.validate_json(answer.json, PICKS, name="picks")
+        return chosen(pool, picks.json, n)
+
+    selection = gz.when("len(value) > 0", pool, then=pick, otherwise=nothing_found, name="selection")
     checked = gz.map(verify, selection.picks, join="all_done", name="verified")
     return report(topic, found, pool, selection, checked)
 
