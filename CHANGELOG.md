@@ -46,6 +46,12 @@
 
 ### Fixed
 
+- **A new page with an old script.** The UI's scripts and stylesheets carried
+  a version written by hand (`app.js?v=17`); when it was not raised, browsers
+  kept the old file - the Workflows list failed with "Can't find variable:
+  checksMark". The version is now a hash of the file's content: a changed file
+  gets a new URL.
+
 - **A worker whose restart failed was never started again.** When Redis
   refused writes for a while (the disk was full, so it could not save its
   snapshot), the reconciliation worker crashed; `serve` restarted it, it died

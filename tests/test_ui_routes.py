@@ -44,3 +44,18 @@ def test_every_api_address_the_ui_calls_has_a_route():
 def test_literal_routes_are_not_swallowed_by_parameter_routes():
     for path in ("/api/workflows/list",):
         assert "{" not in route_for(path).path, route_for(path).path
+
+
+def test_static_files_are_versioned_by_their_content():
+    """A changed script gets a new URL - a hand-written `app.js?v=17` that was
+    not raised left a new page with an old script ("Can't find variable")."""
+    import re
+    from pathlib import Path
+    import gleitzeit.ui.api.app as ui_app
+    templates = Path(ui_app.__file__).parents[1] / "templates"
+    by_hand = [f"{p.name}: {m}" for p in templates.rglob("*.html")
+               for m in re.findall(r'/static/[^"\']+\?v=[^"\']+', p.read_text())]
+    assert by_hand == []
+    url = ui_app.asset("js/app.js")
+    assert re.fullmatch(r"/static/js/app\.js\?v=[0-9a-f]{12}", url)
+    assert ui_app.asset("js/app.js") == url                    # the same file, the same URL

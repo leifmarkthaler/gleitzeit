@@ -109,6 +109,28 @@ templates.env.globals["WORKFLOW_FINAL"] = list(WORKFLOW_FINAL_ORDERED)
 templates.env.globals["WORKFLOW_ACTIVE"] = list(WORKFLOW_ACTIVE)
 templates.env.globals["TASK_FINAL"] = sorted(TASK_FINAL)
 
+
+def asset(path: str) -> str:
+    """A static file's URL with its content's hash: a changed file gets a new URL,
+    so no browser keeps an old one (the version used to be written by hand -
+    `app.js?v=17` - and forgetting it left a new page with an old script:
+    "Can't find variable: checksMark")."""
+    import hashlib
+    file = ui_dir / "static" / path
+    try:
+        stat = file.stat()
+        cached = _ASSET_HASHES.get(path)
+        if cached is None or cached[0] != stat.st_mtime_ns:
+            cached = (stat.st_mtime_ns, hashlib.sha256(file.read_bytes()).hexdigest()[:12])
+            _ASSET_HASHES[path] = cached
+        return f"/static/{path}?v={cached[1]}"
+    except OSError:
+        return f"/static/{path}"
+
+
+_ASSET_HASHES: dict = {}
+templates.env.globals["asset"] = asset
+
 # Disable all caching
 templates.env.auto_reload = True
 templates.env.cache = None
