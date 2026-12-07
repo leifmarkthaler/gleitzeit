@@ -8,6 +8,7 @@ to prevent memory leaks from orphaned signal registry entries.
 import asyncio
 import json
 import pytest
+from conftest import TEST_DB
 import pytest_asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
@@ -242,7 +243,7 @@ async def real_redis():
     """Redis database 15 (a running `gleitzeit serve` uses database 0)."""
     import redis.asyncio as aioredis
     from conftest import REDIS_URL
-    client = aioredis.from_url(REDIS_URL, db=15)
+    client = aioredis.from_url(REDIS_URL, db=TEST_DB)
     await client.flushdb()
     yield client
     await client.flushdb()

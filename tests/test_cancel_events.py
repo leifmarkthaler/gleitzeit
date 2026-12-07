@@ -8,7 +8,7 @@ import uuid
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL
+from conftest import REDIS_URL, TEST_DB
 from gleitzeit.core.event_store import EventStore
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.workers.base import WorkerConfig
@@ -19,7 +19,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.redis]
 
 @pytest.fixture
 async def env(monkeypatch):
-    client = aioredis.from_url(REDIS_URL, db=15)     # a running `serve` uses database 0
+    client = aioredis.from_url(REDIS_URL, db=TEST_DB)     # a running `serve` uses database 0
     worker = DependencyWorker(WorkerConfig(worker_type="dependency", worker_id="t", consumer_group="g"))
     worker.redis = client
     worker.event_store = EventStore(client)

@@ -12,7 +12,7 @@ from gleitzeit.core.models import Task, TaskStatus
 from gleitzeit.core.task_record import get_attempts, start_attempt
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
-from conftest import REDIS_URL
+from conftest import REDIS_URL, TEST_DB
 
 
 # ---------------------------------------------------------------- finding the JSON
@@ -152,7 +152,7 @@ async def worker():
     from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
     w = TaskExecutionWorker(WorkerConfig(worker_type="task_execution", worker_id="json-test",
                                          consumer_group="json-test", redis_url=REDIS_URL))
-    w.redis = aioredis.from_url(REDIS_URL, db=15)                  # a running `serve` uses database 0
+    w.redis = aioredis.from_url(REDIS_URL, db=TEST_DB)                  # a running `serve` uses database 0
     await w.redis.flushdb()
 
     async def quiet(*args, **kwargs):

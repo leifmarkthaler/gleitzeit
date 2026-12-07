@@ -12,14 +12,14 @@ import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL
+from conftest import REDIS_URL, TEST_DB
 from gleitzeit.core.concurrency import PREFIX, CancelledWhileQueued, Slots
 from gleitzeit.core.sharding import default_sharding
 
 
 @pytest_asyncio.fixture
 async def redis():
-    r = aioredis.from_url(REDIS_URL, db=15)                      # a running `serve` uses database 0
+    r = aioredis.from_url(REDIS_URL, db=TEST_DB)                      # a running `serve` uses database 0
     await r.flushdb()
     yield r
     await r.flushdb()

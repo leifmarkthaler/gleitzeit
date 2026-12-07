@@ -19,6 +19,7 @@ Tests cover:
 import asyncio
 import json
 import pytest
+from conftest import TEST_DB
 from unittest.mock import AsyncMock, MagicMock, call
 from datetime import datetime
 
@@ -573,7 +574,7 @@ def test_dispatch_counter_rule():
 async def real_worker(worker):
     import redis.asyncio as aioredis
     from conftest import REDIS_URL
-    worker.redis = aioredis.from_url(REDIS_URL, db=15)
+    worker.redis = aioredis.from_url(REDIS_URL, db=TEST_DB)
     await worker.redis.flushdb()
     yield worker
     await worker.redis.flushdb()

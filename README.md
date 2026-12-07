@@ -209,9 +209,14 @@ allow-list: [configuration](docs/configuration.md)).
 
 ```bash
 pip install -e ".[test]"
-pytest                               # tests needing Redis or a running server are skipped without them
+pytest                               # 8 processes; tests needing Redis or a running server are skipped without them
+pytest -n 0                          # one process (pdb, -s)
 gleitzeit serve --dev-mode           # auto-reload
 ```
+
+The suite's runs (label `test`) are deleted from Redis when it ends
+(`--keep-test-runs` keeps them); `python scripts/clean_test_runs.py` deletes
+all of them.
 
 ## License
 

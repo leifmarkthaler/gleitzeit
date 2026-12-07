@@ -30,12 +30,54 @@ if str(src_path) not in sys.path:
 os.environ.setdefault("GLEITZEIT_LABELS", "test")
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
+
+# The Redis database tests may empty: one per test process, so parallel runs
+# (pytest -n 4, pytest-xdist) do not wipe each other's data - gw0 -> 15, gw1 -> 14,
+# ...; a running `serve` uses database 0.
+_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
+TEST_DB = 15 - int(_WORKER[2:] or 0) if _WORKER.startswith("gw") else 15
+assert TEST_DB >= 1, "at most 15 parallel test processes (database 0 is the server's)"
 API_URL = os.environ.get("GLEITZEIT_API_URL", "http://localhost:8000")
 UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")
 
 
 def pytest_addoption(parser):
     parser.addoption("--run-slow", action="store_true", help="also run tests marked slow")
+    parser.addoption("--keep-test-runs", action="store_true",
+                     help="keep the runs this session submitted (they are deleted from Redis at the end)")
+
+
+_SESSION_START = None
+
+
+def pytest_sessionstart(session):
+    global _SESSION_START
+    from datetime import datetime
+    _SESSION_START = datetime.utcnow()
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Delete the runs this session submitted (label "test", finished) from Redis
+    - a few hundred per run of the suite, thousands a day otherwise, which the
+    lists and the archiver had to look past. Once, in the process that runs the
+    session (not in every parallel worker); --keep-test-runs keeps them."""
+    if os.environ.get("PYTEST_XDIST_WORKER") or session.config.getoption("--keep-test-runs"):
+        return
+    if _SESSION_START is None or not _api_available():
+        return
+    import asyncio
+    import importlib.util
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "clean_test_runs", Path(__file__).parent / "scripts" / "clean_test_runs.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        deleted = asyncio.run(module.clean(API_URL, since=_SESSION_START))
+        if deleted:
+            session.config.get_terminal_writer().line(
+                f"deleted the {deleted} test run(s) of this session from Redis (--keep-test-runs keeps them)")
+    except Exception as e:                       # cleaning up never fails the suite
+        session.config.get_terminal_writer().line(f"could not delete this session's test runs: {e}")
 
 
 def pytest_configure(config):

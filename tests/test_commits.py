@@ -5,7 +5,7 @@ import json
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL
+from conftest import REDIS_URL, TEST_DB
 from gleitzeit.core import commits, objects, run_graph
 from gleitzeit.core.sharding import default_sharding as sh
 
@@ -22,7 +22,7 @@ def test_canonical_json_and_address_are_stable():
 
 @pytest.fixture
 async def r():
-    client = aioredis.from_url(REDIS_URL, db=15)
+    client = aioredis.from_url(REDIS_URL, db=TEST_DB)
     await client.flushdb()
     yield client
     await client.flushdb()

@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL
+from conftest import REDIS_URL, TEST_DB
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.timers import due_index_key, index_existing_timers, schedule_timer
 from gleitzeit.workers.base import WorkerConfig
@@ -29,7 +29,7 @@ pytestmark = pytest.mark.redis
 
 @pytest.fixture
 async def env():
-    client = aioredis.from_url(REDIS_URL, db=15)   # not the database `serve` uses
+    client = aioredis.from_url(REDIS_URL, db=TEST_DB)   # not the database `serve` uses
     client.xadd = AsyncMock()             # record stream writes, don't send them
     wf = f"workflow-timertest-{uuid.uuid4().hex[:10]}"
     shard = sh.get_shard(wf)

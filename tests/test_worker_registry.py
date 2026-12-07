@@ -5,7 +5,7 @@ import time
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL
+from conftest import REDIS_URL, TEST_DB
 from gleitzeit.core import worker_registry as reg
 
 pytestmark = pytest.mark.redis
@@ -13,7 +13,7 @@ pytestmark = pytest.mark.redis
 
 @pytest.fixture
 async def client():
-    c = aioredis.from_url(REDIS_URL, db=15)   # a running `serve` uses database 0
+    c = aioredis.from_url(REDIS_URL, db=TEST_DB)   # a running `serve` uses database 0
     await c.flushdb()
     yield c
     await c.flushdb()

@@ -4,6 +4,7 @@ Tests for HTTP Handler
 
 import asyncio
 import pytest
+from conftest import TEST_DB
 import pytest_asyncio
 import aiohttp
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -435,7 +436,7 @@ def _rate_task(key, rate=4):
 async def shared_redis():
     import redis.asyncio as aioredis
     from conftest import REDIS_URL
-    r = aioredis.from_url(REDIS_URL, db=15)                      # a running `serve` uses database 0
+    r = aioredis.from_url(REDIS_URL, db=TEST_DB)                      # a running `serve` uses database 0
     await r.flushdb()
     yield r
     await r.flushdb()

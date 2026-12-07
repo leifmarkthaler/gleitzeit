@@ -42,7 +42,9 @@ async def test_workflow_status_and_list_show_a_run():
     status = cli("status", wf)
     assert "cli-status" in status and "status:    failed" in status
     assert "- ok: completed" in status and "- bad: failed" in status and "nope" in status
-    assert wf in cli("list", "--limit", "5")
+    # among the newest failed runs - with tests running in parallel (pytest -n),
+    # other runs are newer than this one: the 5 newest of all were not enough
+    assert wf in cli("list", "--status", "failed", "--limit", "200")
 
 
 def test_docker_logs_use_the_compose_project(monkeypatch):

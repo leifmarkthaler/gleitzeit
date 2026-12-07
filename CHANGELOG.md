@@ -25,6 +25,12 @@
 
 ### Changed
 
+- **The test suite runs in 8 processes and cleans up after itself.** `pytest`
+  runs in parallel (pytest-xdist; each process has its own Redis test
+  database), and deletes the runs it submitted from Redis when it ends
+  (`--keep-test-runs` keeps them); `scripts/clean_test_runs.py` deletes all
+  finished test runs. With the 30 s DNS wait gone: 11 min -> 1 min 20 s.
+
 - **A busy model is no longer treated as a failed one.** Many model tasks at
   once waited in the model's own queue (Ollama works through requests one by
   one) - and the wait counted against their timeout; the timeouts opened the

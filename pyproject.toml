@@ -49,6 +49,7 @@ test = [
     "pytest-asyncio>=0.23.0",
     "pytest-cov>=4.0.0",
     "pytest-mock>=3.10.0",
+    "pytest-xdist>=3.5",        # pytest.ini runs the suite in 8 processes
 ]
 # Archive in an S3-compatible store (RustFS, MinIO, AWS S3, ...)
 s3 = [

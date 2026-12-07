@@ -5,7 +5,7 @@ import json
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import API_URL, REDIS_URL
+from conftest import API_URL, REDIS_URL, TEST_DB
 from gleitzeit.client import GleitzeitClient
 from gleitzeit.core import run_graph
 from gleitzeit.core.sharding import default_sharding as sh
@@ -30,7 +30,7 @@ def test_graph_from_definition():
 
 @pytest.fixture
 async def r():
-    client = aioredis.from_url(REDIS_URL, db=15)
+    client = aioredis.from_url(REDIS_URL, db=TEST_DB)
     await client.flushdb()
     yield client
     await client.flushdb()

@@ -11,7 +11,7 @@ import pytest
 import redis.asyncio as aioredis
 
 from gleitzeit.client import GleitzeitClient
-from conftest import API_URL, REDIS_URL
+from conftest import API_URL, REDIS_URL, TEST_DB
 from test_e2e import py
 
 
@@ -52,7 +52,7 @@ async def test_whatever_fails_while_checking_refuses_the_run(monkeypatch):
 
     worker = WorkflowLoaderWorkerV2(WorkerConfig(worker_type="workflow_loader", worker_id="refusal-test",
                                                  consumer_group="refusal-test", redis_url=REDIS_URL, batch_size=1))
-    worker.redis = aioredis.from_url(REDIS_URL, db=15)             # a running `serve` uses database 0
+    worker.redis = aioredis.from_url(REDIS_URL, db=TEST_DB)             # a running `serve` uses database 0
     await worker.redis.flushdb()
 
     def boom(workflow, *args, **kwargs):
@@ -78,7 +78,7 @@ async def test_a_submitted_run_is_listed_before_it_is_loaded():
     a run the loader has not taken yet (busy, stuck, down) was in no list."""
     from gleitzeit.api.routes.workflows import _enqueue
     from gleitzeit.core import run_index as RI
-    r = aioredis.from_url(REDIS_URL, db=15)                        # no loader reads database 15
+    r = aioredis.from_url(REDIS_URL, db=TEST_DB)                        # no loader reads database 15
     await r.flushdb()
     try:
         await _enqueue(r, {"name": "waiting", "tasks": [py("a", "result = 1")]}, "workflow-not-loaded-yet",
