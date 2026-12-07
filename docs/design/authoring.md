@@ -93,88 +93,102 @@ def critique(p, phrases):
 ## 2. Conditions written on results - no strings, no lambdas
 
 ```python
-review = critique(p, phrases)
-gz.when(review.approved, then=phrases, otherwise=revise)
-gz.when(review.score > 0.8, ...)                  # comparisons too
-gz.stop_when(review.approved)                    # in a loop's body: end after this round
+verdict = critique(p, phrases)
+verdict.approved                       # a condition
+verdict.score > 0.8                    # comparisons too
+(verdict.score > 0.8) & ~verdict.flagged
 ```
 
-- A comparison of references (`review.score > 0.8`, `review.label == "bug"`,
-  `review.approved` alone, `&` / `|` / `~` for and / or / not, `gz.len(x)`)
+- A comparison of references (`verdict.score > 0.8`, `verdict.label == "bug"`,
+  `verdict.approved` alone, `&` / `|` / `~` for and / or / not, `gz.len(x)`)
   builds a **condition** - an object the builder turns into the expression
   the server evaluates. Today such comparisons raise; then they build.
-- What stays forbidden is *using* a result as a value: `if review.approved:`
+- What stays forbidden is *using* a result as a value: `if verdict.approved:`
   (Python asks for a bool - there is none yet) keeps failing at build time,
-  now with the way out: "decide with gz.when(review.approved, ...); end a
-  loop with gz.stop_when(...)".
-- `gz.stop_when(condition)` inside a loop's body says when the loop ends - next
-  to the result it is about, instead of an `until` that names a task of the
-  body. `until="..."` (a string) stays for YAML and existing code.
-- A branch that only passes a result on is that result (`then=phrases`); a
-  branch that must *do* something is a small named function, called only in
-  that branch:
-
-```python
-def revise():                                    # runs only when the review wants fixes
-    return fix(p, phrases, review.fixes)
-
-gz.when(review.approved, then=phrases, otherwise=revise)
-```
-
-  Named functions read better than lambdas, and a function (not a call) is
-  what tells the builder "only in this branch" - `otherwise=fix(...)` would
-  add the task unconditionally.
-- Lambdas are not needed for any of it; they could be accepted too
-  (`lambda r: r.approved`), but the documentation shows the forms above.
+  now with the way out: "run a step only sometimes with
+  `fix(..., unless=verdict.approved)`; end a repeat with
+  `gz.stop_when(...)`".
+- Conditions are used by `when=` / `unless=` (section 3), `gz.stop_when`
+  (section 4) and the explicit `gz.when(condition, then=, otherwise=)`.
+  Strings (`until="..."`) stay for YAML and existing code.
 
 **Solves 4.**
 
-## 3. A loop that carries a value - and the rest by closure
+## 3. Steps that run only sometimes - `when=`, `unless=`, `.or_else()`
 
 ```python
-def per_procedure(p):
-    def round(phrases):                               # the previous round's phrases
-        review = critique(p, phrases)
-        gz.stop_when(review.approved)
-
-        def revise():
-            return fix(p, phrases, review.fixes)
-
-        return gz.when(review.approved, then=phrases, otherwise=revise)   # keep them - or fix
-    final = gz.loop(round, start=write(p), max_iterations=2)
-    return check(final)
+fixed = fix(p, phrases, verdict.fixes, unless=verdict.approved)
+return fixed.or_else(phrases)          # the fixed phrases - or, approved, the unchanged ones
 ```
 
-- The loop's value is just the phrases - not a hand-built record: what a round
-  needs from outside (`p`) comes by closure, which Python readers expect.
-- `then` / `otherwise` may return an existing result (`phrases`) - no
-  `keep` task that only passes it on (the builder records "this branch's
-  result is that task's").
-- One closure level less (`fix` is a prompt function), and the remaining two
-  are the ordinary Python shape of "for each procedure, repeat".
+- Every task call - a prompt, `@gz.task`, `gz.shell`, ... - takes `when=` or
+  `unless=` with a condition: the step runs only if it holds; else it is
+  skipped (and recorded as skipped).
+- `result.or_else(other)`: the result if its step ran, else `other` - an
+  existing result or a constant. One step deeper: `a.or_else(b).or_else(c)`.
+- Underneath what Gleitzeit does today: a validation task gates the step
+  (`on_failure: skip`), a collector takes the first that completed. Written
+  as one line that says what it means.
+- The explicit form stays: `gz.when(condition, then=..., otherwise=...)`,
+  with a function for a branch that must do something (`otherwise=revise`;
+  a call, `otherwise=fix(...)`, would add the task unconditionally - refused
+  at build time).
 
-**Solves 5, 6 (mostly).**
+**Solves 5 - the round's value is just the phrases, no record carried by hand, no `keep` task.**
 
-## 4. Step 2, rewritten
+## 4. Control flow as decorators - read top to bottom
 
 ```python
-haiku = gz.model("claude-cli:haiku", timeout=300, retry=2)
+@gz.for_each(procedures)                 # in parallel, one per procedure
+def results(p):
+    ...
 
-@haiku.prompt(returns="json")
+@gz.repeat(start=draft, at_most=2)       # rounds, starting with the draft
+def reviewed(phrases):
+    ...
+    gz.stop_when(verdict.approved)       # no further round
+```
+
+- The word that says what happens comes first - "for each procedure",
+  "repeat at most twice" - and the body follows, as in a `for` loop. Today
+  the body comes first and `gz.map(per_procedure, ...)` / `gz.loop(round,
+  ...)` below says what it was.
+- The decorator **replaces the function with its result**: after
+  `@gz.for_each(procedures)`, `results` is the list of the bodies' results;
+  after `@gz.repeat(...)`, `reviewed` is the last round's result. So
+  `catalog(results)` and `check(reviewed)` read as they should. (One sentence
+  in the docs; the function is called once, when the workflow is built, as
+  workflow functions are now.)
+- `@gz.for_each(items, join="all_done", max_items=...)` = `gz.map`;
+  `@gz.repeat(start=, at_most=)` = `gz.loop(max_iterations=)`;
+  `gz.stop_when(condition)` in the body = the loop's `until`.
+- What a body needs from outside (`p`) comes by closure, as in any Python
+  function.
+- The explicit forms stay (`gz.map`, `gz.loop`, `gz.when`) - the decorators
+  build the same definition.
+
+**Solves 6 - and the reading order.**
+
+## 5. Step 2, rewritten
+
+```python
+model = gz.model("claude-cli:haiku", timeout=300, retry=2)
+
+@model.prompt(returns="json")
 def write(p):
     return WRITE_PROMPT.format(de=p["de"], en=p["en"], region=p["region"], bereich=p["bereich"],
                                sections=SECTIONS_TEXT, placeholders=PLACEHOLDERS)
 
-@haiku.prompt(returns="json")
+@model.prompt(returns="json")
 def critique(p, phrases):
     return REVIEW_PROMPT.format(de=p["de"], phrases=phrases, placeholders=PLACEHOLDERS)
 
-@haiku.prompt(returns="json")
+@model.prompt(returns="json")
 def fix(p, phrases, fixes):
     return FIX_PROMPT.format(de=p["de"], phrases=phrases, fixes=fixes, placeholders=PLACEHOLDERS)
 
 @gz.task
-def check(phrases):
+def check(procedure, phrases):
     ...                                    # as today (sections, placeholders)
 
 @gz.task
@@ -183,26 +197,31 @@ def catalog(results):
 
 @gz.workflow
 def phrases(procedures):
-    def per_procedure(p):
-        def round(phrases):
-            review = critique(p, phrases)
-            gz.stop_when(review.approved)
 
-            def revise():
-                return fix(p, phrases, review.fixes)
+    @gz.for_each(procedures)                         # in parallel, one per procedure
+    def results(p):
 
-            return gz.when(review.approved, then=phrases, otherwise=revise)
-        final = gz.loop(round, start=write(p), max_iterations=2)
-        return check(final)
-    return catalog(gz.map(per_procedure, procedures, join="all_done"))
+        @gz.repeat(start=write(p), at_most=2)        # review rounds, starting with the draft
+        def reviewed(phrases):
+            verdict = critique(p, phrases)
+            gz.stop_when(verdict.approved)           # approved: no further round
+            fixed = fix(p, phrases, verdict.fixes, unless=verdict.approved)
+            return fixed.or_else(phrases)            # the fixed phrases - or, approved, unchanged
+
+        return check(p["de"], reviewed)
+
+    return catalog(results)
 ```
 
-About 35 lines of orchestration instead of 70 - fewer than the CrewAI
-version, the control flow visible in one place, no string labels, no glue
-tasks, no `name=`, no lambdas. The definition it builds is the same shape as today's:
-map → loop → when; every step recorded, replayable, on the workers.
+It reads top to bottom: for each procedure - repeat at most twice, starting
+with the draft - critique, stop when approved, fix unless approved, else keep
+- check - one catalog. About 40 lines instead of 70, fewer than the CrewAI
+version, the whole control flow in one place: no string labels, no glue
+tasks, no `name=`, no lambdas. The definition it builds is the same shape as
+today's - map → loop → a gated task and a collector; every step recorded,
+replayable, on the workers.
 
-## 5. Build-time checks that say what to write
+## 6. Build-time checks that say what to write
 
 - A body task named like the loop / map around it (FINDINGS #8) - refused by
   the builder already, not only by the server.
@@ -211,10 +230,11 @@ map → loop → when; every step recorded, replayable, on the workers.
   unconditionally) instead of a function; a `returns=` the provider cannot
   give; a prompt function that returns no string.
 - The existing message for using a result as a value gets the alternatives:
-  "decide with gz.when(review.approved, ...), end a loop with
+  "run a step only sometimes with `unless=` / `when=`, end a repeat with
   gz.stop_when(...)".
+- `gz.stop_when` outside a `@gz.repeat` body; two of them in one body.
 
-## 6. Documentation
+## 7. Documentation
 
 - "Gleitzeit for LangGraph / CrewAI users": the concepts side by side (node
   → task, conditional edge → `gz.when`, `Send` → `gz.map`, router + labels →
@@ -225,10 +245,11 @@ map → loop → when; every step recorded, replayable, on the workers.
 
 ## Not in this design
 
-- **A class-based flow** (`class Phrases(gz.Flow)` with decorated methods) -
-  CrewAI's shape. It reads well for linear pipelines, but control flow by
-  decorator and label hides the graph, and sections 1-3 get most of its
-  readability without it. Decide after 1-3 are in use.
+- **A class-based flow** (`class Phrases(gz.Flow)` with methods wired by
+  decorators and labels) - CrewAI's shape. The decorators here are
+  different: they sit inline, in the order things happen, and name what
+  happens (`for_each`, `repeat`) - the graph stays readable top to bottom;
+  CrewAI's routers and string labels spread it over methods.
 - **Running workflow code at run time** (LangGraph's model: arbitrary Python
   between steps, in the caller's process) - it would give up recording,
   replay with reuse and distribution, which are the reason to use Gleitzeit.
@@ -240,15 +261,19 @@ map → loop → when; every step recorded, replayable, on the workers.
    useful alone.
 2. `gz.model(...)` and `@model.prompt(returns=)` (Claude CLI, Ollama,
    OpenAI-compatible) - builder only.
-3. Conditions on references (comparisons build conditions), `gz.stop_when`,
-   named branch functions - builder only.
-4. Branches that return an existing result (no pass-through task).
-5. The builder's own checks (section 5); the docs (section 6); step 2 and
+3. Conditions on references (comparisons build conditions); `when=` /
+   `unless=` on every task call and `.or_else()` - builder only.
+4. `@gz.for_each`, `@gz.repeat` and `gz.stop_when` - builder only.
+5. The builder's own checks (section 6); the docs (section 7); step 2 and
    the examples rewritten with the new forms.
 
 Each step is useful on its own and keeps today's API.
 
 ## Open questions - with suggested answers
+
+- **A decorator that replaces the function with its result** - unusual in
+  Python. Decided (2026-12-07): yes - it reads top to bottom, and the user
+  likes decorators; one sentence in the docs explains it.
 
 - **`returns="json"` - the result is the data, or `{text, json}`?** The data:
   that is what people want downstream; the raw text stays in the task's
