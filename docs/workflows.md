@@ -104,6 +104,7 @@ other tasks' results through validation tasks - see
 | `signal` (`event`, `sync`) | Waits for or sends a signal - [signals](features/signals.md) | `signal/wait` | `signal/wait_any`, `signal/wait_all`, `signal/send`, `signal/broadcast` |
 | `timer` (`sleep`, `delay`, `schedule`) | Waits for a time - [timers](features/timers.md) | `timer/sleep` | `timer/wait_until`, `timer/schedule` |
 | `file` (`file_load`, `file_list`) | Reads files | `file/load` | `file/load_multiple`, `file/list`, `file/exists`, `file/metadata` |
+| `json` | JSON tools: repairs almost-valid JSON - [json](handlers/json.md) | `json/repair` | |
 
 An alias picks the protocol, not the method: `type: gate` runs
 `validation/evaluate`, `type: schedule` runs `timer/sleep`. Write `method:`
@@ -223,6 +224,10 @@ answer and checks it is valid:
 
 For a program that writes JSON as its output, a shell task's `parse: json`
 is stricter: stdout must be JSON as a whole, no retry.
+
+Extracting never repairs. For almost-valid JSON - a trailing comma, single
+quotes, `True` - a [json/repair](handlers/json.md) task does, as a step of
+its own: the run shows what it changed.
 
 ## Join rules, map, loops, branching
 

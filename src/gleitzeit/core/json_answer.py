@@ -117,19 +117,26 @@ def extract(text: str) -> Any:
             fenced.append(json.loads(block.strip()))
         except ValueError:
             pass
-    found = fenced or _standing(stripped)
-    if len(found) == 1:
+    found, broken = (fenced, 0) if fenced else _standing(stripped, count_broken=True)
+    if len(found) == 1 and not broken:
         return found[0]
+    if found and broken:
+        raise Unclear("a valid and a broken JSON object in the answer - which one is meant is unclear")
     if found:
-        raise ValueError(f"{len(found)} JSON values in the answer - which one is meant is unclear")
+        raise Unclear(f"{len(found)} JSON values in the answer - which one is meant is unclear")
     raise ValueError(f"no valid JSON in the answer ({first_error})")
 
 
-def _standing(text: str) -> List[Any]:
+class Unclear(ValueError):
+    """Several JSON values in one answer."""
+
+
+def _standing(text: str, count_broken: bool = False):
     """The objects and arrays standing in a text - not ones *inside* a broken
     object: in `{approved: true, fixes: []}` the `[]` is a fragment, not the
-    answer. Brackets of the text around (`[Höhe]`) are counted, not taken."""
-    decoder, values, depth, i = json.JSONDecoder(), [], 0, 0
+    answer. Brackets of the text around (`[Höhe]`) are counted, not taken.
+    With count_broken: (values, how many objects - `{` - did not parse)."""
+    decoder, values, depth, i, broken = json.JSONDecoder(), [], 0, 0, 0
     while i < len(text):
         char = text[i]
         if char in "[{":
@@ -140,12 +147,12 @@ def _standing(text: str) -> List[Any]:
                     i = end
                     continue
                 except ValueError:
-                    pass
+                    broken += char == "{"
             depth += 1
         elif char in "]}":
             depth = max(0, depth - 1)
         i += 1
-    return values
+    return (values, broken) if count_broken else values
 
 
 NOTE = ("Your previous answer was not valid JSON ({error}). "
@@ -161,3 +168,189 @@ def retry_params(params: Dict[str, Any], error: str) -> Dict[str, Any]:
     if isinstance(params.get("messages"), list):
         return {**params, "messages": [*params["messages"], {"role": "user", "content": note}]}
     return params
+
+
+# ---------------------------------------------------------------- repairing almost-valid JSON
+#
+# A step of its own (type: json, method: json/repair - handlers/json_handler.py),
+# never done inside `extract`: a repair changes data, so the run shows its input,
+# its output and what it changed. Syntactic only - what a model got wrong in the
+# notation, never what it did not write: a truncated answer, prose or an empty
+# result is refused, not completed.
+
+class RepairError(ValueError):
+    """The text cannot be repaired without making something up."""
+
+
+_NUMBER = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PYTHON = {"True": "true", "False": "false", "None": "null"}
+_CLOSES = {"{": "}", "[": "]"}
+
+
+def repair(text: str):
+    """(value, changes): the JSON in a text, repaired where its notation is
+    wrong. `changes` says what was changed, with lines ([] if nothing was).
+    RepairError if it cannot be repaired - truncated, prose, several values."""
+    if not isinstance(text, str):
+        raise RepairError(f"the answer is not a text but {type(text).__name__}")
+    try:
+        return extract(text), []
+    except Unclear as e:
+        raise RepairError(str(e))
+    except ValueError:
+        pass
+    blocks = _FENCE.findall(text)
+    if len(blocks) > 1:
+        raise RepairError(f"{len(blocks)} fenced blocks in the answer - which one is meant is unclear")
+    region = blocks[0] if blocks else text
+    offset = text.index(region) if blocks else 0
+    errors = []
+    for start in _starts(region):
+        try:
+            repaired, end, changes = _scan(region, start)
+        except RepairError as e:
+            errors.append(e)
+            continue
+        try:
+            value = json.loads(repaired)
+        except ValueError as e:
+            errors.append(RepairError(f"still not valid JSON after repairing ({e})"))
+            continue
+        if _standing(region[end:]):
+            raise RepairError("several JSON values in the answer - which one is meant is unclear")
+        line_of = lambda pos: text.count("\n", 0, offset + pos) + 1          # noqa: E731
+        return value, _summary(changes, line_of)
+    if not errors:
+        raise RepairError("no JSON in the answer - nothing to repair")
+    truncated = [e for e in errors if "truncated" in str(e)]
+    raise (truncated or errors)[0]
+
+
+def _starts(text: str):
+    """Where a JSON object or array may start: each { or [ outside brackets of
+    the text around it (so "[Höhe]" in a sentence before is tried, fails as a
+    bare word, and the real object after it is tried next)."""
+    return [i for i, char in enumerate(text) if char in "{["]
+
+
+def _scan(s: str, i: int):
+    """Rewrite the value starting at s[i] into valid JSON notation.
+    Returns (json text, end index, [(change, position), ...])."""
+    out, stack, changes = [], [], []
+    n = len(s)
+    while i < n:
+        c = s[i]
+        if c in " \t\r\n":
+            out.append(c)
+            i += 1
+        elif c in "{[":
+            stack.append(c)
+            out.append(c)
+            i += 1
+        elif c in "}]":
+            if not stack or _CLOSES[stack[-1]] != c:
+                raise RepairError(f"a '{c}' that closes nothing it opened - not repaired")
+            last = len(out) - 1
+            while last >= 0 and out[last].isspace():
+                last -= 1
+            if last >= 0 and out[last] == ",":
+                del out[last]
+                changes.append(("trailing comma removed", i))
+            stack.pop()
+            out.append(c)
+            i += 1
+            if not stack:
+                return "".join(out), i, changes
+        elif c in ",:":
+            out.append(c)
+            i += 1
+        elif s.startswith("//", i) or c == "#":
+            end = s.find("\n", i)
+            i = n if end < 0 else end
+            changes.append(("comment removed", i - 1))
+        elif s.startswith("/*", i):
+            end = s.find("*/", i + 2)
+            if end < 0:
+                raise RepairError("a comment that is never closed - truncated? not repaired")
+            changes.append(("comment removed", i))
+            i = end + 2
+        elif c in "\"'":
+            literal, i, notes = _string(s, i, stack)
+            out.append(literal)
+            changes += notes
+        elif c == "-" or c.isdigit():
+            match = _NUMBER.match(s, i)
+            if not match:
+                raise RepairError(f"'{s[i:i + 20]}' is not a number - not repaired")
+            out.append(match.group())
+            i = match.end()
+        elif c.isalpha() or c == "_":
+            word = _WORD.match(s, i).group()
+            after = i + len(word)
+            following = s[after:].lstrip(" \t")[:1]
+            if word in ("true", "false", "null"):
+                out.append(word)
+            elif word in _PYTHON:
+                out.append(_PYTHON[word])
+                changes.append((f"{word} -> {_PYTHON[word]}", i))
+            elif following == ":" and stack and stack[-1] == "{":
+                out.append(json.dumps(word))
+                changes.append(("quotes added around a key", i))
+            else:
+                raise RepairError(f"'{word}' is not JSON (a word outside quotes) - not repaired")
+            i = after
+        else:
+            raise RepairError(f"'{c}' is not JSON here - not repaired")
+    raise RepairError("the answer ends inside the JSON - truncated, not repaired")
+
+
+def _string(s: str, i: int, stack):
+    """A string starting at s[i] (" or ') as a JSON string literal.
+    Returns (literal, index after it, [(change, position), ...])."""
+    quote, j, buf, notes = s[i], i + 1, [], []
+    if quote == "'":
+        notes.append(("single quotes -> double quotes", i))
+    n = len(s)
+    while j < n:
+        ch = s[j]
+        if ch == "\\":
+            if j + 1 >= n:
+                break
+            nxt = s[j + 1]
+            buf.append("'" if nxt == "'" else ch + nxt)      # \' is no JSON escape
+            j += 2
+            continue
+        if ch == quote:
+            after = s[j + 1:].lstrip(" \t\r\n")[:1]
+            closes = after in (",", "}", "]", "") or (after == ":" and stack and stack[-1] == "{")
+            if closes:
+                return '"' + "".join(buf) + '"', j + 1, notes
+            buf.append('\\"' if quote == '"' else "'")
+            notes.append(("quote inside a text escaped", j))
+            j += 1
+            continue
+        if ch == '"':                                        # inside a single-quoted string
+            buf.append('\\"')
+        elif ch == "\n":
+            buf.append("\\n")
+            notes.append(("line break inside a text escaped", j))
+        elif ch == "\t":
+            buf.append("\\t")
+        elif ord(ch) < 0x20:
+            buf.append(f"\\u{ord(ch):04x}")
+        else:
+            buf.append(ch)
+        j += 1
+    raise RepairError("a text that is never closed - truncated, not repaired")
+
+
+def _summary(changes, line_of) -> List[str]:
+    """[(change, position), ...] -> ["trailing comma removed (lines 3, 7)", ...]"""
+    lines: Dict[str, List[int]] = {}
+    for change, pos in changes:
+        line = line_of(pos)
+        if line not in lines.setdefault(change, []):
+            lines[change].append(line)
+    return [f"{change} (line{'s' if len(at) > 1 else ''} {', '.join(map(str, at))})"
+            for change, at in lines.items()]

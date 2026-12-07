@@ -14,6 +14,13 @@
   `retry:` (that is for transient failures). Checked at submit. Python:
   `gz.ollama(..., extract="json", invalid_json={"retry": 2})`, the same for
   `gz.openai` and `gz.shell`. [JSON answers](docs/workflows.md#json-answers)
+- **JSON tools - `type: json`, `json/repair`.** Repairs almost-valid JSON as a
+  step of its own (a repair changes data, so the run shows what it changed):
+  trailing commas, single quotes, comments, `True` / `None`, unquoted keys,
+  line breaks and quotes inside texts. Result `{json, repaired, changes}`,
+  each change with its line. Refused, not retried: a truncated answer,
+  prose, several JSON values, a bare word - whatever a repair would have to
+  make up. Python: `gz.repair_json(text)`. [json](docs/handlers/json.md)
 
 ### Fixed
 

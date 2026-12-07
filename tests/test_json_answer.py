@@ -217,3 +217,122 @@ def test_an_invalid_answer_is_not_retried_by_the_tasks_own_retry():
     context = RetryContext.__new__(RetryContext)
     context.error_type, context.error_msg = "Exception", "[TASK_RESULT_INVALID] no valid JSON after 3 attempts: x"
     assert service._is_retryable_error(context) is False
+
+
+# ---------------------------------------------------------------- repairing almost-valid JSON (type: json)
+
+@pytest.mark.parametrize("text,expected,changes", [
+    ('{"approved": true}', {"approved": True}, []),
+    ('Hier:\n```json\n{"a": 1}\n```', {"a": 1}, []),                         # found, nothing changed
+    ('{"approved": false, "fixes": ["a", "b",],}', {"approved": False, "fixes": ["a", "b"]},
+     ["trailing comma removed (line 1)"]),
+    ("{'approved': False, 'fixes': ['a']}", {"approved": False, "fixes": ["a"]},
+     ["single quotes -> double quotes (line 1)", "False -> false (line 1)"]),
+    ('{\n  "approved": true // looks good\n}', {"approved": True}, ["comment removed (line 2)"]),
+    ('{\n  "approved": true, # yes\n  /* block */ "fixes": []\n}', {"approved": True, "fixes": []},
+     ["comment removed (lines 2, 3)"]),
+    ('{approved: true, fixes: []}', {"approved": True, "fixes": []}, ["quotes added around a key (line 1)"]),
+    ('{"approved": True, "fixes": None}', {"approved": True, "fixes": None},
+     ["True -> true (line 1)", "None -> null (line 1)"]),
+    ('{"fixes": ["Satz "Fadenzug" präzisieren"]}', {"fixes": ['Satz "Fadenzug" präzisieren']},
+     ["quote inside a text escaped (line 1)"]),
+    ('{"fixes": ["Zeile eins\nZeile zwei"]}', {"fixes": ["Zeile eins\nZeile zwei"]},
+     ["line break inside a text escaped (line 1)"]),
+    ("{'text': 'don\\'t'}", {"text": "don't"}, ["single quotes -> double quotes (line 1)"]),
+    ('Hier:\n```json\n{\n "a": [1, 2,],\n}\n```', {"a": [1, 2]}, ["trailing comma removed (lines 4, 5)"]),
+    ('Bausteine auf [Höhe]:\n{"a": 1,}', {"a": 1}, ["trailing comma removed (line 2)"]),
+    ('[1, 2, 3,]', [1, 2, 3], ["trailing comma removed (line 1)"]),
+])
+def test_the_notation_is_repaired_and_the_changes_named(text, expected, changes):
+    assert json_answer.repair(text) == (expected, changes)
+
+
+@pytest.mark.parametrize("text,reason", [
+    ('{"approved": false, "fixes": ["Fadenzug präzisieren", "Belastung erg', "truncated"),
+    ('{"approved": false, "fixes": ["a",', "truncated"),
+    ('{"a": 1 /* never closed', "truncated"),
+    ("Die Bausteine sind gut, freigegeben.", "no JSON in the answer"),
+    ("", "no JSON in the answer"),
+    ('{"approved": yes}', "'yes' is not JSON"),
+    ('{"fixes": ["Er sagte "ja", dann"]}', "is not JSON"),                    # unclear where the text ends
+    ('Entwurf: {"approved": false}\nFinal: {"approved": true,}', "which one is meant is unclear"),
+    ('{"a": 1}\n{"b": 2,}', "which one is meant is unclear"),
+    ('```json\n{"a": 1,}\n```\n```json\n{"a": 2,}\n```', "2 fenced blocks"),
+    ('{"a": [1, 2}', "closes nothing it opened"),
+])
+def test_what_would_have_to_be_made_up_is_refused(text, reason):
+    with pytest.raises(json_answer.RepairError, match=reason):
+        json_answer.repair(text)
+
+
+def test_a_valid_and_a_broken_object_are_unclear_for_extract_too():
+    """It was: the valid one (the draft) was taken, silently."""
+    with pytest.raises(json_answer.Unclear):
+        json_answer.extract('Entwurf: {"approved": false}\nFinal: {"approved": true,}')
+
+
+async def test_the_json_task():
+    from gleitzeit.handlers.json_handler import JsonHandler
+    handler = JsonHandler({})
+
+    async def run(text):
+        return await handler.execute(Task(id="t", name="repair_json", protocol="json/v1",
+                                          method="json/repair", params={"text": text}))
+    done = await run("{'approved': True,}")
+    assert done.status == TaskStatus.COMPLETED
+    assert done.result == {"json": {"approved": True}, "repaired": True,
+                           "changes": ["single quotes -> double quotes (line 1)", "True -> true (line 1)",
+                                       "trailing comma removed (line 1)"]}
+    assert (await run('{"a": 1}')).result == {"json": {"a": 1}, "repaired": False, "changes": []}
+    assert (await run({"a": 1})).result == {"json": {"a": 1}, "repaired": False, "changes": []}  # data already
+    refused = await run('{"approved": false, "fixes": ["a",')
+    assert refused.status == TaskStatus.FAILED
+    assert refused.error.startswith("[TASK_RESULT_INVALID] cannot repair: the answer ends inside the JSON")
+
+
+def test_the_json_task_is_checked_at_submit(loader):
+    assert loader.validate_workflow(loaded({"type": "json", "method": "json/repair", "params": {"text": "x"}})) == []
+    errors = loader.validate_workflow(loaded({"type": "json", "method": "json/repair", "params": {}}))
+    assert any("missing required parameter 'text'" in e for e in errors), errors
+    errors = loader.validate_workflow(loaded({"type": "json", "method": "json/repair",
+                                              "params": {"text": "x", "mode": "strict"}}))
+    assert any("unknown parameter 'mode'" in e for e in errors), errors
+
+
+def test_repair_json_in_python():
+    import gleitzeit as gz
+
+    @gz.workflow
+    def wf():
+        answer = gz.shell("echo", "{'a': 1,}", name="answer")
+        return gz.repair_json(answer.stdout)
+    definition, _ = wf._build()
+    repair = definition["tasks"][-1]
+    assert (repair["type"], repair["method"], repair["name"]) == ("json", "json/repair", "repair_json")
+    assert repair["params"] == {"text": "${answer.stdout}"}
+
+
+@pytest.mark.api
+async def test_a_repair_is_a_step_of_the_run():
+    from test_e2e import run
+    status, tasks = await run([
+        {"name": "answer", "type": "shell", "params": {"command": "echo", "args": ["{'approved': True, 'fixes': [],}"]}},
+        {"name": "fixed", "type": "json", "method": "json/repair", "depends_on": ["answer"],
+         "params": {"text": "${answer.stdout}"}},
+    ])
+    assert status == "completed"
+    assert tasks["fixed"]["result"]["json"] == {"approved": True, "fixes": []}
+    assert tasks["fixed"]["result"]["repaired"] is True
+
+
+@pytest.mark.api
+async def test_a_truncated_answer_fails_the_repair_and_is_not_retried():
+    from test_e2e import run
+    status, tasks = await run([
+        {"name": "answer", "type": "shell", "params": {"command": "echo", "args": ['{"fixes": ["a",']}},
+        {"name": "fixed", "type": "json", "method": "json/repair", "depends_on": ["answer"],
+         "params": {"text": "${answer.stdout}"}, "retry": {"max_attempts": 3, "delay": 1}},
+    ])
+    assert status == "failed"
+    assert "truncated" in tasks["fixed"]["error"]
+    assert int(tasks["fixed"]["attempts"]) == 1                                # retry: does not apply

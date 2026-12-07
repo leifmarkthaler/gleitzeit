@@ -113,6 +113,7 @@ with `@gz.task(name=...)`. Two tasks with the same explicit name are a
 | `gz.ollama(prompt, model, think=, format=, tools=, ...)` | a local model through Ollama ([ollama](handlers/ollama.md)); with `tools` the chat API with tool calling | `.response`; with tools also `.message` (`.tool_calls`) |
 | `gz.embed(texts, model)` | embeddings of a text or a list of texts, one call to Ollama ([ollama](handlers/ollama.md)) | `.embeddings` (a vector per text, in order), `.dimensions`, `.model_digest` (the model's exact version) |
 | `gz.openai(prompt, model, endpoint=, tools=, system=, ...)` | an OpenAI-compatible service: Gemini / Gemma 4, OpenAI, vLLM, ... ([openai](handlers/openai.md)) | `.response`, `.message` (`.tool_calls`) |
+| `gz.repair_json(text)` | almost-valid JSON repaired, as a step of its own ([json](handlers/json.md)): trailing commas, single quotes, comments, `True` / `None`, ... | `.json`, `.repaired`, `.changes` |
 | `gz.python(code, env=, **inputs)` | Python code as text ([python](handlers/python.md)); keyword arguments arrive in `inputs` | `result` |
 | `gz.custom(type, method=, **params)` | any task type, e.g. `gz.custom("timer", method="timer/sleep", duration=5)` | |
 

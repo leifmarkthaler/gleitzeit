@@ -318,6 +318,23 @@ def openai(prompt, model: str, *, endpoint: Optional[str] = None, name: Optional
                      options=_options(join, optional, cancel_remaining))
 
 
+def repair_json(text, *, name: Optional[str] = None, depends_on=None, join=None, optional=None,
+                cancel_remaining=None) -> Ref:
+    """Repair almost-valid JSON in a text, as a step of its own (`type: json`,
+    `json/repair`): a trailing comma, single quotes, a comment, True/None, a
+    line break or quote inside a text. Result: .json, .repaired, .changes
+    (what was changed, with lines). A truncated answer, prose or several JSON
+    values fail the task - nothing is made up.
+
+        verdict = gz.repair_json(critique.response)
+        fix(draft, verdict.json.fixes)
+    """
+    graph = _graph("repair_json()")
+    return _add_task(graph, _common(graph, name, "repair_json"), "json", {"text": text},
+                     method="json/repair", depends_on=depends_on,
+                     options=_options(join, optional, cancel_remaining))
+
+
 def python(code: str, *, name: Optional[str] = None, timeout=None,
            retry=None, depends_on=None,
            env=None, join=None, optional=None, cancel_remaining=None, **inputs) -> Ref:
