@@ -154,13 +154,13 @@ def report(topic, state, found, selection, checked):
         source = next(iter((r.get("sources") or {}).values()), {})
         searches.append({"tool": s["tool"], "input": s["input"], "results": r.get("returned", 0),
                          "total": source.get("total"), **({"error": source["error"]} if "error" in source else {})})
-    looked_up = []                                       # each pick with what its lookup found
-    for pick, lookup in zip(selection["picks"], checked):
+    looked_up = []              # each pick as the search found it - the lookup's record beside it, not mixed in
+    for pick, lookup in zip(selection["picks"], checked):  # (a preprint's lookup can find another version)
         if lookup:
-            in_openalex = lookup.get("record") or {}
-            looked_up.append({**pick, **{k: v for k, v in in_openalex.items() if v not in (None, "", [])},
-                              "doi": pick.get("doi") or in_openalex.get("doi"), "verified": lookup["verified"],
-                              "reason": lookup["reason"],
+            record = lookup.get("record") or {}
+            looked_up.append({**pick, "verified": lookup["verified"], "reason": lookup["reason"],
+                              "openalex": {k: record.get(k) for k in ("doi", "title", "year", "venue", "cited_by")
+                                           if record.get(k) not in (None, "", [])},
                               **({"probably_published_as": lookup["probably_published_as"]}
                                  if lookup.get("probably_published_as") else {})})
     kept = [c for c in looked_up if c["verified"]]
@@ -253,6 +253,10 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", type=int, default=12, help="at most this many search rounds")
     parser.add_argument("--model", default=MODEL, help="ollama:<model>, claude-cli:<model> or openai:<model>")
     args = parser.parse_args()
+    if args.n < 1 or args.rounds < 1:
+        parser.error("-n and --rounds must be at least 1")
+    if args.model.split(":", 1)[0] not in ("ollama", "claude-cli", "openai") or ":" not in args.model:
+        parser.error(f"--model {args.model}: ollama:<model>, claude-cli:<model> or openai:<model>")
     run = literature_search.run(args.topic, args.model, args.n, args.rounds, timeout=1800)
     print(run.status, run.workflow_id)
     r = run.result or {}

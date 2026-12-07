@@ -88,6 +88,8 @@ if __name__ == "__main__":
 
     run = debate.run(args.question, args.rounds, timeout=900)
     print(run.status, run.workflow_id)
+    if not run.ok:
+        raise SystemExit(run.errors)
     for i, r in enumerate(run["debate"]["rounds"]):
         print(f"\n{'Openings' if i == 0 else f'Round {i}'}\n  PRO: {r['pro']}\n  CON: {r['con']}")
-    print(f"\nVerdict: {run.result['winner'].upper()} - {run.result['reason']}" if run.ok else run.errors)
+    print(f"\nVerdict: {run.result['winner'].upper()} - {run.result['reason']}")

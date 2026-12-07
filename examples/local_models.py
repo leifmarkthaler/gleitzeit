@@ -95,6 +95,16 @@ def answer_from_faq(ticket):
 
 
 @gz.task
+def to_a_person(ticket):
+    return "unclear - passed to a person"
+
+
+def not_a_bug(ticket):
+    """A question goes to the FAQ; an answer that is neither bug nor question to a person."""
+    return gz.when("category == 'question'", ticket, then=answer_from_faq, otherwise=to_a_person, name="question")
+
+
+@gz.task
 def lookup(name):
     """A fact from the knowledge base, e.g. "mount everest height"."""
     facts = {"mount everest height": "8849 m", "mont blanc height": "4806 m",
@@ -188,7 +198,7 @@ def router():
     """Classify, run only the matching branch."""
     ticket = llm('Ticket: "The app crashes when I upload a PDF." Is this a bug or a question? '
                  "Answer with one word.", name="classify")
-    return gz.when("category == 'bug'", category(ticket), then=file_bug, otherwise=answer_from_faq)
+    return gz.when("category == 'bug'", category(ticket), then=file_bug, otherwise=not_a_bug)
 
 
 @gz.workflow

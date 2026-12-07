@@ -9,8 +9,9 @@ parallel, allowed only to read; then a summary of all findings.
 Needs: Gleitzeit running (`gleitzeit serve`) and the Claude Code CLI
 (`claude` installed and logged in). One Haiku call per file, plus one.
 
-The files are reviewed as they were when the run started: the first task
-copies them into its output folder - kept as files of the run, by SHA-256 -
+The files are reviewed as they were when the first task ran (a moment after
+the run was submitted, on a busy worker later): that task copies them into
+its output folder - kept as files of the run, by SHA-256 -
 and Claude Code reads that copy (`files=`), not the project. Each review is a
 task with its prompt and its findings, a failed review is retried, and a
 replay reviews the same file contents even after the project has changed:
@@ -55,9 +56,14 @@ def to_review(directory, pattern, limit):
 
 @gz.task
 def findings(paths, reviews):
-    """The reviews as one text, per file (a review that failed is left out)."""
-    return "\n\n".join(f"## {path}\n{review['stdout'].strip()}"
-                       for path, review in zip(paths, reviews) if review)
+    """The reviews as one text, per file - and which files have no review (it failed),
+    so the summary does not read as covering them."""
+    done = [f"## {path}\n{review['stdout'].strip()}" for path, review in zip(paths, reviews) if review]
+    failed = [path for path, review in zip(paths, reviews) if not review]
+    coverage = f"Reviewed {len(done)} of {len(paths)} files."
+    if failed:
+        coverage += " Not reviewed (the review failed): " + ", ".join(failed) + " - say so in the summary."
+    return coverage + "\n\n" + "\n\n".join(done)
 
 
 @gz.workflow
