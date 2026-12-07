@@ -164,7 +164,9 @@ one). A task worker whose Redis is on another host but whose archive is a
 local folder warns about this when it starts.
 
 The task's state keeps the records: `{name, sha256, size, mime, stored}`. A
-replay that reuses a task reuses its files too (they are references by hash);
+replay that reuses a task reuses its files too (they are references by hash) - and a replay
+that reuses a whole map (its items are not part of the replay) gives the tasks after it
+the files of the original's items, also from an archived original;
 an archived run keeps them in its manifest.
 
 ## Reading files
@@ -183,4 +185,5 @@ an archived run keeps them in its manifest.
 - OCR (text from scans and PDFs) for models without vision.
 - A file worker for what can be derived from files afterwards - previews, text
   from PDFs, search.
-- Files of an archived original carried into a replay (a live original's are).
+- A replay's Files tab lists only its own tasks' files - not those of a map it
+  reused whole (they are the original's, read from there).

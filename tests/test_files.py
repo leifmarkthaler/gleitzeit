@@ -591,3 +591,57 @@ async def test_a_pattern_without_a_match_says_which_files_there_are(tmp_path, st
     monkeypatch.setattr(run_graph, "load", load)
     with pytest.raises(ValueError, match="it has: sources/pub-1.json"):
         await run_files.resolve_inputs(Redis(), "wf", "me", ["sources/pub-1.json"])
+
+
+@pytest.mark.api
+async def test_a_replay_that_reuses_a_whole_map_reads_its_items_files_from_the_original():
+    """The replay takes the map's result over - its items are not in the
+    replay; a step after it that reads their files gets the original's."""
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+
+    def definition(after_code):
+        run = reading_run()
+        run["tasks"] = [t for t in run["tasks"] if t["name"] in ("items", "per_item")] + [
+            {"name": "after_map", "type": "python", "depends_on": ["per_item"],
+             "params": {"files": ["make"], "code": after_code}}]
+        return run
+
+    first = "import os\nresult = sorted(os.path.relpath(p, input_dir) for p in input_files)"
+    changed = "import os\nresult = ['changed'] + sorted(os.path.relpath(p, input_dir) for p in input_files)"
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(definition(first))).workflow_id
+        assert (await finish(c, wf))[0] == "completed"
+        replay = await c.replay_workflow(wf, workflow=definition(changed))
+        assert "per_item" in replay["reused"] and "after_map" in replay["rerun"]
+        status, tasks = await finish(c, replay["workflow_id"])
+        assert status == "completed", tasks["after_map"]
+        result = await c.get_task_result(tasks["after_map"]["task_id"], replay["workflow_id"])
+    assert result == ["changed", "make[0]/item.txt", "make[1]/item.txt"]
+
+
+@pytest.mark.api
+async def test_a_replay_that_reuses_a_single_task_map_reads_its_items_files_by_the_maps_name():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+
+    def definition(after_code):
+        return {"name": "files-map-reuse", "tasks": [
+            {"name": "items", "type": "python", "params": {"code": "result = ['x', 'y']"}},
+            {"name": "made", "type": "python", "depends_on": ["items"], "map": "${items}", "params": {
+                "inputs": {"item": "${item}"},
+                "code": "import os\nopen(os.path.join(output_dir, 'item.txt'), 'w').write(inputs['item'])\nresult = 1"}},
+            {"name": "after", "type": "python", "depends_on": ["made"],
+             "params": {"files": ["made/*.txt"], "code": after_code}}]}
+
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(definition("result = sorted(open(p).read() for p in input_files)"))).workflow_id
+        assert (await finish(c, wf))[0] == "completed"
+        replay = await c.replay_workflow(wf, workflow=definition(
+            "result = ['again'] + sorted(open(p).read() for p in input_files)"))
+        assert "made" in replay["reused"]
+        status, tasks = await finish(c, replay["workflow_id"])
+        assert status == "completed", tasks["after"]
+        assert await c.get_task_result(tasks["after"]["task_id"], replay["workflow_id"]) == ["again", "x", "y"]

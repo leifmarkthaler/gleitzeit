@@ -204,10 +204,7 @@ def spec_problems(value: Any, param: str = FILES_PARAM) -> List[str]:
     return problems
 
 
-def _sources(graph, task_id: str, source: str) -> List[Dict[str, Any]]:
-    """The tasks `source` names for `task_id`: by its name among the tasks
-    upstream - a map's items (its instances), a map body's task (in the same
-    item, inside an item)."""
+def _upstream(graph, task_id: str):
     by_id = {t["id"]: t for t in graph.tasks}
     up, stack = set(), list((by_id.get(task_id) or {}).get("dependencies") or [])
     while stack:
@@ -215,6 +212,14 @@ def _sources(graph, task_id: str, source: str) -> List[Dict[str, Any]]:
         if tid not in up and tid in by_id:
             up.add(tid)
             stack.extend(by_id[tid].get("dependencies") or [])
+    return by_id, up
+
+
+def _sources(graph, task_id: str, source: str) -> List[Dict[str, Any]]:
+    """The tasks `source` names for `task_id`: by its name among the tasks
+    upstream - a map's items (its instances), a map body's task (in the same
+    item, inside an item)."""
+    by_id, up = _upstream(graph, task_id)
     maps = {tid for tid in up if "map" in by_id[tid] or by_id[tid].get("type") == "map"}
     pool = [by_id[t] for t in up] + [t for t in graph.tasks if t.get("template") in maps and t["id"] not in up]
     found = []
@@ -223,6 +228,45 @@ def _sources(graph, task_id: str, source: str) -> List[Dict[str, Any]]:
         if t.get("key") == source or t.get("body_key") == source or (template.get("key") == source and template["id"] in maps):
             found.append(t)
     return sorted(found, key=lambda t: (t.get("item_index") is None, t.get("item_index") or 0, t.get("key") or ""))
+
+
+async def _in_original(redis, graph, workflow_id: str, task_id: str, source: str):
+    """A replay that reused a whole map has no items of it: their files are
+    those of the original's items (the same, by hash). [(key, files), ...] of
+    the original's tasks `source` names - live, else from its archive."""
+    import json
+    from . import run_graph
+    from .sharding import default_sharding
+    by_id, up = _upstream(graph, task_id)
+    for tid in up:
+        t = by_id[tid]
+        if not ("map" in t or t.get("type") == "map"):
+            continue
+        reused = await redis.hget(default_sharding.get_task_key(tid, workflow_id).encode(), b"reused_from")
+        if not reused:
+            continue
+        original, original_id = (reused.decode() if isinstance(reused, bytes) else reused).split("/", 1)
+        prefix = (f"{source}[",)
+        original_graph = await run_graph.load(redis, original)
+        if original_graph is not None:
+            items = [x for x in original_graph.tasks if x.get("template") == original_id
+                     and (x.get("body_key") == source or t.get("key") == source or (x.get("key") or "").startswith(prefix))]
+            if items:
+                pipe = redis.pipeline(transaction=False)
+                for x in items:
+                    pipe.hget(default_sharding.get_task_key(x["id"], original).encode(), b"files")
+                return [(x["key"], raw) for x, raw in zip(items, await pipe.execute())]
+            continue
+        from .archive import archived_run
+        manifest = await archived_run(original)
+        if manifest:
+            body = {(b.get("name") or b.get("key")) for b in (t.get("tasks") or []) if isinstance(b, dict)}
+            items = [e for e in manifest.get("tasks", [])
+                     if (e.get("key") or "").startswith(prefix)
+                     or (t.get("key") == source and (e.get("key") or "").split("[")[0] in (body or {t.get("key")}))]
+            if items:
+                return [(e["key"], (e.get("state") or {}).get("files")) for e in items]
+    return []
 
 
 async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> List[Dict[str, Any]]:
@@ -239,22 +283,29 @@ async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> L
     for spec in specs_of(value):
         source, pattern = parse_spec(spec)
         tasks = _sources(graph, task_id, source)
-        if not tasks:
+        if tasks:
+            pipe = redis.pipeline(transaction=False)
+            for t in tasks:
+                pipe.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files")
+            candidates = [(t["key"], raw) for t, raw in zip(tasks, await pipe.execute())]
+        else:
+            candidates = []
+        if not any(records_of({"files": raw}) for _, raw in candidates):
+            # a map reused whole in a replay (the source may be the map itself): its items' files
+            candidates = await _in_original(redis, graph, workflow_id, task_id, source) or candidates
+        if not candidates:
             raise ValueError(f"{spec!r} - no task '{source}' before this one")
-        pipe = redis.pipeline(transaction=False)
-        for t in tasks:
-            pipe.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"files")
         matched, available = 0, []
-        for t, raw in zip(tasks, await pipe.execute()):
+        for key, raw in candidates:
             for record in records_of({"files": raw}):
                 available.append(record["name"])
                 if not record.get("stored") or not fnmatch.fnmatchcase(record["name"], pattern):
                     continue
                 matched += 1
-                key = (t["key"], record["name"])
-                if key not in seen:
-                    seen.add(key)
-                    out.append({"task": t["key"], "name": record["name"], "sha256": record["sha256"],
+                seen_key = (key, record["name"])
+                if seen_key not in seen:
+                    seen.add(seen_key)
+                    out.append({"task": key, "name": record["name"], "sha256": record["sha256"],
                                 "size": record.get("size"), "mime": record.get("mime")})
         if not matched:
             names = sorted(set(available))

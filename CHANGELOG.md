@@ -46,6 +46,11 @@
   between. A failure not processed yet now counts as in flight (120 s at most).
 - The event stream (`/ws/events`) could send a run's event before
   `connected`; the client now waits for the confirmations by type.
+- A replay that reused a whole map failed in a step after it that reads the
+  map items' files (`files: ["check/record.json"]` - "no task 'check'"): the
+  items are not part of the replay; their files are now taken from the
+  original run's items (live or archived).
+- A file pattern without a match says which files the task has.
 - Cancelling a run reported too few cancelled tasks (12 open, "3 cancelled"):
   they were counted after the cancel went out, while the worker was already
   cancelling them.
