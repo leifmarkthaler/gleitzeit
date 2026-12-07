@@ -108,7 +108,7 @@ with `@gz.task(name=...)`. Two tasks with the same explicit name are a
 
 | | Task type | Result |
 |---|---|---|
-| `gz.shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
+| `gz.shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=, extract=, invalid_json=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
 | `gz.http(url, method="get", headers=, json=, ...)` | an HTTP request ([http](handlers/http.md)) | the response |
 | `gz.ollama(prompt, model, think=, format=, tools=, ...)` | a local model through Ollama ([ollama](handlers/ollama.md)); with `tools` the chat API with tool calling | `.response`; with tools also `.message` (`.tool_calls`) |
 | `gz.embed(texts, model)` | embeddings of a text or a list of texts, one call to Ollama ([ollama](handlers/ollama.md)) | `.embeddings` (a vector per text, in order), `.dimensions`, `.model_digest` (the model's exact version) |
@@ -122,6 +122,17 @@ without passing data) and `join=`, `optional=`, `cancel_remaining=`
 (seconds, 1-3600; default: the handler's configured default, else 300) and
 `retry=` (the number of retries of transient errors) - for task functions
 these go on the decorator.
+
+Model tasks and `gz.shell` take `extract="json"`: the server finds the JSON in
+the answer and adds it as `.json`; `invalid_json="fail"` (default) or
+`invalid_json={"retry": 2}` when there is none
+([JSON answers](workflows.md#json-answers)):
+
+```python
+verdict = gz.ollama(f"Review {draft}. Answer as JSON with approved and fixes.",
+                    model="qwen3.5:4b", extract="json", invalid_json={"retry": 2})
+fix(draft, verdict.json.fixes)
+```
 
 A model call you use often is best a helper of your own - it only adds a task,
 so it reads like a task type:

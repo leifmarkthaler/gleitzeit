@@ -185,6 +185,42 @@ non-zero exit code, fails the task at once. Keys and values inside `retry:`
 are checked at submit like the task's fields. Details:
 [retries](features/retries.md).
 
+## JSON answers
+
+A task whose answer is text - `ollama` (generate, chat), `openai`, `vllm`,
+`shell` - can ask for its answer as JSON. The server finds the JSON in the
+answer and checks it is valid:
+
+```yaml partial
+- name: critique
+  type: ollama
+  params:
+    model: qwen3.5:4b
+    prompt: "Review ... Answer as JSON with approved and fixes."
+    extract: json
+    invalid_json: {retry: 2}     # or: fail (the default)
+```
+
+- The text is `response` for model tasks, `stdout` for shell tasks. The JSON
+  may stand alone, in a ```` ```json ```` fence or with text around it; it is
+  added to the result as `json` - `${critique.json.approved}`.
+- No valid JSON in the answer: `invalid_json: fail` (the default) fails the
+  task at once; `invalid_json: {retry: n}` (n from 1 to 10) asks again up to
+  n times - a `prompt` or `messages` gets a note that the last answer was not
+  valid JSON; a shell program runs again as it is.
+- Every attempt is recorded with its raw answer (`GET
+  /tasks/{id}/attempts`: status `invalid_json`, `answer`, the parser's
+  error). After the last one the task fails with `[TASK_RESULT_INVALID] no
+  valid JSON after n attempts` - and is not run again by the task's
+  `retry:`, which is for transient failures (a timeout, a provider that is
+  down), not for what a model answered.
+- Only that the answer *is* JSON is checked here - whether it has the
+  fields and values it should is up to the workflow (a validation task, a
+  Python task, a reviewing model).
+
+For a program that writes JSON as its output, a shell task's `parse: json`
+is stricter: stdout must be JSON as a whole, no retry.
+
 ## Join rules, map, loops, branching
 
 **Join rules.** `join:` lets a task run although some dependencies failed or

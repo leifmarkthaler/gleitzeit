@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- **JSON answers, checked on the server.** Model and shell tasks take
+  `extract: json`: the worker finds the JSON in the answer (alone, in a
+  ```` ```json ```` fence, or with text around it) and adds it to the result
+  as `json`. `invalid_json: fail` (default) fails the task when there is
+  none; `invalid_json: {retry: n}` asks again up to n times, with a note on
+  the prompt. Every attempt is recorded with its raw answer; a task out of
+  attempts fails with TASK_RESULT_INVALID and is not run again by its
+  `retry:` (that is for transient failures). Checked at submit. Python:
+  `gz.ollama(..., extract="json", invalid_json={"retry": 2})`, the same for
+  `gz.openai` and `gz.shell`. [JSON answers](docs/workflows.md#json-answers)
+
 ### Fixed
 
 - **A definition the loader could not check was lost, not refused.** An error

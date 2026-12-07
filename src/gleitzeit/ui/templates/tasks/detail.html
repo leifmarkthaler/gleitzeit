@@ -174,12 +174,16 @@ function renderDefinition(node) {
     codeView(document.getElementById('td-definition-view'), JSON.stringify(node, null, 2));
 }
 
+// The raw answer of an attempt that did not count (no valid JSON in it)
+const answer = t => t.answer == null ? ''
+    : `<details class="rd-answer"><summary>answer</summary><pre>${esc(t.answer)}</pre></details>`;
+
 function loadAttempts() {
     const list = (ATTEMPTS || {}).attempts || [];
     const rows = list.map(t => {
         const d = t.started_at && t.finished_at ? (serverTime(t.finished_at) - serverTime(t.started_at)) / 1000 : null;
         return `<tr><td>${esc(t.attempt)}</td><td>${badge(t.status)}</td><td>${when(t.started_at)}</td>
-                <td class="num">${seconds(d)}</td><td>${esc(t.worker_id || '')}</td><td>${esc(t.error || '')}</td></tr>`;
+                <td class="num">${seconds(d)}</td><td>${esc(t.worker_id || '')}</td><td>${esc(t.error || '')}${answer(t)}</td></tr>`;
     }).join('');
     document.getElementById('td-attempts').innerHTML = list.length
         ? `<table class="rd-table"><thead><tr><th>#</th><th>Status</th><th>Started</th><th style="text-align:right">Duration</th>

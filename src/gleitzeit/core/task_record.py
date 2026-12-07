@@ -59,8 +59,10 @@ async def start_attempt(redis, workflow_id: str, task_id: str,
 
 @_best_effort
 async def finish_attempt(redis, workflow_id: str, task_id: str, status: str,
-                         error: Optional[str] = None) -> None:
-    """Record how the latest attempt ended (completed, failed, scheduled, waiting)."""
+                         error: Optional[str] = None, answer: Optional[str] = None) -> None:
+    """Record how the latest attempt ended (completed, failed, scheduled,
+    waiting, invalid_json). `answer`: the raw answer, when it is why the
+    attempt did not count (no valid JSON in it)."""
     key = attempts_key(task_id, workflow_id).encode()
     last = await redis.lindex(key, -1)
     if last is None:
@@ -71,6 +73,8 @@ async def finish_attempt(redis, workflow_id: str, task_id: str, status: str,
     entry.update(status=status, finished_at=datetime.utcnow().isoformat())
     if error:
         entry["error"] = error[:4000]
+    if answer is not None:
+        entry["answer"] = answer
     await redis.lset(key, -1, json.dumps(entry))
 
 

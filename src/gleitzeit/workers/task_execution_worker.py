@@ -18,6 +18,7 @@ from ..core.signals import deliver as deliver_signal
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
+from ..core import json_answer
 from ..core.task_record import finish_attempt, start_attempt
 from ..core.timers import schedule_timer
 from ..core.workflow_state import is_workflow_finished
@@ -376,7 +377,7 @@ class TaskExecutionWorker(BaseWorker):
                     task=task, status=TaskStatus.FAILED,
                     error="[TASK_PARAMETER_ERROR] Cannot resolve " + "; ".join(unresolved))
             else:
-                result = await self._execute_cancellable(handler, task, task_id, workflow_id)
+                result = await self._execute_checked(handler, task, task_id, workflow_id, execution_id)
                 if result is None:
                     # cancelled while it ran: stopped, recorded, nothing to report
                     logger.info(f"Task {task_id} was cancelled while running - stopped")
@@ -446,6 +447,51 @@ class TaskExecutionWorker(BaseWorker):
         except asyncio.CancelledError:          # the worker itself is stopping
             run.cancel()
             raise
+
+    async def _execute_checked(self, handler, task, task_id: str, workflow_id: str, execution_id: str):
+        """Run the handler - and, for a task with `extract: json`, find the JSON
+        in its answer (core/json_answer.py). An answer without valid JSON is
+        asked for again as often as `invalid_json: {retry: n}` allows, each one
+        a recorded attempt with its raw answer; then the task fails
+        (TASK_RESULT_INVALID - not retried again by the task's own `retry`).
+        None if the task was cancelled."""
+        retries = json_answer.retries(task.params)
+        if retries is None:
+            return await self._execute_cancellable(handler, task, task_id, workflow_id)
+        base = json_answer.without_options(task.params)
+        params = base
+        for attempt in range(retries + 1):
+            task.params = params
+            result = await self._execute_cancellable(handler, task, task_id, workflow_id)
+            if result is None or result.status != TaskStatus.COMPLETED:
+                return result
+            text = None
+            try:
+                text = json_answer.text_of(task.method, result.result)
+                parsed = json_answer.extract(text)
+            except ValueError as e:
+                answer = text[:json_answer.ANSWER_KEPT] if text is not None else None
+                if attempt < retries:
+                    await finish_attempt(self.redis, workflow_id, task_id, "invalid_json",
+                                         str(e), answer=answer)
+                    await self.log_worker_warning(
+                        "invalid_json", f"Task {task_id}: {e} - asking again ({attempt + 1} of {retries})",
+                        workflow_id=workflow_id, task_id=task_id)
+                    await start_attempt(self.redis, workflow_id, task_id,
+                                        self.config.worker_id, execution_id)
+                    params = json_answer.retry_params(base, str(e))
+                    continue
+                error = (f"[TASK_RESULT_INVALID] no valid JSON after {attempt + 1} "
+                         f"attempt{'s' if attempt else ''}: {e}")
+                await finish_attempt(self.redis, workflow_id, task_id, "failed", error, answer=answer)
+                return handler.create_result(task=task, status=TaskStatus.FAILED, error=error,
+                                             metadata={'error_code': 'TASK_RESULT_INVALID'})
+            if isinstance(result.result, dict):
+                result.result = {**result.result, 'json': parsed}
+            else:
+                result.result = {'response': result.result, 'json': parsed}
+            return result
+        return result
 
     async def handle_execution_result(
         self,

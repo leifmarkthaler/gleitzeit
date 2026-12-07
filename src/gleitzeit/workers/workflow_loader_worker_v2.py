@@ -14,6 +14,7 @@ import yaml
 
 from ..core import run_graph
 from ..core import commits
+from ..core import json_answer
 import importlib.util
 from pathlib import Path
 import uuid
@@ -846,13 +847,14 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 # Unknown parameters: a handler ignores them, so a typo or a
                 # misplaced setting would silently do nothing
                 known = set(required_params) | set(self.method_requirements[method].get('optional', [])) \
-                    | self.COMMON_PARAMS
+                    | self.COMMON_PARAMS | set(json_answer.PARAMS)     # checked by json_answer.problems
                 for param in sorted(set(params) - known):
                     errors.append(f"Task {names.get(task_id, task_id)}: "
                                   + self._unknown_param_hint(param, method, known))
                 problem = self._on_failure_problem(protocol, params)
                 if problem:
                     errors.append(f"Task {names.get(task_id, task_id)}: {problem}")
+                errors += [f"Task {names.get(task_id, task_id)}: {p}" for p in json_answer.problems(method, params)]
 
         graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
         errors += graph_errors

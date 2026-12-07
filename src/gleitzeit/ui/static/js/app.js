@@ -211,11 +211,14 @@ function jsonInText(text) {
 }
 
 // Below a JSON view: the JSON found in its text values (two levels deep, at most
-// three), each as its own view - the raw text stays as it is above.
+// three), each as its own view - the raw text stays as it is above. Not in an
+// object the server extracted the JSON from already (`extract: json` puts it
+// beside the text as `json` - shown above, once is enough).
 function showEmbeddedJson(holder, value) {
     const found = [];
     const visit = (v, path, depth) => {
         if (found.length >= 3 || depth > 2) return;
+        if (v !== null && typeof v === 'object' && !Array.isArray(v) && 'json' in v) return;
         if (typeof v === 'string') {
             const data = jsonInText(v);
             if (data !== undefined) found.push([path, data]);

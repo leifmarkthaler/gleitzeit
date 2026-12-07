@@ -42,6 +42,10 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 | `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
 | `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
 
+`ollama/generate` and `ollama/chat` also take `extract: json` and
+`invalid_json`: the JSON in the answer, checked on the server, as `json` in
+the result - [JSON answers](../workflows.md#json-answers).
+
 - `messages`: a list of `{role, content}` (`system`, `user`, `assistant`);
   anything else fails the task with `[INVALID_PARAMS]`.
 - Embeddings need an embedding model (`ollama pull nomic-embed-text`). Embed

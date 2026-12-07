@@ -231,12 +231,19 @@ def _common(graph: _Graph, name: Optional[str], base: str):
 
 def shell(command: str, *args, name: Optional[str] = None, stdin=None, env=None, cwd=None,
           parse: Optional[str] = None, ok_exit_codes=None, timeout=None, retry=None,
+          extract: Optional[str] = None, invalid_json=None,
           depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
-    """A command-line program (`type: shell`). Result: .stdout, .stderr, .exit_code."""
+    """A command-line program (`type: shell`). Result: .stdout, .stderr, .exit_code.
+
+    `extract="json"`: the JSON in stdout as .json - tolerant of text around it,
+    for a model run as a program (`claude -p`); `invalid_json="fail"` (default)
+    or `{"retry": n}` when there is none. (`parse="json"`: stdout must be JSON
+    as a whole, no retry - for programs that write JSON.)"""
     graph = _graph("shell()")
     params: Dict[str, Any] = {"command": command, "args": list(args)}
     for key, value in (("stdin", stdin), ("env", env), ("cwd", cwd), ("parse", parse),
-                       ("ok_exit_codes", ok_exit_codes)):
+                       ("ok_exit_codes", ok_exit_codes), ("extract", extract),
+                       ("invalid_json", invalid_json)):
         if value is not None:
             params[key] = value
     base = re.sub(r"\W", "_", str(command).rsplit("/", 1)[-1]) or "shell"

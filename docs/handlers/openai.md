@@ -62,6 +62,10 @@ handlers:
 | `openai/chat` (default) | `model`; `prompt` (with an optional `system`) or `messages`; optional `endpoint`, `temperature`, `max_tokens`, `top_p`, `stop`, `seed`, `tools`, `tool_choice`, `response_format`, `keep_thoughts` | `{response, message, model, finish_reason, usage, endpoint}` |
 | `openai/models` | optional `endpoint` | the endpoint's model ids |
 
+`openai/chat` also takes `extract: json` and `invalid_json`: the JSON in the
+answer, checked on the server, as `json` in the result -
+[JSON answers](../workflows.md#json-answers).
+
 - `response` is the answer's text; `message` the whole message, with
   `tool_calls` when the model calls a tool - their `arguments` as a dict (the
   API sends JSON text). This is the shape [gz.agent](../patterns/agent.md)
