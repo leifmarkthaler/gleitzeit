@@ -11,7 +11,8 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   (`-n 8`); tests needing Docker, Ollama, Claude or S3 skip themselves.
   Python 3.11 and 3.12. Then make "CI passes" a required check on the
   release branch (now only protected against force pushes and deletion).
-  Afterwards: switch the classifier to `4 - Beta`?
+  0.6.0 is the first Beta (decided 2026-12-07): `Development Status :: 4 -
+  Beta` in pyproject.toml with that release.
 - **Crash recovery end to end** - against a running `gleitzeit serve`, kill
   the right worker at the right moment and check the run still completes
   correctly (each task's attempts recorded):
