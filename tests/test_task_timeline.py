@@ -11,6 +11,7 @@ from datetime import datetime
 
 from gleitzeit.core.event_store import EventStore, EventLevel, WorkflowEvent
 from gleitzeit.core.events import EventType
+from conftest import TEST_DB
 
 pytestmark = pytest.mark.redis
 
@@ -19,7 +20,7 @@ pytestmark = pytest.mark.redis
 async def redis_client():
     """Create a test Redis client"""
     import redis.asyncio as aioredis
-    redis = aioredis.from_url('redis://localhost:6379', decode_responses=False)
+    redis = aioredis.from_url(f'redis://localhost:6379/{TEST_DB}', decode_responses=False)     # this process's test database, not the server's
 
     # Clean up any test data for all test workflows
     test_workflows = [

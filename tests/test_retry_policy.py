@@ -12,6 +12,7 @@ import pytest
 import redis.asyncio as aioredis
 
 from gleitzeit.core.stateless_retry_service import RetryContext, RetryDecision, StatelessRetryService
+from conftest import TEST_DB
 
 
 pytestmark = [pytest.mark.asyncio,
@@ -20,7 +21,7 @@ pytestmark = [pytest.mark.asyncio,
 
 @pytest.fixture
 async def service():
-    client = aioredis.from_url("redis://localhost:6379")
+    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")     # this process's test database, not the server's
     yield StatelessRetryService(client, {})
     await client.aclose()
 

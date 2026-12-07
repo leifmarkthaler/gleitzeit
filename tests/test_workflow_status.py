@@ -15,6 +15,7 @@ import redis.asyncio as aioredis
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.dependency_worker import DependencyWorker
+from conftest import TEST_DB
 
 
 pytestmark = [pytest.mark.asyncio,
@@ -23,7 +24,7 @@ pytestmark = [pytest.mark.asyncio,
 
 @pytest.fixture
 async def env():
-    client = aioredis.from_url("redis://localhost:6379")
+    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")     # this process's test database, not the server's
     worker = DependencyWorker(WorkerConfig(worker_type="dependency", worker_id="t", consumer_group="g"))
     worker.redis = client
     wf = f"workflow-test-{uuid.uuid4().hex[:12]}"
