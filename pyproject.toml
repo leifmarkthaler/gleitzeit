@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "gleitzeit"
 version = "0.4.2"
-description = "Event-driven workflow orchestration system with distributed task execution"
+description = "Auditable agentic workflow engine"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "PolyForm-Noncommercial-1.0.0"       # from 0.4.0; versions up to 0.3.2 are MIT
