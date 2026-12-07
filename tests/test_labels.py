@@ -120,5 +120,9 @@ async def test_system_overview_and_storage():
     assert a["runs"]["in_redis"] >= 1 and "archived" in a["runs"] and "backup" in a
     if a.get("enabled") and a.get("reachable"):
         assert {"count", "bytes", "capped"} <= set(a["manifests"]) and {"count", "bytes"} <= set(a["objects"])
+    f = storage["files"]                                       # the files of runs (core/files.py)
+    assert f["backend"] and f["max_file_bytes"] > 0
+    if f.get("reachable"):
+        assert {"count", "bytes", "capped"} <= set(f["stored"])
     text = str(overview) + str(storage)
     assert "secret" not in text.lower() and "access_key" not in text.lower() and "password" not in text.lower()

@@ -592,8 +592,10 @@ async def system_overview(redis: aioredis.Redis = Depends(get_redis)):
 @router.get("/storage")
 async def system_storage(redis: aioredis.Redis = Depends(get_redis)):
     """The System page's Storage: Redis (version, memory, keys, clients,
-    persistence) and the archive (backend, where, reachable, runs, blobs - count
-    and size, at most 100,000 objects counted - retention, backup lag)."""
+    persistence), the archive (backend, where, reachable, runs, blobs - count
+    and size, at most 100,000 objects counted - retention, backup lag) and the
+    files of runs (core/files.py - in the archive's storage, also when archiving
+    runs is off: count and size)."""
     from gleitzeit.core.archive import archive_settings, get_archive
     from gleitzeit.core.commits import backup_lag
     from gleitzeit.core.run_index import archived_index_key, live_index_key
@@ -631,6 +633,16 @@ async def system_storage(redis: aioredis.Redis = Depends(get_redis)):
                 except Exception as e:
                     a[name] = {"error": str(e)[:200]}
     out["archive"] = a
+
+    # the files of runs - always in the archive's storage (core/files.py)
+    from gleitzeit.core import files as run_files
+    f = {**_archive_where(settings), "max_file_bytes": run_files.MAX_FILE_BYTES}
+    try:
+        f["stored"] = await run_files.store().stats("files/")
+        f["reachable"] = True
+    except Exception as e:
+        f.update(reachable=False, error=str(e)[:200] or type(e).__name__)
+    out["files"] = f
     return out
 
 

@@ -138,12 +138,12 @@ document.getElementById('sy-workers').addEventListener('click', event => {
     renderWorkers();
 });
 
-// ---- Storage: Redis and the archive (folder or S3)
+// ---- Storage: Redis, the archive (folder or S3) and the files of runs
 async function loadStorage() {
     const panel = document.getElementById('sy-storage');
     panel.innerHTML = '<p class="rd-muted">Counting the archive…</p>';
     const d = await getJson('/api/system/storage');
-    const r = d.redis, a = d.archive;
+    const r = d.redis, a = d.archive, f = d.files || {};
     const p = r.persistence || {};
     const saved = p.rdb_last_save ? new Date(p.rdb_last_save * 1000) : null;
     const days = s => s == null ? '' : s >= 86400 ? `${Math.floor(s / 86400)} days` : seconds(s);
@@ -168,6 +168,13 @@ async function loadStorage() {
         <dt>Kept</dt><dd>in Redis ${esc(keep.completed)} days (failed ${esc(keep.failed)}) · in the archive ${a.keep_in_archive_days ? `${esc(a.keep_in_archive_days)} days` : 'for good'} · checked every ${seconds(a.interval_seconds)}</dd>
         <dt>Backup</dt><dd>${a.backup && a.backup.enabled === false ? 'off' : a.backup && a.backup.error ? `<span class="sy-bad">${esc(a.backup.error)}</span>`
             : a.backup && a.backup.waiting ? `<span class="sy-bad">${a.backup.waiting} versions waiting, oldest ${seconds(a.backup.oldest_seconds)}</span>` : 'up to date - every run version is in the archive'}</dd></dl>`;
+    html += `<h3 class="sy-h">Files</h3><dl class="sy-lines">
+        <dt>Where</dt><dd>${f.backend === 's3' ? `S3 · ${esc(f.endpoint || 'AWS')} · bucket ${esc(f.bucket)}` : `folder ${esc(f.path)}/files`}
+            · ${f.reachable ? '<span class="sy-dot ok"></span> reachable' : `<span class="sy-dot bad"></span> <span class="sy-bad">not reachable: ${esc(f.error || '')}</span>`}
+            ${a.enabled ? '' : '<span class="sy-sub">- kept here also with the archive off</span>'}</dd>
+        <dt>Stored</dt><dd class="sy-num">${f.stored ? counted(f.stored) : '-'} <span class="sy-sub">what tasks wrote into their output folder, stored once by content</span></dd>
+        <dt>Limit</dt><dd>${f.max_file_bytes ? fmtBytes(f.max_file_bytes) : ''} per file - larger ones are listed, not stored</dd>
+        <dt>See them</dt><dd><a href="/files">Files</a> - every run's files, shown in place</dd></dl>`;
     panel.innerHTML = html;
 }
 
