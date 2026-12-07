@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+**License: MIT** again (0.4.0 to 0.4.2 were PolyForm Noncommercial 1.0.0).
 
 ### Added
 

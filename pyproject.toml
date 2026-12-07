@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gleitzeit"
-version = "0.4.2"
+version = "0.5.0"
 description = "Auditable agentic workflow engine"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "PolyForm-Noncommercial-1.0.0"       # from 0.4.0; versions up to 0.3.2 are MIT
+license = "MIT"                              # 0.4.x were PolyForm Noncommercial 1.0.0
 license-files = ["LICENSE"]
 authors = [{name = "Leif Markthaler"}]
 keywords = ["workflow", "orchestration", "redis", "llm", "ollama", "automation"]
@@ -58,7 +58,7 @@ s3 = [
 
 [project.urls]
 Homepage = "https://github.com/leifmarkthaler/gleitzeit"
-Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.4.2"
+Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.5.0"
 Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.3.2/CHANGELOG.md"
 Issues = "https://github.com/leifmarkthaler/gleitzeit/issues"
 

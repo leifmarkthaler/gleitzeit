@@ -9,7 +9,7 @@ Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
 transparency. (It supports audits; it is not a certified compliance product.)
 
-**Version** 0.4.2 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use and public research
+**Version** 0.5.0 · **Python** 3.11+, with Redis · **License** [MIT](LICENSE)
 
 ---
 
@@ -24,7 +24,7 @@ Every run preserves:
 - **Graph evolution** - every structural change during execution, including
   dynamically generated tasks, map expansions, loop iterations and tasks added
   by agents or humans, with attribution and cause.
-- **Task execution** - inputs, outputs, execution attempts, failures and retries.
+- **Task execution** - inputs, outputs, files, execution attempts, failures and retries.
 - **Run lineage** - relationships between original runs and subsequent replays.
 
 Each run's report also lists what stands out in it - failures, incomplete
@@ -85,6 +85,12 @@ Gleitzeit also provides its own building blocks for agentic workflows:
 - **Human-in-the-loop** - approval steps within workflow execution.
 - **Structured outputs** - server-side JSON extraction, schema validation and
   repair as explicit workflow steps.
+- **Files** - what tasks produce (papers, images, reports) is kept with the run
+  by its SHA-256; later tasks read it, models look at images, HTTP tasks upload
+  it - and the run shows which task read which file.
+- **Research sources** - PubMed, OpenAlex, arXiv and Crossref as task types, an
+  academic search across them, publications looked up and verified; each
+  source's rate limit shared by all workers.
 
 These capabilities operate within the same versioned, auditable execution model.
 
@@ -127,7 +133,7 @@ Docker only (Gleitzeit, Redis and an S3 archive in containers; prints the
 URLs and the API token):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.4.2/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.5.0/scripts/install-docker.sh | sh
 ```
 
 ## Quick start
@@ -212,19 +218,21 @@ what each run recorded:
   answers included), its events and logs; replay a single task;
 - **Agents** - the model calls across runs: who was asked what, in which
   round, with what answer;
+- **Files** - every run's files, shown in place (images, PDFs, text, JSON),
+  with the task that wrote and the tasks that read each one;
 - **System** - workers, storage (Redis and the archive) and logs.
 
 The latest results, one opened as a JSON tree:
 
-![The results page of the web UI: the latest runs, one result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.2/docs/images/ui-results.png)
+![The results page of the web UI: the latest runs, one result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-results.png)
 
 A run's history - each version of its graph, why it was made, its hash:
 
-![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.2/docs/images/ui-history.png)
+![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-history.png)
 
 The model calls of its agents, round by round:
 
-![The model calls of a run's agents in the web UI: two agent loops, each round with its step and answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.2/docs/images/ui-agents.png)
+![The model calls of a run's agents in the web UI: two agent loops, each round with its step and answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.0/docs/images/ui-agents.png)
 
 ## Documentation
 
@@ -234,7 +242,7 @@ The model calls of its agents, round by round:
 | Workflows in Python | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
 | Patterns: join rules, map, loops, branching, planner, agent loop | [docs/patterns/](docs/README.md) |
 | Task types: `python`, `shell`, `http`, `ollama`, `openai`, `vllm`, `validation`, `json`, `pubmed`, `openalex`, `arxiv`, `crossref`, `academic` | [docs/handlers/](docs/README.md#handlers) |
-| Run history, replay, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
+| Run history, replay, files, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
 | Command line | [docs/cli.md](docs/cli.md) |
 | Everything | [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md) |
 
@@ -261,4 +269,4 @@ all of them.
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use and public research.
+[MIT](LICENSE).
