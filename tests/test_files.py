@@ -705,5 +705,13 @@ def test_the_literature_search_example_is_a_valid_workflow():
         example.MODEL = model
         _, errors, _ = aio.run(_check_workflow(example.literature_search.to_dict(example.TOPIC, 5, 4)))
         assert not errors, (model, errors)
-    assert example.lookup_url.fn({"title": "t", "doi": "10.48550/arxiv.2512.19769"}).endswith("doi:10.48550/arXiv.2512.19769")
-    assert example.lookup_url.fn({"title": "t", "arxiv": "arXiv:2508.02866"}).endswith("doi:10.48550/arXiv.2508.02866")
+    # candidates: duplicates merged by DOI or title, a published DOI before an arXiv one
+    state = {"steps": [
+        {"tool": "openalex_search", "input": "q", "result": [{"title": "PROV-AGENT: Unified", "doi": "10.1/pub"}]},
+        {"tool": "arxiv_search", "input": "q", "result": [{"title": "PROV-AGENT: unified", "doi": "10.48550/arxiv.1"}]},
+        {"tool": "done", "input": "ok"}]}
+    (c,) = example.candidates.fn(state)
+    assert c["id"] == "c01" and c["doi"] == "10.1/pub" and c["found_by"] == ["arxiv_search", "openalex_search"]
+    # picks only from the candidates: an unknown id is rejected, not added
+    selection = example.chosen.fn([c], {"picks": [{"id": "c01", "why": "a"}, {"id": "c07", "why": "b"}]})
+    assert [p["id"] for p in selection["picks"]] == ["c01"] and selection["rejected"][0]["reason"] == "not a candidate"

@@ -83,6 +83,12 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   UI (parent / child runs); replay of a chain from any link, reusing the
   earlier runs' results; failure, cancel and labels across the chain; the
   child as its own run (its own report, Agents tab) or inline.
+- **Budgets for agents and runs** - besides `max_rounds`: a token budget
+  (model tasks report their usage - prompt and completion tokens) and a cost
+  budget (a price per model in the endpoint's config), per `gz.agent` and per
+  run; when it is reached the agent stops like at `max_rounds` (`on_limit`),
+  recorded in the history and the report. Also visible in the UI: tokens per
+  run and per agent (the Agents tab counts them already).
 - **Export a run - with its files** - a run as one package to keep, send
   or open elsewhere: the definition, the history (versions, causes, hashes),
   each task's input, result and attempts, the report, and the files of the

@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
-A literature search agent: it searches OpenAlex, PubMed and arXiv, picks the
-most relevant publications and checks that each one exists - every search a
-step of the run.
+A literature search agent: it searches OpenAlex, PubMed, arXiv and Crossref,
+picks the most relevant of what it found, and every pick is checked - every
+search a step of the run.
 
     python examples/agentic/16_literature_search.py
     python examples/agentic/16_literature_search.py "provenance of LLM agent runs" -n 8 \\
         --model openai:gemini-3.5-flash
 
-1. search   - an agent (gz.agent): each round the model chooses a search - in
-              OpenAlex, PubMed (open access) or arXiv - or is done; each search
-              is a task of the run, with its query and its results
-2. pick     - the model picks the n most relevant from what the searches
-              returned, as JSON (checked against a schema)
-3. verify   - per pick: OpenAlex looked up (kept as a file), the title compared
-              - a model can misremember an identifier; only what is found counts
-4. found.md / found.json - the verified list, files of the run
+1. search      - an agent (gz.agent): each round the model chooses a search -
+                 OpenAlex, PubMed (open access), arXiv or Crossref - or is done;
+                 each search is a task of the run, with its query and results
+2. candidates  - every publication the searches returned, once: duplicates
+                 merged by DOI, else by title (a preprint and its published
+                 version too), numbered c01, c02, ... - deterministic
+3. pick        - the model picks n of the candidates by their id, with a reason
+                 (JSON, checked against a schema); chosen - an id that is not
+                 a candidate is rejected: the model cannot add a publication
+4. verify      - per pick: OpenAlex looked up (kept as a file), the title
+                 compared, the full abstract taken
+5. found.md / found.json - the picks, what was rejected, every search
 
 --model: ollama:<model> (default ollama:qwen3.5:4b, local), claude-cli:<model>
 (the Claude Code CLI, e.g. claude-cli:haiku) or openai:<model> - an
@@ -26,32 +30,29 @@ Needs: Gleitzeit running (`gleitzeit serve`), the model, internet access.
 """
 
 import argparse
-import json
 
 import gleitzeit as gz
 
 MODEL = "ollama:qwen3.5:4b"
 TOPIC = "agentic orchestration of LLM workflows, provenance and reproducibility of workflow runs"
 
-PICKS = {"type": "object", "required": ["publications"], "additionalProperties": False,
-         "properties": {"publications": {"type": "array", "minItems": 1, "items": {
-             "type": "object", "required": ["title", "why"],
-             "properties": {"title": {"type": "string"}, "doi": {"type": ["string", "null"]},
-                            "pmcid": {"type": ["string", "null"]}, "arxiv": {"type": ["string", "null"]},
-                            "year": {"type": ["integer", "string", "null"]}, "why": {"type": "string"}}}}}}
+PICKS = {"type": "object", "required": ["picks"], "additionalProperties": False,
+         "properties": {"picks": {"type": "array", "minItems": 1, "items": {
+             "type": "object", "required": ["id", "why"], "additionalProperties": False,
+             "properties": {"id": {"type": "string", "pattern": "^c[0-9]+$"}, "why": {"type": "string"}}}}}}
 
 
 # ---------------------------------------------------------------- the tools: each call is a task of the run
 
 @gz.task
-def openalex_search(query: str) -> str:
+def openalex_search(query: str) -> list:
     """Search scholarly works in OpenAlex. Returns up to 8: title, year, venue, DOI, citations, abstract start."""
     import json
     import urllib.parse
     import urllib.request
     url = "https://api.openalex.org/works?per-page=8&search=" + urllib.parse.quote(query)
-    request = urllib.request.Request(url, headers={"User-Agent": "gleitzeit-example"})
-    data = json.load(urllib.request.urlopen(request, timeout=30))
+    data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "gleitzeit-example"}),
+                                            timeout=30))
     out = []
     for w in data.get("results", []):
         inverted = w.get("abstract_inverted_index") or {}
@@ -60,11 +61,11 @@ def openalex_search(query: str) -> str:
                     "venue": ((w.get("primary_location") or {}).get("source") or {}).get("display_name"),
                     "doi": (w.get("doi") or "").replace("https://doi.org/", "") or None,
                     "cited_by": w.get("cited_by_count"), "abstract": abstract[:250]})
-    return json.dumps(out, ensure_ascii=False)
+    return out
 
 
 @gz.task
-def pubmed_search(query: str) -> str:
+def pubmed_search(query: str) -> list:
     """Search PubMed, the open-access subset of PMC. Returns up to 8: PMID, title, journal, year, DOI, PMC id."""
     import json
     import urllib.parse
@@ -75,21 +76,20 @@ def pubmed_search(query: str) -> str:
     pmids = get(f"{base}/esearch.fcgi?db=pubmed&retmode=json&retmax=8&tool=gleitzeit&term={term}")
     pmids = pmids.get("esearchresult", {}).get("idlist", [])
     if not pmids:
-        return "[]"
+        return []
     summary = get(f"{base}/esummary.fcgi?db=pubmed&retmode=json&tool=gleitzeit&id={','.join(pmids)}")
     out = []
     for pmid in summary.get("result", {}).get("uids", []):
         doc = summary["result"][pmid]
         ids = {a.get("idtype"): a.get("value") for a in doc.get("articleids", [])}
-        out.append({"pmid": pmid, "title": doc.get("title"), "journal": doc.get("fulljournalname"),
+        out.append({"pmid": pmid, "title": doc.get("title"), "venue": doc.get("fulljournalname"),
                     "year": (doc.get("pubdate") or "")[:4], "doi": ids.get("doi"), "pmcid": ids.get("pmc")})
-    return json.dumps(out, ensure_ascii=False)
+    return out
 
 
 @gz.task
-def arxiv_search(query: str) -> str:
+def arxiv_search(query: str) -> list:
     """Search arXiv preprints. Returns up to 8: arXiv id, title, year, summary start."""
-    import json
     import urllib.parse
     import urllib.request
     import xml.etree.ElementTree as ET
@@ -98,27 +98,99 @@ def arxiv_search(query: str) -> str:
     feed = ET.fromstring(urllib.request.urlopen(url, timeout=30).read())
     out = []
     for e in feed.findall("a:entry", ns):
-        out.append({"arxiv": e.findtext("a:id", "", ns).rsplit("/abs/", 1)[-1].split("v")[0],
-                    "title": " ".join(e.findtext("a:title", "", ns).split()),
+        arxiv = e.findtext("a:id", "", ns).rsplit("/abs/", 1)[-1].split("v")[0]
+        out.append({"arxiv": arxiv, "doi": f"10.48550/arxiv.{arxiv}",
+                    "title": " ".join(e.findtext("a:title", "", ns).split()), "venue": "arXiv",
                     "year": e.findtext("a:published", "", ns)[:4],
-                    "summary": " ".join(e.findtext("a:summary", "", ns).split())[:250]})
-    return json.dumps(out, ensure_ascii=False)
+                    "abstract": " ".join(e.findtext("a:summary", "", ns).split())[:250]})
+    return out
+
+
+@gz.task
+def crossref_search(query: str) -> list:
+    """Search Crossref (journal articles, proceedings, books by DOI). Returns up to 8: title, year, venue, DOI, abstract start."""
+    import json
+    import re
+    import urllib.parse
+    import urllib.request
+    url = "https://api.crossref.org/works?rows=8&query=" + urllib.parse.quote(query)
+    data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "gleitzeit-example"}),
+                                            timeout=30))
+    out = []
+    for w in data.get("message", {}).get("items", []):
+        year = ((w.get("issued") or {}).get("date-parts") or [[None]])[0][0]
+        out.append({"title": (w.get("title") or [""])[0], "year": year, "venue": (w.get("container-title") or [""])[0],
+                    "doi": w.get("DOI"), "abstract": re.sub(r"<[^>]+>", "", w.get("abstract") or "")[:250]})
+    return out
 
 
 # ---------------------------------------------------------------- plain Python steps
 
 @gz.task
-def lookup_url(pick):
-    """Where OpenAlex has the pick: by DOI, PMC id or arXiv id, else by its title."""
+def candidates(state):
+    """Every publication the searches returned, once - merged by DOI, else by
+    title (a preprint and its published version too) - numbered c01, c02, ...
+    with the tools that found it."""
     import re
+    title_key = lambda t: " ".join(re.findall(r"[a-z0-9]+", (t or "").lower()))     # noqa: E731
+    merged, by_doi, by_title = [], {}, {}
+    for step in state["steps"]:
+        if step["tool"] in ("done", "invalid") or not isinstance(step.get("result"), list):
+            continue
+        for found in step["result"]:
+            if not found.get("title"):
+                continue
+            doi = (found.get("doi") or "").lower() or None
+            entry = by_doi.get(doi) if doi else None
+            entry = entry or by_title.get(title_key(found["title"]))
+            if entry is None:
+                entry = {"title": found["title"], "found_by": []}
+                merged.append(entry)
+            for key in ("year", "venue", "pmid", "pmcid", "arxiv", "abstract", "cited_by"):
+                if found.get(key) and not entry.get(key):
+                    entry[key] = found[key]
+            # a published DOI before an arXiv one
+            if doi and (not entry.get("doi") or entry["doi"].startswith("10.48550/") and not doi.startswith("10.48550/")):
+                entry["doi"] = doi
+            entry["found_by"] = sorted(set(entry["found_by"]) | {step["tool"]})
+            if doi:
+                by_doi[doi] = entry
+            by_title[title_key(found["title"])] = entry
+    for i, entry in enumerate(merged, 1):
+        entry["id"] = f"c{i:02d}"
+    return merged
+
+
+@gz.task
+def pick_prompt(topic, n, found):
+    """The candidates as a numbered list for the model."""
+    lines = [f"{c['id']}: {c['title']} ({c.get('year') or '?'}, {c.get('venue') or '?'})"
+             + (f" - {c['abstract'][:200]}" if c.get("abstract") else "") for c in found]
+    return (f"Pick the {n} publications most relevant to: {topic}\n\nChoose only from these candidates, by "
+            'their id. Answer with JSON only: {"picks": [{"id": "c07", "why": "one sentence"}, ...]}\n\n'
+            + "\n".join(lines))
+
+
+@gz.task
+def chosen(found, picks):
+    """The picks resolved to candidates; an id that is not one is rejected."""
+    by_id = {c["id"]: c for c in found}
+    out, rejected = [], []
+    for p in picks["picks"]:
+        if p["id"] in by_id and p["id"] not in {c["id"] for c in out}:
+            out.append({**by_id[p["id"]], "why": p["why"]})
+        else:
+            rejected.append({"id": p["id"], "why": p["why"], "reason": "not a candidate" if p["id"] not in by_id
+                             else "picked twice"})
+    return {"picks": out, "rejected": rejected}
+
+
+@gz.task
+def lookup_url(pick):
+    """Where OpenAlex has the pick: by DOI, else by PMC id, else by its title."""
     import urllib.parse
-    doi = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", (pick.get("doi") or "").strip(), flags=re.I)
-    arxiv_id = pick.get("arxiv") or (doi if "arxiv" in doi.lower() else "")     # arXiv:2508.02866, 10.48550/arxiv.X
-    arxiv = re.search(r"(\d{4}\.\d{4,5})", arxiv_id or "")
-    if arxiv:
-        return f"https://api.openalex.org/works/doi:10.48550/arXiv.{arxiv.group(1)}"
-    if doi:
-        return f"https://api.openalex.org/works/doi:{doi}"
+    if pick.get("doi"):
+        return f"https://api.openalex.org/works/doi:{pick['doi']}"
     if pick.get("pmcid"):
         return f"https://api.openalex.org/works/pmcid:{pick['pmcid']}"
     return "https://api.openalex.org/works?per-page=1&search=" + urllib.parse.quote(pick["title"])
@@ -126,7 +198,8 @@ def lookup_url(pick):
 
 @gz.task
 def compare(pick):
-    """OpenAlex's answer (lookup/openalex.json) against the pick: found, and the same title?"""
+    """OpenAlex's answer (lookup/openalex.json) against the pick: found, the same
+    title? Its full abstract and metadata."""
     import json
     import re
     with open(input_files[0], encoding="utf-8") as f:
@@ -134,44 +207,48 @@ def compare(pick):
     work = (answer.get("results") or [None])[0] if "results" in answer else answer
     words = lambda s: set(re.findall(r"[a-z0-9]+", (s or "").lower()))           # noqa: E731
     if not work or not work.get("title"):
-        return {**pick, "verified": False, "reason": "not found"}
+        return {**pick, "verified": False, "reason": "not found in OpenAlex"}
     overlap = len(words(pick["title"]) & words(work["title"])) / max(1, len(words(pick["title"])))
+    inverted = work.get("abstract_inverted_index") or {}
+    abstract = " ".join(word for _, word in sorted((i, k) for k, v in inverted.items() for i in v))
     return {**pick, "verified": overlap >= 0.85, "reason": f"title overlap {overlap:.2f}",
-            "found_title": work["title"], "year": work.get("publication_year"),
+            "title": work["title"], "year": work.get("publication_year") or pick.get("year"),
             "doi": (work.get("doi") or "").replace("https://doi.org/", "") or pick.get("doi"),
-            "venue": ((work.get("primary_location") or {}).get("source") or {}).get("display_name")}
+            "venue": ((work.get("primary_location") or {}).get("source") or {}).get("display_name") or pick.get("venue"),
+            "authors": [a["author"]["display_name"] for a in work.get("authorships", []) if a.get("author")],
+            "abstract": abstract or pick.get("abstract")}
 
 
 @gz.task
-def report(topic, searches, checked):
-    """found.md and found.json - the verified publications, and what was searched."""
+def report(topic, state, found, selection, checked):
+    """found.md and found.json - the picks, what was rejected, every search."""
     import json
     import os
+    searches = [{"tool": s["tool"], "input": s["input"], "results": len(s["result"]) if isinstance(s.get("result"), list) else 0}
+                for s in state["steps"] if s["tool"] not in ("done", "invalid")]
     kept = [c for c in checked if c and c.get("verified")]
-    lines = [f"# Publications on: {topic}", "",
-             f"{len(kept)} of {len(checked)} picks verified; {len(searches)} searches.", "",
-             "| Title | Year | Venue | Identifier | Why |", "|---|---|---|---|---|"]
-    for c in kept:
-        ident = c.get("doi") or c.get("pmcid") or (f"arXiv:{c['arxiv']}" if c.get("arxiv") else "")
-        lines.append(f"| {c['found_title']} | {c.get('year') or ''} | {c.get('venue') or ''} | {ident} | {c['why']} |")
     dropped = [c for c in checked if c and not c.get("verified")]
+    returned = sum(s["results"] for s in searches)
+    lines = [f"# Publications on: {topic}", "",
+             f"{len(searches)} searches returned {returned} results - {len(found)} different publications "
+             f"(the rest duplicates); {len(selection['picks'])} picked, {len(kept)} verified.", "",
+             "| Title | Year | Venue | DOI | Found by | Why |", "|---|---|---|---|---|---|"]
+    for c in kept:
+        lines.append(f"| {c['title']} | {c.get('year') or ''} | {c.get('venue') or ''} | {c.get('doi') or ''} "
+                     f"| {', '.join(t.replace('_search', '') for t in c['found_by'])} | {c['why']} |")
     if dropped:
-        lines += ["", "Not verified:", *[f"- {c['title']} ({c['reason']})" for c in dropped]]
-    lines += ["", "Searches:", *[f"- {s['tool']}: {s['input']}" for s in searches]]
+        lines += ["", "Picked, not verified:", *[f"- {c['title']} ({c['reason']})" for c in dropped]]
+    if selection["rejected"]:
+        lines += ["", "Rejected picks:", *[f"- {r['id']}: {r['reason']}" for r in selection["rejected"]]]
+    lines += ["", "Searches:", *[f"- {s['tool']}: {s['input']} ({s['results']})" for s in searches]]
     with open(os.path.join(output_dir, "found.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     with open(os.path.join(output_dir, "found.json"), "w", encoding="utf-8") as f:
-        json.dump({"topic": topic, "publications": kept, "not_verified": dropped, "searches": searches},
-                  f, ensure_ascii=False, indent=2)
-    return {"verified": len(kept), "picked": len(checked), "searches": len(searches),
-            "publications": [{"title": c["found_title"], "year": c.get("year"),
-                              "id": c.get("doi") or c.get("pmcid") or c.get("arxiv")} for c in kept]}
-
-
-@gz.task
-def searches_of(state):
-    """The searches the agent made - tool and query."""
-    return [{"tool": s["tool"], "input": s["input"]} for s in state["steps"] if s["tool"] not in ("done", "invalid")]
+        json.dump({"topic": topic, "publications": kept, "not_verified": dropped, "rejected": selection["rejected"],
+                   "candidates": len(found), "searches": searches}, f, ensure_ascii=False, indent=2)
+    return {"searches": len(searches), "results": returned, "candidates": len(found),
+            "picked": len(selection["picks"]), "rejected": len(selection["rejected"]), "verified": len(kept),
+            "publications": [{"title": c["title"], "year": c.get("year"), "doi": c.get("doi")} for c in kept]}
 
 
 # ---------------------------------------------------------------- the workflow
@@ -190,9 +267,9 @@ def ask(text, name, as_json=False):
 def scout(state):
     """One round: the model chooses the next search - or is done."""
     return ask("You search for scholarly publications on the question in the state below, with the tools listed "
-               "there. Use different queries and all three tools; stop when you have about 25 good candidates. "
-               'Reply with exactly one JSON object and nothing else: {"tool": "<a tool name>" | "done", '
-               '"input": "<the search query>"} - with "done", "input" is a one-line summary.\n\n'
+               "there. Use different queries and several tools; stop when the searches have returned about 30 "
+               'relevant publications. Reply with exactly one JSON object and nothing else: {"tool": "<a tool '
+               'name>" | "done", "input": "<the search query>"} - with "done", "input" is a one-line summary.\n\n'
                f"State (question, tools, searches so far with their results):\n{state}", "decide")
 
 
@@ -206,16 +283,14 @@ def verify(pick):
 
 @gz.workflow
 def literature_search(topic, n=10, rounds=12):
-    found = gz.agent(scout, tools=[openalex_search, pubmed_search, arxiv_search],
+    found = gz.agent(scout, tools=[openalex_search, pubmed_search, arxiv_search, crossref_search],
                      question=f"Find publications on: {topic}", max_rounds=rounds, name="search")
-    picked = ask(f"From the search results below, pick the {n} publications most relevant to: {topic}. "
-                 "Take titles and identifiers (doi, pmcid, arxiv) exactly as the results give them - never "
-                 'add one. Answer with JSON only: {"publications": [{"title": "...", "doi": "... or null", '
-                 '"pmcid": "... or null", "arxiv": "... or null", "year": ..., "why": "one sentence"}]}\n\n'
-                 f"Search results:\n{found['steps']}", "pick", as_json=True)
-    picks = gz.validate_json(picked.json, PICKS, name="picks")
-    checked = gz.map(verify, picks.json.publications, join="all_done", name="verified")
-    return report(topic, searches_of(found), checked)
+    pool = candidates(found)
+    answer = ask(pick_prompt(topic, n, pool), "pick", as_json=True)
+    picks = gz.validate_json(answer.json, PICKS, name="picks")
+    selection = chosen(pool, picks.json)
+    checked = gz.map(verify, selection.picks, join="all_done", name="verified")
+    return report(topic, found, pool, selection, checked)
 
 
 if __name__ == "__main__":
@@ -228,8 +303,9 @@ if __name__ == "__main__":
     MODEL = args.model
     run = literature_search.run(args.topic, args.n, args.rounds, timeout=1800)
     print(run.status, run.workflow_id)
-    result = run.result or {}
-    print(f"{result.get('verified')} of {result.get('picked')} picks verified, {result.get('searches')} searches")
-    for p in result.get("publications", []):
-        print(f"  {p['year']}  {p['title'][:90]}  ({p['id']})")
+    r = run.result or {}
+    print(f"{r.get('searches')} searches, {r.get('results')} results, {r.get('candidates')} different publications; "
+          f"{r.get('picked')} picked, {r.get('rejected')} rejected, {r.get('verified')} verified")
+    for p in r.get("publications", []):
+        print(f"  {p['year']}  {p['title'][:90]}  ({p['doi']})")
     print(f"\nhttp://localhost:8004/workflows/{run.workflow_id}#files")

@@ -31,9 +31,10 @@
   the record). [docs/handlers/pubmed.md](docs/handlers/pubmed.md)
 - **Example: literature search**
   ([examples/agentic/16_literature_search.py](examples/agentic/16_literature_search.py)):
-  an agent searches OpenAlex, PubMed and arXiv with `@gz.task` tools (each
-  search a task of the run), picks the most relevant, and each pick is
-  verified in OpenAlex.
+  an agent searches OpenAlex, PubMed, arXiv and Crossref with `@gz.task`
+  tools (each search a task of the run); the results merged into candidates
+  (duplicates by DOI or title), the model picks among them by id (it cannot
+  add one), each pick verified in OpenAlex.
 - **Example: image classification**
   ([examples/agentic/15_image_classification.py](examples/agentic/15_image_classification.py)):
   photos downloaded as files of the run, labelled by a local vision model in a

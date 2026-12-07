@@ -474,6 +474,14 @@ Notes so far (Claude):
   with what a real workflow needs (`extract`, `classify`).
 - A fair point against the spine script: its `MODEL` is a global changed by
   a flag; as a workflow parameter it would be in the record as input.
+- From a second review (example 16, the literature search): `gz.agent(model=,
+  tools=, question=)` without a `decide` function (the prompt for choosing a
+  tool built in - with `gz.model`); `gz.llm(prompt, model=, schema=)` as in
+  point 1; a library of ready-made tools (`gleitzeit.tools.openalex.search`,
+  `pubmed.search`, `arxiv.search`, Crossref, Semantic Scholar) - the tools of
+  example 16 and the PubMed handler are most of it. Two flagship examples
+  kept apart: the deterministic, systematic retrieval (the spine workflow)
+  and the exploratory, agentic discovery (example 16).
 - A possible order, if taken: `gz.model` (section 1) -> `ctx` -> name scopes
   / `@gz.component` -> `gz.extract` and `gz.classify`, the spine workflow
   rewritten with its lines counted before and after.
