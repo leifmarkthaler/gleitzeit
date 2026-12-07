@@ -645,3 +645,19 @@ async def test_a_replay_that_reuses_a_single_task_map_reads_its_items_files_by_t
         status, tasks = await finish(c, replay["workflow_id"])
         assert status == "completed", tasks["after"]
         assert await c.get_task_result(tasks["after"]["task_id"], replay["workflow_id"]) == ["again", "x", "y"]
+
+
+@pytest.mark.api
+async def test_files_of_a_map_without_items_are_none_not_an_error():
+    from conftest import API_URL
+    from gleitzeit.client import GleitzeitClient
+    from test_e2e import finish
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "files-empty-map", "tasks": [
+            {"name": "items", "type": "python", "params": {"code": "result = []"}},
+            {"name": "made", "type": "python", "depends_on": ["items"], "map": "${items}", "params": {
+                "code": "import os\nopen(os.path.join(output_dir, 'x.txt'), 'w').write('x')\nresult = 1"}},
+            {"name": "after", "type": "python", "depends_on": ["made"],
+             "params": {"files": ["made/*.txt"], "code": "result = len(input_files)"}}]})).workflow_id
+        status, tasks = await finish(c, wf)
+    assert status == "completed" and tasks["after"]["result"] == 0

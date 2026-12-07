@@ -295,6 +295,12 @@ async def resolve_inputs(redis, workflow_id: str, task_id: str, value: Any) -> L
             candidates = await _in_original(redis, graph, workflow_id, task_id, source) or candidates
         if not candidates:
             raise ValueError(f"{spec!r} - no task '{source}' before this one")
+        # a map that ran with no items has no files - nothing to read, not a mistake
+        empty_maps = {t["id"] for t in tasks if ("map" in t or t.get("type") == "map")
+                      and not any(x.get("template") == t["id"] for x in graph.tasks)}
+        if tasks and all(t["id"] in empty_maps for t in tasks) and \
+                not any(records_of({"files": raw}) for _, raw in candidates):
+            continue
         matched, available = 0, []
         for key, raw in candidates:
             for record in records_of({"files": raw}):

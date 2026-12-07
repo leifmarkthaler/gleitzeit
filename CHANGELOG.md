@@ -51,6 +51,8 @@
   items are not part of the replay; their files are now taken from the
   original run's items (live or archived).
 - A file pattern without a match says which files the task has.
+- Files of a map that ran with no items are none - not an error (a step after
+  it read `files: ["texts/paper.json"]` and failed when no item was there).
 - Cancelling a run reported too few cancelled tasks (12 open, "3 cancelled"):
   they were counted after the cancel went out, while the worker was already
   cancelling them.

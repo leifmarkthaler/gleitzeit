@@ -84,7 +84,8 @@ print(download.run("https://www.python.org/static/img/python-logo.png").result)
   (the files of all its items), or a map body's task: inside a map item that
   item's (`make` in item 3 is `make[3]`), after the map all items' -
   `make[0]/item.txt`, `make[1]/item.txt`, ...
-- A pattern that matches no stored file fails the task at once (not retried);
+- A pattern that matches no stored file fails the task at once (not retried) -
+  except for a map that ran with no items: it has no files, the task gets none;
   the storage not reachable is retried.
 - What a task read is recorded with it (`input_files`: task, name, SHA-256);
   the Files tab shows who read each file (*Read by*).
