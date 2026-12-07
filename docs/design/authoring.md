@@ -98,36 +98,68 @@ its own. Two ways, the same behaviour - pick what reads better to you:
 
 | | the template way | the pydantic way |
 |---|---|---|
-| the answer's shape | a JSON example in the prompt text - visible, verbose | a pydantic class; the shape is generated and appended to the prompt |
-| the rules | `checks=[...]` - plain functions on the parsed answer | validators in the class |
+| the answer's shape | `expect=` - a plain dict of types | a pydantic class |
+| the rules | `checks=[...]` - `gz.checks` and plain functions | validators in the class |
 | example | `step2_templates.py` | `step2_schemas.py` |
 
-Both: run on the worker; an answer that does not pass is repaired (the model
-gets the messages); `on_invalid=`; every attempt in the record. Mixing is
+Both: the shape appended to the prompt (as a JSON example), checked on the
+worker; an answer that does not pass is repaired (the model gets all the
+messages at once); `on_invalid=`; every attempt in the record. Mixing is
 fine - `returns=Model, checks=[...]` runs the class first, then the
-functions.
+functions. A rule for one text (below: `allowed_placeholders`) works in
+both - `checks.each_text(rule)` here, `AfterValidator(rule)` there.
 
-### The template way - checks as plain functions
+### The template way - `expect=` and `checks=`
 
 ```python
-def all_sections(phrases):
-    missing = [key for key in SECTIONS if not phrases.get(key)]
-    if missing:
-        raise ValueError(f"Abschnitte fehlen oder sind leer: {', '.join(missing)}")
+PHRASES = {
+    "op_bezeichnung": {"kurz": str, "ausfuehrlich": str, "en": str},
+    "op_bericht": [str],
+    "procedere": [str],
+    # ... the other sections
+}
+PHRASE_RULES = [
+    checks.length("op_bericht", 2, 3),
+    checks.length("procedere", 3, 6),
+    checks.each_text(allowed_placeholders),          # our own rule, one text at a time
+]
 
-write = model.prompt("""
-    ...
-    Antworte NUR mit JSON: {{"op_bezeichnung": {{...}}, "op_bericht": ["..."], ...}}
-    """, returns="json", checks=[all_sections, allowed_placeholders_only])
+VERDICT = {"approved": bool, "fixes": gz.optional([str])}
+VERDICT_RULES = [checks.required_if("fixes", approved=False)]
+
+write    = model.prompt("""...""", expect=PHRASES, checks=PHRASE_RULES)
+critique = model.prompt("""...""", expect=VERDICT, checks=VERDICT_RULES)
 ```
 
-- A check gets the parsed answer and raises `ValueError` with a message when
-  something is wrong - nothing to return, no Gleitzeit in it, testable on
-  its own. Several checks: all run, all messages go to the repair.
-- Shipped to the worker like `@gz.task` functions, with the functions and
-  constants they use (`SECTIONS`, `texts`).
-- Fields of the result are not known at build time (no schema) -
-  `verdict.aproved` is found when the run runs. The price of the light way.
+Three layers - so that only the domain rule is code of one's own:
+
+1. **`expect=` - the shape as data.** Types (`str`, `int`, `float`, `bool`),
+   lists (`[str]`), nested dicts. Every key required and not empty unless
+   `gz.optional(...)`. Turned into a JSON Schema - the same mechanism as
+   YAML's `returns: {schema: ...}`; the shape goes into the prompt, so the
+   prompt text says what to write, not how the JSON looks.
+2. **`gz.checks` - a small standard library** of what every workflow needs:
+   `length(field, low, high)`, `one_of(field, values)`,
+   `required_if(field, **when)`, `matches(field, pattern)`,
+   `each_text(rule)`, `no_urls`, `max_words(n)`. Each an ordinary function
+   that returns an ordinary function - short enough to read; deliberately
+   small, no domain rules in it.
+3. **Rules of one's own** - plain functions raising `ValueError` with a
+   message; a rule for one text is the easiest to write and to test, and
+   `each_text` applies it to every text in the answer.
+
+Rules run after the shape passed (they may assume it); all messages of one
+answer go to the repair together.
+
+### Reuse across workflows
+
+Rules (and prompts) one uses in several workflows live in a module of one's
+own (`medtext/checks.py`) and are imported. Gleitzeit ships what a
+definition uses to the worker - **content-addressed, with the definition**:
+the run's record says which version of the rules was used, and a replay uses
+exactly that version, even when the module changed since. A module the
+worker should import instead (installed there) is named as such; something
+neither shippable nor installed is reported at build time.
 
 ### The pydantic way - schemas
 
@@ -325,10 +357,12 @@ on the workers; every invalid answer and its repair in the record.
 1. `extract: json` on model and shell tasks (server side, YAML too).
 2. `gz.model(...)`, `model.prompt(template, returns="text" | "json", **bound)`
    and the function form; `model.use`; `run(labels=)` - builder only.
-3. Checks on a step's answer: `checks=[...]` (plain functions) and
-   `returns=Model` (pydantic) - shipped as source, run on the worker, repair
-   with the messages, `on_invalid`; for schemas the shape appended to the
-   prompt and fields known at build time; JSON Schema for YAML.
+3. Checks on a step's answer: `expect=` (a dict of types), `gz.checks`,
+   `checks=[...]` (plain functions) and `returns=Model` (pydantic) - shipped
+   as source (content-addressed, the version in the record), run on the
+   worker, repair with the messages, `on_invalid`; the shape appended to the
+   prompt; fields known at build time (schemas and `expect=`); JSON Schema
+   for YAML.
 4. Conditions on references, `when=` / `unless=`, `.or_else()`.
 5. `@gz.for_each`, `@gz.repeat`, `gz.stop_when`.
 6. `gz.refine`, then the other patterns (vote, debate, route).
@@ -343,6 +377,13 @@ Each step is useful on its own and keeps today's API.
   (2026-12-07): yes - it reads top to bottom; one sentence in the docs.
 - **`returns="json"` / a schema - the result is the data, or `{text, data}`?**
   The data; the raw answer stays in the step's record for the audit.
+- **`gz.checks` - how big?** Small: only what is not about a domain
+  (lengths, choices, conditional fields, patterns, per text). Domain rules
+  (placeholders, medical terms) stay in the user's code - a library of
+  them would never fit anyone's domain.
+- **The language of the messages** - they go to the model for the repair.
+  `gz.checks` speaks English (models handle it in any prompt language); a
+  rule of one's own speaks whatever it raises.
 - **Two ways for checks - one too many?** No: the template way is what many
   start with (the prompt shows everything), the pydantic way what grows
   with a project; both are a few lines in the builder over the same
