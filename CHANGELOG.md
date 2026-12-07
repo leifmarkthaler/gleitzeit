@@ -14,6 +14,15 @@
   Files tab on each run, images, PDFs, text and JSON shown in place. A replay that reuses a task reuses its files.
   [files](docs/features/files.md)
 
+### Fixed
+
+- A run whose only failure was absorbed (`optional: true`, a join rule) could
+  end `failed` instead of `completed_with_failures`: the task is marked failed
+  before its failure is processed, and the reconciliation counted it in
+  between. A failure not processed yet now counts as in flight (120 s at most).
+- The event stream (`/ws/events`) could send a run's event before
+  `connected`; the client now waits for the confirmations by type.
+
 ## 0.4.2
 
 Found by using Gleitzeit for a real task - downloading papers from PubMed and
