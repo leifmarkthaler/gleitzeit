@@ -9,7 +9,7 @@ Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
 transparency. (It supports audits; it is not a certified compliance product.)
 
-**Version** 0.4.1 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use and public research
+**Version** 0.4.2 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use and public research
 
 ---
 
@@ -127,7 +127,7 @@ Docker only (Gleitzeit, Redis and an S3 archive in containers; prints the
 URLs and the API token):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.4.1/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.4.2/scripts/install-docker.sh | sh
 ```
 
 ## Quick start
@@ -216,15 +216,15 @@ what each run recorded:
 
 The latest results, one opened as a JSON tree:
 
-![The results page of the web UI: the latest runs, one result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.1/docs/images/ui-results.png)
+![The results page of the web UI: the latest runs, one result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.2/docs/images/ui-results.png)
 
 A run's history - each version of its graph, why it was made, its hash:
 
-![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.1/docs/images/ui-history.png)
+![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.2/docs/images/ui-history.png)
 
 The model calls of its agents, round by round:
 
-![The model calls of a run's agents in the web UI: two agent loops, each round with its step and answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.1/docs/images/ui-agents.png)
+![The model calls of a run's agents in the web UI: two agent loops, each round with its step and answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.4.2/docs/images/ui-agents.png)
 
 ## Documentation
 

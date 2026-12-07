@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
+
+Found by using Gleitzeit for a real task - downloading papers from PubMed and
+extracting what they say with Claude Haiku and a small local model. Replays
+reuse what did not change down to the single item of a map, see changed map
+and loop bodies and fill the gaps a tolerant map left. Model endpoints get a
+limit shared by all workers (`max_concurrent`, `rate_limit`), and a busy local
+model is no longer taken for a failed one. Every run's report lists what
+stands out in it - without a model - and the lists show it. Workers come back
+after a failed restart and start without a 30 s DNS wait; the lists are fast
+with many runs; the test suite runs in parallel and cleans up after itself
+(11 min -> 1 min 20 s).
 
 ### Added
 
