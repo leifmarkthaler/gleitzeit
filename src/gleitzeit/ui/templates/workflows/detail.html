@@ -494,9 +494,17 @@ async function loadFiles() {
                 `<a href="${fileUrl(f)}" target="_blank" rel="noopener" title="Open in a new tab" onclick="event.stopPropagation()">↗</a>
                  <a href="${fileUrl(f, true)}" title="Download" onclick="event.stopPropagation()">⤓</a>`}</td></tr>`).join('')}
         </tbody></table><div id="rd-file-preview"></div>`;
-    panel.querySelectorAll('.rd-file-row').forEach(row => row.addEventListener('click', () => {
-        panel.querySelectorAll('.rd-file-row').forEach(r => r.classList.toggle('active', r === row));
-        showFilePreview(document.getElementById('rd-file-preview'), FILES[+row.dataset.file]);
+    // a file opens below the list; clicking it again (or Close) closes it
+    const rows = () => panel.querySelectorAll('.rd-file-row');
+    const close = () => {
+        document.getElementById('rd-file-preview').replaceWith(Object.assign(document.createElement('div'), {id: 'rd-file-preview'}));
+        rows().forEach(r => r.classList.remove('active'));
+    };
+    rows().forEach(row => row.addEventListener('click', () => {
+        if (row.classList.contains('active')) { close(); return; }
+        close();                                                    // a fresh box - no listeners of the last file
+        row.classList.add('active');
+        showFilePreview(document.getElementById('rd-file-preview'), FILES[+row.dataset.file], undefined, close);
     }));
 }
 

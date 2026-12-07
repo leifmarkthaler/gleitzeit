@@ -112,7 +112,7 @@ function render() {
 
 function fillDetail(f) {
     const cell = document.querySelector(`tr.fl-detail[data-detail="${CSS.escape(keyOf(f))}"] > td`);
-    if (cell && !cell.dataset.filled) { cell.dataset.filled = '1'; showFilePreview(cell, f, f.name); }
+    if (cell && !cell.dataset.filled) { cell.dataset.filled = '1'; showFilePreview(cell, f, f.name, () => toggle(keyOf(f))); }
 }
 
 function toggle(k) {

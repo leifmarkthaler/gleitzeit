@@ -274,4 +274,6 @@ body.embedded .gz-tools { top: 0; }
 .gz-file-code { color: #8b5cf6; }
 .gz-file-text { color: #3b82f6; }
 .gz-file-archive { color: #a16207; }
+.rd-file-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.rd-file-head .rd-file-title { margin-right: auto; }
 

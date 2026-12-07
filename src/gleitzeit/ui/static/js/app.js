@@ -495,8 +495,12 @@ const fileUrl = (f, download = false) =>
     `/files/${encodeURIComponent(f.sha256)}?name=${encodeURIComponent(f.name)}${download ? '&download=true' : ''}`;
 
 // a file shown in place: an image, a PDF, text / CSV / XML / JSON (as text or a tree)
-async function showFilePreview(box, f, title = `${f.task} · ${f.name}`) {
-    const head = `<h3 class="rd-file-title">${esc(title)}</h3>`;
+async function showFilePreview(box, f, title = `${f.task} · ${f.name}`, onClose = null) {
+    const head = `<div class="rd-file-head"><h3 class="rd-file-title">${esc(title)}</h3>${onClose ?
+        '<button class="btn btn-secondary btn-sm rd-file-close" title="Close the preview">Close</button>' : ''}</div>`;
+    if (onClose) box.addEventListener('click', event => {
+        if (event.target.closest('.rd-file-close')) onClose();
+    });
     if (f.stored === false) { box.innerHTML = `${head}<p class="rd-muted">Not stored: ${esc(f.reason || '')}</p>`; return; }
     const url = fileUrl(f), mime = f.mime || '';
     if (mime.startsWith('image/')) {
