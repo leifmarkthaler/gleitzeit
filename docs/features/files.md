@@ -47,10 +47,16 @@ def render(letter):
 
 Each file is stored once by its SHA-256 - however many runs or tasks have it -
 in the archive's storage: a folder (`archive.path`, `files/sha256/...`) or an
-S3-compatible store (RustFS, MinIO, AWS S3). With S3 the files are central:
-any machine of the cluster can read them. Without an archive: a local folder
-(`~/.gleitzeit/files`). A file above 200 MB is recorded (name, size) but not
-stored.
+S3-compatible store (RustFS, MinIO, AWS S3) - one place, also when archiving
+runs is turned off (`archive.enabled: false`). A file above 200 MB is recorded
+(name, size) but not stored.
+
+**Several machines need S3.** A worker stores the files of its tasks where its
+archive settings say: with a folder on a worker on another machine, they land
+on that machine's disk, where the API cannot read them. Give every machine the
+same S3 archive (`archive.backend: s3`, e.g. RustFS - the Docker install has
+one). A task worker whose Redis is on another host but whose archive is a
+local folder warns about this when it starts.
 
 The task's state keeps the records: `{name, sha256, size, mime, stored}`. A
 replay that reuses a task reuses its files too (they are references by hash);

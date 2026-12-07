@@ -157,3 +157,30 @@ async def test_a_replay_that_reuses_a_task_keeps_its_files():
             await asyncio.sleep(0.25)
         same = lambda files: {key: (f["sha256"], f["size"]) for key, f in files.items()}   # noqa: E731
         assert same(await _files(c, replay["workflow_id"])) == same(await _files(c, wf))
+
+
+# ---------------------------------------------------------------- one place
+
+def test_files_go_to_the_archive_path_also_when_archiving_is_off(tmp_path, monkeypatch):
+    from gleitzeit.core import archive
+    monkeypatch.setattr(run_files, "_store", None)
+    monkeypatch.setattr(archive, "archive_settings",
+                        lambda config=None: {"enabled": False, "backend": "filesystem", "path": str(tmp_path / "a")})
+    monkeypatch.setattr(run_files, "archive_settings", archive.archive_settings)
+    s = run_files.store()
+    assert isinstance(s, FileSystemStore) and s.root == tmp_path / "a"
+
+
+def test_a_worker_on_another_machine_with_a_local_folder_is_warned(tmp_path):
+    local = FileSystemStore(str(tmp_path))
+    assert run_files.not_shared_warning(["localhost"], local) is None
+    assert run_files.not_shared_warning(["127.0.0.1", "::1"], local) is None
+    assert run_files.not_shared_warning(["/var/run/redis.sock"], local) is None
+    warning = run_files.not_shared_warning(["redis.lab.internal"], local)
+    assert "redis.lab.internal" in warning and "S3" in warning
+
+
+def test_a_worker_on_another_machine_with_s3_is_fine():
+    class S3Like:            # anything but a local folder
+        pass
+    assert run_files.not_shared_warning(["redis.lab.internal"], S3Like()) is None

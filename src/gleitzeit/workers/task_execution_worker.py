@@ -149,6 +149,15 @@ class TaskExecutionWorker(BaseWorker):
             'event_ttl_seconds': 86400 * 30  # 30 days
         })
 
+        # files of runs must land where the API can read them (core/files.py)
+        try:
+            warning = run_files.not_shared_warning(
+                [str(n.get("host", "")) for n in self.redis.config.cluster_nodes])
+            if warning:
+                logger.warning(warning)
+        except Exception as e:
+            logger.debug(f"file store check skipped: {e}")
+
         logger.info(f"TaskExecutionWorker initialized with enabled types: {self.enabled_types}")
         logger.info(f"Available handlers: {list(self.handlers.keys())}")
 

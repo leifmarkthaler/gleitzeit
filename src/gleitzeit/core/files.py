@@ -5,8 +5,8 @@ A Python, shell or HTTP task gets an empty output folder for each attempt
 (`GLEITZEIT_OUTPUT_DIR`; in Python code also `output_dir`; an HTTP task's
 `save_as`). Whatever is in it when the task completed becomes a file of the
 run: stored content-addressed - by its SHA-256, once however many runs have
-it - in the archive's storage (a folder or S3; without an archive a local
-folder), and recorded with the task as {name, sha256, size, mime}. The run
+it - in the archive's storage (a folder or S3; one place, also when archiving
+runs is off), and recorded with the task as {name, sha256, size, mime}. The run
 graph and the report refer to it by hash; the UI shows it (docs/features/files.md).
 
 Only what a task writes into its output folder is kept - nothing else on the
@@ -20,24 +20,35 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .archive import FileSystemStore, ObjectStore, get_archive
+from .archive import FileSystemStore, ObjectStore, archive_settings, archive_store
 
 PROTOCOLS = ("python/v1", "shell/v1", "http/v1")      # the tasks that get an output folder
 OUTPUT_PARAM = "_output_dir"                            # how the worker hands it to the handler
 ENV = "GLEITZEIT_OUTPUT_DIR"
 MAX_FILE_BYTES = 200 * 1024 * 1024                      # larger files are recorded, not stored
-LOCAL_ROOT = "~/.gleitzeit/files"                       # without an archive
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1", ""}
 
 _store: Optional[ObjectStore] = None
 
 
 def store() -> ObjectStore:
-    """Where file contents go: the archive's storage, else a local folder."""
+    """Where file contents go: the archive's storage (archive.path or S3) -
+    one place, whether archiving runs is on or not."""
     global _store
     if _store is None:
-        archive = get_archive()
-        _store = archive.store if archive is not None else FileSystemStore(LOCAL_ROOT)
+        _store = archive_store(archive_settings())
     return _store
+
+
+def not_shared_warning(redis_hosts: List[str], file_store: Optional[ObjectStore] = None) -> Optional[str]:
+    """A worker whose Redis is on another machine but whose files go into a
+    local folder stores them where the API cannot read them - say so."""
+    remote = sorted(h for h in redis_hosts if (h or "") not in LOCAL_HOSTS and not str(h).startswith("/"))
+    if not remote or not isinstance(file_store or store(), FileSystemStore):
+        return None
+    return (f"Redis is on {', '.join(remote)}, but this worker stores the files of runs in a local folder "
+            f"({(file_store or store()).root}) - the API and other machines cannot read them there. "
+            f"Use an S3 archive (archive.backend: s3, e.g. RustFS) shared by all machines (docs/features/files.md).")
 
 
 def object_key(sha256: str) -> str:

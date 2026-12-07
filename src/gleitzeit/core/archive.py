@@ -337,6 +337,15 @@ def get_archive(config: Optional[Dict[str, Any]] = None) -> Optional[Archive]:
     settings = archive_settings(config)
     if not settings.get("enabled"):
         return None
+    archive = Archive(archive_store(settings), settings)
+    if config is None:
+        _archive, _archive_config = archive, settings
+    return archive
+
+
+def archive_store(settings: Dict[str, Any]) -> ObjectStore:
+    """The archive's storage - a folder or S3 - also when archiving runs is off
+    (the files of runs are kept there either way, core/files.py)."""
     if settings["backend"] == "s3":
         s3 = settings.get("s3") or {}
         store = S3Store(
@@ -347,10 +356,7 @@ def get_archive(config: Optional[Dict[str, Any]] = None) -> Optional[Archive]:
             secret_key=_env("GLEITZEIT_S3_SECRET_KEY", s3.get("secret_key")))
     else:
         store = FileSystemStore(settings["path"])
-    archive = Archive(store, settings)
-    if config is None:
-        _archive, _archive_config = archive, settings
-    return archive
+    return store
 
 
 # --------------------------------------------------------------------------- finished index
