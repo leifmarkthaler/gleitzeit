@@ -15,11 +15,12 @@ pytestmark = pytest.mark.api
 
 
 async def _waiting(c, wf):
-    for _ in range(60):
-        if getattr(await c.get_workflow_status(wf), "status", None) == "waiting":
+    status = None
+    for _ in range(240):                     # under the suite's load (8 processes) it can take a while
+        if (status := getattr(await c.get_workflow_status(wf), "status", None)) == "waiting":
             return
         await asyncio.sleep(0.25)
-    raise AssertionError("not waiting")
+    raise AssertionError(f"not waiting after 60 s: {status}")
 
 
 def _approval(name):

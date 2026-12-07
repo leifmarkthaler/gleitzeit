@@ -44,14 +44,13 @@ async def websocket_events(websocket: WebSocket):
         # Accept WebSocket connection
         await websocket.accept()
 
-        # Add client to broadcaster with no initial filters
-        await broadcaster.add_client(websocket, [])
-
-        # Send connection confirmation
+        # The confirmation first, then events: added to the broadcaster before
+        # it, a busy server's event could reach the client ahead of "connected"
         await websocket.send_json({
             "type": "connected",
             "message": "WebSocket connected successfully"
         })
+        await broadcaster.add_client(websocket, [])
 
         # Listen for client messages
         while True:

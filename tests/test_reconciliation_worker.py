@@ -611,3 +611,38 @@ async def test_leaked_counters_are_repaired_completed_untouched(real_worker):
     assert (state[b"running_tasks"], state[b"scheduled_tasks"], state[b"waiting_tasks"]) == (b"1", b"0", b"0")
     assert state[b"completed_tasks"] == b"1" and state[b"status"] == b"running"
 
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_a_failure_not_yet_processed_does_not_end_the_run(real_worker):
+    """The RetryWorker marks a task failed before it sends the failure; only the
+    DependencyWorker decides whether a join rule (or optional: true) absorbs it.
+    In between, the reconciliation ended an optional task's run "failed"."""
+    from datetime import timedelta
+    r, wf = real_worker.redis, "workflow-recon-optional"
+    key = lambda name: default_sharding.get_workflow_key(name, wf)
+    await _run(r, wf, ["completed", "failed"], total_tasks="2", completed_tasks="1", failed_tasks="0")
+    await r.hset(default_sharding.get_task_key("t1", wf), "failed_at", datetime.utcnow().isoformat())
+    await r.sadd(key("tasks:failed"), "t1")
+    assert (await run_progress.count_tasks(r, wf))["running"] == 1          # on its way
+    await real_worker.reconcile_workflow(wf, default_sharding.get_shard(wf))
+    assert await r.hget(key("state"), "status") == b"running"
+
+    # processed and absorbed: the run ends completed_with_failures
+    await r.sadd(key("tasks:failure_counted"), "t1")
+    await r.sadd(key(run_progress.ABSORBED), "t1")
+    await r.hset(key("state"), "failed_tasks", "1")
+    counts = await run_progress.count_tasks(r, wf)
+    assert counts["failed"] == 1 and run_progress.final_status(counts, 1) == "completed_with_failures"
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_a_failure_never_processed_still_ends_the_run(real_worker):
+    from datetime import timedelta
+    r, wf = real_worker.redis, "workflow-recon-lost-failure"
+    await _run(r, wf, ["completed", "failed"], total_tasks="2", completed_tasks="1", failed_tasks="0")
+    old = datetime.utcnow() - timedelta(seconds=run_progress.FAILURE_IN_FLIGHT_S + 60)
+    await r.hset(default_sharding.get_task_key("t1", wf), "failed_at", old.isoformat())
+    assert (await run_progress.count_tasks(r, wf))["failed"] == 1           # not waited for forever

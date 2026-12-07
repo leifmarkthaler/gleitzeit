@@ -149,9 +149,19 @@ class WebSocketMixin:
             """Background task that listens to WebSocket events."""
             try:
                 async with websockets.connect(ws_url, additional_headers=self._auth_headers()) as websocket:
+                    async def expect(kind):
+                        """Read up to the message of this type - events of other
+                        runs can come before it (all events until subscribed)."""
+                        while True:
+                            message = await websocket.recv()
+                            try:
+                                if json.loads(message).get("type") == kind:
+                                    return message
+                            except (ValueError, AttributeError):
+                                pass
+
                     # Wait for connection confirmation
-                    conn_msg = await websocket.recv()
-                    logger.info(f"WebSocket connected: {conn_msg}")
+                    logger.info(f"WebSocket connected: {await expect('connected')}")
 
                     # Subscribe to workflow events FIRST
                     await websocket.send(json.dumps({
@@ -159,9 +169,9 @@ class WebSocketMixin:
                         "workflow_ids": [workflow_id]
                     }))
 
-                    # Wait for subscription confirmation
-                    sub_msg = await websocket.recv()
-                    logger.info(f"Subscribed: {sub_msg}")
+                    # Wait for subscription confirmation (its run finishing meanwhile:
+                    # finished() below - the events before it are not for us or seen there)
+                    logger.info(f"Subscribed: {await expect('subscription_updated')}")
 
                     # Already finished (before we subscribed)? Report it and stop.
                     if await finished():

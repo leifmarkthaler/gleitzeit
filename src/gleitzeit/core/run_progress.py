@@ -60,19 +60,32 @@ async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
     """The run's tasks by category, from their statuses. A task dispatched but
     without a status yet (its worker has not picked it up) counts by its type -
     running, waiting (signal waits) or scheduled (timers); one not dispatched
-    yet is pending."""
+    yet is pending. A failed task whose failure the DependencyWorker has not
+    processed yet is still running: the RetryWorker marks it failed before it
+    sends the failure, and only processing decides whether a join rule (or
+    optional: true) absorbs it - counted as failed in between, the
+    reconciliation finished such a run "failed". For FAILURE_IN_FLIGHT_S at
+    most (from its failed_at): a failure never processed counts as failed
+    after that, so the run still ends."""
     counts = empty_counts()
     ids = await run_graph.task_ids(redis, workflow_id)
     if not ids:
         return counts
     async with redis.pipeline(transaction=False) as pipe:
         for task_id in ids:
-            pipe.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
-        statuses = await pipe.execute()
+            pipe.hmget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status", b"failed_at")
+        pipe.smembers(default_sharding.get_workflow_key("tasks:failure_counted", workflow_id).encode())
+        *values, counted = await pipe.execute()
+    counted = {m.decode() if isinstance(m, bytes) else m for m in counted}
+    statuses = [v[0] for v in values]
+    failed_at = dict(zip(ids, (v[1] for v in values)))
     dispatched = None
     graph = None
     for task_id, status in zip(ids, statuses):
         kind = category(status)
+        if kind == "failed" and task_id not in counted and _recent(failed_at.get(task_id)):
+            counts["running"] += 1                      # its failure is on its way
+            continue
         if kind == "pending":
             if dispatched is None:
                 dispatched = {m.decode() if isinstance(m, bytes) else m for m in await redis.smembers(
@@ -82,6 +95,20 @@ async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
                 kind = dispatch_counter(graph.task(task_id) if graph else None).decode().replace("_tasks", "")
         counts[kind] += 1
     return counts
+
+
+FAILURE_IN_FLIGHT_S = 120
+
+
+def _recent(timestamp) -> bool:
+    """failed_at within FAILURE_IN_FLIGHT_S (UTC ISO, as the workers write it)."""
+    from datetime import datetime
+    if isinstance(timestamp, bytes):
+        timestamp = timestamp.decode()
+    try:
+        return (datetime.utcnow() - datetime.fromisoformat(timestamp)).total_seconds() < FAILURE_IN_FLIGHT_S
+    except (TypeError, ValueError):
+        return False
 
 
 ABSORBED = "tasks:absorbed"     # failed/cancelled tasks whose outcome a join rule (or optional) absorbed

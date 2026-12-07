@@ -489,6 +489,16 @@ class DependencyWorker(BaseWorker):
             await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status", b"cancelled")
             return
 
+        # Absorbed (a join rule or optional: true) - recorded before the failure
+        # counts anywhere: a completion checked in between saw a failure nothing
+        # absorbed and ended the run "failed" (messages are handled concurrently)
+        state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
+        run_status = (await self.redis.hget(state_key, b"status") or b"unknown").decode()
+        absorbed = run_status not in TERMINAL_WORKFLOW_STATUSES and await self._absorbed(workflow_id, task_id)
+        if absorbed:
+            await self.redis.sadd(default_sharding.get_workflow_key(run_progress.ABSORBED, workflow_id).encode(),
+                                  task_id.encode())
+
         # Count each failure once: a redelivered task:permanently_failed message
         # (at-least-once streams) used to increment failed_tasks and decrement
         # running_tasks again. tasks:failed cannot be the guard - the RetryWorker
@@ -529,9 +539,7 @@ class DependencyWorker(BaseWorker):
 
         # Absorbed: every dependent tolerates failures (a join rule other than
         # all_succeeded), or it has none and is optional - the run continues
-        if current_status not in TERMINAL_WORKFLOW_STATUSES and await self._absorbed(workflow_id, task_id):
-            await self.redis.sadd(default_sharding.get_workflow_key(run_progress.ABSORBED, workflow_id).encode(),
-                                  task_id.encode())
+        if current_status not in TERMINAL_WORKFLOW_STATUSES and absorbed:
             logger.info(f"Task {task_id} failed - absorbed by join rules, workflow {workflow_id} continues")
             ready = await self._evaluate_dependents(workflow_id, task_id)
             await self._dispatch(workflow_id, ready, triggered_by=task_id)
