@@ -126,6 +126,43 @@ write = model.prompt("""...""", returns="json", invalid_json="fail")        # th
   cannot fail in the first place - the constraint is used when a shape is
   known (stage 2).
 
+**Built (2026-12-07):** `extract: json`, `invalid_json: fail | {retry: n}` -
+docs/workflows.md#json-answers. A part of a broken object is never taken for
+the answer; several JSON values in one answer count as invalid.
+
+**Repairing almost-valid JSON is a step of its own** (decided 2026-12-07) -
+a repair changes data, so it is visible in the run graph with its input, its
+output and what it changed, never done silently inside stage 1:
+
+```python
+verdict = gz.repair_json(critique.response)     # type: json, method: json/repair
+```
+
+- Deterministic and syntactic only: trailing commas, single quotes,
+  comments, `True` / `None`, raw line breaks and quotes in strings. It
+  refuses what a repair would make up: a truncated answer (unclosed at the
+  end), prose, an empty result - the task fails.
+- Its result says what happened: `{json, repaired, changes: ["trailing comma
+  removed (line 3)", ...]}`.
+- A repair by a model ("make this valid JSON") is the same idea as another
+  step - a small model's task, recorded the same way.
+- Later, as a shorthand: `invalid_json: {repair: syntax}` - the server adds
+  the repair task to the run when it is needed (a task added at run time, a
+  commit "added by invalid_json"), so the step stays visible.
+- Tried (2026-12-07): json-repair fixes the syntactic cases, but turns a
+  truncated answer into truncated content and prose into `""` - which is
+  why the refusals above.
+
+**The shape in the prompt is part of the prompt.** Tried with Haiku (3 calls
+per form, the ACDF phrases, no constraint): a compact notation (BAML style,
+`op_bericht: string[]  // 2-3 Varianten`, 447 chars), JSON Schema (1551) and
+a JSON example (324) all gave valid answers - but different content: about
+15 words per phrase with the schema, 19 with the compact form, 26 with the
+example. So the shape goes where the author puts it - a `{shape}` field in
+the template (as BAML's `{{ ctx.output_format }}`), rendered compactly from
+the types or the example, constraints as comments; without the field it is
+appended. The prompt as sent is in the attempt's record.
+
 **Stage 2 - does the valid JSON say what it must?** Required fields, counts,
 allowed values, rules of the domain. A step of its own on top of stage 1,
 written in one of three ways:
