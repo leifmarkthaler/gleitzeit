@@ -11,7 +11,7 @@ Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
 transparency. 
 
-**Version** 0.4.1 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE)
+**Version** 0.4.1 · **Python** 3.11+, with Redis · **License** [PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use and public research
 
 ---
 
@@ -215,4 +215,4 @@ gleitzeit serve --dev-mode           # auto-reload
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](LICENSE).
+[PolyForm Noncommercial 1.0.0](LICENSE) - free for personal use and public research.
