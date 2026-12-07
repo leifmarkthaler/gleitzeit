@@ -1306,7 +1306,26 @@ class Workflow:
         if not graph.tasks:
             raise DefinitionError(f"Workflow '{self.name}' has no tasks")
         top = {t["name"] for t in graph.tasks}
+        owner: Dict[str, str] = {}                 # a body task -> the map / loop it is in
+
+        def own(body, holder):
+            for b in body or []:
+                owner.setdefault(b.get("name"), holder)
+                own(b.get("tasks"), holder)
         for t in graph.tasks:
+            own(t.get("tasks"), t["name"])
+        for t in graph.tasks:
+            # files: of a body task after its map - the files of all its items: depend on the map
+            params = t.get("params") or {}
+            file_heads = {str(spec).split("/", 1)[0] for key in ("files", "images", "body_file")
+                          for spec in ([params[key]] if isinstance(params.get(key), str) else params.get(key) or [])}
+            deps = []
+            for d in t.get("depends_on", []):
+                d = owner[d] if d in graph.ids and d not in top and d in file_heads and d in owner else d
+                if d not in deps:
+                    deps.append(d)
+            if "depends_on" in t:
+                t["depends_on"] = deps
             inside = [d for d in t.get("depends_on", []) if d in graph.ids and d not in top]
             if inside:
                 raise DefinitionError(f"Task '{t['name']}' uses {', '.join(inside)} - a task inside a map or "

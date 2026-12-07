@@ -531,3 +531,39 @@ def test_the_image_classification_example_is_a_valid_workflow():
     body = next(t for t in definition["tasks"] if t.get("map"))["tasks"]
     classify = next(t for t in body if t["name"] == "classify")
     assert classify["params"]["images"] == ["download"] and classify["params"]["extract"] == "json"
+
+
+def test_files_of_a_body_task_after_its_map_in_the_python_api():
+    """files=["make/*.txt"] after a map whose body has a task `make`: the task
+    depends on the map (the builder refused it as a use of a body task)."""
+    import gleitzeit as gz
+
+    @gz.task
+    def make(x):
+        return x
+
+    @gz.task
+    def use(x):
+        return x
+
+    @gz.task
+    def after():
+        return len(input_files)
+
+    def body(item):
+        return use(make(item, name="make"), name="use")
+
+    @gz.workflow
+    def wf(items):
+        gz.map(body, items, name="per_item")
+        return after(files=["make/*.txt"], name="after")
+
+    tasks = {t["name"]: t for t in wf.to_dict(["a", "b"])["tasks"]}
+    assert tasks["after"]["depends_on"] == ["per_item"] and tasks["after"]["params"]["files"] == ["make/*.txt"]
+
+    @gz.workflow
+    def wrong(items):
+        made = gz.map(body, items, name="per_item")
+        return after(depends_on=["make"], name="after")            # not through files= - still refused
+    with pytest.raises(gz.DefinitionError, match="inside a map"):
+        wrong.to_dict(["a"])
