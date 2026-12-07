@@ -2,8 +2,8 @@
 """
 Python Workflows
 ================
-Workflows written as Python functions: @gleitzeit.task functions run as tasks
-on the workers, @gleitzeit.workflow functions say which tasks run with which
+Workflows written as Python functions: @gz.task functions run as tasks
+on the workers, @gz.workflow functions say which tasks run with which
 inputs. Passing one task's result to another makes it a dependency.
 
 Prerequisites: Gleitzeit running (`gleitzeit serve`).
@@ -12,45 +12,44 @@ Docs: docs/PYTHON_API.md
 
 import json
 
-import gleitzeit
-from gleitzeit import shell
+import gleitzeit as gz
 
 
 # -------------------------------------------------------------- tasks
 # Plain functions. They run on a worker: they get their arguments, builtins and
 # modules imported at the top of this file (json) - nothing else from it.
 
-@gleitzeit.task
+@gz.task
 def numbers(count):
     return list(range(1, count + 1))
 
 
-@gleitzeit.task
+@gz.task
 def square(values):
     return [v * v for v in values]
 
 
-@gleitzeit.task
+@gz.task
 def cube(values):
     return [v ** 3 for v in values]
 
 
-@gleitzeit.task
+@gz.task
 def summary(squares, cubes):
     return {"squares": sum(squares), "cubes": sum(cubes)}
 
 
-@gleitzeit.task
+@gz.task
 def as_text(data):
     return json.dumps(data, sort_keys=True)
 
 
-@gleitzeit.task
+@gz.task
 def word_count(text):
     return len(text.split())
 
 
-@gleitzeit.task
+@gz.task
 def checked(value):
     if value < 0:
         raise ValueError(f"negative value: {value}")
@@ -59,29 +58,29 @@ def checked(value):
 
 # -------------------------------------------------------------- workflows
 
-@gleitzeit.workflow
+@gz.workflow
 def math_pipeline(count=5):
     """Sequential and parallel: numbers -> (square, cube in parallel) -> summary."""
     values = numbers(count)
     summary(square(values), cube(values))
 
 
-@gleitzeit.workflow
+@gz.workflow
 def word_counts(texts):
     """Built dynamically: one task per text (the loop runs while building)."""
     for i, text in enumerate(texts):
         word_count(text, name=f"count_{i}")
 
 
-@gleitzeit.workflow
+@gz.workflow
 def with_programs():
     """Python tasks and command-line programs together."""
     data = summary(square(numbers(3)), cube(numbers(3)))
-    shell("echo", f"squares={data.squares} cubes={data.cubes}", name="say")   # fields: data.squares
-    shell("wc", "-c", stdin=as_text(data), name="size")                       # a result as stdin
+    gz.shell("echo", f"squares={data.squares} cubes={data.cubes}", name="say")   # fields: data.squares
+    gz.shell("wc", "-c", stdin=as_text(data), name="size")                       # a result as stdin
 
 
-@gleitzeit.workflow
+@gz.workflow
 def failing():
     """A task that fails: the run says which and why."""
     checked(-1)

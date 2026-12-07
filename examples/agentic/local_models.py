@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """
-The agentic patterns with a local model (Ollama) - no API key, nothing leaves
-the machine. Each pattern is a workflow function; run all or some:
+The agentic patterns in Python, with a local model (Ollama) - no API key,
+nothing leaves the machine. Each pattern is a workflow function; run all or some:
 
     python examples/agentic/local_models.py                      # all patterns
     python examples/agentic/local_models.py agent reflection     # some
-    python examples/agentic/local_models.py --model <model>      # another model
+    python examples/agentic/local_models.py --model qwen3.5:9b   # another Ollama model
     python examples/agentic/local_models.py approval --approve   # approve by itself
+    python examples/agentic/local_models.py --model openai:gemma-4-31b-it   # an OpenAI-compatible endpoint
 
 Needs: Gleitzeit running (`gleitzeit serve`) and Ollama with the model
-(`ollama pull qwen3.5:4b`, or GLEITZEIT_OLLAMA_MODEL / --model).
+(`ollama pull qwen3.5:4b`, or GLEITZEIT_OLLAMA_MODEL / --model). With
+`openai:<model>`: an endpoint configured in gleitzeit.yaml - e.g. Gemini /
+Gemma 4 via Google AI Studio, its key in a file the worker reads, never in a
+task (docs/handlers/openai.md); the dynamic planner is left out (the tasks it
+adds are Ollama tasks).
 
 Small models follow instructions less reliably than large ones, so two
 patterns here leave less to the model: the reflection loops decide "approved?"
@@ -34,9 +39,18 @@ from gleitzeit.client import GleitzeitClient
 MODEL = os.environ.get("GLEITZEIT_OLLAMA_MODEL", "qwen3.5:4b")
 
 
-def llm(prompt, name=None, **params):
-    """One prompt to the local model; the result's text is .response."""
-    return gz.ollama(prompt, MODEL, name=name, think=False, timeout=300, **params)
+def provider() -> str:
+    """ollama, or openai for an OpenAI-compatible endpoint (--model openai:<model>)."""
+    return "openai" if MODEL.startswith("openai:") else "ollama"
+
+
+def llm(prompt, name=None, tools=None, options=None, **params):
+    """One prompt to the model; the result's text is .response (also with openai:)."""
+    if provider() == "openai":                 # think and format are Ollama settings
+        return gz.openai(prompt, MODEL.split(":", 1)[1], tools=tools, name=name, timeout=300,
+                         temperature=(options or {}).get("temperature"))
+    return gz.ollama(prompt, MODEL.removeprefix("ollama:"), name=name, think=False, timeout=300,
+                     tools=tools, **({"options": options} if options else {}), **params)
 
 
 # ---------------------------------------------------------------- tasks
@@ -273,14 +287,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("patterns", nargs="*", metavar="pattern",
                         help=f"default: all - {', '.join(PATTERNS)}")
-    parser.add_argument("--model", default=MODEL, help=f"Ollama model (default {MODEL})")
+    parser.add_argument("--model", default=MODEL, help=f"an Ollama model (default {MODEL}) or openai:<model>")
     parser.add_argument("--approve", action="store_true", help="approve the approval pattern by itself")
     args = parser.parse_args()
     unknown = [p for p in args.patterns if p not in PATTERNS]
     if unknown:
         parser.error(f"unknown pattern(s) {', '.join(unknown)} - choose from {', '.join(PATTERNS)}")
     MODEL = args.model
-    for name in args.patterns or PATTERNS:
+    chosen = args.patterns or list(PATTERNS)
+    if provider() == "openai" and "dynamic_planner" in chosen:
+        chosen.remove("dynamic_planner")       # the tasks it adds to its run are Ollama tasks
+        print("dynamic_planner: left out with an openai: model")
+    for name in chosen:
         started = time.time()
         if name == "approval":
             status, result = asyncio.run(run_approval(args.approve))

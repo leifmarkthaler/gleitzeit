@@ -53,6 +53,7 @@ tasks:
               type: python
               params:
                 code: |
+                  # startswith, not ==: a small model often adds a sentence after APPROVED
                   result = {"approved": inputs["critique"]["response"].strip().upper().startswith("APPROVED")}
             - name: approved
               depends_on: [verdict]

@@ -1,86 +1,34 @@
 #!/usr/bin/env python3
 """
-Timer Tasks Example
-===================
-This example demonstrates using timer tasks to introduce delays in workflows.
+A pause between two steps: a timer task (timer/sleep) - it waits on the
+server, no worker is held while it waits. timer/wait_until waits for a point
+in time instead (docs/features/timers.md).
 
-Timer tasks are useful for:
-- Rate limiting
-- Scheduled delays
-- Retry backoff patterns
-- Time-based orchestration
+    python examples/08_timer_tasks.py
 
-Prerequisites:
-- Gleitzeit server running: gleitzeit serve --dev-mode
+Needs: Gleitzeit running (`gleitzeit serve`).
 """
 
 import asyncio
-import time
+
 from gleitzeit.client import GleitzeitClient
+
+WORKFLOW = {"name": "timer-pause", "tasks": [
+    {"name": "before", "type": "python", "params": {"code": "import time\nresult = time.time()"}},
+    {"name": "pause", "type": "timer", "method": "timer/sleep", "depends_on": ["before"], "params": {"duration": 3}},
+    {"name": "after", "type": "python", "depends_on": ["before", "pause"],
+     "params": {"code": "import time\nresult = round(time.time() - inputs['before'], 1)"}},
+]}
 
 
 async def main():
-    """Run timer task example"""
-
-    async with GleitzeitClient('http://localhost:8000') as client:
-        print("✓ Connected to Gleitzeit API")
-
-        # Workflow with timer task
-        workflow = {
-            'name': 'timer-example',
-            'tasks': [
-                {
-                    'name': 'init_task',
-                    'type': 'python',
-                    'params': {
-                        'code': '''
-import time
-print(f"Init task started at {time.time()}")
-result = {"start_time": time.time()}
-'''
-                    }
-                },
-                {
-                    'name': 'timer_task',
-                    'type': 'timer',
-                    'depends_on': ['init_task'],
-                    'params': {
-                        'duration': 3  # Wait for 3 seconds
-                    }
-                },
-                {
-                    'name': 'final_task',
-                    'type': 'python',
-                    'depends_on': ['timer_task'],
-                    'params': {
-                        'code': '''
-import time
-print(f"Final task started at {time.time()}")
-result = {"end_time": time.time()}
-'''
-                    }
-                }
-            ]
-        }
-
-        # Submit workflow
-        start_time = time.time()
-        response = await client.submit_workflow(workflow)
-        print(f"✓ Submitted timer workflow: {response.workflow_id}")
-
-        # Wait for completion
-        print("\n⏳ Workflow running with 3-second timer delay...")
-        status = await client.wait_for_workflow(response.workflow_id, timeout=30)
-
-        elapsed = time.time() - start_time
-        print(f"\n✓ Timer workflow completed: {status.status}")
-        print(f"   Total time: {elapsed:.1f}s (should be ~3+ seconds)")
+    async with GleitzeitClient("http://localhost:8000") as client:
+        run = await client.submit_workflow(WORKFLOW)
+        status = await client.wait_for_workflow(run.workflow_id, timeout=60)
+        after = next(t for t in await client.get_workflow_tasks(run.workflow_id) if t["name"] == "after")
+        seconds = await client.get_task_result(after["task_id"], run.workflow_id)
+        print(f"{run.workflow_id}: {status.status} - {seconds} s from before to after (the timer: 3 s)")
 
 
 if __name__ == "__main__":
-    print("=" * 60)
-    print("Timer Tasks Example")
-    print("=" * 60)
-    print()
-
     asyncio.run(main())

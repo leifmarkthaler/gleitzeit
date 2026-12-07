@@ -419,7 +419,8 @@ class TestHttpHandler:
 
             mock_session.request.return_value.__aenter__.return_value = mock_binary_response
             result_binary = await handler.execute(task_binary)
-            assert result_binary.result == b'\x89PNG\r\n'
+            # bytes are no storable result: base64 (save_as keeps binary data as a file instead)
+            assert result_binary.result == {'base64': 'iVBORw0K', 'size': 6, 'content_type': 'application/octet-stream'}
 
 
 if __name__ == "__main__":
@@ -486,3 +487,26 @@ async def test_without_redis_the_limit_is_per_process():
         await handler._apply_rate_limit(_rate_task("down", rate=5))
     assert loop.time() - t0 >= 2 * 0.19                         # still limited - in this process
     assert handler._shared_limit_failed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content_type,body,response_type,expected", [
+    ("", b"", "auto", ""),                                        # an empty body of no type (e.g. a 401)
+    ("application/octet-stream", b"plain words", "auto", "plain words"),
+    ("image/png", b"\x89PNG\r\n\x1a\n\xff", "auto", {"base64": "iVBORw0KGgr/", "size": 9, "content_type": "image/png"}),
+    ("application/octet-stream", b"abc", "binary", {"base64": "YWJj", "size": 3, "content_type": "application/octet-stream"}),
+])
+async def test_a_body_that_is_not_json_or_text_is_still_a_storable_result(content_type, body, response_type, expected):
+    """Bytes are no result (it is stored as JSON): text when they are text, else base64."""
+    import json
+    from unittest.mock import AsyncMock, MagicMock
+    from gleitzeit.core.models import Task
+    from gleitzeit.handlers.http import HttpHandler
+    response = MagicMock()
+    response.headers = {"Content-Type": content_type} if content_type else {}
+    response.read = AsyncMock(return_value=body)
+    task = Task(id="t", workflow_id="w", name="t", protocol="http/v1", method="http/get",
+                params={"url": "http://x", "response_type": response_type})
+    result = await HttpHandler({})._parse_response(response, task)
+    assert result == expected
+    json.dumps(result)

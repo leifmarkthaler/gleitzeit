@@ -104,5 +104,5 @@ def slogan():
     return text.response
 ```
 
-The agentic patterns with Gemma 4:
-[examples/agentic/gemma.py](../../examples/agentic/gemma.py).
+The agentic patterns with Gemma 4: `python examples/agentic/local_models.py --model openai:gemma-4-31b-it`
+([local_models.py](../../examples/agentic/local_models.py)).

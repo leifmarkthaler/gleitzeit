@@ -1,74 +1,34 @@
 #!/usr/bin/env python3
 """
-Batch Submission Example - Submitting Multiple Workflows
+Many runs at once: submit_workflows_batch sends them with a limit on how many
+requests are in flight; then each run's result.
 
-This example demonstrates how to efficiently submit multiple workflows
-using batch operations.
+    python examples/05_batch_submission.py
+
+Needs: Gleitzeit running (`gleitzeit serve`).
 """
 
 import asyncio
-import time
+
 from gleitzeit.client import GleitzeitClient
 
 
+def workflow(i):
+    return {"name": f"batch-{i}", "tasks": [
+        {"name": "calculate", "type": "python", "params": {"inputs": {"n": i}, "code":
+            "import math\nn = inputs['n']\nresult = {'n': n, 'square': n * n, 'sqrt': round(math.sqrt(n), 3)}"}}]}
+
+
 async def main():
-    """Batch workflow submission"""
-
-    async with GleitzeitClient('http://localhost:8000') as client:
-        print("✓ Connected to Gleitzeit API")
-
-        # Create multiple workflows
-        num_workflows = 50
-        workflows = []
-
-        for i in range(num_workflows):
-            workflows.append({
-                'name': f'Batch Workflow {i+1}',
-                'tasks': [{
-                    'name': 'calculate',
-                    'type': 'python',
-                    'params': {
-                        'code': f'''
-# Workflow {i+1}
-import math
-result = {{
-    "workflow_number": {i+1},
-    "value": {i * 10},
-    "squared": {i * i},
-    "sqrt": math.sqrt({i+1})
-}}
-'''
-                    }
-                }]
-            })
-
-        # Submit batch
-        print(f"\n📤 Submitting {num_workflows} workflows...")
-        start = time.time()
-
-        responses = await client.submit_workflows_batch(
-            workflows,
-            max_concurrent=10  # Submit up to 10 at a time
-        )
-
-        elapsed = time.time() - start
-
-        print(f"✓ Submitted {len(responses)} workflows in {elapsed:.2f}s")
-        print(f"  Rate: {len(responses)/elapsed:.0f} workflows/second")
-
-        # Wait for first few to complete
-        print(f"\n⏳ Waiting for first 5 workflows to complete...")
-        for i, response in enumerate(responses[:5]):
-            status = await client.wait_for_workflow(
-                response.workflow_id,
-                timeout=30,
-                poll_interval=1
-            )
-            print(f"  ✓ Workflow {i+1}: {status.status}")
+    async with GleitzeitClient("http://localhost:8000") as client:
+        runs = await client.submit_workflows_batch([workflow(i) for i in range(1, 11)], max_concurrent=5)
+        print(f"submitted {len(runs)} runs")
+        for run in runs:
+            status = await client.wait_for_workflow(run.workflow_id, timeout=60)
+            task = (await client.get_workflow_tasks(run.workflow_id))[0]
+            result = await client.get_task_result(task["task_id"], run.workflow_id) if status.status == "completed" else None
+            print(f"  {run.workflow_id}: {status.status} {result}")
 
 
 if __name__ == "__main__":
-    print("=" * 60)
-    print("Batch Submission Example")
-    print("=" * 60)
     asyncio.run(main())

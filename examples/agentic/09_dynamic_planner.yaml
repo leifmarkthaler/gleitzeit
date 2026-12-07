@@ -32,10 +32,10 @@ tasks:
     params:
       inputs: {run: "${workflow.id}", plan: "${plan.stdout}"}
       code: |
-        import asyncio, re
+        import asyncio
         from gleitzeit.client import GleitzeitClient
 
-        topics = [line.strip(" -*") for line in inputs["plan"].splitlines() if line.strip()][:5]
+        topics = [line.strip(" -*0123456789.") for line in inputs["plan"].splitlines() if line.strip(" -*0123456789.")][:5]
         claude = ["--model", "haiku", "--tools", ""]
         tasks = [{"name": f"research_{i}", "type": "shell", "timeout": 180,
                   "params": {"command": "claude",

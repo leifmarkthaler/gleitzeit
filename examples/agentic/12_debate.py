@@ -23,7 +23,6 @@ Needs: Gleitzeit running (`gleitzeit serve`) and Ollama with the model
 """
 
 import argparse
-import json
 
 import gleitzeit as gz
 
@@ -67,12 +66,6 @@ def rebuttals(question):
     return round_
 
 
-@gz.task
-def verdict(judgement):
-    """The judge's JSON answer as data."""
-    return json.loads(judgement["response"])
-
-
 @gz.workflow
 def debate(question, rounds=2):
     """Two agents argue opposite sides over several rounds; a judge decides."""
@@ -81,8 +74,8 @@ def debate(question, rounds=2):
     judgement = ask(f"You judge a debate on: {question}\n\nThe debate, round by round:\n{transcript['rounds']}\n\n"
                     f"PRO argued that {POSITION['pro']}, CON that {POSITION['con']}. Which side argued "
                     "better - with arguments, not assertions? Answer as JSON.",
-                    name="judge", format=VERDICT)
-    return verdict(judgement)
+                    name="judge", format=VERDICT, extract="json", invalid_json={"retry": 2})
+    return judgement.json                  # the verdict as data - its JSON checked on the server
 
 
 if __name__ == "__main__":

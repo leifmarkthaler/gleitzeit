@@ -25,7 +25,7 @@ tasks:
     depends_on: [classify]
     type: validation
     params:
-      conditions: [{name: bug, expression: '"bug" in category.lower()'}]
+      conditions: [{name: bug, expression: 'category.strip().strip(".").lower() == "bug"'}]   # exact: "not a bug" is no bug
       on_failure: skip
       context: {category: "${classify.response}"}
 
@@ -33,7 +33,7 @@ tasks:
     depends_on: [classify]
     type: validation
     params:
-      conditions: [{name: question, expression: '"bug" not in category.lower()'}]
+      conditions: [{name: question, expression: 'category.strip().strip(".").lower() != "bug"'}]
       on_failure: skip
       context: {category: "${classify.response}"}
 

@@ -500,7 +500,17 @@ class HttpHandler(BaseHandler):
             return await response.text()
 
         elif response_type == 'binary':
-            return await response.read()
+            # a result is stored as JSON - bytes are not: text if they are text (an empty
+            # body too), else base64 (save_as keeps binary data as a file instead)
+            body = await response.read()
+            if params.get('response_type', 'auto') == 'auto':
+                try:
+                    return body.decode('utf-8')
+                except UnicodeDecodeError:
+                    pass
+            import base64
+            return {'base64': base64.b64encode(body).decode('ascii'), 'size': len(body),
+                    'content_type': response.headers.get('Content-Type', '')}
 
         else:
             raise GleitzeitError(

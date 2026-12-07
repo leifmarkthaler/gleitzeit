@@ -19,7 +19,9 @@ handlers:
         half_open_max_calls: 3   # test calls at a time
 ```
 
-`examples/circuit_breaker_workflow.yaml` runs a few Ollama tasks to try it.
+To see it: stop Ollama and submit a few `ollama` tasks - after three failures
+the next ones fail at once (the circuit is open) instead of waiting for a
+timeout; start Ollama again, and after `reset_timeout` test calls close it.
 
 ## States
 

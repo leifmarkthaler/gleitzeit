@@ -29,7 +29,7 @@ def claude_code(prompt, cwd, name=None, tools=READ_ONLY):
 
 
 @gz.task
-def files(directory, pattern, limit):
+def to_review(directory, pattern, limit):
     """The files to review: relative paths, at most `limit`."""
     import glob
     import os
@@ -47,7 +47,7 @@ def findings(paths, reviews):
 @gz.workflow
 def code_review(directory, pattern="*.py", limit=4):
     """Review files with Claude Code in parallel, then summarise."""
-    paths = files(directory, pattern, limit)
+    paths = to_review(directory, pattern, limit)
     reviews = gz.map(lambda path: claude_code(
         f"Review the file {path} for bugs and risky code. At most 3 findings, one line each "
         "with the line number, or 'No issues'. Answer with the findings only.", directory, name="review"),
@@ -68,6 +68,6 @@ if __name__ == "__main__":
 
     run = code_review.run(os.path.abspath(args.directory), args.pattern, args.limit, timeout=900)
     print(run.status)
-    for path, review in zip(run["files"], run["review"]):
+    for path, review in zip(run["to_review"], run["review"]):
         print(f"\n{path}\n{review.stdout.strip() if review else '(review failed)'}")
     print("\nSummary:\n" + (run.result.stdout.strip() if run.ok else str(run.errors)))

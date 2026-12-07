@@ -355,8 +355,7 @@ def result(answer, check, evidence, found, cited):
     grounded (a model's assessment of the statements), citations_valid (the
     citations name real evidence - checked) and evidence_complete (every passage
     found was read; not: every relevant passage was found)."""
-    import json
-    grounding = json.loads(check["response"])
+    grounding = check["json"]                        # the JSON of the check's answer - found on the server
     return {"answer": answer["response"].strip(),
             "grounded": grounding["grounded"], "unsupported": grounding["unsupported"],
             "citations_valid": cited["valid"], "citation_problems": cited["problems"],
@@ -385,7 +384,7 @@ def rag(question, path):
                  "evidence does not answer the question, say so.", name="answer")
     check = ask(f"Evidence:\n{evidence['text']}\n\nAnswer:\n{answer.response}\n\nIs every statement of the answer "
                 "supported by the evidence it cites? List the statements that are not. Answer as JSON.",
-                name="grounding", format=GROUNDING)
+                name="grounding", format=GROUNDING, extract="json", invalid_json={"retry": 2})
     return result(answer, check, evidence, found, citations(answer, evidence))
 
 

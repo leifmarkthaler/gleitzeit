@@ -1,90 +1,40 @@
 #!/usr/bin/env python3
 """
-WebSocket Monitoring Example - Real-Time Event Streaming
+Live progress over the WebSocket: callbacks as each task finishes and when
+the run ends - instead of asking again and again.
 
-This example demonstrates how to monitor workflows in real-time using
-WebSocket connections instead of polling.
+    python examples/04_websocket_monitoring.py
+
+Needs: Gleitzeit running (`gleitzeit serve`).
 """
 
 import asyncio
+
 from gleitzeit.client import GleitzeitClient
+
+WORKFLOW = {"name": "websocket-progress", "tasks": [
+    {"name": f"step_{i}", "type": "python", **({"depends_on": [f"step_{i - 1}"]} if i > 1 else {}),
+     "params": {"code": f"import time\ntime.sleep(1)\nresult = {i}"}}
+    for i in range(1, 4)]}
 
 
 async def main():
-    """WebSocket-based workflow monitoring"""
+    async with GleitzeitClient("http://localhost:8000") as client:
+        run = await client.submit_workflow(WORKFLOW)
+        print(f"submitted {run.workflow_id}")
 
-    async with GleitzeitClient('http://localhost:8000') as client:
-        print("✓ Connected to Gleitzeit API")
+        def task_done(event):
+            print(f"  task done: {event.get('task_id')}")
 
-        # Define workflow
-        workflow = {
-            'name': 'WebSocket Monitoring Demo',
-            'tasks': [
-                {
-                    'name': 'step1',
-                    'type': 'python',
-                    'params': {
-                        'code': '''
-import time
-print("Step 1: Starting...")
-time.sleep(2)
-result = {"step": 1, "status": "completed"}
-print("Step 1: Done!")
-'''
-                    }
-                },
-                {
-                    'name': 'step2',
-                    'type': 'python',
-                    'depends_on': ['step1'],
-                    'params': {
-                        'code': '''
-import time
-print("Step 2: Starting...")
-time.sleep(2)
-result = {"step": 2, "status": "completed"}
-print("Step 2: Done!")
-'''
-                    }
-                }
-            ]
-        }
+        def finished(event):
+            print(f"run finished: {event.get('event_type')}")
 
-        # Submit workflow
-        response = await client.submit_workflow(workflow)
-        print(f"✓ Submitted workflow: {response.workflow_id}")
-
-        # Create event to signal completion
-        done = asyncio.Event()
-
-        # Define callbacks
-        def on_complete(event):
-            print(f"✓ Workflow completed!")
-            done.set()
-
-        def on_failure(event):
-            print(f"✗ Workflow failed: {event}")
-            done.set()
-
-        # Monitor with WebSocket (non-blocking)
-        print("🔌 Monitoring via WebSocket...")
-        await client.wait_for_workflow_async(
-            response.workflow_id,
-            on_complete=on_complete,
-            on_failure=on_failure,
-            timeout=60
-        )
-
-        # Wait for workflow to complete
-        await done.wait()
-
-        # Get final status
-        status = await client.get_workflow_status(response.workflow_id)
-        print(f"\n📊 Final Status: {status.status}")
+        # returns at once - the callbacks fire in the background while this program goes on
+        listening = await client.wait_for_workflow_async(run.workflow_id, on_task_complete=task_done,
+                                                         on_complete=finished, on_failure=finished, timeout=60)
+        print("doing other work meanwhile ...")
+        await listening                            # until the run has finished
 
 
 if __name__ == "__main__":
-    print("=" * 60)
-    print("WebSocket Monitoring Example")
-    print("=" * 60)
     asyncio.run(main())

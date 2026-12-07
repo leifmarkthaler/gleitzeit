@@ -4,6 +4,10 @@
 each item. gz.map over a function that adds several tasks becomes a map with a
 body; the gz.loop inside it runs once per question.
 
+Each round a reviewer critiques the answer; the workflow decides (verdict) -
+approved: the answer is kept as it is, else it is revised along the critique.
+The model is never asked to return a text unchanged.
+
     python examples/agentic/08_answer_and_review.py
 
 Needs: Gleitzeit running (`gleitzeit serve`) and the Claude Code CLI.
@@ -19,6 +23,18 @@ def claude(prompt, name=None):
     return gz.shell("claude", "-p", prompt, "--model", "haiku", "--tools", "", name=name, timeout=180)
 
 
+@gz.task
+def verdict(critique):
+    """Approved only when the review is exactly APPROVED - the workflow decides, not the model."""
+    return {"approved": critique["stdout"].strip().upper() == "APPROVED"}
+
+
+@gz.task
+def keep(text):
+    """An approved answer, unchanged."""
+    return text
+
+
 def answer(question):
     """One question: a draft, then critique and revise until approved."""
     draft = claude(f"Answer in two sentences for a beginner: {question} Answer with the text only.",
@@ -30,13 +46,18 @@ def answer(question):
             "Review the answer below. If it answers the question correctly, clearly and in under 60 "
             "words, answer only APPROVED. Otherwise list at most two fixes.\n\n"
             f"{previous.stdout}", name="critique")
-        return claude(
-            f"Review: {critique.stdout}\n\n"
-            "If the review is APPROVED, return the answer below unchanged. Otherwise rewrite it "
-            f"applying the fixes. Answer with the text only.\n\n{previous.stdout}", name="revise")
 
-    return gz.loop(review, start=draft, until='critique.stdout.strip().upper() == "APPROVED"',
-                   max_iterations=2, name="polish")
+        def unchanged(decision):
+            return keep(previous, name="keep")
+
+        def revised(decision):
+            return claude(f"Apply these fixes: {critique.stdout}\n\nAnswer with the revised text only.\n\n"
+                          f"{previous.stdout}", name="revise")
+
+        return gz.when("approved == True", verdict(critique, name="verdict"), then=unchanged,
+                       otherwise=revised, name="next")
+
+    return gz.loop(review, start=draft, until="verdict.approved == True", max_iterations=2, name="polish")
 
 
 @gz.workflow

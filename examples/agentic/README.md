@@ -19,10 +19,10 @@ CLI (shell handler) and a local model via Ollama.
 | [09_dynamic_planner.yaml](09_dynamic_planner.yaml) | the agent changes the graph itself; the run grows (the escape hatch) | `${workflow.id}`, `client.add_tasks` | - |
 | [10_agent_loop.yaml](10_agent_loop.yaml) | each round the model picks a tool or answers; the tool runs as its own task; until it answers | `loop` with a routed body (validations, `any_succeeded`) | `gz.agent` - [10_agent_loop.py](10_agent_loop.py) |
 | [11_audit_and_replay.py](11_audit_and_replay.py) | **audit and replay**: run, verify the history, change one prompt, replay - only that step runs again, the rest is reused - and compare both runs (local model) | history `verify=true`, `replay_workflow(workflow=...)`, lineage | it is Python |
-| [12_debate.py](12_debate.py) | **debate**: two agents argue opposite sides, rebut each other round by round (in parallel), a judge returns a structured verdict (local model) | `gz.loop` with two parallel tasks per round, `format` (JSON) | it is Python |
+| [12_debate.py](12_debate.py) | **debate**: two agents argue opposite sides, rebut each other round by round (in parallel), a judge returns a structured verdict (local model) | `gz.loop` with two parallel tasks per round, `format` + `extract="json"` (the verdict checked on the server) | it is Python |
 | [13_supervisor.py](13_supervisor.py) | **supervisor**: an agent delegates to specialist agents (researcher, risk analyst, cost estimator), round by round, until it can recommend (local model) | `gz.agent` whose tools are agents, native tool calling | it is Python |
 | [14_rag_simple.py](14_rag_simple.py) | **RAG in a few lines**: embed the passages and the question, take the nearest, answer with citations - the short version of 14 (local models) | `gz.embed`, two Python tasks | it is Python |
-| [14_rag.py](14_rag.py) | **auditable hybrid RAG**: an `index` run embeds Gleitzeit's docs in parallel batches and records the run, the embedding model's digest and a hash per passage; an `ask` run searches (hybrid: meaning and words), quotes evidence per passage in parallel, **checks every quote against its passage** (no model), answers with citations, **checks the citations** (no model) and the grounding (a model) - three separate signals; each answer traceable to the exact text, index and model version (local models) | `gz.embed`, `gz.map` over batches and passages, a checking task, `format` (JSON) | it is Python |
+| [14_rag.py](14_rag.py) | **auditable hybrid RAG**: an `index` run embeds Gleitzeit's docs in parallel batches and records the run, the embedding model's digest and a hash per passage; an `ask` run searches (hybrid: meaning and words), quotes evidence per passage in parallel, **checks every quote against its passage** (no model), answers with citations, **checks the citations** (no model) and the grounding (a model) - three separate signals; each answer traceable to the exact text, index and model version (local models) | `gz.embed`, `gz.map` over batches and passages, a checking task, `format` + `extract="json"` | it is Python |
 | [15_image_classification.py](15_image_classification.py) | **image classification**: download photos, a vision model labels each one (JSON, checked on the server), a table of the labels; the photos and tables are files of the run, shown in the UI with which model call read them (local model) | `gz.map` with `gz.http(save_as=)` and `gz.ollama(images=)`, `extract: json`, `output_dir` | it is Python |
 | [16_literature_search.py](16_literature_search.py) | **literature search**: an agent searches OpenAlex, PubMed, arXiv and Crossref - each search a task of the run; what they returned is merged into numbered candidates (duplicates by DOI or title), the model picks among them by id - an id that is no candidate is rejected, so it cannot add a publication - and each pick is verified in OpenAlex with its full abstract; `found.md` / `found.json` (any model: local, Claude CLI, Gemini) | `gz.agent` with `@gz.task` tools, a deterministic candidates step, `gz.validate_json`, `gz.map` with `gz.http(save_as=)` | it is Python |
 | [claude_code_review.py](claude_code_review.py) | a code review: one Claude Code session per file, in parallel, allowed only to read; then a summary | `map` over files, `shell` (`claude -p --tools Read,Grep,Glob`) | it is Python |
@@ -33,14 +33,13 @@ Claude Code review are Python.
 
 ## With Gemma 4 (Google AI Studio)
 
-[gemma.py](gemma.py) runs the same patterns as `local_models.py` with Gemma 4
-through the [OpenAI-compatible handler](../../docs/handlers/openai.md)
-(`gemma-4-31b-it` by default), once a `gemini` endpoint is configured (see the
-file's header):
+`local_models.py --model openai:gemma-4-31b-it` runs the patterns with Gemma 4
+through the [OpenAI-compatible handler](../../docs/handlers/openai.md), once a
+`gemini` endpoint is configured:
 
 ```bash
 umask 077; printf '%s' 'YOUR-KEY' > ~/.gleitzeit/gemini_api_key    # once
-python examples/agentic/gemma.py agent reflection
+python examples/agentic/local_models.py --model openai:gemma-4-31b-it agent reflection
 ```
 
 The worker reads the key; it never appears in tasks or the run history.

@@ -1,162 +1,65 @@
-name: Validation Example Workflow
-description: Demonstrates validation tasks controlling workflow execution
-
+# Validation tasks decide what runs: `evaluate` with on_failure: skip (the
+# tasks after it are skipped when a check fails), `assert` (fails the run
+# when a check fails) and `gate` (picks which of the tasks after it run).
+#
+#   gleitzeit submit --show-result examples/validation_workflow.yaml
+#
+# Change the order (items, total) and submit again: with items: 0 `checked`
+# skips everything after it; with total over 1500 the gate sends the order
+# express. The run ends completed_with_skips - the skipped tasks were meant to.
+name: validation
 tasks:
-  # Step 1: Generate some data
-  - name: generate_data
+  - name: order
     type: python
     params:
       code: |
-        import random
-        items = random.randint(0, 10)
-        total = random.randint(500, 2000)
-        result = {
-            'items': items,
-            'total': total,
-            'status': 'success' if items > 0 else 'empty'
-        }
-        print(f"Generated data: {result}")
+        result = {"items": 3, "total": 1800}
 
-  # Step 2: Validate the data
-  - name: validate_data_quality
-    type: validation
-    method: validation/evaluate
-    depends_on: [generate_data]
-    params:
-      conditions:
-        - name: "has_items"
-          expression: "items > 0"
-        - name: "reasonable_total"
-          expression: "total > 100"
-      mode: "all"
-      on_failure: "skip"
-      context:
-        items: "${generate_data.items}"
-        total: "${generate_data.total}"
-
-  # Step 3: Validate business rules
-  - name: validate_business_rules
-    type: validation
-    method: validation/evaluate
-    depends_on: [generate_data]
-    params:
-      conditions:
-        - name: "minimum_order"
-          expression: "total >= 1000"
-        - name: "item_check"
-          expression: "items >= 5"
-      mode: "any"  # At least one must pass
-      on_failure: "skip"
-      context:
-        items: "${generate_data.items}"
-        total: "${generate_data.total}"
-
-  # Step 4: Process data (only if both validations pass)
-  - name: process_data
-    type: python
-    depends_on: [validate_data_quality, validate_business_rules]
-    params:
-      # ${...} references belong in params; the code reads them from `inputs`
-      inputs:
-        items: "${generate_data.items}"
-        total: "${generate_data.total}"
-      code: |
-        # This task only runs if both validations pass
-        items = inputs['items']
-        total = inputs['total']
-
-        result = {
-            'processed_items': items,
-            'final_total': total * 1.1,  # Add 10% processing fee
-            'status': 'processed'
-        }
-        print(f"Processing completed: {result}")
-
-  # Step 5: Save results (depends on processing)
-  - name: save_results
-    type: python
-    depends_on: [process_data]
-    params:
-      code: |
-        # This only runs if process_data runs
-        from datetime import datetime, timezone
-        print("Results saved successfully")
-        result = {'saved': True, 'timestamp': datetime.now(timezone.utc).isoformat()}
-
-  # Alternative path: runs regardless of the validation result. It depends on
-  # the data, not on the validation (a task that depends on a failed
-  # validation is skipped), and checks the data itself.
-  - name: handle_invalid_data
-    type: python
-    depends_on: [generate_data]
-    params:
-      code: |
-        validation_passed = inputs['generate_data']['items'] > 0
-
-        if not validation_passed:
-            print("Data validation failed - sending notification")
-            result = {'notification_sent': True, 'reason': 'validation_failed'}
-        else:
-            print("Data validation passed - no notification needed")
-            result = {'notification_sent': False}
-
-  # Assertion example - strict validation that fails the workflow
-  - name: assert_critical_conditions
+  - name: must_hold                   # assert: a check that fails fails the run
     type: validation
     method: validation/assert
-    depends_on: [generate_data]
+    depends_on: [order]
     params:
       assertions:
-        - name: "data_generated"
-          expression: "status == 'success' or status == 'empty'"
-      context:
-        status: "${generate_data.status}"
+        - {name: total_known, expression: "total >= 0"}
+      context: {total: "${order.total}"}
 
-  # Gate example - picks which of the tasks after it run. A rule that holds
-  # skips its disable_tasks; a rule that does not hold skips its enable_tasks.
-  # Only tasks that depend on the gate can be skipped by it. With
-  # final_total > 1500 standard_notification is skipped, otherwise
-  # premium_notification and express_shipping; the run ends
-  # completed_with_skips.
-  - name: quality_gate
+  - name: checked                     # evaluate: a check that fails skips what follows
+    type: validation
+    method: validation/evaluate
+    depends_on: [must_hold]
+    params:
+      conditions:
+        - {name: has_items, expression: "items > 0"}
+        - {name: worth_shipping, expression: "total >= 20"}
+      mode: all                       # all conditions (any: one is enough)
+      on_failure: skip
+      context: {items: "${order.items}", total: "${order.total}"}
+
+  - name: shipping                    # gate: a rule that holds runs its enable_tasks, skips its disable_tasks
     type: validation
     method: validation/gate
-    depends_on: [process_data]
+    depends_on: [checked]
     params:
       rules:
-        - name: "premium_processing"
-          condition: "final_total > 1500"
-          enable_tasks: [premium_notification, express_shipping]
-          disable_tasks: [standard_notification]
+        - name: large
+          condition: "total > 1500"
+          enable_tasks: [express]
+          disable_tasks: [standard]
+        - name: normal
+          condition: "total <= 1500"
+          enable_tasks: [standard]
+          disable_tasks: [express]
+      context: {total: "${order.total}"}
 
-        - name: "standard_processing"
-          condition: "final_total <= 1500"
-          enable_tasks: [standard_notification]
-          disable_tasks: [premium_notification, express_shipping]
-      context:
-        final_total: "${process_data.final_total}"
-
-  # Tasks controlled by the gate (each depends on it)
-  - name: premium_notification
+  - name: express                     # only tasks that depend on the gate can be skipped by it
     type: python
-    depends_on: [quality_gate]
+    depends_on: [shipping]
     params:
-      code: |
-        print("Sending premium customer notification")
-        result = {'notification_type': 'premium'}
+      code: result = "express shipping"
 
-  - name: standard_notification
+  - name: standard
     type: python
-    depends_on: [quality_gate]
+    depends_on: [shipping]
     params:
-      code: |
-        print("Sending standard notification")
-        result = {'notification_type': 'standard'}
-
-  - name: express_shipping
-    type: python
-    depends_on: [quality_gate]
-    params:
-      code: |
-        print("Arranging express shipping")
-        result = {'shipping_type': 'express'}
+      code: result = "standard shipping"

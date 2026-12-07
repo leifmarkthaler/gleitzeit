@@ -1,0 +1,60 @@
+# Research sources as steps: a PubMed search, the open-access full texts as
+# files of the run, a step reading them; one search across OpenAlex, arXiv
+# and Crossref, and a publication looked up and checked.
+#
+#   gleitzeit submit --show-result examples/research_workflow.yaml
+#
+# Needs: internet. NCBI's and the other sources' rate limits hold across all
+# workers; an NCBI API key is optional (docs/handlers/pubmed.md, academic.md).
+name: research
+tasks:
+  - name: search                      # PubMed, only the open-access subset of PMC
+    type: pubmed
+    params:
+      query: "instrumented spinal surgery revision"
+      open_access: true
+      limit: 3
+
+  - name: texts                       # each paper's full text: paper.xml and paper.json
+    type: pubmed
+    method: pubmed/fulltext
+    depends_on: [search]
+    map: ${search.records}
+    params:
+      pmcid: ${item.pmcid}
+
+  - name: words                       # reads every paper.json of the map
+    type: python
+    depends_on: [texts]
+    params:
+      files: ["texts/paper.json"]
+      code: |
+        import json
+        papers = [json.load(open(p)) for p in input_files]
+        result = [{"pmcid": p["pmcid"], "title": p["title"], "words": len(p["text"].split())} for p in papers]
+
+  - name: across                      # one query, three sources, merged (by DOI or title)
+    type: academic
+    params:
+      query: "provenance of scientific workflow runs"
+      sources: [openalex, arxiv, crossref]
+      limit: 5
+
+  - name: checked                     # the first candidate looked up in OpenAlex: DOI and title
+    type: academic
+    method: academic/lookup
+    depends_on: [across]
+    params:
+      doi: ${across.candidates.0.doi}
+      title: ${across.candidates.0.title}
+
+  - name: summary
+    type: python
+    depends_on: [words, across, checked]
+    params:
+      code: |
+        checked = inputs["checked"]           # record is null when OpenAlex has nothing
+        result = {"papers": inputs["words"], "sources": inputs["across"]["sources"],
+                  "distinct": inputs["across"]["distinct"],
+                  "checked": {"title": (checked.get("record") or {}).get("title"), "verified": checked["verified"],
+                              "reason": checked["reason"]}}
