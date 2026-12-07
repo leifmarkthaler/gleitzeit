@@ -427,6 +427,57 @@ on the workers; every invalid answer and its repair in the record.
   router + labels → patterns / `@gz.repeat`, checkpointer → the run graph,
   output_pydantic → `returns=`), and step 2 in all three.
 
+## Under discussion: a review of the spine workflow (2026-12-07)
+
+Not decided - collected to decide later together with the rest of this
+draft. A review (by ChatGPT) of `playground/spine_revision/spine_revision.py`
+proposed, in its words "ten lines of code, fifty inspectable execution
+steps":
+
+1. **`gz.llm(prompt, model="claude-cli:haiku", schema=..., retries=2)`** - one
+   model call for every provider.
+2. **A task context for files** - `ctx.read_json("paper.json")`,
+   `ctx.write_text("report.md", ...)` instead of the injected `input_files` /
+   `output_dir`.
+3. **`gz.extract(source=, prompt=, schema=, model=, evidence="quote",
+   verify=True)`** - structured extraction as one call that expands into its
+   steps (prompt, inference, schema validation, evidence check).
+4. **A component library** - `extract`, `classify`, `summarize`, `verify`,
+   `consensus`, `retrieve`, `evaluate`, `review`; optional, built from the
+   same primitives, a user's own components with the same abilities.
+5. **Integrations** - `pubmed.search`, `pubmed.fulltext` - outside the core.
+6. Three levels: integrations / AI components / core primitives, all expanding
+   into the same graph; nothing hidden inside an opaque Python task.
+
+Notes so far (Claude):
+
+- 1 is this draft's `gz.model(...)` / `model.prompt(...)` with `returns=`
+  (section 1); a one-off call would be `model.ask(text, returns=SCHEMA)`.
+  Two parallel APIs for the same thing would be one too many. The record it
+  asks for exists: JSON on the server with attempts (`extract: json`), schema
+  failures apart from provider failures (TASK_RESULT_INVALID not retried),
+  `on_invalid: keep`, keys never in the record.
+- 2 is new and small: clearer than injected globals (editors know the names),
+  testable with a stand-in `ctx`. Reading by name needs a rule when the name
+  is not unique (after a map: several `paper.json`) - an error that says
+  which. The globals would stay.
+- 3-4 need one thing the builder lacks: **name scopes** - an explicit step
+  name used twice is an error, so a helper that makes steps cannot be called
+  twice without renaming each. A `@gz.component` naming its steps
+  `extract.answer`, `extract.checked`, ... (grouped in the UI) would make
+  built-in and own components the same. Section 3's patterns (`gz.refine`,
+  `gz.vote`, ...) are the same idea.
+- The evidence check would be a general one (every quote verbatim in the
+  source) - it shows the text is there, not that it supports the claim.
+- A library of eight at once is a lot against "a small general set, domain
+  things in the user's code" (Open questions, `gz.checks`); it could start
+  with what a real workflow needs (`extract`, `classify`).
+- A fair point against the spine script: its `MODEL` is a global changed by
+  a flag; as a workflow parameter it would be in the record as input.
+- A possible order, if taken: `gz.model` (section 1) -> `ctx` -> name scopes
+  / `@gz.component` -> `gz.extract` and `gz.classify`, the spine workflow
+  rewritten with its lines counted before and after.
+
 ## Not in this design
 
 - **A class-based flow** (`class Phrases(gz.Flow)` with methods wired by
