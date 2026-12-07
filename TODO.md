@@ -70,6 +70,23 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **Users and user groups (0.6.0)** - today one API token for everyone, so
+  `author` on added tasks and `sender` on signals are names the caller
+  gives (docs/guarantees.md, "Who someone is"). With users, the API knows
+  who made each call: submitting, adding tasks, signals, approvals, replays
+  and cancels are recorded with a checked identity, in the run history and
+  the report. To decide in the design:
+  - users and their tokens: created how (CLI, UI), stored where (Redis,
+    hashed), revoked how; the current token as the first admin;
+  - groups and what they allow: e.g. admin / run / view - who may submit,
+    approve (a signal only some groups may send), cancel, replay, see runs,
+    results and files; per run or per label?
+  - the UI: log in as a user, see what the group allows;
+  - workers and the CLI on other machines: their own users or a service
+    identity;
+  - an external login later (OIDC / LDAP) without changing the model;
+  - the identity in the hash chain: a commit's `author` becomes checked.
+
 - **A model's review of a run (the agentic report)** - optional, on top of
   the report's deterministic checks (built on 0.4.2): a model reads the
   report - its checks, per step status, attempts, errors, durations,
