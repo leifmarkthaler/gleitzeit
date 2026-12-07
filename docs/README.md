@@ -57,7 +57,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [handlers/openai.md](handlers/openai.md) - `type: openai`: any OpenAI-compatible service (Gemini / Gemma 4, OpenAI, vLLM, ...), named endpoints
 - [handlers/vllm.md](handlers/vllm.md) - `type: vllm`: models served by vLLM
 - [handlers/validation.md](handlers/validation.md) - `type: validation`: checks, skip, assert, gate
-- [handlers/json.md](handlers/json.md) - `type: json`: JSON tools - repairing almost-valid JSON as a step of its own
+- [handlers/json.md](handlers/json.md) - `type: json`: JSON tools - repairing almost-valid JSON, checking JSON against a schema
 
 ## Internals
 

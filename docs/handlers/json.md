@@ -3,13 +3,15 @@
 `type: json` - working with JSON data deterministically, each a recorded
 step. No model, no program: it runs in the worker.
 
-| Method | Required | Result |
-|---|---|---|
-| `json/repair` (default) | `text` | `{json, repaired, changes}` |
+| Method | Required | Optional | Result |
+|---|---|---|---|
+| `json/repair` (default) | `text` | | `{json, repaired, changes}` |
+| `json/validate` | `data`, `schema` | `on_invalid` | `{valid, json, errors}` |
 
-Planned: `json/validate` - a JSON Schema check, the second stage of checking
-a model's answer for YAML workflows (whether the JSON has the fields and
-values it should).
+Checking a model's answer takes two stages: is it JSON at all
+([`extract: json`](../workflows.md#json-answers), with `json/repair` for
+almost-valid answers) - and does the JSON have the fields and values it
+should (`json/validate`).
 
 ## json/repair - almost-valid JSON
 
@@ -66,3 +68,54 @@ stays the same):
 - several JSON values, or a valid and a broken one (`Entwurf: {...}
   Final: {...}`) - which one is meant is unclear;
 - brackets that do not match.
+
+## json/validate - data checked against a JSON Schema
+
+```yaml partial
+- name: checked
+  type: json
+  method: json/validate
+  depends_on: [critique]
+  params:
+    data: "${critique.json}"
+    schema:
+      type: object
+      required: [approved]
+      properties:
+        approved: {type: boolean}
+        fixes: {type: array, items: {type: string, minLength: 1}, maxItems: 5}
+    on_invalid: fail             # (default) or keep
+```
+
+```python
+checked = gz.validate_json(critique.json, Verdict)     # a JSON Schema (dict) or a pydantic class
+```
+
+- `schema`: a JSON Schema, draft 2020-12 - written in the definition, or
+  generated: a pydantic class's `model_json_schema()` (with `$defs` /
+  `$ref`); `gz.validate_json` takes the class itself. Only what a JSON Schema
+  can express is checked - types, required fields, lengths, ranges, patterns,
+  allowed values; a pydantic class's own validators are Python and not part
+  of its schema. A schema that is not a valid JSON Schema is refused at
+  submit (one given by reference, `${...}`, when the task runs).
+- Valid: `{valid: true, json: <the data>, errors: []}`.
+- Not valid, `on_invalid: fail` (default): the task fails with every
+  problem and where it is - `[TASK_RESULT_INVALID] not valid: fixes: at
+  most 5 items, has 7; op_bezeichnung: missing ausfuehrlich` - and is not
+  retried (the data stays the same).
+- Not valid, `on_invalid: keep`: the task completes with `{valid: false,
+  json, errors: [...]}`, for the workflow to decide - a branch on
+  `${checked.valid}`, a model asked to correct its answer with
+  `${checked.errors}`.
+
+The messages say where (`procedere.0`) and what, in words meant to be read -
+by a person in the run's record, and by a model asked to correct its answer:
+
+| Problem | Message |
+|---|---|
+| a required field missing | `op_bezeichnung: missing ausfuehrlich` |
+| a wrong type | `approved: should be true or false, is a text` |
+| too few / too many items | `op_bericht: at least 2 items, has 1` |
+| a text too short / too long | `fixes.1: at least 1 character, has 0` |
+| not one of the allowed values | `status: should be one of "ok", "fix"` |
+

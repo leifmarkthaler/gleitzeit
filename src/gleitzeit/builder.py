@@ -335,6 +335,33 @@ def repair_json(text, *, name: Optional[str] = None, depends_on=None, join=None,
                      options=_options(join, optional, cancel_remaining))
 
 
+def validate_json(data, schema, *, on_invalid: Optional[str] = None, name: Optional[str] = None,
+                  depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
+    """Check data against a JSON Schema, as a step of its own (`type: json`,
+    `json/validate`) - whether a model's answer has the fields and values it
+    should. `schema`: a JSON Schema (a dict) or a pydantic model class (its
+    schema is used - the checks a JSON Schema can express: types, required
+    fields, lengths, ranges, patterns; not the class's own validators).
+    Result: .valid, .json (the data), .errors. Not valid: the task fails
+    (on_invalid="fail", default) - or completes with valid False
+    (on_invalid="keep").
+
+        checked = gz.validate_json(verdict.json, Verdict)
+    """
+    graph = _graph("validate_json()")
+    if isinstance(schema, type) and hasattr(schema, "model_json_schema"):
+        schema = schema.model_json_schema()
+    if not isinstance(schema, dict):
+        raise DefinitionError(f"gz.validate_json: schema must be a JSON Schema (a dict) or a pydantic "
+                              f"model class, not {type(schema).__name__}")
+    params: Dict[str, Any] = {"data": data, "schema": schema}
+    if on_invalid is not None:
+        params["on_invalid"] = on_invalid
+    return _add_task(graph, _common(graph, name, "validate_json"), "json", params,
+                     method="json/validate", depends_on=depends_on,
+                     options=_options(join, optional, cancel_remaining))
+
+
 def python(code: str, *, name: Optional[str] = None, timeout=None,
            retry=None, depends_on=None,
            env=None, join=None, optional=None, cancel_remaining=None, **inputs) -> Ref:

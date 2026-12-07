@@ -21,6 +21,14 @@
   each change with its line. Refused, not retried: a truncated answer,
   prose, several JSON values, a bare word - whatever a repair would have to
   make up. Python: `gz.repair_json(text)`. [json](docs/handlers/json.md)
+- **`json/validate` - data checked against a JSON Schema** (draft 2020-12,
+  `$defs` / `$ref`): the second stage of checking a model's answer, whether
+  it has the fields and values it should. Messages say where and what
+  (`op_bericht: at least 2 items, has 1`). Not valid: the task fails, or with
+  `on_invalid: keep` completes with `{valid: false, errors}` for the workflow
+  to decide. A schema that is not valid is refused at submit. Python:
+  `gz.validate_json(data, schema)` - a dict or a pydantic class. New
+  dependency: `jsonschema`.
 
 ### Fixed
 

@@ -104,7 +104,7 @@ other tasks' results through validation tasks - see
 | `signal` (`event`, `sync`) | Waits for or sends a signal - [signals](features/signals.md) | `signal/wait` | `signal/wait_any`, `signal/wait_all`, `signal/send`, `signal/broadcast` |
 | `timer` (`sleep`, `delay`, `schedule`) | Waits for a time - [timers](features/timers.md) | `timer/sleep` | `timer/wait_until`, `timer/schedule` |
 | `file` (`file_load`, `file_list`) | Reads files | `file/load` | `file/load_multiple`, `file/list`, `file/exists`, `file/metadata` |
-| `json` | JSON tools: repairs almost-valid JSON - [json](handlers/json.md) | `json/repair` | |
+| `json` | JSON tools: repairs almost-valid JSON, checks JSON against a schema - [json](handlers/json.md) | `json/repair` | `json/validate` |
 
 An alias picks the protocol, not the method: `type: gate` runs
 `validation/evaluate`, `type: schedule` runs `timer/sleep`. Write `method:`
@@ -219,8 +219,9 @@ answer and checks it is valid:
   `retry:`, which is for transient failures (a timeout, a provider that is
   down), not for what a model answered.
 - Only that the answer *is* JSON is checked here - whether it has the
-  fields and values it should is up to the workflow (a validation task, a
-  Python task, a reviewing model).
+  fields and values it should is a step of its own:
+  [json/validate](handlers/json.md) (a JSON Schema), a Python task, or a
+  reviewing model.
 
 For a program that writes JSON as its output, a shell task's `parse: json`
 is stricter: stdout must be JSON as a whole, no retry.

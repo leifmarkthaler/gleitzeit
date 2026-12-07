@@ -1,7 +1,17 @@
 """
 JSON tools (type: json): working with JSON data deterministically, each a
-recorded step. Methods: json/repair (below); planned: json/validate (a JSON
-Schema check - the second stage of checking a model's answer, for YAML).
+recorded step. Methods: json/repair (below) and json/validate - data checked
+against a JSON Schema, the second stage of checking a model's answer
+(whether it has the fields and values it should):
+
+    - name: checked
+      type: json
+      method: json/validate
+      params:
+        data: "${verdict.json}"
+        schema: {type: object, required: [approved], properties: {approved: {type: boolean}}}
+        on_invalid: fail          # (default) or keep: {valid: false, errors: [...]}
+
 
 json/repair - almost-valid JSON, repaired as a step of its own:
 
@@ -54,10 +64,17 @@ class JsonHandler(BaseHandler):
                     'required': ['text'],
                     'optional': [],
                 },
+                'json/validate': {
+                    'description': 'Data checked against a JSON Schema',
+                    'required': ['data', 'schema'],
+                    'optional': ['on_invalid'],
+                },
             },
         }
 
     async def execute(self, task: Task) -> TaskResult:
+        if task.method == 'json/validate':
+            return self._validate(task)
         if task.method != 'json/repair':
             return self.create_result(task=task, status=TaskStatus.FAILED,
                                       error=f"[METHOD_NOT_SUPPORTED] Unknown method: {task.method}")
@@ -73,3 +90,23 @@ class JsonHandler(BaseHandler):
                                       error=f"{NOT_RETRIED} cannot repair: {e}")
         return self.create_result(task=task, status=TaskStatus.COMPLETED,
                                   result={'json': value, 'repaired': bool(changes), 'changes': changes})
+
+    def _validate(self, task: Task) -> TaskResult:
+        """{valid, json, errors}: valid - completed; not valid - the task fails
+        (on_invalid: fail, the default; not retried - the data stays the same)
+        or completes with valid: false (on_invalid: keep) for the workflow to
+        decide (`when: ${checked.valid}`)."""
+        data, schema = task.params.get('data'), task.params.get('schema')
+        on_invalid = task.params.get('on_invalid') or 'fail'
+        wrong = json_answer.validate_problems({'schema': schema, 'on_invalid': on_invalid})
+        if wrong:                         # a schema given by reference, resolved only now
+            return self.create_result(task=task, status=TaskStatus.FAILED,
+                                      error="[INVALID_PARAMS] " + "; ".join(wrong))
+        errors = json_answer.validate(data, schema)
+        if errors and on_invalid == 'fail':
+            shown = "; ".join(errors[:5]) + (f"; and {len(errors) - 5} more" if len(errors) > 5 else "")
+            return self.create_result(task=task, status=TaskStatus.FAILED,
+                                      error=f"{NOT_RETRIED} not valid: {shown}",
+                                      metadata={'errors': errors})
+        return self.create_result(task=task, status=TaskStatus.COMPLETED,
+                                  result={'valid': not errors, 'json': data, 'errors': errors})

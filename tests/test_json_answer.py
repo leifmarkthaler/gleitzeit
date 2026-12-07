@@ -336,3 +336,132 @@ async def test_a_truncated_answer_fails_the_repair_and_is_not_retried():
     assert status == "failed"
     assert "truncated" in tasks["fixed"]["error"]
     assert int(tasks["fixed"]["attempts"]) == 1                                # retry: does not apply
+
+
+# ---------------------------------------------------------------- checking JSON against a schema (json/validate)
+
+VERDICT_SCHEMA = {
+    "type": "object", "required": ["approved"],
+    "properties": {"approved": {"type": "boolean"},
+                   "fixes": {"type": "array", "items": {"type": "string", "minLength": 1}, "maxItems": 2}},
+}
+
+
+@pytest.mark.parametrize("data,errors", [
+    ({"approved": True}, []),
+    ({"approved": False, "fixes": ["a"]}, []),
+    ({}, ["the answer: missing approved"]),
+    ({"approved": "yes"}, ["approved: should be true or false, is a text"]),
+    ({"approved": False, "fixes": ["a", "b", "c"]}, ["fixes: at most 2 items, has 3"]),
+    ({"approved": False, "fixes": ["a", ""]}, ["fixes.1: at least 1 character, has 0"]),
+    ("a text", ["the answer: should be an object, is a text"]),
+])
+def test_validate_says_what_is_wrong_and_where(data, errors):
+    assert json_answer.validate(data, VERDICT_SCHEMA) == errors
+
+
+def test_a_pydantic_schema_works_refs_and_optional_fields_included():
+    from typing import Optional
+    from pydantic import BaseModel, Field
+
+    class Name(BaseModel):
+        kurz: str
+        en: Optional[str] = None
+
+    class Phrases(BaseModel):
+        name: Name                                                  # -> $defs / $ref
+        verlauf: list[str] = Field(min_length=2, max_length=3)
+
+    schema = Phrases.model_json_schema()
+    assert json_answer.validate_problems({"schema": schema}) == []
+    assert json_answer.validate({"name": {"kurz": "ACDF", "en": None}, "verlauf": ["a", "b"]}, schema) == []
+    assert json_answer.validate({"name": {}, "verlauf": ["a"]}, schema) == [
+        "name: missing kurz", "verlauf: at least 2 items, has 1"]
+
+
+@pytest.mark.parametrize("params,expected", [
+    ({"data": {}, "schema": {"type": "objekt"}}, "schema is not a valid JSON Schema"),
+    ({"data": {}, "schema": "object"}, "schema must be a JSON Schema"),
+    ({"data": {}, "schema": {"type": "object"}, "on_invalid": "skip"}, "on_invalid must be fail or keep"),
+    ({"data": {}}, "missing required parameter 'schema'"),
+])
+def test_wrong_validate_tasks_are_refused_at_submit(loader, params, expected):
+    errors = loader.validate_workflow(loaded({"type": "json", "method": "json/validate", "params": params}))
+    assert any(expected in e for e in errors), errors
+
+
+def test_a_schema_given_by_reference_is_checked_when_the_task_runs(loader):
+    assert loader.validate_workflow(loaded({"type": "json", "method": "json/validate",
+                                            "params": {"data": {}, "schema": "${schema.json}"}})) == []
+
+
+async def test_the_validate_task():
+    from gleitzeit.handlers.json_handler import JsonHandler
+    handler = JsonHandler({})
+
+    async def run(**params):
+        return await handler.execute(Task(id="t", name="checked", protocol="json/v1",
+                                          method="json/validate", params=params))
+    ok = await run(data={"approved": True}, schema=VERDICT_SCHEMA)
+    assert ok.status == TaskStatus.COMPLETED and ok.result == {"valid": True, "json": {"approved": True}, "errors": []}
+    failed = await run(data={"approved": "yes"}, schema=VERDICT_SCHEMA)
+    assert failed.status == TaskStatus.FAILED
+    assert failed.error == "[TASK_RESULT_INVALID] not valid: approved: should be true or false, is a text"
+    kept = await run(data={"approved": "yes"}, schema=VERDICT_SCHEMA, on_invalid="keep")
+    assert kept.status == TaskStatus.COMPLETED and kept.result["valid"] is False
+    assert kept.result["errors"] == ["approved: should be true or false, is a text"]
+    late = await run(data={}, schema={"type": "objekt"})                         # resolved from a reference
+    assert late.status == TaskStatus.FAILED and late.error.startswith("[INVALID_PARAMS] schema is not a valid")
+
+
+def test_validate_json_in_python_takes_a_pydantic_class():
+    import gleitzeit as gz
+    from pydantic import BaseModel
+
+    class Verdict(BaseModel):
+        approved: bool
+
+    @gz.workflow
+    def wf():
+        answer = gz.shell("echo", '{"approved": true}', extract="json", name="answer")
+        return gz.validate_json(answer.json, Verdict, on_invalid="keep")
+    definition, _ = wf._build()
+    task = definition["tasks"][-1]
+    assert (task["type"], task["method"]) == ("json", "json/validate")
+    assert task["params"]["data"] == "${answer.json}" and task["params"]["on_invalid"] == "keep"
+    assert task["params"]["schema"]["required"] == ["approved"]
+    with pytest.raises(gz.DefinitionError, match="schema must be a JSON Schema"):
+        @gz.workflow
+        def bad():
+            return gz.validate_json({"a": 1}, "object")
+        bad._build()
+
+
+@pytest.mark.api
+async def test_answer_repair_validate_as_steps_of_a_run():
+    """The chain for YAML: a model's almost-JSON answer, repaired, checked."""
+    from test_e2e import run
+    status, tasks = await run([
+        {"name": "answer", "type": "shell", "params": {"command": "echo", "args": ["{'approved': False, 'fixes': ['a', '',],}"]}},
+        {"name": "fixed", "type": "json", "method": "json/repair", "depends_on": ["answer"],
+         "params": {"text": "${answer.stdout}"}},
+        {"name": "checked", "type": "json", "method": "json/validate", "depends_on": ["fixed"],
+         "params": {"data": "${fixed.json}", "schema": VERDICT_SCHEMA, "on_invalid": "keep"}},
+    ])
+    assert status == "completed"
+    assert tasks["checked"]["result"] == {"valid": False, "json": {"approved": False, "fixes": ["a", ""]},
+                                          "errors": ["fixes.1: at least 1 character, has 0"]}
+
+
+@pytest.mark.api
+async def test_an_invalid_answer_fails_the_validate_task():
+    from test_e2e import run
+    status, tasks = await run([
+        {"name": "answer", "type": "shell", "params": {"command": "echo", "args": ['{"approved": "yes"}'],
+                                                        "extract": "json"}},
+        {"name": "checked", "type": "json", "method": "json/validate", "depends_on": ["answer"],
+         "params": {"data": "${answer.json}", "schema": VERDICT_SCHEMA}},
+    ])
+    assert status == "failed"
+    assert tasks["checked"]["error"] == "[TASK_RESULT_INVALID] not valid: approved: should be true or false, is a text"
+    assert int(tasks["checked"]["attempts"]) == 1

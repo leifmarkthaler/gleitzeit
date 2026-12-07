@@ -48,7 +48,10 @@ _FENCE = re.compile(r"```(?:json|JSON)?\s*\n?(.*?)```", re.S)
 
 
 def problems(method: str, params: Dict[str, Any]) -> List[str]:
-    """What is wrong with a task's `extract` / `invalid_json` - for the loader."""
+    """What is wrong with a task's `extract` / `invalid_json` - or with a
+    json/validate task's schema and on_invalid - for the loader."""
+    if method == "json/validate":
+        return validate_problems(params)
     out = []
     extract, invalid = params.get("extract"), params.get("invalid_json")
     if extract is None and invalid is None:
@@ -354,3 +357,81 @@ def _summary(changes, line_of) -> List[str]:
             lines[change].append(line)
     return [f"{change} (line{'s' if len(at) > 1 else ''} {', '.join(map(str, at))})"
             for change, at in lines.items()]
+
+
+# ---------------------------------------------------------------- checking JSON against a schema
+#
+# json/validate (handlers/json_handler.py): the second stage of checking a
+# model's answer - not whether it is JSON, but whether it has the fields and
+# values it should. A JSON Schema (draft 2020-12), written by hand, in YAML, or
+# generated (pydantic's model_json_schema()).
+
+ON_INVALID = ("fail", "keep")
+
+
+def _has_reference(value) -> bool:
+    return "${" in json.dumps(value) if not isinstance(value, str) else "${" in value
+
+
+def validate_problems(params: Dict[str, Any]) -> List[str]:
+    """A json/validate task's schema is a valid JSON Schema, on_invalid known
+    (a reference is resolved at run time and not checked here)."""
+    out = []
+    schema, on_invalid = params.get("schema"), params.get("on_invalid")
+    if schema is not None and not _has_reference(schema):
+        if not isinstance(schema, dict):
+            out.append(f"schema must be a JSON Schema (an object), not {type(schema).__name__}")
+        else:
+            from jsonschema import Draft202012Validator
+            from jsonschema.exceptions import SchemaError
+            try:
+                Draft202012Validator.check_schema(schema)
+            except SchemaError as e:
+                where = "/".join(map(str, e.absolute_path)) or "the schema"
+                out.append(f"schema is not a valid JSON Schema - {where}: {e.message}")
+    if on_invalid is not None and on_invalid not in ON_INVALID and not _has_reference(on_invalid):
+        out.append(f"on_invalid must be {' or '.join(ON_INVALID)}, not '{on_invalid}'")
+    return out
+
+
+_TYPE_NAMES = {dict: "an object", list: "a list", str: "a text", bool: "true or false",
+               int: "a number", float: "a number", type(None): "null"}
+_SCHEMA_TYPES = {"object": "an object", "array": "a list", "string": "a text", "boolean": "true or false",
+                 "integer": "a whole number", "number": "a number", "null": "null"}
+
+
+def validate(data: Any, schema: Dict[str, Any]) -> List[str]:
+    """What is wrong with the data under the schema - [] if nothing. One
+    message per problem, with where it is (`procedere.0`), sorted by where.
+    The messages are meant to be read - by a person, and by a model asked to
+    correct its answer."""
+    from jsonschema import Draft202012Validator
+    validator = Draft202012Validator(schema)
+    errors = sorted(validator.iter_errors(data), key=lambda e: [str(p) for p in e.absolute_path])
+    return [f"{'.'.join(map(str, e.absolute_path)) or 'the answer'}: {_message(e)}" for e in errors]
+
+
+def _message(e) -> str:
+    kind, expected, value = e.validator, e.validator_value, e.instance
+    if kind == "type":
+        wanted = " or ".join(_SCHEMA_TYPES.get(t, t) for t in (expected if isinstance(expected, list) else [expected]))
+        return f"should be {wanted}, is {_TYPE_NAMES.get(type(value), type(value).__name__)}"
+    if kind in ("minItems", "maxItems"):
+        bound = "at least" if kind == "minItems" else "at most"
+        return f"{bound} {expected} item{'s' if expected != 1 else ''}, has {len(value)}"
+    if kind in ("minLength", "maxLength"):
+        bound = "at least" if kind == "minLength" else "at most"
+        return f"{bound} {expected} character{'s' if expected != 1 else ''}, has {len(value)}"
+    if kind in ("minProperties", "maxProperties"):
+        bound = "at least" if kind == "minProperties" else "at most"
+        return f"{bound} {expected} field{'s' if expected != 1 else ''}, has {len(value)}"
+    if kind == "required":
+        missing = [k for k in expected if isinstance(value, dict) and k not in value]
+        return f"missing {', '.join(missing)}" if missing else e.message
+    if kind == "enum":
+        return f"should be one of {', '.join(json.dumps(v, ensure_ascii=False) for v in expected)}"
+    if kind == "const":
+        return f"should be {json.dumps(expected, ensure_ascii=False)}"
+    message = e.message
+    return message if len(message) <= 300 else message[:297] + "..."
+
