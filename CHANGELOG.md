@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **A replay reuses the unchanged instances of a map or loop.** A map whose
+  body changed ran again as a whole - a corrected parser after a download
+  fetched every paper again. Now each instance (`fetch[3]`, `critique#2`)
+  whose original completed with the same type and the same input takes that
+  result (`reused_from`), and only what changed runs. Found replaying a
+  PubMed download with a corrected license parser.
+
 ### Changed
 
 - **`rate_limit` holds across all workers.** An HTTP task's `rate_limit` (requests

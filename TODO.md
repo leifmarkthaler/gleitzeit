@@ -61,11 +61,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
-- **Replay: reuse a map's or loop's instances** - today a changed map body
-  runs the whole map again, every instance; instances whose own definition
-  and input did not change (`fetch[3]` when only `parse` changed) could reuse
-  their results by execution key. Found replaying a paper download with a
-  corrected parser (playground/spine_revision).
 - **Chaining workflows** - one run's result as the next run's input, without
   files in between (the playground: step 1's procedures -> step 2's phrases,
   today via output/*.json by hand). To think through: a workflow step that

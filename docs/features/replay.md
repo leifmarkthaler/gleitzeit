@@ -75,6 +75,18 @@ All other tasks are **reused**: they get the original's result and are not run
 again (their task shows `reused_from: <workflow>/<task>`). Without `from_task`
 and without changes, everything runs again.
 
+**Inside a map or loop that runs again** (its body changed, or something it
+depends on), each instance - `fetch[3]`, `critique#2` - is reused on its own
+when the task of the same name in the original run completed with the same
+type and the same input. A corrected `parse` in a map of `fetch -> parse`
+runs every `parse[i]` again but no `fetch[i]`; an item that changed runs
+its instances again, the others are reused. The input compared is the one
+the handler reads: for a Python task its `inputs` (every dependency's
+result) are part of it, for other task types they are not - a changed list
+is a changed input for a Python instance, not for a shell or HTTP one. Not
+reused: validation tasks, and instances of an original that is in the
+archive (only runs in Redis are compared).
+
 With a changed definition, the new run is marked `replay_definition_changed` and
 the lineage lists the changed, added and removed tasks.
 

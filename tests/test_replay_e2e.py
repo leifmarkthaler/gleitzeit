@@ -207,3 +207,114 @@ async def test_large_results_are_stored_once_and_read_back():
     # doc and same share one blob; ${doc.text} (a large field) is a blob of its own
     assert len(blob_keys) == 2
     assert r_status == "completed" and reused["run"] == replay["workflow_id"]   # copied into the replay
+
+
+# ---------------------------------------------------------------- reusing a map's unchanged instances
+
+def papers(path, parse_expr):
+    """A map like the paper download: per item fetch (expensive) -> parse."""
+    from test_map_e2e import body_map, step
+    return {"name": "replay-map-body", "tasks": [
+        py("items", "result = ['PMC1', 'PMC2', 'PMC3']"),
+        body_map("papers", "${items}", [
+            step("fetch", counting(path, "fetch", "'<xml ' + inputs['id'] + '>'"), id="${item}"),
+            step("parse", counting(path, "parse", parse_expr), ["fetch"], xml="${fetch}"),
+        ], deps=["items"]),
+        py("catalog", counting(path, "catalog", "inputs['papers']"), deps=["papers"]),
+    ]}
+
+
+async def test_a_changed_map_body_reuses_the_unchanged_instances(tmp_path):
+    """A corrected parse runs parse[i] again - fetch[i], with the same work and
+    the same input, reuses the original's result. It ran every instance again."""
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, papers(log, "inputs['xml'].upper()"))
+        assert status == "completed" and tasks["catalog"]["result"] == ["<XML PMC1>", "<XML PMC2>", "<XML PMC3>"]
+        log.write_text("")
+        replay = await c.replay_workflow(wf, workflow=papers(log, "inputs['xml'].title()"))
+        assert replay["changed"] == ["papers"]
+        status, again = await wait_replay(c, replay)
+    assert status == "completed"
+    assert again["catalog"]["result"] == ["<Xml Pmc1>", "<Xml Pmc2>", "<Xml Pmc3>"]
+    assert sorted(runs(log)) == ["catalog", "parse", "parse", "parse"]           # no fetch ran again
+    for i in range(3):
+        assert again[f"fetch[{i}]"]["reused_from"] == f"{wf}/{tasks[f'fetch[{i}]']['task_id']}"
+        assert "reused_from" not in again[f"parse[{i}]"]
+
+
+def shell_papers(path, items):
+    """fetch as a program that gets only its item (like the HTTP fetch of a paper) -
+    a Python task would get every dependency's result in `inputs`, so a changed
+    list would be a changed input for each of them."""
+    from test_map_e2e import body_map, step
+    return {"name": "replay-map-shell", "tasks": [
+        py("items", f"result = {items!r}"),
+        body_map("papers", "${items}", [
+            {"name": "fetch", "type": "shell", "params": {
+                "command": "sh", "args": ["-c", f"echo fetch >> {path}; printf '<xml %s>' \"$0\"", "${item}"]}},
+            step("parse", counting(path, "parse", "inputs['xml']['stdout'].upper()"), ["fetch"], xml="${fetch}"),
+        ], deps=["items"]),
+    ]}
+
+
+async def test_an_instance_with_a_changed_input_runs_again(tmp_path):
+    """Only the same input counts: the item that changed runs its fetch - and
+    its parse - again; the other items reuse both (same work, same input)."""
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, _ = await submit_and_finish(c, shell_papers(log, ["PMC1", "PMC2", "PMC3"]))
+        assert status == "completed"
+        log.write_text("")
+        status, again = await wait_replay(c, await c.replay_workflow(
+            wf, workflow=shell_papers(log, ["PMC1", "PMC9", "PMC3"])))
+    assert status == "completed"
+    assert sorted(runs(log)) == ["fetch", "parse"]                     # only item 1 ran again
+    assert "reused_from" not in again["fetch[1]"] and "reused_from" not in again["parse[1]"]
+    for i in (0, 2):
+        assert "reused_from" in again[f"fetch[{i}]"] and "reused_from" in again[f"parse[{i}]"]
+    assert again["parse[1]"]["result"] == "<XML PMC9>"
+
+
+async def test_a_python_instance_sees_every_dependency(tmp_path):
+    """A Python task gets its dependencies' results in `inputs` - a changed list
+    is a changed input for every instance: all run again (correctly)."""
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, _ = await submit_and_finish(c, papers(log, "inputs['xml'].upper()"))
+        changed = papers(log, "inputs['xml'].upper()")
+        changed["tasks"][0]["params"]["code"] = "result = ['PMC1', 'PMC9', 'PMC3']"
+        log.write_text("")
+        status, again = await wait_replay(c, await c.replay_workflow(wf, workflow=changed))
+    assert status == "completed"
+    assert runs(log).count("fetch") == 3 and not any("reused_from" in again[f"fetch[{i}]"] for i in range(3))
+
+
+def a_loop(path, revise_suffix):
+    """Two rounds of critique -> revise; critique only reads the text it gets."""
+    return {"name": "replay-loop", "tasks": [
+        py("draft", "result = {'stdout': 'x'}"),             # the shape of revise's result
+        {"name": "polish", "depends_on": ["draft"], "loop": {"start": "${draft}", "max_iterations": 2, "tasks": [
+            {"name": "critique", "type": "shell", "params": {
+                "command": "sh", "args": ["-c", f"echo critique >> {path}; printf 'ok %s' \"$0\"", "${previous.stdout}"]}},
+            {"name": "revise", "type": "shell", "depends_on": ["critique"], "params": {
+                "command": "sh", "args": ["-c", f"echo revise >> {path}; printf '%s{revise_suffix}' \"$0\"",
+                                          "${previous.stdout}"]}},
+        ]}},
+    ]}
+
+
+async def test_a_changed_loop_body_reuses_what_did_not_change(tmp_path):
+    """revise changed: round 1's critique (same input) is reused; its revise runs
+    again - and round 2 gets a new text, so all of round 2 runs again."""
+    log = tmp_path / "log"
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, a_loop(log, "+"))
+        assert status == "completed" and tasks["polish"]["result"]["stdout"] == "x++"
+        log.write_text("")
+        replay = await c.replay_workflow(wf, workflow=a_loop(log, "!"))
+        assert replay["changed"] == ["polish"]
+        status, again = await wait_replay(c, replay)
+    assert status == "completed" and again["polish"]["result"]["stdout"] == "x!!"
+    assert sorted(runs(log)) == ["critique", "revise", "revise"]          # not round 1's critique
+    assert "reused_from" in again["critique#1"] and "reused_from" not in again["critique#2"]

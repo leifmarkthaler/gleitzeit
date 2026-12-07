@@ -45,6 +45,29 @@ return 1
 """
 
 
+# The handlers that read `params.inputs` - the dependencies' results the
+# resolution adds to every task. For the others they are carried along unused:
+# a changed upstream result is no changed input for a shell or HTTP task.
+READS_INPUTS = {"python/v1"}
+
+
+def _same_input(params: Any, protocol: Optional[str] = None) -> str:
+    """A task's input for comparing two runs: what its handler reads (`inputs`
+    only for READS_INPUTS); a large value by its content hash - the run it is
+    stored under does not matter."""
+    if isinstance(params, dict) and protocol not in READS_INPUTS:
+        params = {k: v for k, v in params.items() if k != "inputs"}
+    def plain(value):
+        if isinstance(value, dict):
+            if "$blob" in value:
+                return {"$blob": value["$blob"]}
+            return {k: plain(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [plain(v) for v in value]
+        return value
+    return json.dumps(plain(params), sort_keys=True, default=str)
+
+
 class DependencyWorker(BaseWorker):
     """
     Worker that resolves task dependencies after completions.
@@ -1131,6 +1154,8 @@ class DependencyWorker(BaseWorker):
             if not task_data:
                 continue
             resolved_task = await self.resolve_task_parameters(task_data.copy(), workflow_id)
+            if await self._reuse_instance(workflow_id, ready_task_id, task_data, resolved_task):
+                continue
             await self.event_store.store_event(
                 event_type=EventType.TASK_READY,
                 workflow_id=workflow_id,
@@ -1150,6 +1175,56 @@ class DependencyWorker(BaseWorker):
                 }
             )
             logger.info(f"Emitted ready task {ready_task_id}")
+
+    async def _reuse_instance(self, workflow_id: str, task_id: str, task_data: Dict, resolved: Dict) -> bool:
+        """In a replay: a task of a map's or loop's body (`fetch[3]`, `improve[0]#2`)
+        whose original - the task of the same name in the replayed run - completed
+        with the same type and the same input takes that result instead of running.
+
+        The replay plan decides per task of the definition; a map or loop whose
+        body changed runs again as a whole - its instances used to run again
+        even when their own work was the same (a corrected parser fetched every
+        paper again). True if the task was completed this way."""
+        if not task_data.get("scope") or resolved.get("unresolved") or "map" in task_data \
+                or "loop" in task_data or task_data.get("protocol") == "validation/v1":
+            return False
+        original = await self.redis.hget(plan_key(workflow_id), b"replay_of")
+        if not original:
+            return False
+        original = original.decode()
+        name = task_data.get("key") or task_data.get("name")
+        source = await run_graph.load(self.redis, original)
+        source_id = source.id_of(name) if source and name else None
+        if not source_id:
+            return False                      # not in the original (or it is archived)
+        source_key = default_sharding.get_task_key(source_id, original).encode()
+        status, result = await self.redis.hmget(source_key, b"status", b"result")
+        if status != b"completed" or result is None:
+            return False
+        source_task = source.task(source_id) or {}
+        if (source_task.get("protocol"), source_task.get("method")) != (task_data.get("protocol"), task_data.get("method")):
+            return False
+        from ..core.task_record import get_input
+        source_input, missing = await get_input(self.redis, original, source_id)
+        protocol = task_data.get("protocol")
+        if missing or source_input is None or \
+                _same_input(source_input, protocol) != _same_input(resolved.get("params", {}), protocol):
+            return False
+        try:
+            value = json.loads(result)
+            if contains_ref(value):
+                result = json.dumps(await copy_blobs(self.redis, value, workflow_id)).encode()
+        except ValueError:
+            pass
+        now = datetime.utcnow().isoformat().encode()
+        await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
+            b"status": b"completed", b"result": result, b"completed_at": now, b"workflow_id": workflow_id.encode(),
+            b"reused_from": f"{original}/{source_id}".encode()})
+        await self.redis.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
+            b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
+            b"worker_id": self.config.worker_id.encode(), b"timestamp": now})
+        logger.info(f"Replay {workflow_id}: {name} reuses {original}/{source_id} (same work, same input)")
+        return True
 
     async def _admit(self, workflow_id: str, task_id: str, dependencies,
                      dependency_graph: Dict[str, List[str]]) -> bool:
