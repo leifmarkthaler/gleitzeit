@@ -1,0 +1,72 @@
+# Signal Example: producer
+#
+# Run together with signal_consumer.yaml:
+#
+#   gleitzeit submit examples/yaml/signal_consumer.yaml   # waits for data
+#   gleitzeit submit --wait examples/yaml/signals.yaml     # sends data, waits for the ack
+#
+# Shows: signal/send + signal/wait inside one workflow, signal/broadcast to all
+# workflows, and signal/wait_any for a reply from another workflow.
+
+name: signal-producer-example
+description: Sends signals within the workflow and to other workflows
+
+tasks:
+  - name: initialize
+    type: python
+    params:
+      code: |
+        from datetime import datetime, timezone
+        result = {"started_at": datetime.now(timezone.utc).isoformat()}
+
+  # Signals inside the same workflow: send, then wait for it
+  - name: send_internal_signal
+    type: signal
+    method: signal/send
+    depends_on: [initialize]
+    params:
+      signal_name: internal-ready
+      payload:
+        stage: initialization
+
+  - name: wait_internal
+    type: signal
+    method: signal/wait
+    depends_on: [send_internal_signal]
+    params:
+      signal_name: internal-ready
+      timeout: 30
+
+  - name: process_data
+    type: python
+    depends_on: [wait_internal]
+    params:
+      code: |
+        result = {"processed_items": 100}
+
+  # Signals between workflows: every workflow waiting for "data-processed" wakes up
+  - name: broadcast_data
+    type: signal
+    method: signal/broadcast
+    depends_on: [process_data]
+    params:
+      signal_name: data-processed
+      payload:
+        items: 100
+
+  # Wait for the consumer's reply (or give up after 60s)
+  - name: wait_for_acknowledgment
+    type: signal
+    method: signal/wait_any
+    depends_on: [broadcast_data]
+    params:
+      signal_names: [ack-from-consumer]
+      timeout: 60
+
+  - name: done
+    type: python
+    depends_on: [wait_for_acknowledgment]
+    params:
+      code: |
+        result = {"acknowledged": True}
+        print("Consumer acknowledged the data")

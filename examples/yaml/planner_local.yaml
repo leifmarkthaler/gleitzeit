@@ -1,0 +1,58 @@
+# Planner with a local model: the model decides the subtopics, one worker per
+# subtopic (plan + map), then a summary. Twin of planner.yaml.
+#
+#   gleitzeit submit --show-result examples/yaml/planner_local.yaml
+#
+# Needs: Ollama with qwen3.5:4b. 1 + 3 + 1 calls.
+
+name: local-planner
+tasks:
+  - name: plan
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: "List 3 subtopics for a short explainer on workflow orchestration. One per line, no numbering, nothing else."
+
+  - name: subtopics                   # the plan as a list (at most 5)
+    depends_on: [plan]
+    type: python
+    params:
+      code: |
+        lines = [line.strip(" -*0123456789.") for line in inputs["plan"]["response"].splitlines()]
+        result = [line for line in lines if line][:5]
+
+  - name: research
+    depends_on: [subtopics]
+    map: ${subtopics}
+    max_items: 5
+    join: all_done
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: "Explain '${item}' in two sentences, in the context of workflow orchestration. Answer with the text only."
+
+  - name: notes
+    depends_on: [subtopics, research]
+    type: python
+    params:
+      code: |
+        result = "\n\n".join(f"Text {i + 1} ({topic}): {answer['response'].strip()}"
+                             for i, (topic, answer) in enumerate(zip(inputs["subtopics"], inputs["research"]))
+                             if answer)
+
+  - name: summary
+    depends_on: [notes]
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: |
+        Below are short texts about workflow orchestration, one per subtopic. Combine them
+        into one paragraph of at most 100 words. Answer with the paragraph only.
+
+        ${notes}

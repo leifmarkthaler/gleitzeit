@@ -8,7 +8,7 @@ search endpoint that can also be written to.
 
 Gleitzeit orchestrates models (`ollama`, `openai`), programs (`shell`) and
 services (`http`). Retrieval - the step that decides which evidence a model
-sees - is today plain code in a Python task (examples/agentic/14_rag.py). That
+sees - is today plain code in a Python task (examples/rag.py). That
 works, but:
 
 - every workflow writes its own search code, with its own result shape;
@@ -146,7 +146,7 @@ Qdrant is a server: every worker on every machine can query it, it changes
 while others search, it filters. A shared, growing knowledge base needs the
 server; a fixed corpus is best as a file.
 
-**The `file` format** (what 14_rag.py writes today, made explicit):
+**The `file` format** (what rag.py writes today, made explicit):
 `{"format": "gleitzeit-index/1", "model": ..., "dimensions": ...,
 "passages": [{"id", "source", "text", "metadata"}], "vectors": [[...]]}`; with
 usearch, the vectors in a `.usearch` file next to it (its hash part of the
@@ -159,7 +159,7 @@ into text.
 
 ## 4. Audit and replay
 
-Lessons from examples/agentic/14_rag.py (and a review of it):
+Lessons from examples/rag.py (and a review of it):
 
 - **Two different checks.** A *quote check* - is each quoted piece of
   evidence in its passage? - is certain and needs no model; a *grounding
@@ -204,7 +204,7 @@ Lessons from examples/agentic/14_rag.py (and a review of it):
 
 ## 6. Examples (all local)
 
-- **14_rag.py** on `gz.search` - the index workflow writes the `file` format;
+- **rag.py** on `gz.search` - the index workflow writes the `file` format;
   ask is `gz.search` + evidence + answer + grounding.
 - **Corrective RAG** - grounding fails or nothing found: rewrite the query,
   search again (`gz.when` / `gz.loop`).
@@ -227,7 +227,7 @@ Lessons from examples/agentic/14_rag.py (and a review of it):
 
 1. Handler, result shape, `file` provider (Python; usearch optional), `hybrid`,
    `gz.search`, docs, tests - no new services needed.
-2. 14_rag.py on it; corrective and agentic RAG examples.
+2. rag.py on it; corrective and agentic RAG examples.
 3. `qdrant` (+ Docker tests).
 4. `opensearch` (+ Docker tests); `http`.
 5. Later: `searxng`, `pgvector`, reranking (a model call over the results -

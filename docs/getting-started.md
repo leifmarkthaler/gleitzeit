@@ -163,7 +163,7 @@ use the client: [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
 - [features/replay.md](features/replay.md) - resume a failed run, replay a
   finished one
 - [examples/](../examples/README.md) and the
-  [multi-agent examples](../examples/agentic/README.md)
+  [multi-agent examples](../examples/README.md)
 - All documentation: [README.md](README.md)
 
 ## Troubleshooting

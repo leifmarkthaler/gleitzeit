@@ -33,13 +33,13 @@ tasks:
 ```
 
 In a real planner `plan` and `research` are LLM calls -
-[examples/agentic/07_planner.yaml](../../examples/agentic/07_planner.yaml)
+[examples/yaml/planner.yaml](../../examples/yaml/planner.yaml)
 uses Claude: it asks for subtopics, parses them into a list, researches each
 one and writes a summary. Each worker can also be a chain or a loop (a map
 with a body - e.g. research, then critique and revise until approved:
-[08_answer_and_review.yaml](../../examples/agentic/08_answer_and_review.yaml)).
+[answer_and_review.yaml](../../examples/yaml/answer_and_review.yaml)).
 
-In Python ([07_planner.py](../../examples/agentic/07_planner.py)):
+In Python ([planner.py](../../examples/planner.py)):
 
 ```python
 @gz.workflow
@@ -115,7 +115,7 @@ The branches not taken are `skipped`, so the run ends `completed_with_skips`.
 If the agent has to decide the *shape* of the work - steps of kinds you
 cannot list in advance, or dependencies between them that it chooses - a task
 can add tasks to its own run while it runs (`client.add_tasks` with
-`${workflow.id}`): [examples/agentic/09_dynamic_planner.yaml](../../examples/agentic/09_dynamic_planner.yaml).
+`${workflow.id}`): [examples/yaml/dynamic_planner.yaml](../../examples/yaml/dynamic_planner.yaml).
 Each addition is a new version of the run's graph, recorded with its author
 ([run history](../features/run_history.md)). The added tasks are validated
 only when they are added, and nothing declared in advance can depend on them -

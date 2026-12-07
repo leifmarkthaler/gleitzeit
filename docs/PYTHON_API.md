@@ -167,7 +167,7 @@ def review(project):
 print(review.run("/path/to/project").result.stdout)
 ```
 
-[examples/agentic/claude_code_review.py](../examples/agentic/claude_code_review.py)
+[examples/claude_code_review.py](../examples/claude_code_review.py)
 reviews files in parallel this way - one Claude Code session per file - and
 summarises the findings.
 
@@ -363,7 +363,7 @@ the token is found as for the client (`GLEITZEIT_API_TOKEN`, `auth.token` in
 Workflow files (YAML or JSON) run the same way and return the same `Run`:
 
 ```python
-run = gz.run_file("examples/claude_text_workflow.yaml", timeout=600)
+run = gz.run_file("examples/yaml/claude_text.yaml", timeout=600)
 run = await gz.run_file_async("hello.yaml")      # in async code
 ```
 
@@ -400,7 +400,7 @@ The same is in the web UI (each run's History section) and in the
 [run history](features/run_history.md) and [replay](features/replay.md) docs.
 All of it in one runnable example - run, verify, change one prompt, replay
 (only that step runs again), compare both runs:
-[11_audit_and_replay.py](../examples/agentic/11_audit_and_replay.py).
+[audit_and_replay.py](../examples/audit_and_replay.py).
 
 ## Errors
 
@@ -482,11 +482,11 @@ What happens:
 
 ## More examples
 
-- [examples/11_python_workflows.py](../examples/11_python_workflows.py):
+- [examples/python_workflows.py](../examples/python_workflows.py):
   sequential and parallel tasks, dynamic workflows, shell tasks, failures, YAML.
-- [examples/agentic/](../examples/agentic/README.md): the agentic patterns -
+- [examples/](../examples/README.md): the agentic patterns -
   with Claude, with a local model (`local_models.py`) or with Gemma 4
   (`gemma.py`); and, in Python with a local model, audit and replay
-  (`11_audit_and_replay.py`), a debate (`12_debate.py`), a supervisor with
-  specialist agents (`13_supervisor.py`) and RAG with embeddings, citations
-  and a grounding check (`14_rag.py`).
+  (`audit_and_replay.py`), a debate (`debate.py`), a supervisor with
+  specialist agents (`supervisor.py`) and RAG with embeddings, citations
+  and a grounding check (`rag.py`).

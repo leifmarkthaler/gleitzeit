@@ -36,7 +36,7 @@ which tasks used its answer, and whether it was added while the run ran (by
 whom).
 
 **Agent loops** - an agent inside a loop (`gz.agent`,
-examples/agentic/10_agent_loop.yaml) - are shown round by round: the
+examples/yaml/agent_loop.yaml) - are shown round by round: the
 decision (its tool calls, or the answer), then each task of the round with
 its result; routing checks as "route taken / not taken", tools not chosen as
 skipped.

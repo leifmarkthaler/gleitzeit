@@ -38,7 +38,7 @@ gleitzeit signal send <run id> approve-post --payload '{"approved": true}'
 
 The run is `waiting` until the signal arrives; `approval` then completes with
 the payload and `publish` runs. A runnable version that drafts with an LLM is
-`examples/agentic/06_human_approval.yaml`.
+`examples/yaml/human_approval.yaml`.
 
 ## Signal tasks
 

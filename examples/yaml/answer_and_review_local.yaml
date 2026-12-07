@@ -1,0 +1,106 @@
+# Several steps and a loop per item, with a local model: per question a draft,
+# then critique and revise until approved, at most 2 rounds (map body + nested
+# loop). Twin of answer_and_review.yaml - the workflow decides "approved?"
+# (verdict), as in reflection_loop.yaml.
+#
+#   gleitzeit submit --show-result examples/yaml/answer_and_review_local.yaml
+#
+# Needs: Ollama with qwen3.5:4b. Per question 1 + up to 4 calls.
+
+name: local-answer-and-review
+tasks:
+  - name: questions
+    type: python
+    params:
+      code: |
+        result = ["What is a consumer group in Redis Streams?",
+                  "Why does content addressing make a history tamper-evident?"]
+
+  - name: per_question
+    depends_on: [questions]
+    map: ${questions}
+    max_items: 10
+    join: all_done
+    tasks:
+      - name: draft
+        type: ollama
+        timeout: 300
+        params:
+          model: qwen3.5:4b
+          think: false
+          prompt: "Answer in two sentences for a beginner: ${item} Answer with the text only."
+
+      - name: polish                  # the question's result: the last text
+        depends_on: [draft]
+        loop:
+          start: ${draft}
+          tasks:
+            - name: critique
+              type: ollama
+              timeout: 300
+              params:
+                model: qwen3.5:4b
+                think: false
+                prompt: |
+                  Question: ${item}
+
+                  Review the answer below. If it answers the question correctly, clearly and
+                  in under 60 words, answer only APPROVED. Otherwise list at most two fixes.
+
+                  ${previous.response}
+            - name: verdict
+              depends_on: [critique]
+              type: python
+              params:
+                code: |
+                  # startswith, not ==: a small model often adds a sentence after APPROVED
+                  result = {"approved": inputs["critique"]["response"].strip().upper().startswith("APPROVED")}
+            - name: approved
+              depends_on: [verdict]
+              type: validation
+              params:
+                conditions: [{name: approved, expression: "approved == True"}]
+                context: ${verdict}
+                on_failure: skip
+            - name: not_approved
+              depends_on: [verdict]
+              type: validation
+              params:
+                conditions: [{name: fixes, expression: "approved == False"}]
+                context: ${verdict}
+                on_failure: skip
+            - name: keep
+              depends_on: [approved]
+              type: python
+              params:
+                inputs: {text: "${previous}"}
+                code: result = inputs["text"]
+            - name: revise
+              depends_on: [not_approved]
+              type: ollama
+              timeout: 300
+              params:
+                model: qwen3.5:4b
+                think: false
+                prompt: |
+                  Apply these fixes: ${critique.response}
+
+                  Answer with the revised answer only.
+
+                  ${previous.response}
+            - name: next
+              depends_on: [keep, revise]
+              join: any_succeeded
+              type: python
+              params:
+                code: result = inputs.get("revise") or inputs["keep"]
+          until: "verdict.approved == True"
+          max_iterations: 2
+
+  - name: faq
+    depends_on: [questions, per_question]
+    type: python
+    params:
+      code: |
+        result = {q: (a or {}).get("response", "(failed)").strip()
+                  for q, a in zip(inputs["questions"], inputs["per_question"])}

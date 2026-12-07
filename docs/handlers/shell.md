@@ -22,8 +22,8 @@ tasks:
       stdin: ${draft.stdout}
 ```
 
-A complete example: [examples/claude_text_workflow.yaml](../../examples/claude_text_workflow.yaml)
-(`gleitzeit submit --show-result examples/claude_text_workflow.yaml`).
+A complete example: [examples/yaml/claude_text.yaml](../../examples/yaml/claude_text.yaml)
+(`gleitzeit submit --show-result examples/yaml/claude_text.yaml`).
 
 ## No shell
 

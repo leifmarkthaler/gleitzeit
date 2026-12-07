@@ -92,7 +92,7 @@ the answer. With `qwen3.5:4b` and the question above, this answered 5 of 5
 times correctly (look up both heights, calculate, answer); writing the action
 as JSON text (`format="json"`) answered 1 of 5 correctly - the model guessed a
 height or doubled twice. In YAML: an `ollama/chat` task with `tools:` -
-[examples/agentic/local/10_agent_loop.yaml](../../examples/agentic/local/10_agent_loop.yaml).
+[examples/yaml/agent_loop_local.yaml](../../examples/yaml/agent_loop_local.yaml).
 
 ## What it builds
 
@@ -109,8 +109,8 @@ height or doubled twice. In YAML: an `ollama/chat` task with `tools:` -
 | `observe#n` | adds `{tool, input, result}` to the steps - the next round's state |
 
 The loop ends when `observe` reports `done`. The same graph written out in
-YAML: [examples/agentic/10_agent_loop.yaml](../../examples/agentic/10_agent_loop.yaml);
-in Python: [10_agent_loop.py](../../examples/agentic/10_agent_loop.py).
+YAML: [examples/yaml/agent_loop.yaml](../../examples/yaml/agent_loop.yaml);
+in Python: [agent_loop.py](../../examples/agent_loop.py).
 
 ## Tips
 

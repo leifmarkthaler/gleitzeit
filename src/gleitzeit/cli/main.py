@@ -136,9 +136,9 @@ def submit(workflow_files, file_format, api_url, wait, timeout, show_result):
 
     \b
     Examples:
-        gleitzeit submit examples/http_workflow.yaml
+        gleitzeit submit examples/yaml/http.yaml
         gleitzeit submit --wait examples/*.yaml
-        gleitzeit submit --show-result examples/claude_text_workflow.yaml
+        gleitzeit submit --show-result examples/yaml/claude_text.yaml
     """
     if not workflow_files:
         click.echo("❌ No workflow files given")

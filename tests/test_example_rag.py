@@ -1,4 +1,4 @@
-"""examples/agentic/14_rag.py - its plain-Python steps (search, the quote check,
+"""examples/rag.py - its plain-Python steps (search, the quote check,
 passages), without a server: a task's `.fn` is the plain function."""
 
 import hashlib
@@ -10,7 +10,7 @@ import pytest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 _spec = importlib.util.spec_from_file_location(
-    "rag_example", os.path.join(HERE, "..", "examples", "agentic", "14_rag.py"))
+    "rag_example", os.path.join(HERE, "..", "examples", "rag.py"))
 rag = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(rag)
 

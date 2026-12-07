@@ -30,7 +30,7 @@ from gleitzeit.core.local_services import LocalProcess, classify
     (["python", "-m", "gleitzeit.cli.main", "orchestrator", "start", "--config", "g.yaml"], "legacy"),
     # things the old substring match ("python" and "gleitzeit" anywhere) would have killed
     (["/v/bin/python", "-m", "pytest", "/Users/me/github/gleitzeit 0.0.7/tests"], None),
-    (["/v/bin/python", "/Users/me/github/gleitzeit 0.0.7/examples/01_quick_start.py"], None),
+    (["/v/bin/python", "/Users/me/github/gleitzeit 0.0.7/examples/client.py"], None),
     (["vim", "gleitzeit.yaml"], None),
     (["/v/bin/python", "/v/bin/gleitzeit", "stop"], None),
     (["/v/bin/python", "/v/bin/gleitzeit", "ps"], None),

@@ -41,13 +41,13 @@
   request every 3 s). Python: `gz.openalex`, `gz.arxiv`, `gz.crossref`,
   `gz.academic`. [docs/handlers/academic.md](docs/handlers/academic.md)
 - **Example: literature search**
-  ([examples/agentic/16_literature_search.py](examples/agentic/16_literature_search.py)):
+  ([examples/literature_search.py](examples/literature_search.py)):
   an agent searches OpenAlex, PubMed, arXiv and Crossref with `@gz.task`
   tools (each search a task of the run); the results merged into candidates
   (duplicates by DOI or title), the model picks among them by id (it cannot
   add one), each pick verified in OpenAlex.
 - **Example: image classification**
-  ([examples/agentic/15_image_classification.py](examples/agentic/15_image_classification.py)):
+  ([examples/image_classification.py](examples/image_classification.py)):
   photos downloaded as files of the run, labelled by a local vision model in a
   JSON schema, collected in a table (`labels.csv`, `summary.md`).
 - **Images for models.** Ollama and OpenAI-compatible tasks look at images of
@@ -55,7 +55,25 @@
   - sent as Ollama `images` / OpenAI `image_url` parts; only images, recorded
   like files.
 
+### Changed
+
+- **Examples, reorganised.** `examples/` holds the Python examples, flat and
+  named by what they show (`client.py`, `debate.py`, `rag.py`,
+  `literature_search.py`, ...); `examples/yaml/` every workflow file, a
+  local-model twin as `*_local.yaml`. One README each, sections by topic.
+  Fewer, sharper examples: one client example (submit, results, report, the
+  history verified, a replay) instead of three; the ETL, signal-task,
+  circuit-breaker and simple-validation examples and `gemma.py` dropped
+  (`local_models.py --model openai:<model>` instead); new: files, JSON
+  answers, research sources. The RAG index is kept in
+  `~/.gleitzeit/docs-index.json`, not next to the example.
+
 ### Fixed
+
+- An HTTP answer that is neither JSON nor text (an empty 401 body without a
+  Content-Type, an image) failed the task - bytes cannot be stored as a
+  result. It is text when it decodes as UTF-8, else
+  `{base64, size, content_type}` (`save_as` keeps binary data as a file).
 
 - A run whose only failure was absorbed (`optional: true`, a join rule) could
   end `failed` instead of `completed_with_failures`: the task is marked failed
@@ -444,7 +462,7 @@ License 1.0.0** (it was MIT) - see *License* below.
   that embedded; `null` when it cannot be found out (the embedding still
   succeeds).
 
-- **examples/agentic/14_rag_simple.py** - RAG in a few lines, before the full
+- **examples/rag_simple.py** - RAG in a few lines, before the full
   example.
 
 ### Removed
@@ -471,7 +489,7 @@ License 1.0.0** (it was MIT) - see *License* below.
 
 ### Changed
 
-- **examples/agentic/14_rag.py** (after a second review):
+- **examples/rag.py** (after a second review):
   - an empty docs folder says so (it failed with an IndexError); the index
     run checks that every batch was embedded, by one model in one version,
     with one vector size; two index runs write their own temporary files;
@@ -557,7 +575,7 @@ lineage.
 
 ### Changed
 
-- **examples/agentic/14_rag.py - auditable hybrid RAG** (after a review):
+- **examples/rag.py - auditable hybrid RAG** (after a review):
   - every quote the model gives as evidence is checked against its passage
     (plain Python, no model); only quotes found there become evidence, with
     their position in the passage - invented ones are listed, failed evidence
@@ -576,7 +594,7 @@ lineage.
 ## 0.3.1
 
 Examples and fixes: audit and replay end to end, a debate, a supervisor with
-specialist agents and RAG with embeddings and citations (examples/agentic/
+specialist agents and RAG with embeddings and citations (examples/
 11-14, all with a local model); batch embeddings (`gz.embed`). Fixed: text
 such as `${...}` inside data - a document, a model's answer - was resolved as
 a reference; the voting example was not a vote. docs/design/search.md is a
@@ -595,14 +613,14 @@ literal map list or a loop's literal `start`, work as before.
   `embeddings`, one normalised vector per text). `prompt` keeps the older
   one-text call. In Python: `gz.embed(texts, model)`.
 
-- **examples/agentic/11_audit_and_replay.py** - a run, its verified history,
+- **examples/audit_and_replay.py** - a run, its verified history,
   one prompt changed and replayed (only that step runs again, the rest is
   reused), and both runs compared task by task.
-- **examples/agentic/12_debate.py** - two agents argue opposite sides over
+- **examples/debate.py** - two agents argue opposite sides over
   several rounds, a judge returns a structured verdict.
-- **examples/agentic/13_supervisor.py** - a supervisor agent delegates to
+- **examples/supervisor.py** - a supervisor agent delegates to
   specialist agents (its tools) until it can recommend.
-- **examples/agentic/14_rag.py** - agentic RAG over Gleitzeit's docs: an
+- **examples/rag.py** - agentic RAG over Gleitzeit's docs: an
   `index` workflow embeds the passages in parallel batches and records the
   index's hash; an `ask` workflow embeds the question, searches (hybrid: embeddings and BM25,
   fused by rank), quotes
@@ -649,18 +667,18 @@ longer skips itself. The README and the Python API doc are reworked.
 **Upgrading:** a validation task's `on_failure` other than `skip`, `block`,
 `fail` or `continue` is an error at submit (a typo let the dependents run).
 Every LLM result has its text in `.response` (Ollama and vLLM chat results
-gained it; `.message` / `.text` are still there). `examples/agentic/07_planner`
+gained it; `.message` / `.text` are still there). `examples/07_planner`
 is now plan + map; the example that adds tasks at run time is
 `09_dynamic_planner`.
 
 ### Added
 
-- examples/agentic/08_answer_and_review (YAML and Python): per question a draft,
+- examples/08_answer_and_review (YAML and Python): per question a draft,
   then critique and revise until approved - several steps and a loop per map item.
 - **Planner pattern** (docs/patterns/planner.md): an agent decides the
   subtasks, a worker per subtask - as a plan task plus a map, fully declared
   and validated at submit; subtasks of different kinds through routing inside
-  the map body (`gz.when` inside `gz.map`, tested now). examples/agentic/
+  the map body (`gz.when` inside `gz.map`, tested now). examples/
   07_planner is this pattern (YAML and Python); the example that adds tasks at
   run time is now 09_dynamic_planner - for when the agent must change the
   graph itself.
@@ -671,10 +689,10 @@ is now plan + map; the example that adds tasks at run time is
   Tools are task functions, described to the model by their docstrings. An
   invalid reply, an unknown tool or a failing tool becomes a recorded step the
   model sees - the agent goes on. It builds the same graph as
-  examples/agentic/10_agent_loop.yaml (YAML; 10_agent_loop.py with gz.agent).
+  examples/yaml/agent_loop.yaml (YAML; 10_agent_loop.py with gz.agent).
 
-- Local-model examples: examples/agentic/local/ - a twin of every agentic
-  example for Ollama (`qwen3.5:4b`); examples/agentic/local_models.py - all
+- Local-model examples: examples/yaml/ - a twin of every agentic
+  example for Ollama (`qwen3.5:4b`); examples/local_models.py - all
   patterns in Python, dynamic planner included (`--model`). Their reflection
   loops decide "approved?" in the workflow, not in the model.
 - **OpenAI-compatible handler (`type: openai`)** for any service that speaks
@@ -685,7 +703,7 @@ is now plan + map; the example that adds tasks at run time is
   so they stay out of the run history. Results have `.response` and
   `.message` (with `tool_calls`), Gemma's `<thought>` blocks removed; 429 and
   5xx are retried. In Python `gz.openai(prompt, model, endpoint=, tools=)`.
-  examples/agentic/gemma.py runs the agentic patterns with Gemma 4 (with a
+  examples/gemma.py runs the agentic patterns with Gemma 4 (with a
   `gemini` endpoint configured).
 - Every LLM result has its text in `.response`: Ollama and vLLM chat results
   (and vLLM completions) had only `.message` / `.text`.
@@ -700,7 +718,7 @@ is now plan + map; the example that adds tasks at run time is
 - `gz.agent` reads the reply from any model task's result: `stdout` (CLI),
   `response` (Ollama), `message.content` (chat), `text`, `content`.
 
-- examples/agentic/claude_code_review.py: a code review with Claude Code - one
+- examples/claude_code_review.py: a code review with Claude Code - one
   session per file, in parallel, allowed only to read (`--tools
   Read,Grep,Glob`), then a summary. The README and the Python API doc show
   Claude Code as a task (`claude -p` through `gz.shell`).
@@ -824,7 +842,7 @@ Worker ids gained the machine (`timer-0@<host>`). Removed commands:
 - Names of tasks deep inside bodies were not reserved for auto-naming: a
   later task could get the same name (the loader refused the workflow).
 - The API put `workflow_id` into the submitted definition (unused).
-- examples/10_vllm_llm.py read `task['id']` (KeyError; it is `task['name']`).
+- examples/vllm_task.py read `task['id']` (KeyError; it is `task['name']`).
 - **Workers ignored most of the Redis URL.** They connected to its host and
   port only - user, password, database and `rediss://` (TLS) were dropped, so
   a Redis with a password, another database than 0 or TLS could not be used.
@@ -989,7 +1007,7 @@ label - move the label to `description`. Python API: `name=` instead of `id=`.
   `None`), `gleitzeit.loop(body, start=, until=, max_iterations=)`. Map
   results have attribute access too (`run["say"][0].stdout`). See
   docs/PYTHON_API.md.
-- **examples/agentic/**: seven tested workflows for multi-agent patterns -
+- **examples/**: seven tested workflows for multi-agent patterns -
   fan-out, race, local voting, reflection loop, router, human approval,
   planner - with the Claude Code CLI and Ollama, and what we learned running
   them.
@@ -1269,7 +1287,7 @@ is picked up (indexes are backfilled on first start).
 - **Shell tasks** (`type: shell`): run a command-line program - no shell,
   minimal environment, optional `allowed_commands`; e.g. the Claude Code CLI
   ([docs/handlers/SHELL_HANDLER.md](docs/handlers/shell.md),
-  `examples/claude_text_workflow.yaml`, also on the UI Submit page).
+  `examples/yaml/claude_text.yaml`, also on the UI Submit page).
 - `gleitzeit submit --show-result` prints the result of the final tasks.
 - References index lists: `${task.0}`, `${task.rows.-1}`.
 - **Workflows as Python functions:** `@gleitzeit.task` (a function that runs

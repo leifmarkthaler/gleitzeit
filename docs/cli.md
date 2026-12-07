@@ -107,8 +107,8 @@ Submits workflow files (YAML or JSON) to a running Gleitzeit and prints each
 run id.
 
 ```bash
-gleitzeit submit examples/http_workflow.yaml
-gleitzeit submit --show-result examples/claude_text_workflow.yaml
+gleitzeit submit examples/yaml/http.yaml
+gleitzeit submit --show-result examples/yaml/claude_text.yaml
 ```
 
 | Option | |

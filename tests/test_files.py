@@ -516,12 +516,12 @@ def test_uploads_in_the_python_api():
 
 
 def test_the_image_classification_example_is_a_valid_workflow():
-    """examples/agentic/15_image_classification.py builds a workflow the server accepts."""
+    """examples/image_classification.py builds a workflow the server accepts."""
     import asyncio as aio
     import importlib.util
     import os
     from gleitzeit.api.routes.workflows import _check_workflow
-    path = os.path.join(os.path.dirname(__file__), "..", "examples", "agentic", "15_image_classification.py")
+    path = os.path.join(os.path.dirname(__file__), "..", "examples", "image_classification.py")
     spec = importlib.util.spec_from_file_location("example_15", path)
     example = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example)
@@ -692,12 +692,12 @@ def test_a_map_body_depending_on_a_task_outside_is_not_changed_by_reloading():
 
 
 def test_the_literature_search_example_is_a_valid_workflow():
-    """examples/agentic/16_literature_search.py builds a workflow the server accepts - for each kind of model."""
+    """examples/literature_search.py builds a workflow the server accepts - for each kind of model."""
     import asyncio as aio
     import importlib.util
     import os
     from gleitzeit.api.routes.workflows import _check_workflow
-    path = os.path.join(os.path.dirname(__file__), "..", "examples", "agentic", "16_literature_search.py")
+    path = os.path.join(os.path.dirname(__file__), "..", "examples", "literature_search.py")
     spec = importlib.util.spec_from_file_location("example_16", path)
     example = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example)

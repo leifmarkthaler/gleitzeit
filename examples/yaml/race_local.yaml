@@ -1,0 +1,30 @@
+# Race with a local model: two samples, the first answer wins, the other is
+# stopped. Twin of race.yaml (which races two Claude models).
+#
+#   gleitzeit submit --show-result examples/yaml/race_local.yaml
+#
+# Needs: Ollama with qwen3.5:4b.
+
+name: local-race
+tasks:
+  - name: answer
+    map: [0.1, 0.9]                   # two temperatures of the same model
+    max_items: 5
+    join: first_succeeded
+    cancel_remaining: true
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      options: {temperature: "${item}"}
+      prompt: "In one sentence: why do workflow engines record task attempts?"
+
+  - name: winner
+    depends_on: [answer]
+    type: python
+    params:
+      code: |
+        temperatures = [0.1, 0.9]
+        result = [{"temperature": t, "answer": a["response"].strip()}
+                  for t, a in zip(temperatures, inputs["answer"]) if a][0]

@@ -67,7 +67,7 @@ A quorum is not a majority: with `{min_succeeded: 2}` over three judges, the
 first two answers may disagree - there is then no decision. A vote waits for
 all judges (`all_done`, a failed one counts as no answer) and decides by a
 strict majority of all of them, or reports that there is none:
-[examples/agentic/03_vote_local.yaml](../../examples/agentic/03_vote_local.yaml).
+[examples/yaml/vote_local.yaml](../../examples/yaml/vote_local.yaml).
 
 ## Inputs
 

@@ -965,7 +965,7 @@ def agent(decide: Callable, tools, *, question=None, start: Optional[Dict[str, A
     that is not such an object, or names an unknown tool, becomes a step with
     the error - the model sees it in the next round.
 
-    It builds the same graph as examples/agentic/10_agent_loop.yaml: a loop
+    It builds the same graph as examples/yaml/agent_loop.yaml: a loop
     whose body is decide, action (the parsed reply), a validation per tool,
     the tools, observe - every decision and tool call is a task of the run.
     Tools not chosen in a round are skipped (the run ends completed_with_skips).

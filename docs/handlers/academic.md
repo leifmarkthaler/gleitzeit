@@ -137,4 +137,4 @@ print(run.result["verified"], run.result["reason"])
 parameters by name (a search's query, a paper's id or a work's DOI also as
 the first argument), with `name=`, `timeout=`, `retry=` and the join options
 of every task. As tools of an agent (`gz.agent`): a function with a docstring
-that adds such a task - [example 16](../../examples/agentic/16_literature_search.py).
+that adds such a task - [the literature search](../../examples/literature_search.py).

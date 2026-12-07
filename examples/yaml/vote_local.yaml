@@ -1,0 +1,38 @@
+# Voting with a local model: three independent judgements, majority wins
+# (map over samples, then a tally).
+#
+# A vote waits for all judgements and counts them. Waiting only for the first
+# two (a quorum, {min_succeeded: 2}) is not a majority: if those two disagree,
+# there is no decision. docs/patterns/join_rules.md: quorum, consensus, voting.
+#
+#   gleitzeit submit --show-result examples/yaml/vote_local.yaml
+#
+# Needs: Ollama with the model below (`ollama pull qwen3.5:4b`) - or set your own.
+
+name: agentic-vote-local
+tasks:
+  - name: judge
+    map: [1, 2, 3]                    # three samples of the same question
+    max_items: 5
+    join: all_done                    # every judgement counts; a failed one is None
+    type: ollama
+    timeout: 300
+    params:
+      model: qwen3.5:4b
+      think: false
+      options: {temperature: 0.8}
+      prompt: |
+        Review: "The setup took two minutes and the docs answered every question."
+        Is this review positive? Answer with one word: yes or no.
+
+  - name: verdict
+    depends_on: [judge]
+    type: python
+    params:
+      code: |
+        votes = [a["response"].strip().lower().startswith("yes") for a in inputs["judge"] if a]
+        yes, no = sum(votes), len(votes) - sum(votes)
+        # a strict majority of all three judges - not of those that answered
+        decided = yes >= 2 or no >= 2
+        result = {"positive": yes >= 2 if decided else None, "decided": decided,
+                  "yes": yes, "no": no, "failed": 3 - len(votes)}

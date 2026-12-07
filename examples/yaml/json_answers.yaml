@@ -1,0 +1,52 @@
+# A model's answer as data: the JSON in it found on the server (extract: json,
+# asked again if there is none), checked against a schema (json/validate), and
+# almost-JSON repaired as a step of its own (json/repair).
+#
+#   gleitzeit submit --show-result examples/yaml/json_answers.yaml
+#
+# Needs: Ollama with qwen3.5:4b (ollama pull qwen3.5:4b). docs/workflows.md#json-answers
+name: json-answers
+tasks:
+  - name: cities                      # the JSON in the answer, as `json` in the result
+    type: ollama
+    params:
+      model: qwen3.5:4b
+      think: false
+      prompt: >
+        Name three large European cities with their country. Answer only with JSON:
+        {"cities": [{"name": "...", "country": "..."}]}
+      extract: json
+      invalid_json: {retry: 2}        # no JSON in the answer: asked again, at most twice
+
+  - name: checked                     # the shape it must have
+    type: json
+    method: json/validate
+    depends_on: [cities]
+    params:
+      data: ${cities.json}
+      schema:
+        type: object
+        required: [cities]
+        properties:
+          cities:
+            type: array
+            minItems: 3
+            items: {type: object, required: [name, country], properties: {name: {type: string}, country: {type: string}}}
+      on_invalid: keep                # {valid: false, errors: [...]} instead of failing
+
+  - name: repaired                    # almost-JSON (as models write it) repaired - what changed is recorded
+    type: json
+    method: json/repair
+    params:
+      text: "{'city': 'Lisbon', 'sunny': True, 'rain_days': [5, 4, 3,],}  // from a model"
+
+  - name: summary
+    type: python
+    depends_on: [checked, repaired]
+    params:
+      code: |
+        checked = inputs["checked"]          # kept even when invalid: {valid, errors, json}
+        cities = (checked.get("json") or {}).get("cities") or []
+        result = {"valid": checked["valid"], "errors": checked.get("errors", []),
+                  "cities": [c.get("name") for c in cities if isinstance(c, dict)],
+                  "repaired": inputs["repaired"]["json"], "changes": inputs["repaired"]["changes"]}

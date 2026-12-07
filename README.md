@@ -201,9 +201,9 @@ for fact in facts.run(["Berlin", "Paris", "Rome"]).result:
 Every run is in the web UI (http://localhost:8004; the token:
 `gleitzeit token`) and on the command line (`gleitzeit workflow list`,
 `gleitzeit workflow status <run>`). Replaying a run with one prompt changed:
-[11_audit_and_replay.py](examples/agentic/11_audit_and_replay.py). More:
+[audit_and_replay.py](examples/audit_and_replay.py). More:
 [getting started](docs/getting-started.md),
-[agentic examples](examples/agentic/README.md).
+[agentic examples](examples/README.md).
 
 ## The web UI
 

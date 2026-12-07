@@ -7,7 +7,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 
 - [getting-started.md](getting-started.md) - install, `gleitzeit serve`, the token, a first workflow in YAML and in Python
 - [../README.md](../README.md) - what Gleitzeit is, in one page
-- [../examples/](../examples/README.md) - runnable examples, and [multi-agent patterns](../examples/agentic/README.md)
+- [../examples/](../examples/README.md) - runnable examples, and [multi-agent patterns](../examples/README.md)
 
 ## Writing workflows
 

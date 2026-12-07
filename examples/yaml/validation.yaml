@@ -1,0 +1,65 @@
+# Validation tasks decide what runs: `evaluate` with on_failure: skip (the
+# tasks after it are skipped when a check fails), `assert` (fails the run
+# when a check fails) and `gate` (picks which of the tasks after it run).
+#
+#   gleitzeit submit --show-result examples/yaml/validation.yaml
+#
+# Change the order (items, total) and submit again: with items: 0 `checked`
+# skips everything after it; with total over 1500 the gate sends the order
+# express. The run ends completed_with_skips - the skipped tasks were meant to.
+name: validation
+tasks:
+  - name: order
+    type: python
+    params:
+      code: |
+        result = {"items": 3, "total": 1800}
+
+  - name: must_hold                   # assert: a check that fails fails the run
+    type: validation
+    method: validation/assert
+    depends_on: [order]
+    params:
+      assertions:
+        - {name: total_known, expression: "total >= 0"}
+      context: {total: "${order.total}"}
+
+  - name: checked                     # evaluate: a check that fails skips what follows
+    type: validation
+    method: validation/evaluate
+    depends_on: [must_hold]
+    params:
+      conditions:
+        - {name: has_items, expression: "items > 0"}
+        - {name: worth_shipping, expression: "total >= 20"}
+      mode: all                       # all conditions (any: one is enough)
+      on_failure: skip
+      context: {items: "${order.items}", total: "${order.total}"}
+
+  - name: shipping                    # gate: a rule that holds runs its enable_tasks, skips its disable_tasks
+    type: validation
+    method: validation/gate
+    depends_on: [checked]
+    params:
+      rules:
+        - name: large
+          condition: "total > 1500"
+          enable_tasks: [express]
+          disable_tasks: [standard]
+        - name: normal
+          condition: "total <= 1500"
+          enable_tasks: [standard]
+          disable_tasks: [express]
+      context: {total: "${order.total}"}
+
+  - name: express                     # only tasks that depend on the gate can be skipped by it
+    type: python
+    depends_on: [shipping]
+    params:
+      code: result = "express shipping"
+
+  - name: standard
+    type: python
+    depends_on: [shipping]
+    params:
+      code: result = "standard shipping"
