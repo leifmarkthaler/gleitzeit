@@ -58,10 +58,43 @@ run.report_markdown()      # the same as Markdown
 | `run` | id, name, status, submitted / started / finished, `duration_s`, `replay_of`; `rejected: true` for a run refused by validation |
 | `definition` | `as_submitted` (also for a refused run) and its content address |
 | `result` | `from` (`result` or `leaves`), `reference`, `available`, `value` - or, above 64 KB, `preview` and `size` (the whole: `GET /workflows/{id}/result`); `reason` / `missing` when not available |
-| `outcome` | the number of tasks per status, attempts, `errors` (task, error - cut at 2,000 characters - attempts, retry decision) |
+| `outcome` | the number of tasks per status, attempts, `errors` (task, error - cut at 2,000 characters - attempts, retry decision), `checks` (how many per severity) |
+| `checks` | what stands out in the run - see below |
 | `tasks` | every task, also map and loop instances: name, `task_id`, type, status, `started_at`, `finished_at`, `duration_s`, attempts, `scope`, `added_by` (definition, map, loop, added) - without results (at most 1,000, then `tasks_omitted`) |
 | `history` | `versions`, `verified`, `problems`, `backup` (where there is an archive) |
 | `lineage` | `replay_of`, `replays` |
+
+## Checks
+
+What stands out in a run, found from its record - no model, nothing leaves
+the machine, the same run always gives the same checks. Each is
+`{kind, severity, task, evidence}`; `severity` is `problem` (something is
+missing or wrong), `warning` (it went through, but not cleanly) or `info`:
+
+| Kind | Severity | |
+|---|---|---|
+| `failed` | problem | a task failed for good |
+| `gap` | problem | a map or loop completed with incomplete items - a tolerant join (`all_done`) put `None` in the result for them |
+| `history` | problem | the history does not verify |
+| `timeout`, `lost`, `unavailable` | warning | a task needed more than one attempt: an attempt timed out, was lost (its worker died), or the model endpoint was refused by the circuit breaker |
+| `invalid` | warning | a `json/validate` step found the data not valid (`on_invalid: keep`) |
+| `invalid_json`, `interrupted`, `error` | info | an earlier attempt had no valid JSON, was interrupted by a restart, or failed otherwise - the task completed later |
+| `queued` | info | tasks waited at least 30 s for a slot of a model endpoint (`max_concurrent`) |
+| `skipped`, `blocked` | info | a validation skipped steps; steps did not run because something before them stopped |
+| `reused` | info | a replay took the results of the run it replays |
+
+Instances of one step with the same finding are combined - `extract[*]`,
+with how many and which:
+
+```json
+{"kind": "gap", "severity": "problem", "task": "papers",
+ "evidence": "2 of 10 items incomplete - the result has None for them (join: all_done); failed: categorize[2], categorize[8]"}
+{"kind": "queued", "severity": "info", "task": "extract[*]", "count": 8,
+ "evidence": "8 tasks waited for a slot, up to 542 s: extract[2], extract[3], ..."}
+```
+
+The workflow page shows them as a chip - "2 problems · 5 warnings" - that
+opens the report; the Markdown report has a *Checks* section.
 
 **Computed, not stored.** The report is made from the run's data when it is
 asked for - live from Redis, archived from the run's manifest, the same code

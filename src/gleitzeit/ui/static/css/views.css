@@ -252,3 +252,6 @@ body.embedded .gz-tools { top: 0; }
 
 /* times, sizes, durations, tokens in lists and tables: gray and smaller - the names and statuses lead */
 .rl-table td.rl-meta, .rl-table td.num, .rd-table td.num, .rd-table td.rd-meta-cell { color: var(--text-secondary); font-size: 0.82rem; }
+.rd-chip-checks { text-decoration: none; cursor: pointer; }
+.rd-chip-checks.problem { background: rgba(239, 68, 68, 0.12); color: #b91c1c; border-color: rgba(239, 68, 68, 0.3); }
+.rd-chip-checks.warning { background: rgba(245, 158, 11, 0.14); color: #b45309; border-color: rgba(245, 158, 11, 0.3); }

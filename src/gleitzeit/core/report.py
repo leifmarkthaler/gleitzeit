@@ -14,7 +14,7 @@ import json
 from datetime import datetime
 from typing import Any, Dict, Optional
 
-from . import replay, run_result, run_times
+from . import replay, run_checks, run_result, run_times
 from .blobs import THRESHOLD, is_ref
 
 REPORT_FORMAT = 1
@@ -127,6 +127,9 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     if archive is not None and chain:
         history["backup"] = (await backup_status(view, archive, wf)).get("state")
 
+    # what stands out - found from the record, without a model (core/run_checks.py)
+    checks = run_checks.find(entries, nodes, history)
+
     # the definition as submitted: the history's v0 holds it, content-addressed - the
     # very object its address names (the loaded form, converted back, says
     # `protocol: shell/v1` where the author wrote `type: shell`)
@@ -147,7 +150,8 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
                        "as_submitted": submitted},
         "result": result,
         "outcome": {"tasks": len(entries), **dict(sorted(counts.items())), "attempts": attempts_total,
-                    "errors": errors},
+                    "errors": errors, "checks": run_checks.summary(checks)},
+        "checks": checks,
         "tasks": tasks[:MAX_TASKS],
         "history": history,
         "lineage": {"replay_of": (manifest.get("lineage") or {}).get("replay_of"),
@@ -206,7 +210,7 @@ def markdown(report: Dict[str, Any]) -> str:
                       f"`{json.dumps(result['reference'], ensure_ascii=False)}`_"]
     lines.append("")
 
-    counts = ", ".join(f"{k} {v}" for k, v in outcome.items() if k not in ("tasks", "attempts", "errors"))
+    counts = ", ".join(f"{k} {v}" for k, v in outcome.items() if k not in ("tasks", "attempts", "errors", "checks"))
     plural = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"
     lines += ["## Outcome", "", f"{plural(outcome['tasks'], 'task')} - {counts}; {plural(outcome['attempts'], 'attempt')}"
               if outcome["tasks"] else "No tasks ran.", ""]
@@ -214,6 +218,15 @@ def markdown(report: Dict[str, Any]) -> str:
         lines += [f"- **{e['task']}**" + (f" ({plural(e['attempts'], 'attempt')})" if e.get("attempts") else "") + f": {e['error']}"]
     if outcome["errors"]:
         lines.append("")
+
+    checks = report.get("checks") or []
+    lines += ["## Checks", ""]
+    if checks:
+        for c in checks:
+            lines.append(f"- **{c['severity']}** `{c['kind']}` {c['task']}: {c['evidence']}")
+    else:
+        lines.append("Nothing stands out.")
+    lines.append("")
 
     lines += ["## Tasks", "", "| Task | Type | Status | Duration | Attempts |", "|---|---|---|---|---|"]
     for t in report["tasks"]:

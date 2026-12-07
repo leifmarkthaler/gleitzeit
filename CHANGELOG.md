@@ -4,6 +4,16 @@
 
 ### Added
 
+- **Checks in the report - what stands out in a run, without a model.** The
+  report (`GET /workflows/{id}/report`, the Markdown report, the UI) lists
+  what the run's record shows: failed tasks, gaps in tolerant maps, attempts
+  that timed out, were lost or refused by the circuit breaker, answers
+  without valid JSON, data a `json/validate` step found not valid, waits for
+  a model's slot, skipped and blocked steps, reused results, a history that
+  does not verify - each with its evidence, instances of one step combined.
+  The workflow page shows "2 problems · 5 warnings". Found useful
+  reviewing runs of a small local model by hand - now every run says it.
+
 - **A replay reuses the unchanged instances of a map or loop.** A map whose
   body changed ran again as a whole - a corrected parser after a download
   fetched every paper again. Now each instance (`fetch[3]`, `critique#2`)
@@ -13,6 +23,18 @@
 
 ### Changed
 
+- **A busy model is no longer treated as a failed one.** Many model tasks at
+  once waited in the model's own queue (Ollama works through requests one by
+  one) - and the wait counted against their timeout; the timeouts opened the
+  circuit breaker, and every further task was refused at once. Now:
+  - `max_concurrent` on an Ollama server (`handlers.ollama.config`) or an
+    OpenAI-compatible endpoint: how many requests it gets at once, across all
+    workers (kept in Redis). The others wait in Gleitzeit with status
+    `queued`; their timeout and duration start when they get a slot.
+  - The circuit breaker counts connection errors and server errors, not
+    timeouts (a timed-out task is retried).
+  Found extracting papers with qwen3.5:4b on a laptop, 10 at once.
+
 - **`rate_limit` holds across all workers.** An HTTP task's `rate_limit` (requests
   per second per `rate_limit_key`) was kept in each worker process: with N
   workers the API saw N times the limit, so it had to be divided by hand. The
@@ -21,6 +43,17 @@
   as before). Found fetching papers from PubMed (NCBI allows 3 requests/s).
 
 ### Fixed
+
+- **A worker whose restart failed was never started again.** When Redis
+  refused writes for a while (the disk was full, so it could not save its
+  snapshot), the reconciliation worker crashed; `serve` restarted it, it died
+  at once again - and the failed restart dropped it from the watched
+  processes: it stayed down, and with it the detection of lost tasks, long
+  after Redis was back (a task whose failure could not be recorded stayed
+  "running" for good). After 3 deaths in 5 minutes a worker was also left
+  down for good. Now a worker is brought back until it is: at once for its
+  first 3 deaths in 5 minutes, then with growing waits up to 5 minutes, also
+  when a restart fails.
 
 - **A replay kept the gaps of a tolerant map.** A map with `join: all_done`
   completes with `None` for a failed item; a replay reused that result as a

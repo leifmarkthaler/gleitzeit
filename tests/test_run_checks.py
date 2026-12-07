@@ -1,0 +1,101 @@
+"""What stands out in a run, found from its record without a model
+(core/run_checks.py) - the cases met running real models: timeouts, a busy
+model refused by the circuit breaker, gaps in a tolerant map, answers that do
+not fit their schema, tasks waiting for a slot, a lost attempt."""
+
+import json
+
+from gleitzeit.core.run_checks import find, summary
+
+
+def entry(key, status, attempts=(), **state):
+    return {"task_id": key, "key": key, "state": {"status": status, **state},
+            "attempts": [{"attempt": i + 1, **a} for i, a in enumerate(attempts)]}
+
+
+def nodes_of(*entries, **extra):
+    nodes = {e["task_id"]: {"id": e["task_id"], "key": e["key"]} for e in entries}
+    for key, fields in extra.items():
+        nodes[key].update(fields)
+    return nodes
+
+
+def kinds(checks):
+    return [(c["severity"], c["kind"], c["task"]) for c in checks]
+
+
+def test_a_clean_run_has_no_checks():
+    a = entry("a", "completed", [{"status": "completed"}])
+    assert find([a], nodes_of(a)) == []
+
+
+def test_retries_say_why_the_earlier_attempts_did_not_count():
+    e = entry("extract", "completed", [{"status": "failed", "error": "Task timed out after 600s"},
+                                       {"status": "completed"}])
+    lost = entry("fetch", "completed", [{"status": "lost", "error": "Task attempt lost: ..."}, {"status": "completed"}])
+    busy = entry("categorize", "completed", [
+        {"status": "failed", "error": "[PROVIDER_NOT_AVAILABLE] Ollama ... (circuit breaker open)"},
+        {"status": "invalid_json", "error": "no valid JSON in the answer"}, {"status": "completed"}])
+    checks = find([e, lost, busy], nodes_of(e, lost, busy))
+    assert kinds(checks) == [("warning", "lost", "fetch"), ("warning", "timeout", "extract"),
+                             ("warning", "unavailable", "categorize"), ("info", "invalid_json", "categorize")]
+    assert "completed on attempt 2" in checks[1]["evidence"]
+
+
+def test_a_failed_task_is_one_problem_not_also_a_retry():
+    f = entry("summary", "failed", [{"status": "failed", "error": "FileNotFoundError: output/x"}],
+              error="[TASK_EXECUTION_FAILED] FileNotFoundError: output/x")
+    assert kinds(find([f], nodes_of(f))) == [("problem", "failed", "summary")]
+
+
+def test_a_gap_in_a_tolerant_map_counts_items_not_tasks():
+    """An item whose middle step failed is None in the result - its last step is only blocked."""
+    papers = entry("papers", "completed")
+    tasks = [papers]
+    extra = {"papers": {"map": "${items}", "join": "all_done"}}
+    for i in range(3):
+        mid = entry(f"categorize[{i}]", "failed" if i == 1 else "completed")
+        last = entry(f"combine[{i}]", "blocked" if i == 1 else "completed")
+        tasks += [mid, last]
+        extra[mid["key"]] = {"template": "papers", "item_index": i, "item_final": False}
+        extra[last["key"]] = {"template": "papers", "item_index": i, "item_final": True}
+    checks = find(tasks, nodes_of(*tasks, **extra))
+    gap = next(c for c in checks if c["kind"] == "gap")
+    assert gap["severity"] == "problem" and gap["task"] == "papers"
+    assert gap["evidence"].startswith("1 of 3 items incomplete") and "categorize[1]" in gap["evidence"]
+    assert ("info", "blocked", "combine[1]") in kinds(checks)
+
+
+def test_data_not_valid_against_its_schema():
+    ok = entry("checked[0]", "completed", result=json.dumps({"valid": True, "json": {}, "errors": []}))
+    bad = entry("checked[1]", "completed", result=json.dumps({"valid": False, "json": {},
+                                                              "errors": ["study_type: should be one of ..."]}))
+    checks = find([ok, bad], nodes_of(ok, bad, **{k: {"method": "json/validate"} for k in ("checked[0]", "checked[1]")}))
+    assert kinds(checks) == [("warning", "invalid", "checked[1]")]
+    assert "study_type" in checks[0]["evidence"]
+
+
+def test_instances_of_one_step_are_combined():
+    waits = [entry(f"extract[{i}]", "completed", queued_s=str(100 * i)) for i in range(1, 8)]
+    checks = find(waits, nodes_of(*waits))
+    assert len(checks) == 1
+    (c,) = checks
+    assert (c["kind"], c["task"], c["count"]) == ("queued", "extract[*]", 7)
+    assert "up to 700 s" in c["evidence"] and "(2 more)" in c["evidence"]
+
+
+def test_short_waits_and_reuse():
+    short = entry("a", "completed", queued_s="3.5")
+    reused = entry("b", "completed", reused_from="workflow-1/task-b")
+    assert kinds(find([short, reused], nodes_of(short, reused))) == [("info", "reused", "b")]
+
+
+def test_a_history_that_does_not_verify():
+    checks = find([], {}, {"verified": False, "problems": ["v2: content changed"]})
+    assert kinds(checks) == [("problem", "history", "(run)")]
+
+
+def test_summary_counts_by_severity():
+    f = entry("x", "failed", error="boom")
+    t = entry("y", "completed", [{"status": "failed", "error": "Task timed out"}, {"status": "completed"}])
+    assert summary(find([f, t], nodes_of(f, t))) == {"problem": 1, "warning": 1, "info": 0}

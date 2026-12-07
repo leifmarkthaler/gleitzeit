@@ -99,10 +99,17 @@ function renderHeader(r) {
     if (run.rejected) chips.push('<span class="rd-chip">refused by validation - never started</span>');
     else {
         chips.push(`<span class="rd-chip">${esc(o.tasks)} tasks</span>`);
-        Object.entries(o).filter(([k]) => !['tasks', 'attempts', 'errors'].includes(k))
+        Object.entries(o).filter(([k]) => !['tasks', 'attempts', 'errors', 'checks'].includes(k))
               .forEach(([k, v]) => chips.push(`<span class="rd-chip">${esc(v)} ${esc(k.replace(/_/g, ' '))}</span>`));
         chips.push(`<span class="rd-chip">${esc(o.attempts)} attempts</span>`);
         if (h.versions) chips.push(`<span class="rd-chip">${h.verified ? '✓ history verified' : '⚠ history not verified'}</span>`);
+        // what stands out (the report's checks) - opens the report
+        const c = o.checks || {}, said = [];
+        if (c.problem) said.push(`${c.problem} problem${c.problem === 1 ? '' : 's'}`);
+        if (c.warning) said.push(`${c.warning} warning${c.warning === 1 ? '' : 's'}`);
+        if (said.length) chips.push(`<a class="rd-chip rd-chip-checks ${c.problem ? 'problem' : 'warning'}" href="#report"
+            onclick="showTab('report'); return false;"
+            title="What stands out in this run - the checks in its report">⚠ ${esc(said.join(' · '))}</a>`);
     }
     document.getElementById('rd-summary').innerHTML = chips.join('');
 
