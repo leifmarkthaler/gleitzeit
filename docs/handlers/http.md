@@ -50,7 +50,7 @@ method").
 | `timeout` | 30 | Seconds for the request (see below) |
 | `expected_status` | - | A status code or a list; any other status fails the task |
 | `response_type` | `auto` | `json`, `text`, `binary`, or `auto`: JSON for an `application/json` content type, text for `text/*`, else binary |
-| `extract_path` | - | A JSONPath (`$.data.items`): the result is its first match instead of the whole body |
+| `extract_path` | - | A JSONPath (`$.data.items`): the result is its first match instead of the whole body (JSON answers only - ignored for text) |
 | `verify_ssl` | `true` | `false` skips certificate checks (test servers only) |
 | `rate_limit` | - | Requests per second: requests with the same key start at least 1/N s apart - across all workers and machines (kept in Redis, on Redis's clock); if Redis cannot be reached, per worker process |
 | `save_as` | - | Store the response body as a file of the run under this name ([files](../features/files.md)); the result is then `{file, size, content_type, status, url}` |
@@ -70,9 +70,9 @@ upstream task - either way they are stored in Redis and in the run's archive.
 The task's `timeout` (default 300 s) is not applied to the request; it is used
 to detect a lost attempt (still running 60 s past it).
 
-**Rate limits** are per worker process: with several task execution workers
-(or machines) the total is a multiple. They space out requests that would
-start at the same time, e.g. the items of a map.
+**Rate limits** hold across all workers and machines (kept in Redis); only
+when Redis cannot be reached, per worker process. They space out requests
+that would start at the same time, e.g. the items of a map.
 
 ## Result
 
@@ -81,8 +81,10 @@ and `inputs["orders"]` address the body directly. The status code, response
 headers and final URL (after redirects) are stored in the task's metadata, not
 in the result.
 
-`binary` bodies are stored as text (decoded as UTF-8, invalid bytes replaced) -
-the handler is not meant for downloading files.
+A body that is neither JSON nor text (by its content type) is text if it
+decodes as UTF-8 - an empty body too - else `{base64, size, content_type}`;
+with `response_type: binary` always the latter. To download a file, use
+`save_as`: the body becomes a file of the run, not the result.
 
 ## Status codes, errors, retries
 
@@ -90,7 +92,7 @@ the handler is not meant for downloading files.
 |---|---|
 | below 500, no `expected_status` | completes with the body (a 404 is a result - check it, or set `expected_status`) |
 | 5xx, no `expected_status` | fails (`HTTP 503 from <url>: <body>`), retried |
-| a status not in `expected_status` | fails (`[PROVIDER_ERROR] Unexpected status code: 404`), retried as configured |
+| a status not in `expected_status` | fails (`[PROVIDER_ERROR] HTTP 404 from <url>: not an expected status [200]`); 4xx not retried (except 408, 429), 5xx retried |
 | request timed out, connection error | fails (`HTTP request timed out after 30s`, `HTTP client error: ...`), retried |
 | `extract_path` has no match | fails `[TASK_RESULT_INVALID]`, not retried |
 | `auth` incomplete, unknown `response_type`, bad `rate_limit` | fails `[TASK_PARAMETER_ERROR]`, not retried |

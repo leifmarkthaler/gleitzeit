@@ -43,7 +43,6 @@ gleitzeit serve --workers-only --redis-url redis://redis-host:6379
 | `--redis-url URL` | Redis (also `REDIS_URL`; default `redis://localhost:6379`) |
 | `--restart` | stop the Gleitzeit services already running on this machine first |
 | `--port-offset N` | add N to the API and UI ports (to the ones given or configured) |
-| `--dev-mode` | auto-reload the API and UI on code changes |
 | `--log-level [debug\|info\|warning\|error]` | log level of `serve` itself |
 
 At start `serve` checks that Redis is reachable and reports how durable it is

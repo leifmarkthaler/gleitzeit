@@ -7,7 +7,8 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 
 - [getting-started.md](getting-started.md) - install, `gleitzeit serve`, the token, a first workflow in YAML and in Python
 - [../README.md](../README.md) - what Gleitzeit is, in one page
-- [../examples/](../examples/README.md) - runnable examples, and [multi-agent patterns](../examples/README.md)
+- [guarantees.md](guarantees.md) - what is recorded and checkable, and what is not guaranteed
+- [../examples/](../examples/README.md) - runnable examples in Python; the workflow files and agent patterns in [examples/yaml/](../examples/yaml/README.md)
 
 ## Writing workflows
 
@@ -48,6 +49,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [features/events.md](features/events.md) - workflow and task events, the timeline
 - [features/recovery.md](features/recovery.md) - what happens when a worker or machine dies
 - [features/circuit_breaker.md](features/circuit_breaker.md) - stop calling an LLM server that is down
+- [features/agents.md](features/agents.md) - the Agents view: which tasks are agents, their models and tokens; the `agents:` settings
 
 ## Handlers
 
@@ -66,5 +68,5 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 
 - [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md) - how it works inside: processes, streams, the life of a run
 - [design/control-flow.md](design/control-flow.md) - design record: join rules, the versioned run graph, map, loops
-- [design/reports.md](design/reports.md) - design draft: run reports (not implemented)
+- [design/reports.md](design/reports.md) - design record: run reports (built in 0.3.3)
 - [../CHANGELOG.md](../CHANGELOG.md) - what changed in each release

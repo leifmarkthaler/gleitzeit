@@ -47,7 +47,7 @@ answer then has `"archived": true`.
 | `POST /workflows/{id}/tasks` | Add tasks to a running, waiting or scheduled run. Body: `tasks` (as in a definition), `author`. Answers `version`, `commit`, `tasks` (`name`, `task_id`), `warnings`; 422 with `errors` if invalid, 409 if the run is finished. See [features/run_history.md](features/run_history.md). |
 | `POST /workflows/{id}/signals/{name}` | Send a signal. Body: `payload` (object), `sender`. Answers `waiting_tasks` and a `message`; 409 for a finished run, 422 for a bad name. See [features/signals.md](features/signals.md). |
 | `GET /workflows/{id}/result` | The run's result in full (the report shows a preview above 64 KB): `from`, `reference`, `available`, `value` (or `reason` / `missing`). `?raw=true`: only the value - a text as text, anything else as JSON - to open or save. `?preview=N` (at most 2000 characters): its beginning instead of the value - `preview`, `size`, `kind` (`text` / `json`), `cut` |
-| `GET /workflows/{id}/agents` | The run's agents, derived from what it recorded (docs/features/agents.md): model tasks, agent programs, named tasks - model, prompt / messages, answer, tokens, tool calls, where, used by; `loops` round by round; `changes` (tasks added while it ran). `?summary=true`: without texts |
+| `GET /workflows/{id}/agents` | The run's agents, derived from what it recorded ([agents](features/agents.md)): model tasks, agent programs, named tasks - model, prompt / messages, answer, tokens, tool calls, where, used by; `loops` round by round; `changes` (tasks added while it ran). `?summary=true`: without texts |
 | `GET /workflows/{id}/report` | The run's report: result, outcome, tasks, history, definition (live or archived). `?format=markdown` as Markdown - [reports](features/reports.md) |
 | `GET /workflows/{id}/history` | The run's versions (v0 and each commit). `?verify=true` adds `verified`, `problems`, `backup`. |
 | `GET /workflows/{id}/graph` | The graph at a version (`?version=N`, default the latest): tasks with `depends_on`, `join`, `map`, `scope`, `origin`, `version`. |
@@ -69,7 +69,7 @@ Tasks are addressed by their internal `task_id` (from
 | `POST /tasks/` | Several tasks by id. Body: `{"task_ids": [...]}`. |
 | `GET /tasks/{id}` | A task's `state` and its `workflow_id`. |
 | `GET /tasks/{id}/result` | The result as its real value (large results stored as blobs are read). |
-| `GET /tasks/{id}/agent` | One agent, as on the run's Agents tab (docs/features/agents.md); 404 if the task is not an agent by the rules |
+| `GET /tasks/{id}/agent` | One agent, as on the run's Agents tab ([agents](features/agents.md)); 404 if the task is not an agent by the rules |
 | `GET /tasks/{id}/definition` | The task as defined - its node in the run graph: parameters as written (not resolved), `dependencies`, retry, timeout; for a map or loop instance its `scope`. |
 | `GET /tasks/{id}/attempts` | Every attempt (start, end, worker, status, error) and the reconstructed `input`. |
 | `GET /tasks/{id}/events` | The task's events, oldest first. |
@@ -104,6 +104,16 @@ Tasks are addressed by their internal `task_id` (from
 | `GET /system/logs/component/{component}` | Logs of one component. |
 | `GET /system/logs/stats` | Log counts. |
 | `GET /metrics` | Prometheus text format (log counts by level). |
+
+## Files
+
+| Route | |
+|---|---|
+| `GET /workflows/{workflow_id}/files` | The files a run's tasks produced: each with `task`, `name`, `sha256`, `size`, `mime` and `read_by` (the tasks that read it). Answers `files`, `count`, `bytes`. |
+| `GET /files` | The files of the newest runs, newest first - live and archived. Query: `limit` (max 1000), `offset`, `exclude_label` (repeatable). Answers `files`, `more`. |
+| `GET /files/{sha256}` | A file's bytes, by its hash (`sha256:<hex>`). Query: `name` (gives the type and the file name), `download` (`true`: as an attachment). 404 if not stored. |
+
+How files are written, read and stored: [features/files.md](features/files.md).
 
 ## Live events
 

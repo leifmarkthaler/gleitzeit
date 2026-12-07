@@ -166,3 +166,19 @@ def test_the_python_api():
 def test_parse_jats_needs_an_article():
     with pytest.raises(ValueError):
         parse_jats("<pmc-articleset/>", "PMC1")
+
+
+def test_a_request_waits_the_configured_time_not_the_whole_tasks_timeout():
+    """The task's own timeout (300 by default, always set) is for the whole task; a request
+    waits `timeout` from the params, else handlers.pubmed.config.timeout (60)."""
+    import asyncio
+    from unittest.mock import AsyncMock
+    from gleitzeit.core.models import Task
+    from gleitzeit.handlers.pubmed import PubMedHandler
+    for params, config, expected in (({}, {}, 60), ({"timeout": 9}, {}, 9), ({}, {"timeout": 20}, 20)):
+        handler = PubMedHandler(config)
+        handler._search = AsyncMock(return_value={})
+        task = Task(id="t", workflow_id="w", name="t", protocol="pubmed/v1", method="pubmed/search",
+                    params={"query": "x", **params}, timeout=300)
+        asyncio.run(handler.execute(task))
+        assert handler._search.call_args.args[1] == expected

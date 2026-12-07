@@ -62,6 +62,7 @@ run.report_markdown()      # the same as Markdown
 | `checks` | what stands out in the run - see below |
 | `tasks` | every task, also map and loop instances: name, `task_id`, type, status, `started_at`, `finished_at`, `duration_s`, attempts, `scope`, `added_by` (definition, map, loop, added) - without results (at most 1,000, then `tasks_omitted`) |
 | `history` | `versions`, `verified`, `problems`, `backup` (where there is an archive) |
+| `files` | the files of the run: task, name, `sha256`, size, type (Markdown: *Files*) |
 | `lineage` | `replay_of`, `replays` |
 
 ## Checks

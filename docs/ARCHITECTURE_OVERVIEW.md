@@ -69,7 +69,7 @@ The default configuration (src/gleitzeit/config/gleitzeit.yaml.default) starts
 | `task_execution` | task_execution_worker.py `TaskExecutionWorker` | 2 (5 slots each) | `task:ready` | runs handlers |
 | `retry` | retry_worker.py `RetryWorker` | 1 | `task:failed` | retries transient failures or gives up |
 | `timer` | timer_worker.py `TimerWorker` | 2 | due index | fires sleeps and retry delays |
-| `signal` | signal_worker.py `SignalWorker` | 1 | signal streams | wakes tasks waiting for a signal; signal timeouts |
+| `signal` | signal_worker.py `SignalWorker` | 1 | `signal:announced` (polled every 0.5 s) | wakes tasks waiting for a signal; signal timeouts |
 | `reconciliation` | reconciliation_worker.py `WorkflowReconciliationWorker` | 1 | scan every 60 s | repairs run status and counters; finds lost tasks |
 | `archive` | archive_worker.py `ArchiveWorker` | 1 | `objects:outbox` | backs up commits; archives finished runs; trims streams |
 
@@ -140,7 +140,7 @@ Delivery is at least once (workers/pending_recovery.py):
 - Messages held by a dead consumer (no registry entry, idle at least 60 s)
   are claimed (`XCLAIM`) by a live worker of the same group. Live consumers'
   messages are never claimed.
-- A message delivered more than 5 times is copied to `dead_letter:tasks` and
+- A message delivered 5 times is copied to `dead_letter:tasks` and
   acknowledged.
 
 Every handler of a message must therefore be safe to run twice. The guards
@@ -187,13 +187,23 @@ process if so. Then:
 - failure: emit `task:failed`;
 - a timer task: a timer is scheduled (status `scheduled`); the TimerWorker
   completes it;
-- `signal/wait`, `wait_any`, `wait_all`: status `waiting_signal`; the
+- `signal/wait`, `wait_any`, `wait_all`: status `waiting`; the
   SignalWorker completes it;
 - `signal/send` and `signal/broadcast`: delivered through core/signals.py.
 
 Handlers live in src/gleitzeit/handlers/: python, shell, http, ollama, vllm,
-file, validation, timer, signal (see the handler docs, e.g.
+openai, json, file, validation, timer, signal, and the research sources
+pubmed, openalex, arxiv, crossref, academic (see the handler docs, e.g.
 [python](handlers/python.md)).
+
+**Files.** A Python, shell or HTTP task (and `pubmed/fulltext`, `arxiv/pdf`)
+gets an empty output folder per attempt; what is in it when the attempt
+completes is stored by its SHA-256 in the archive's store
+(`files/sha256/<ab>/<rest>`, written once) and recorded with the task
+(`files`: name, sha256, size, type). A task that reads files (`files:`) gets
+them loaded by hash into an input folder and records what it read
+(`input_files`). Files over 200 MB are recorded, not stored -
+[files](features/files.md).
 
 **Failures and retries.** The RetryWorker reads `task:failed`, classifies the
 error (only transient errors are retried) and applies the task's `retry`
@@ -400,8 +410,8 @@ Archived runs stay readable through the API (history, lineage, replay). See
 ## The API and the UI
 
 The APIWorker runs the FastAPI app (api/main.py) with uvicorn. Routers:
-`/workflows`, `/tasks`, `/system`, `/workers`, `/health`, the WebSocket
-`/ws/events`. Every route except the basic `/health` probes needs the API
+`/workflows`, `/tasks`, `/system`, `/workers`, `/health`, files (`/files`,
+`/workflows/{id}/files`), `/metrics`, discovery, the WebSocket `/ws/events`. Every route except the basic `/health` probes needs the API
 token; the WebSocket checks it too. The API writes
 to Redis directly - submit, cancel, add tasks (a commit), signals, resume,
 replay - and reads run state, history, the graph and the archive. WebSocket
@@ -442,9 +452,13 @@ All paths under src/gleitzeit/.
 | core/archive.py, core/run_index.py | archive store, run deletion, run indexes |
 | core/replay.py, core/workflow_state.py | replay plans, resume |
 | core/event_store.py | the event timeline |
+| core/files.py | files of a run: output and input folders, storage by SHA-256 |
+| core/report.py, core/run_checks.py | a run's report and its checks |
+| core/agents.py | the Agents view: which tasks are agents, their models |
+| core/circuit_breaker.py | the circuit breaker of model handlers |
 | core/worker_registry.py, core/worker_commands.py | registry, worker ids, commands |
 | core/redis_persistence.py, core/api_token.py | durability check, API token |
-| handlers/ | python, shell, http, ollama, vllm, file, validation, timer, signal |
+| handlers/ | python, shell, http, ollama, vllm, openai, json, file, validation, timer, signal, pubmed, openalex / arxiv / crossref (scholarly.py), academic |
 | api/ | FastAPI app and routes |
 | ui/ | the web UI |
 | builder.py | the Python API (`@gz.workflow`) |

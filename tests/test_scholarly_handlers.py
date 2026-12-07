@@ -198,3 +198,17 @@ def test_the_python_api():
     assert tasks["check"]["params"]["doi"] == "${academic.candidates.0.doi}" and tasks["check"]["depends_on"] == ["academic"]
     with pytest.raises(AttributeError, match="has no method fulltext"):
         gz.openalex.fulltext
+
+
+def test_a_tasks_timeout_holds_for_that_task_only():
+    """The clients are shared by a worker's tasks: one task's `timeout` must not stay for the next."""
+    totals = []
+    real = sc.aiohttp.ClientTimeout
+    routes = {"/works": (200, {"meta": {"count": 1}, "results": [OA_WORK]})}
+    handler, academic = OpenAlexHandler({}), AcademicHandler({})
+    with patch.object(sc.aiohttp, "ClientTimeout", side_effect=lambda total: totals.append(total) or real(total=total)):
+        run(handler, "openalex/search", routes, query="a", timeout=5)
+        run(handler, "openalex/search", routes, query="b")
+        run(academic, "academic/search", routes, query="c", sources=["openalex"], timeout=7)
+        run(academic, "academic/search", routes, query="d", sources=["openalex"])
+    assert totals == [5, 60, 7, 60]

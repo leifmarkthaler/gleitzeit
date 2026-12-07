@@ -162,8 +162,8 @@ use the client: [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
   `gleitzeit signal send <workflow id> <name> --payload '{...}'`
 - [features/replay.md](features/replay.md) - resume a failed run, replay a
   finished one
-- [examples/](../examples/README.md) and the
-  [multi-agent examples](../examples/README.md)
+- [examples/](../examples/README.md) in Python, and the workflow files and
+  agent patterns in [examples/yaml/](../examples/yaml/README.md)
 - All documentation: [README.md](README.md)
 
 ## Troubleshooting

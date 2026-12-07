@@ -26,6 +26,8 @@ async with GleitzeitClient() as client:
 ```
 
 `POST /workflows/{id}/tasks` with `{"tasks": [...], "author": "planner"}`.
+`author` is the name the caller gives - not a checked identity (one API token
+for everyone - [authentication](../authentication.md)).
 The answer has the new `version`, its `commit`, the added `tasks` (`name`,
 `task_id`) and any validation `warnings`.
 

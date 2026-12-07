@@ -74,8 +74,23 @@
   apart in `local_models.py`; the approval wait stops when the run ends or
   after 10 minutes; a confidence between 0 and 1 in the image schema.
 
+- **Documentation, reviewed against the code**: a new page
+  [guarantees and limits](docs/guarantees.md) - what is recorded and
+  checkable, what is not (results not sealed by the hash chain, side effects
+  at least once, `author` a name, not an identity); the research task types,
+  files and images in the workflow reference, the Python API, the API
+  (`/files` routes), the configuration and the architecture overview; HTTP,
+  validation, academic, PubMed, Ollama and circuit-breaker pages corrected
+  where they no longer said what the code does.
+- `gleitzeit serve --dev-mode` is hidden: it never reloaded anything.
+
 ### Fixed
 
+- A research task's `timeout` (openalex, arxiv, crossref, academic) stayed
+  for every later task of that worker - it was set on a client the worker
+  shares. It now holds for its own task only.
+- PubMed requests waited the task's whole timeout (300 s) instead of
+  `handlers.pubmed.config.timeout` (60 s, per request).
 - The agents view took aider's `-m` (its message) for the model; `-m` is the
   model for codex or gemini, not for aider.
 - `rag.py`: a citation like `[1-2-3]` failed the check task - it is reported

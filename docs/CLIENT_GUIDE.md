@@ -82,10 +82,12 @@ These are request retries. Retries of a task in a workflow are set on the task
 
 | Method | Returns |
 |---|---|
-| `submit_workflow(workflow, workflow_id=None, priority=None, metadata=None)` | `WorkflowResponse`: `.workflow_id`, `.status` (`"submitted"`), `.message`, `.submitted_at` |
+| `submit_workflow(workflow, workflow_id=None, priority=None, metadata=None, labels=None)` | `WorkflowResponse`: `.workflow_id`, `.status` (`"submitted"`), `.message`, `.submitted_at` |
 | `submit_workflows_batch(workflows, max_concurrent=5)` | a list of `WorkflowResponse`; a submission that failed has `status="failed"`, the error in `.message` |
 
-The id is generated (`workflow-<uuid>`) unless you give one; an id that is
+`labels`: up to 10, kept with the run (e.g. `test` - lists can leave those
+out: `exclude_label`); `GLEITZEIT_LABELS` (comma-separated) adds them to every
+submission. The id is generated (`workflow-<uuid>`) unless you give one; an id that is
 already used answers 409. Submitting only queues the definition - it is
 validated right after. An invalid one (unknown field, duplicate name, a
 `timeout` outside 1-3600) ends the run `failed` at once, the reason in
@@ -104,7 +106,7 @@ validated right after. An invalid one (unknown field, duplicate name, a
 | `get_task_result(task_id)` | the task's result (also a large one stored as a blob); `None` if it has none, a 404 error if the task has not been started yet |
 | `get_task(task_id)` | the task's stored state |
 | `get_task_status(task_id)` | `TaskStatus`: `.status`, `.error`, `.started_at`, `.completed_at`, `.retry_count`, ... |
-| `wait_for_task(task_id, timeout=None, poll_interval=2)` | the final `TaskStatus`; `TimeoutError` |
+| `wait_for_task(task_id, workflow_id=None, timeout=None, poll_interval=2)` | the final `TaskStatus`; `TimeoutError` |
 | `get_failed_tasks(workflow_id)` | a `TaskStatus` per failed task |
 | `get_task_logs(task_id)`, `get_task_events(task_id)` | its log lines; its events |
 | `get_task_dependencies(task_id, workflow_id)`, `get_task_dependents(task_id, workflow_id)` | task ids |
@@ -138,6 +140,10 @@ methods also accept `workflow_id=` (unused by the server).
 | `add_tasks(workflow_id, tasks, author=None)` | adds tasks to a running workflow - a new version of its graph. Returns `{"version", "commit", "tasks": [{"name", "task_id"}], "warnings"}` |
 | `get_workflow_history(workflow_id, verify=False)` | its versions (as submitted, then each commit); with `verify=True` `{"versions", "verified", "problems"}` |
 | `get_workflow_graph(workflow_id, version=None)` | its tasks at a version (default: the latest) |
+| `get_workflow_report(workflow_id, format="json")` | the run's report ([reports](features/reports.md)); `format="markdown"` as text |
+
+The files of a run have no client method yet: `GET /workflows/{id}/files`,
+`GET /files/{sha256}` ([api](api.md#files), [files](features/files.md)).
 
 Details: [features/replay.md](features/replay.md),
 [features/run_history.md](features/run_history.md).
@@ -256,4 +262,6 @@ curl -H "X-API-Key: $TOKEN" http://localhost:8000/workflows/<workflow id>
 ```
 
 All routes: [api.md](api.md). More client code:
-[examples/](../examples/README.md) (01-10 use the client).
+[client.py](../examples/client.py), [audit_and_replay.py](../examples/audit_and_replay.py),
+[batch_submission.py](../examples/batch_submission.py),
+[websocket_progress.py](../examples/websocket_progress.py).

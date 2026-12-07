@@ -61,7 +61,8 @@ docker compose -f docker/docker-compose.yml down            # or: make down
 ## How it behaves
 
 - `serve` starts every worker from the config (honouring `count`) and restarts
-  crashed workers (max 3 times per 5 minutes).
+  crashed workers: at once up to 3 times in 5 minutes, then after growing
+  waits (up to 5 minutes) - it never gives up.
 - `docker stop` / `docker compose down` send SIGTERM: `serve` gives the workers
   10 seconds to finish, then kills them. The compose file allows 30 seconds.
 - `restart: unless-stopped` brings the stack back after a Docker or host restart.
@@ -70,6 +71,6 @@ docker compose -f docker/docker-compose.yml down            # or: make down
 
 - `Dockerfile` - installs Gleitzeit from `uv.lock` (exact pinned versions) as a
   regular package, runs as an unprivileged user, healthcheck on `/health`.
-- `docker-compose.yml` - Redis + the `gleitzeit` service.
+- `docker-compose.yml` - Redis, the `gleitzeit` service and the archive (RustFS).
 - The build context is filtered by `/.dockerignore` (allow-list: only
   `pyproject.toml`, `uv.lock`, `README.md`, `MANIFEST.in` and `src/`).

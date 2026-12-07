@@ -26,7 +26,8 @@ logger = logging.getLogger(__name__)
 @click.option('--api-port', type=int, default=None, help='API port (default: from config or 8000)')
 @click.option('--ui-host', default=None, help='UI host (default: from config or 0.0.0.0)')
 @click.option('--ui-port', type=int, default=None, help='UI port (default: from config or 8004)')
-@click.option('--dev-mode', is_flag=True, help='Enable development mode with auto-reload')
+@click.option('--dev-mode', is_flag=True, hidden=True,
+              help='No effect (kept so existing scripts still run): restart after code changes')
 @click.option('--no-ui', is_flag=True, help='Disable UI service')
 @click.option('--no-orchestrator', is_flag=True, hidden=True, help='Deprecated: no effect')
 @click.option('--restart', is_flag=True, help='Stop and restart all services')
@@ -38,7 +39,7 @@ logger = logging.getLogger(__name__)
 @click.option('--api-only', is_flag=True, help='Run only API/UI services, no workers')
 @click.option('--workers-only', is_flag=True, help='Run only workers, no API/UI')
 @click.option('--redis-url', envvar='REDIS_URL', help='Redis URL (also via REDIS_URL env var)')
-@click.option('--config-url', envvar='CONFIG_URL', help='Remote config URL (http/s3) or path')
+@click.option('--config-url', envvar='CONFIG_URL', help='Configuration from an http(s) URL')
 @click.option('--log-level', type=click.Choice(['DEBUG', 'INFO', 'WARNING', 'ERROR'], case_sensitive=False), help='Override log level (DEBUG, INFO, WARNING, ERROR)')
 def serve_unified(
     config_file: str,

@@ -64,8 +64,8 @@ the others run workers only.
 
 What every setup needs:
 
-1. **One Redis** reachable from all machines. Workers connect with the host and
-   port of the Redis URL only (no password, database 0), so keep Redis on a
+1. **One Redis** reachable from all machines. Workers use the whole Redis URL
+   - user, password, database, `rediss://` for TLS; still, keep Redis on a
    private network. Run it with `appendonly yes` so a Redis restart loses
    nothing (`serve` reports the persistence it finds).
 2. **One shared archive.** Every machine's archive worker moves finished runs

@@ -191,7 +191,9 @@ class PubMedHandler(BaseHandler):
         if method is None:
             return self.create_result(task=task, status=TaskStatus.FAILED,
                                       error=f"[METHOD_NOT_SUPPORTED] Unknown method: {task.method}")
-        timeout = task.params.get("timeout") or task.timeout or self.timeout
+        # per request: the task's `timeout` param, else handlers.pubmed.config.timeout (60) - not the
+        # task's own timeout (always set, 300 by default: the whole task, not one request)
+        timeout = task.params.get("timeout") or self.timeout
         try:
             result = await method(task.params, timeout)
         except NcbiError as e:

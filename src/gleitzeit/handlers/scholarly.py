@@ -19,6 +19,7 @@ their "polite pool" - nothing is sent unless it is configured.
 """
 
 import asyncio
+import contextvars
 import json
 import logging
 import os
@@ -31,6 +32,11 @@ from .base import BaseHandler
 from .registry import HandlerRegistry
 from ..core import files as run_files
 from ..core.models import Task, TaskResult, TaskStatus
+
+# A task's own `timeout` (seconds) - per asyncio task, so the clients a worker shares
+# between its tasks keep their configured timeout (it used to be set on the client
+# and stayed for every later task of the worker).
+TASK_TIMEOUT: contextvars.ContextVar = contextvars.ContextVar("gleitzeit_source_timeout", default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +102,7 @@ class SourceClient:
         params = dict(params or {})
         if self.config.get("email") and self.name in ("openalex", "crossref"):
             params["mailto"] = self.config["email"]
-        timeout = timeout or self.timeout
+        timeout = timeout or TASK_TIMEOUT.get() or self.timeout
         await self.wait_turn()
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
@@ -324,14 +330,15 @@ class _SourceHandler(BaseHandler):
         if method is None:
             return self.create_result(task=task, status=TaskStatus.FAILED,
                                       error=f"[METHOD_NOT_SUPPORTED] Unknown method: {task.method}")
-        if task.params.get("timeout"):
-            self.client.timeout = task.params["timeout"]
+        token = TASK_TIMEOUT.set(task.params.get("timeout") or None)
         try:
             result = await method(self, task)
         except SourceError as e:
             return self.create_result(task=task, status=TaskStatus.FAILED, error=str(e))
         except ValueError as e:
             return self.create_result(task=task, status=TaskStatus.FAILED, error=f"[TASK_PARAMETER_ERROR] {e}")
+        finally:
+            TASK_TIMEOUT.reset(token)
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result)
 
     async def _found(self, task: Task, work, what: str):

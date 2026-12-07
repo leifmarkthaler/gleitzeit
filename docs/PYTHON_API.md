@@ -103,8 +103,10 @@ Files: what the function writes into `output_dir` is kept as a file of the
 run; `files=` gives it files of tasks before it - `summarize(files=[paper])`
 (all of that task's files) or `paper["*.pdf"]` - at `input_files` (paths) in
 `input_dir`. `gz.shell(..., files=...)` too; `gz.ollama(..., images=[page])`
-and `gz.openai(..., images=...)` show images of the run to a model. See
-[files](features/files.md).
+and `gz.openai(..., images=...)` show images of the run to a model;
+`gz.http(..., save_as="page.html")` keeps an answer as a file,
+`body_file=` sends one, `files=` uploads them (multipart, `file_field=`,
+`data=`). See [files](features/files.md).
 
 A task's name is its function name (`count`, `count_2`, ... when used several
 times); pass `name=` to choose: `total(data, name="sum_a")`, or set a default
@@ -116,18 +118,22 @@ with `@gz.task(name=...)`. Two tasks with the same explicit name are a
 | | Task type | Result |
 |---|---|---|
 | `gz.shell(command, *args, stdin=, env=, cwd=, parse=, ok_exit_codes=, extract=, invalid_json=)` | a command-line program ([shell](handlers/shell.md)) | `.stdout`, `.stderr`, `.exit_code` |
-| `gz.http(url, method="get", headers=, json=, ...)` | an HTTP request ([http](handlers/http.md)) | the response |
+| `gz.http(url, method="get", headers=, json=, save_as=, body_file=, files=, ...)` | an HTTP request ([http](handlers/http.md)) | the response (with `save_as`: `.file`, `.size`, ...) |
 | `gz.ollama(prompt, model, think=, format=, tools=, ...)` | a local model through Ollama ([ollama](handlers/ollama.md)); with `tools` the chat API with tool calling | `.response`; with tools also `.message` (`.tool_calls`) |
 | `gz.embed(texts, model)` | embeddings of a text or a list of texts, one call to Ollama ([ollama](handlers/ollama.md)) | `.embeddings` (a vector per text, in order), `.dimensions`, `.model_digest` (the model's exact version) |
 | `gz.openai(prompt, model, endpoint=, tools=, system=, ...)` | an OpenAI-compatible service: Gemini / Gemma 4, OpenAI, vLLM, ... ([openai](handlers/openai.md)) | `.response`, `.message` (`.tool_calls`) |
 | `gz.repair_json(text)` | almost-valid JSON repaired, as a step of its own ([json](handlers/json.md)): trailing commas, single quotes, comments, `True` / `None`, ... | `.json`, `.repaired`, `.changes` |
 | `gz.validate_json(data, schema, on_invalid=)` | data checked against a JSON Schema or a pydantic class's schema ([json](handlers/json.md)) | `.valid`, `.json`, `.errors` |
 | `gz.python(code, env=, **inputs)` | Python code as text ([python](handlers/python.md)); keyword arguments arrive in `inputs` | `result` |
+| `gz.pubmed.search(query, ...)`, `.summary(pmids)`, `.abstract(pmids)`, `.fulltext(pmcid)` | PubMed and PMC ([pubmed](handlers/pubmed.md)); `fulltext` keeps the article as files of the run | `{query, total, results}`, ... |
+| `gz.openalex.search(query)` / `.work(doi=...)`, `gz.arxiv.search(query)` / `.paper(id)` / `.pdf(id)`, `gz.crossref.search(query)` / `.work(doi)` | scholarly sources in one record format ([academic](handlers/academic.md)); `arxiv.pdf` keeps the PDF as a file of the run | `{query, total, results}`, a record |
+| `gz.academic.search(query, sources=)`, `gz.academic.lookup(doi=, title=)` | one search across the sources, merged; a publication looked up and checked ([academic](handlers/academic.md)) | `.candidates`; `.verified`, `.reason`, `.record` |
 | `gz.custom(type, method=, **params)` | any task type, e.g. `gz.custom("timer", method="timer/sleep", duration=5)` | |
 
 All of them, and task functions, accept `name=`, `depends_on=[...]` (order
 without passing data) and `join=`, `optional=`, `cancel_remaining=`
-([join rules](patterns/join_rules.md)). The task types also take `timeout=`
+([join rules](patterns/join_rules.md)). The task types (but `repair_json`
+and `validate_json`) also take `timeout=`
 (seconds, 1-3600; default: the handler's configured default, else 300) and
 `retry=` (the number of retries of transient errors) - for task functions
 these go on the decorator.
@@ -340,6 +346,7 @@ run.status                                # "completed", "completed_with_skips",
 run.ok                                    # finished without failure (completed, also with skips)
 run.result                                # the result of what the workflow function returned (its `result:`)
 run.report                                # the run's report: result, outcome, tasks, history (features/reports.md)
+run.report_markdown()                     # the same as Markdown (await run.report_async(format=...) in async code)
 run["say"]                                # a task's result; TaskFailed if that task did not complete
 run.results                               # {task name: result} of the completed tasks
 run.errors                                # {task name: error}
@@ -485,8 +492,9 @@ What happens:
 - [examples/python_workflows.py](../examples/python_workflows.py):
   sequential and parallel tasks, dynamic workflows, shell tasks, failures, YAML.
 - [examples/](../examples/README.md): the agentic patterns -
-  with Claude, with a local model (`local_models.py`) or with Gemma 4
-  (`gemma.py`); and, in Python with a local model, audit and replay
+  as workflow files with Claude ([examples/yaml/](../examples/yaml/README.md)),
+  in Python with a local model or Gemma 4 (`local_models.py`,
+  `--model openai:gemma-4-31b-it`); and, in Python with a local model, audit and replay
   (`audit_and_replay.py`), a debate (`debate.py`), a supervisor with
   specialist agents (`supervisor.py`) and RAG with embeddings, citations
   and a grounding check (`rag.py`).

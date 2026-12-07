@@ -32,7 +32,8 @@ tasks:
 | `pubmed/abstract` | `pmids` | - | `[{pmid, title, journal, year, abstract}]` - also for papers that are not open access |
 | `pubmed/fulltext` | `pmcid` | - | `{pmcid, pmid, doi, title, journal, year, license, url, words, sections, figures, tables, references, files}` |
 
-All take `timeout` (seconds, default 60).
+All take `timeout` - seconds per request, default `handlers.pubmed.config.timeout`
+(60). The task's own `timeout` is for the whole task.
 
 - `query` is PubMed's own syntax - fields and filters as on the website
   (`spine[ti] AND 2020:2025[dp]`). `count` is the number of hits,

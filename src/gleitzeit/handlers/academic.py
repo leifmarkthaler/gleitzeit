@@ -46,7 +46,7 @@ from typing import Any, Dict, List, Optional
 from .base import BaseHandler
 from .pubmed import NcbiError, PubMedHandler
 from .registry import HandlerRegistry
-from .scholarly import (SourceClient, SourceError, arxiv_search, crossref_search, doi_of, openalex_raw,
+from .scholarly import (TASK_TIMEOUT, SourceClient, SourceError, arxiv_search, crossref_search, doi_of, openalex_raw,
                         openalex_record, openalex_search, record)
 from ..core import files as run_files
 from ..core.models import Task, TaskResult, TaskStatus
@@ -135,12 +135,15 @@ class AcademicHandler(BaseHandler):
         if method is None:
             return self.create_result(task=task, status=TaskStatus.FAILED,
                                       error=f"[METHOD_NOT_SUPPORTED] Unknown method: {task.method}")
+        token = TASK_TIMEOUT.set(task.params.get("timeout") or None)   # this task's only
         try:
             result = await method(task.params)
         except (SourceError, NcbiError) as e:
             return self.create_result(task=task, status=TaskStatus.FAILED, error=str(e))
         except ValueError as e:
             return self.create_result(task=task, status=TaskStatus.FAILED, error=f"[TASK_PARAMETER_ERROR] {e}")
+        finally:
+            TASK_TIMEOUT.reset(token)
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result)
 
     # ---------------------------------------------------------------- search
@@ -171,9 +174,6 @@ class AcademicHandler(BaseHandler):
             raise ValueError(f"sources: {', '.join(SOURCES)} - not {', '.join(unknown)}")
         sub = {k: params[k] for k in ("limit", "min_year", "max_year", "open_access", "abstract_chars") if k in params}
         sub["query"] = query
-        if params.get("timeout"):
-            for client in self.clients.values():
-                client.timeout = params["timeout"]
         calls = {"openalex": lambda: openalex_search(self.clients["openalex"], sub),
                  "crossref": lambda: crossref_search(self.clients["crossref"], sub),
                  "arxiv": lambda: arxiv_search(self.clients["arxiv"], sub),
@@ -200,8 +200,6 @@ class AcademicHandler(BaseHandler):
 
     async def _lookup(self, params: Dict[str, Any]) -> Dict[str, Any]:
         client = self.clients["openalex"]
-        if params.get("timeout"):
-            client.timeout = params["timeout"]
         expected = params.get("title")
         if any(params.get(k) for k in ("doi", "pmcid", "arxiv")):
             raw = await openalex_raw(client, params)

@@ -14,7 +14,7 @@ docker compose exec gleitzeit gleitzeit token   # the API token
 Submit a workflow from your machine (with `pip install gleitzeit`):
 
 ```bash
-export GLEITZEIT_API_TOKEN=$(docker compose exec gleitzeit gleitzeit token)
+export GLEITZEIT_API_TOKEN=$(docker compose exec -T gleitzeit gleitzeit token 2>/dev/null)
 gleitzeit submit --show-result my_workflow.yaml
 ```
 

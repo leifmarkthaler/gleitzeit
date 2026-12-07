@@ -88,11 +88,14 @@ handlers:
 | `shell.config.allowed_commands` | `[]` | programs shell tasks may run; empty = any - see [handlers/shell.md](handlers/shell.md) |
 | `ollama.config.base_url`, `default_options` | | where Ollama runs, options for every request (a task always names its `model`) - see [handlers/ollama.md](handlers/ollama.md) |
 | `ollama.config.timeout` | 300 | timeout of an Ollama task without `timeout:` |
-| `ollama.config.circuit_breaker.*` | 5 / 2 / 60 / 3 | `failure_threshold`, `success_threshold`, `reset_timeout`, `half_open_max_calls` - see [features/circuit_breaker.md](features/circuit_breaker.md) |
+| `ollama.config.circuit_breaker.*` | 5 / 2 / 60 / 3 (the shipped file: `failure_threshold: 3`) | `failure_threshold`, `success_threshold`, `reset_timeout`, `half_open_max_calls` - see [features/circuit_breaker.md](features/circuit_breaker.md) |
 | `openai.config.endpoints`, `default`, `timeout` | | OpenAI-compatible services by name: `base_url`, `api_key_env` / `api_key_file` / `api_key` - see [handlers/openai.md](handlers/openai.md) |
 | `vllm.config.*` | | `base_url`, `timeout`, `default_max_tokens`, `default_temperature`, `api_key`, `circuit_breaker` - see [handlers/vllm.md](handlers/vllm.md) |
 | `timer.config.max_duration` | 86400 | longest `timer/sleep` in seconds |
-| `signal.config.signal_registry_ttl` | 3600 | how long a sent signal waits for a task to wait for it (seconds) |
+| `signal.config.signal_registry_ttl` | 3600 | how long a signal sent by a `signal/send` task waits for a task to wait for it (seconds) |
+| `pubmed.config.*` | | `email`, `tool`, `timeout` (60, per request), `api_key_file` / `api_key` (or `NCBI_API_KEY`) - see [handlers/pubmed.md](handlers/pubmed.md) |
+| `openalex.config.*`, `arxiv.config.*`, `crossref.config.*` | | `timeout` (60, per request), `rate_limit` (requests per second, across all workers), `email` (OpenAlex, Crossref) - see [handlers/academic.md](handlers/academic.md) |
+| `academic.config.*` | | the same keys for all its sources, or per source (`openalex:`, ...); `pubmed:` for PubMed - see [handlers/academic.md](handlers/academic.md) |
 
 A task's own `timeout:` always wins; without it the handler's default above
 applies, else 300 s. Timeouts are 1-3600 s; longer waits are signal or timer
@@ -186,12 +189,14 @@ A variable that is set (and not empty) wins over the configuration file.
 | `GLEITZEIT_API_URL` | the API for `submit`, `workflow ...`, `signal send` (default `http://127.0.0.1:8000`) |
 | `GLEITZEIT_API_TOKEN` | the API token (wins over `auth.token` and the token file) |
 | `GLEITZEIT_TOKEN_FILE` | the token file (default `~/.gleitzeit/api_token`) |
+| `GLEITZEIT_LABELS` | labels the client adds to every run it submits (comma-separated, e.g. `test`) |
+| `NCBI_API_KEY` | the NCBI API key for PubMed (else `handlers.pubmed.config.api_key_file`) |
 | `GLEITZEIT_ARCHIVE_BACKEND` | overrides `archive.backend` |
 | `GLEITZEIT_ARCHIVE_PATH` | overrides `archive.path` (the filesystem archive's directory) |
 | `GLEITZEIT_S3_ENDPOINT`, `GLEITZEIT_S3_BUCKET` | override `archive.s3.endpoint` / `bucket` |
 | `GLEITZEIT_S3_ACCESS_KEY`, `GLEITZEIT_S3_SECRET_KEY` | archive credentials (override `archive.s3.*`) |
 | `GLEITZEIT_MAX_TASKS_PER_WORKFLOW` | most tasks a run may have, including map and loop instances (default 10000) |
-| `GLEITZEIT_ALLOWED_PATHS`, `GLEITZEIT_MAX_FILE_SIZE_MB`, `GLEITZEIT_MAX_WORKFLOW_SIZE_MB`, `GLEITZEIT_BLOCKED_EXTENSIONS` | limits for file access by `file` tasks and the workflow loader (comma-separated paths / extensions; sizes in MB) |
+| `GLEITZEIT_ALLOWED_PATHS`, `GLEITZEIT_MAX_FILE_SIZE_MB`, `GLEITZEIT_MAX_WORKFLOW_SIZE_MB`, `GLEITZEIT_BLOCKED_EXTENSIONS` | limits for file access by `file` tasks (`type: file`: reads files on the worker - an older task type; for files of a run see [features/files.md](features/files.md)) and the workflow loader (comma-separated paths / extensions; sizes in MB) |
 | `GLEITZEIT_INSTANCE_NAME`, `GLEITZEIT_INSTANCE_ROLE` | name the API's instance for `/discovery/instance/current` (informational) |
 | `GLEITZEIT_DATACENTER`, `GLEITZEIT_RACK`, `GLEITZEIT_NETWORK_ZONE`, `GLEITZEIT_REGION`, `GLEITZEIT_ZONE`, `GLEITZEIT_CLUSTER`, `GLEITZEIT_ENVIRONMENT` | location labels shown by the `/discovery` routes (informational) |
 
@@ -206,8 +211,8 @@ minimal one (PATH, HOME, USER, ...) plus what the task passes in `env`.
 
 Keys that had no effect were removed from the shipped file in 0.3.2
 (`redis.health` / `shutdown`, `sharding`, `monitoring`, `security.cors`, the
-unread `logging` keys, `handlers.file.config`, `handlers.timer.config`, the
-unread `handlers.signal.config` keys). A file of your own may still have them -
+unread `logging` keys, `handlers.file.config`, the unread
+`handlers.signal.config` keys). A file of your own may still have them -
 they are ignored. Two things to know:
 
 - `handlers.*.execution.mode` is read for `python` only (`subprocess` or

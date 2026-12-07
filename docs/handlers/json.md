@@ -99,10 +99,11 @@ checked = gz.validate_json(critique.json, Verdict)     # a JSON Schema (dict) or
   of its schema. A schema that is not a valid JSON Schema is refused at
   submit (one given by reference, `${...}`, when the task runs).
 - Valid: `{valid: true, json: <the data>, errors: []}`.
-- Not valid, `on_invalid: fail` (default): the task fails with every
-  problem and where it is - `[TASK_RESULT_INVALID] not valid: fixes: at
-  most 5 items, has 7; op_bezeichnung: missing ausfuehrlich` - and is not
-  retried (the data stays the same).
+- Not valid, `on_invalid: fail` (default): the task fails with the
+  problems and where they are - the first 5 in the message, `; and N more`,
+  all of them in the task's metadata (`errors`): `[TASK_RESULT_INVALID] not
+  valid: fixes: at most 5 items, has 7; op_bezeichnung: missing ausfuehrlich`
+  - and is not retried (the data stays the same).
 - Not valid, `on_invalid: keep`: the task completes with `{valid: false,
   json, errors: [...]}`, for the workflow to decide - a branch on
   `${checked.valid}`, a model asked to correct its answer with

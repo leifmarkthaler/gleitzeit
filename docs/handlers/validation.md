@@ -126,7 +126,6 @@ tasks:
     type: validation
     method: validation/assert
     depends_on: [load]
-    retry: {max_attempts: 1}
     params:
       context: ${load}
       assertions:
@@ -136,13 +135,11 @@ tasks:
 
 The task completes (`{valid: true, assertions_passed: N, details: [...]}`) if
 every assertion holds. The first false assertion - or one that cannot be
-evaluated - **fails the task itself** (`Assertion failed: has_rows - rows >
-0`); its dependents are then blocked like after any failure. `on_failure` does
+evaluated - **fails the task itself** (`[TASK_VALIDATION_FAILED] Assertion failed:
+has_rows - rows > 0`); its dependents are then blocked like after any failure. `on_failure` does
 not apply. The context is used as given (no `value` name).
 
-A failed assertion carries no error code, so it is retried like a transient
-error, re-evaluating the same values - set `retry: {max_attempts: 1}` as
-above to fail at once.
+A failed assertion is not retried - the same values would fail again.
 
 ## validation/gate
 

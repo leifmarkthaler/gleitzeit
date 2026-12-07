@@ -4,6 +4,10 @@ Gleitzeit uses **one API token**: a shared secret that every API request must
 carry. Whoever has the token can use the API and the web UI - treat it like a
 password.
 
+There are no users: `author` on added tasks and `sender` on signals are names
+the caller gives - attribution, not a checked identity
+([guarantees](guarantees.md)).
+
 ## Where the token comes from
 
 First match wins:

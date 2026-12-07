@@ -33,12 +33,15 @@ the record itself, without a model.
 
 The workflow graph is versioned using a Git-like, append-only commit history.
 Commits are content-addressed using SHA-256, making the graph's evolution
-independently verifiable.
+independently verifiable. Task inputs, results and attempts are recorded with
+the tasks, not sealed by the hash chain - what is and is not guaranteed:
+[guarantees and limits](docs/guarantees.md).
 
 ### Replay and reproducibility
 
-A completed workflow can be replayed from any task, with modified parameters
-or a modified workflow definition.
+A finished workflow can be replayed from any task of its definition onwards,
+or with a modified definition; a single task can be replayed with the input
+it had.
 
 Unaffected results are reused. The original run remains unchanged, and the
 replay creates a new run with explicit lineage to its predecessor.
@@ -203,7 +206,7 @@ Every run is in the web UI (http://localhost:8004; the token:
 `gleitzeit workflow status <run>`). Replaying a run with one prompt changed:
 [audit_and_replay.py](examples/audit_and_replay.py). More:
 [getting started](docs/getting-started.md),
-[agentic examples](examples/README.md).
+[examples](examples/README.md).
 
 ## The web UI
 
@@ -260,7 +263,6 @@ allow-list: [configuration](docs/configuration.md)).
 pip install -e ".[test]"
 pytest                               # 8 processes; tests needing Redis or a running server are skipped without them
 pytest -n 0                          # one process (pdb, -s)
-gleitzeit serve --dev-mode           # auto-reload
 ```
 
 The suite's runs (label `test`) are deleted from Redis when it ends

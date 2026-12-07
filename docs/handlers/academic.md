@@ -51,8 +51,11 @@ an arXiv preprint's DOI is `10.48550/arxiv.<id>`. A search returns
 | `academic/search` (default) | `query`; `sources` (all four), `limit` per source (10), `open_access`, `min_year`, `max_year`, `abstract_chars` | `{query, sources, returned, distinct, candidates}` |
 | `academic/lookup` | one of `doi`, `pmcid`, `arxiv` - or only `title`; `title` (the title it should have) | `{found, verified, reason, title_similarity, record, probably_published_as}` |
 
-All take `timeout` (seconds, default 60). A work that is not there fails the
-task (`missing: none` - the result is `null` instead).
+All take `timeout` - seconds per request, default 60 (`arxiv/pdf` 120). A
+work that is not there fails `openalex/work`, `arxiv/paper` and
+`crossref/work` (`missing: none` - the result is `null` instead);
+`academic/lookup` does not fail - it reports `{found: false, verified: false,
+reason: "not found in OpenAlex", record: null}`.
 
 ### academic/search
 
@@ -112,9 +115,9 @@ handlers:
 
 ## Errors and retries
 
-A source busy (429) or failing (5xx), a timeout, no network - retried with
-the task's `retry`. A query or id the source refuses (4xx), a work that is not
-there, an arXiv answer that is no PDF - fail at once
+A source busy (429) or failing (5xx), a timeout, no network, an arXiv answer
+that is no PDF - retried with the task's `retry`. A query or id the source
+refuses (4xx), a work that is not there - fail at once
 (`[TASK_PARAMETER_ERROR]`).
 
 ## In Python

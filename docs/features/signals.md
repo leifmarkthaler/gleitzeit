@@ -123,8 +123,9 @@ See [PYTHON_API.md](../PYTHON_API.md).
 
 - **Send** (`signal/send`, the CLI, the client, the API) puts the signal into
   the target run's mailbox. A task that waits for it gets it at once; if none
-  waits yet, it is kept until a task starts waiting - for
-  `handlers.signal.config.signal_registry_ttl` seconds (default 3600). Each
+  waits yet, it is kept until a task starts waiting - for an hour (signals
+  sent by `signal/send` tasks: `handlers.signal.config.signal_registry_ttl`
+  seconds, default 3600). Each
   signal wakes the tasks waiting for it once.
 - **Broadcast** reaches the runs that have a task waiting for the name at the
   moment it is sent, including the sending run. It is not kept for runs that

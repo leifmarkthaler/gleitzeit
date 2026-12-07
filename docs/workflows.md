@@ -105,6 +105,9 @@ other tasks' results through validation tasks - see
 | `timer` (`sleep`, `delay`, `schedule`) | Waits for a time - [timers](features/timers.md) | `timer/sleep` | `timer/wait_until`, `timer/schedule` |
 | `file` (`file_load`, `file_list`) | Reads files | `file/load` | `file/load_multiple`, `file/list`, `file/exists`, `file/metadata` |
 | `json` | JSON tools: repairs almost-valid JSON, checks JSON against a schema - [json](handlers/json.md) | `json/repair` | `json/validate` |
+| `pubmed` | PubMed and PMC - [pubmed](handlers/pubmed.md) | `pubmed/search` | `pubmed/summary`, `pubmed/abstract`, `pubmed/fulltext` |
+| `openalex`, `arxiv`, `crossref` | Scholarly sources in one record format - [academic](handlers/academic.md) | `<type>/search` | `openalex/work`, `arxiv/paper`, `arxiv/pdf`, `crossref/work` |
+| `academic` | One search across the sources (merged); a publication looked up and checked - [academic](handlers/academic.md) | `academic/search` | `academic/lookup` |
 
 An alias picks the protocol, not the method: `type: gate` runs
 `validation/evaluate`, `type: schedule` runs `timer/sleep`. Write `method:`
@@ -162,7 +165,8 @@ handlers always receive the value.
 up). Without it the task gets
 its handler's configured default from `gleitzeit.yaml`
 (`handlers.python.config.default_timeout`, `handlers.shell.config.default_timeout`,
-`handlers.ollama.config.timeout`, `handlers.vllm.config.timeout`), else 300.
+`handlers.ollama.config.timeout`, `handlers.vllm.config.timeout`,
+`handlers.openai.config.timeout`), else 300.
 Python and shell tasks are killed at the timeout; Ollama and vLLM requests
 are cancelled. For every task, an attempt still running 60 s past its timeout
 is reported as lost and retried. Longer waits - for a person, for a time - are
@@ -229,6 +233,37 @@ is stricter: stdout must be JSON as a whole, no retry.
 Extracting never repairs. For almost-valid JSON - a trailing comma, single
 quotes, `True` - a [json/repair](handlers/json.md) task does, as a step of
 its own: the run shows what it changed.
+
+## Files
+
+What a task produces besides its result - a PDF, an image, a table - is a
+file of the run: Python and shell tasks write into their output folder
+(`output_dir`, `$GLEITZEIT_OUTPUT_DIR`), an HTTP task keeps its answer with
+`save_as`. A task after it reads them with `files:`:
+
+```yaml
+name: download-and-measure
+tasks:
+  - name: fetch
+    type: http
+    params:
+      url: https://www.python.org/static/img/python-logo.png
+      save_as: logo.png
+
+  - name: measure
+    type: python
+    depends_on: [fetch]
+    params:
+      files: ["fetch/*.png"]
+      code: |
+        import os
+        result = {os.path.basename(p): os.path.getsize(p) for p in input_files}
+```
+
+Each file is stored once by its SHA-256 and recorded with the task that wrote
+it and the tasks that read it. Model tasks see images with `images:`; HTTP
+tasks send files with `body_file` / `files`. Everything else:
+[files](features/files.md).
 
 ## Join rules, map, loops, branching
 

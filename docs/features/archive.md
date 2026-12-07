@@ -27,7 +27,8 @@ archived under a lock by one of them. Each pass:
    In two passes: a pass records what is unreferenced (`gc/pending.json` in
    the archive), the next (a day later, at least an hour) deletes what is still
    unreferenced - so the data of a run being archived at that moment (written
-   before its manifest) is never deleted.
+   before its manifest) is never deleted. Files of runs (`files/`) are not
+   cleaned up - they stay when their runs are removed.
 
 Finished runs are found through the index `{shard:N}:workflows:finished`
 (sorted by finish time) - no keyspace scan. Runs from before the index existed
@@ -45,6 +46,7 @@ blobs/sha256/<ab>/<rest>         large values, content-addressed: stored once
 tasks/<task id>                  which run a task belongs to
 lineage/<workflow id>/<replay>   replays started after the run was archived
 objects/sha256/<ab>/<rest>       run history: definitions, nodes, commits
+files/sha256/<ab>/<rest>         files of runs, content-addressed (features/files.md)
 refs/runs/<workflow id>.json     a run's latest backed-up commit
 ```
 

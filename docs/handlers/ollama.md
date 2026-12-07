@@ -123,8 +123,9 @@ to Ollama's own parallelism (1 to 4).
 | The request timed out (`Task timed out after 300s`) | yes - it does not count for the circuit breaker (a busy model is slow, not down) |
 | Invalid `messages` (`[INVALID_PARAMS]`) | no |
 
-After `failure_threshold` failed requests in a row - connection errors and
-server errors, not timeouts - the circuit breaker opens: while it is open, every Ollama task on that worker fails at once
+After `failure_threshold` failed `ollama/generate` requests in a row - any
+error but a timeout, also an unknown model (404); chat and embeddings do not
+count - the circuit breaker opens: while it is open, every Ollama task on that worker fails at once
 without calling the server, until `reset_timeout` has passed
 ([circuit breaker](../features/circuit_breaker.md)). Retry settings:
 [retries](../features/retries.md).

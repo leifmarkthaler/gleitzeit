@@ -62,7 +62,7 @@ page = gz.http("https://api.example.com/report", retry={"max_attempts": 5, "back
 ```
 
 Retries are configured per task only. Settings under `workers:` in
-gleitzeit.yaml are not read for retries, and there is no way to change them for
+gleitzeit.yaml are not read for retries, and no command or API changes them for
 a running workflow.
 
 ## What is retried
@@ -77,7 +77,9 @@ When an attempt fails, the RetryWorker decides, in this order:
    `ModuleNotFoundError`, `RecursionError`, `UnicodeError`, and
    `ValidationError`, `AuthenticationError`, `AuthorizationError`,
    `NotFoundError`, `ConfigurationError` (e.g. no handler for the task type),
-   `CircuitOpenError`, `SignalTimeoutError` (a signal wait timed out).
+   `CircuitOpenError`, `SignalTimeoutError` (a signal wait timed out). (The
+   built-in handlers report an open circuit as `[PROVIDER_NOT_AVAILABLE]` -
+   retried, see below; only a custom handler's raw `CircuitOpenError` is not.)
 2. **The error code** in front of the message (`[CODE] ...`). These are
    retried, every other code fails at once:
    `PROVIDER_NOT_AVAILABLE`, `PROVIDER_UNHEALTHY`, `PROVIDER_TIMEOUT`,

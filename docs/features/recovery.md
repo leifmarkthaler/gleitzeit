@@ -16,7 +16,10 @@ a restarted or replacement worker picks up where the old one stopped.
 
 Delivery is **at least once**: a message can be processed twice (e.g. a crash
 between doing the work and acknowledging it), so processing is idempotent - a
-late or duplicate task result is dropped.
+late or duplicate task result is dropped. That protects the run's record, not
+the world outside: a task that ran twice has done its work twice. Tasks with
+side effects (an HTTP POST, a database write, a message) should be idempotent
+- e.g. send a key the other side checks - see [guarantees](../guarantees.md).
 
 ## Messages and pending entries
 
@@ -61,7 +64,7 @@ workers are never claimed - they may still be working on them.
 
 ### Poison messages
 
-A message delivered more than 5 times is copied to the stream
+A message delivered 5 times is copied to the stream
 `dead_letter:tasks` (with the original stream, id, error and data) and
 acknowledged, so it stops blocking.
 

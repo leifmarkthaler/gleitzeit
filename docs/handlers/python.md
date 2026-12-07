@@ -27,7 +27,7 @@ tasks:
 
 | Method | Parameters | |
 |---|---|---|
-| `python/execute` (default) | `code` (required), `inputs`, `env` | Runs `code` |
+| `python/execute` (default) | `code` (required), `inputs`, `env`, `files` | Runs `code` (`files`: files of the run it reads - [below](#files)) |
 | `python/eval` | `expression` (required), `context` | Evaluates one expression with `context` as its variables |
 
 | Parameter | |

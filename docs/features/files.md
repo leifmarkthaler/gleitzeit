@@ -155,7 +155,8 @@ Each file is stored once by its SHA-256 - however many runs or tasks have it -
 in the archive's storage: a folder (`archive.path`, `files/sha256/...`) or an
 S3-compatible store (RustFS, MinIO, AWS S3) - one place, also when archiving
 runs is turned off (`archive.enabled: false`). A file above 200 MB is recorded
-(name, size) but not stored.
+(name, size) but not stored. Files are not cleaned up: they stay when the
+runs that wrote them are removed from the archive.
 
 **Several machines need S3.** A worker stores the files of its tasks where its
 archive settings say: with a folder on a worker on another machine, they land
@@ -170,7 +171,7 @@ that reuses a whole map (its items are not part of the replay) gives the tasks a
 the files of the original's items, also from an archived original;
 an archived run keeps them in its manifest.
 
-## Reading files
+## Seeing files
 
 | | |
 |---|---|

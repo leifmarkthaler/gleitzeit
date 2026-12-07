@@ -59,7 +59,7 @@ s3 = [
 [project.urls]
 Homepage = "https://github.com/leifmarkthaler/gleitzeit"
 Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.5.0"
-Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.3.2/CHANGELOG.md"
+Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.5.0/CHANGELOG.md"
 Issues = "https://github.com/leifmarkthaler/gleitzeit/issues"
 
 [project.scripts]

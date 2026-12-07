@@ -1,8 +1,9 @@
 # Circuit breaker
 
 When an LLM server is down, every task that calls it would wait for a
-connection error. The Ollama and vLLM handlers therefore wrap
-their calls in a circuit breaker: after a few failures in a row the circuit
+connection error. The Ollama, vLLM and OpenAI-compatible handlers therefore
+wrap their calls in a circuit breaker (one per worker; for OpenAI-compatible
+services one per endpoint name): after a few failures in a row the circuit
 **opens** and further tasks fail at once, until a test call shows the server is
 back.
 
@@ -33,15 +34,16 @@ CLOSED --(failure_threshold failures)--> OPEN --(reset_timeout passed)--> HALF_O
 ```
 
 - **Closed**: calls go through; failures are counted.
-- **Open**: tasks fail at once with "Ollama service at <url> is currently
-  unavailable (circuit breaker open)" (vLLM: `[PROVIDER_NOT_AVAILABLE] vLLM
-  service at <url> ...`).
+- **Open**: tasks fail at once with `[PROVIDER_NOT_AVAILABLE] Ollama service
+  at <url> is currently unavailable (circuit breaker open)` (vLLM: `vLLM
+  service at <url> ...`, an endpoint: `endpoint '<name>' is unavailable`).
 - **Half-open**: up to `half_open_max_calls` calls test the server.
 
 ## Configuration
 
-Under `handlers.ollama.config.circuit_breaker` and
-`handlers.vllm.config.circuit_breaker` in gleitzeit.yaml - not per workflow.
+Under `handlers.ollama.config.circuit_breaker`,
+`handlers.vllm.config.circuit_breaker` and `handlers.openai.config.circuit_breaker`
+in gleitzeit.yaml - not per workflow.
 
 | Key | Default | |
 |---|---|---|

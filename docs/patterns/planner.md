@@ -39,7 +39,8 @@ one and writes a summary. Each worker can also be a chain or a loop (a map
 with a body - e.g. research, then critique and revise until approved:
 [answer_and_review.yaml](../../examples/yaml/answer_and_review.yaml)).
 
-In Python ([planner.py](../../examples/planner.py)):
+In Python, in short - the full example with Claude Code and its prompts is
+[planner.py](../../examples/planner.py):
 
 ```python
 @gz.workflow
