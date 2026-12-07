@@ -345,7 +345,8 @@ async function loadHistory() {
         c = c || {};
         if (c.kind === 'submitted') return 'submitted';
         if (c.kind === 'added') return `tasks added by ${esc(c.author || 'api')}`;
-        if (c.kind === 'map') return `map ${esc(c.task)}: ${esc(c.items)} item(s)`;
+        if (c.kind === 'map') return `map ${esc(c.task)}: ${esc(c.items)} item${c.items === 1 ? '' : 's'}`
+            + (c.tasks ? `, ${esc(c.tasks)} tasks` : '');
         if (c.kind === 'loop') return `loop ${esc(c.task)}: iteration ${esc(c.iteration)}`;
         return esc(c.kind || '?');
     };

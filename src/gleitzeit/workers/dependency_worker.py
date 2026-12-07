@@ -948,8 +948,11 @@ class DependencyWorker(BaseWorker):
                                        f"the map would add {len(made)} tasks - the run would have "
                                        f"{len(graph.tasks) + len(made)}, at most {mapping.MAX_RUN_TASKS}")
             return [], []
+        # items: how many items; tasks: how many tasks they made, when a body has
+        # several (`items` counted the tasks: "4 item(s)" for 2 items of draft + polish)
+        counts = {"items": len(items)} if len(made) == len(items) else {"items": len(items), "tasks": len(made)}
         return await self._commit_instances(workflow_id, collector_id, made, self._cause(
-            graph, collector, "map", trigger, items=len(made)))
+            graph, collector, "map", trigger, **counts))
 
     @staticmethod
     def _cause(graph, collector: Dict, kind: str, trigger: Optional[str], **detail) -> Dict:

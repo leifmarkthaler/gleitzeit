@@ -32,6 +32,11 @@
 
 ### Fixed
 
+- **A map over a chain of tasks counted its tasks as items** - the history
+  said "map answer: 4 item(s)" for 2 items of draft + polish. The commit's
+  cause now says `items: 2, tasks: 4` (`tasks` only when an item is several
+  tasks), the UI "2 items, 4 tasks".
+
 - **A definition the loader could not check was lost, not refused.** An error
   while checking it (beyond the known validation errors) was taken for a
   passing problem: retried five times, moved to the dead-letter queue, the

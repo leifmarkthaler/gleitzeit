@@ -183,6 +183,9 @@ async def test_a_body_per_item():
     assert status == "completed"
     assert tasks["report"]["result"] == ["SPINE/CAUSES0", "SPINE/TREATMENT1"]     # the final tasks, in item order
     assert history["verified"] and history["versions"][1]["tasks"] == ["research[0]", "write[0]", "research[1]", "write[1]"]
+    # 2 items, 4 tasks - `items` counted the tasks ("4 item(s)" in the UI)
+    assert history["versions"][1]["cause"] == {"kind": "map", "task": "per_question", "items": 2, "tasks": 4,
+                                               "after": history["versions"][1]["cause"]["after"]}
     nodes = {t["name"]: t for t in graph["tasks"]}
     assert nodes["write[1]"]["depends_on"] == ["research[1]"]
     assert nodes["research[0]"]["depends_on"] == ["questions", "topic"]       # the map's inputs

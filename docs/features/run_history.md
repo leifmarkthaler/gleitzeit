@@ -66,7 +66,7 @@ A commit's cause says why it exists:
 |---|---|
 | `submitted` | v0, the definition as submitted |
 | `added` | tasks added through the API or client, with `author` |
-| `map` | a map expanded into its items (`task`, `items`) |
+| `map` | a map expanded into its items (`task`, `items`; `tasks` too when an item is a chain of several tasks) |
 | `loop` | a loop's next iteration |
 
 `map` and `loop` causes also name the task whose completion triggered them
