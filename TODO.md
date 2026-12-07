@@ -61,6 +61,19 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **A model's review of a run (the agentic report)** - optional, on top of
+  the report's deterministic checks (built on 0.4.2): a model reads the
+  report - its checks, per step status, attempts, errors, durations,
+  shortened results - and writes a review: a summary, problems (step, kind,
+  evidence) and suggestions, as checked JSON (json/validate). A run of its
+  own, linked to the reviewed one (`review_of`) - the original stays as it
+  is, the review is recorded and auditable. On demand (`POST
+  /workflows/{id}/review`, `client.review_workflow(id, model=...)`, a button
+  in the UI; also for archived runs) and optionally in the definition
+  (`review: {model: ..., when: always | failed | problems}`); a "Review" tab
+  on the run. No default model - the review sends the run's data to the
+  model (a remote one: it leaves the machine - clinical data), so it is named
+  explicitly; the docs say so.
 - **Chaining workflows** - one run's result as the next run's input, without
   files in between (the playground: step 1's procedures -> step 2's phrases,
   today via output/*.json by hand). To think through: a workflow step that
