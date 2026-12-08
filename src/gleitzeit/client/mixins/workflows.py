@@ -322,37 +322,68 @@ class WorkflowMixin:
         tasks = [cancel_with_semaphore(wid) for wid in workflow_ids]
         return await asyncio.gather(*tasks)
 
+    # How long waiting rides out an unreachable server when no timeout is given
+    UNREACHABLE_TIMEOUT = 600
+
+    @staticmethod
+    def _server_away(e: BaseException) -> bool:
+        """The server cannot be reached (restarting, gone for a moment) - not an
+        answer about the run: connection errors, timeouts, 5xx."""
+        import aiohttp
+        if isinstance(e, aiohttp.ClientResponseError):
+            return e.status >= 500
+        return isinstance(e, (aiohttp.ClientConnectionError, asyncio.TimeoutError, ConnectionError))
+
     async def wait_for_workflow(
         self,
         workflow_id: str,
-        timeout: Optional[int] = None,
-        poll_interval: int = 2
+        timeout: Optional[float] = None,
+        poll_interval: float = 2,
+        unreachable_timeout: Optional[float] = None,
     ) -> WorkflowStatus:
         """
-        Wait for workflow to complete.
+        Wait for a workflow to finish.
 
-        Args:
-            workflow_id: Workflow ID
-            timeout: Maximum wait time in seconds
-            poll_interval: Polling interval in seconds
-
-        Returns:
-            Final workflow status
+        The run goes on in the server while this waits: a server that cannot be
+        reached for a while (restarted, a network hiccup) is waited for - it
+        used to end the wait with "Cannot connect to host" while the run went
+        on. It gives up at `timeout`, or - without one - after the server was
+        unreachable for `unreachable_timeout` seconds (default 600).
 
         Raises:
-            TimeoutError: If timeout exceeded
+            TimeoutError: the run did not finish within `timeout`
+            ConnectionError: the server stayed unreachable (the run may still go on)
         """
-        start_time = asyncio.get_event_loop().time()
+        loop = asyncio.get_event_loop()
+        start_time = loop.time()
+        away_since = None
+        away_limit = unreachable_timeout or self.UNREACHABLE_TIMEOUT
 
         while True:
-            status = await self.get_workflow_status(workflow_id)
+            try:
+                status = await self.get_workflow_status(workflow_id)
+            except Exception as e:
+                if not self._server_away(e):
+                    raise
+                now = loop.time()
+                if away_since is None:
+                    away_since = now
+                    logger.warning(f"Server unreachable while waiting for {workflow_id} ({e}) - the run goes "
+                                   f"on there; waiting for the server")
+                if not timeout and now - away_since > away_limit:
+                    raise ConnectionError(
+                        f"The server was unreachable for {away_limit:.0f} s while waiting for {workflow_id}; "
+                        f"the run may still be going on - wait_for_workflow('{workflow_id}') waits again") from e
+            else:
+                if away_since is not None:
+                    logger.warning(f"Server reachable again after {loop.time() - away_since:.0f} s")
+                    away_since = None
+                # the one list (core/statuses.py) - completed_with_skips was missing
+                # here once, so waiting ran into the timeout
+                if status.status in WORKFLOW_FINAL:
+                    return status
 
-            # the one list (core/statuses.py) - completed_with_skips was missing
-            # here once, so waiting ran into the timeout
-            if status.status in WORKFLOW_FINAL:
-                return status
-
-            if timeout and (asyncio.get_event_loop().time() - start_time) > timeout:
+            if timeout and (loop.time() - start_time) > timeout:
                 raise TimeoutError(f"Workflow {workflow_id} did not complete within {timeout} seconds")
 
             await asyncio.sleep(poll_interval)

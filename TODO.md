@@ -13,10 +13,8 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   `GLEITZEIT_CRASH_TESTS=1 pytest tests/test_crash_recovery.py -n0`; they
   SIGKILL workers of the running serve) covers a task worker killed mid-task
   and the DependencyWorker killed while it expands a map and handles
-  completions. Still open:
-  - Redis stalls or restarts (e.g. `DEBUG SLEEP`): workers ride through the
-    timeouts and the run completes. (Seen for real: with Redis swapped out,
-    reads timed out for minutes and submits failed.)
+  completions, and Redis stalls of 20 and 45 s (`CLIENT PAUSE ... ALL`) during a
+  map run - ridden out (0.5.3).
 - **Several machines for real** - so far tested as two nodes on one host
   sharing a Redis (`GLEITZEIT_NODE_ID`), not on two machines.
 - **Update the UI tests** - the web UI's tests have not kept up with the
@@ -42,10 +40,9 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   for the 208th first step - results arrive only at the end. Release an
   item's next step ahead of later first steps (a priority within the run).
   Found: TrialGPT benchmark, map of model call -> repair -> record.
-- **`.run()` / `wait_for_workflow` survive a server restart** - a script
-  waiting for a run died with `Cannot connect to host localhost:8000` while
-  the server restarted; the run went on. Retry the connection while waiting.
-
+- **A Redis stall prints a traceback per worker loop** (the registry
+  heartbeat, stream reads): ridden out correctly, but noisy - one warning line
+  ("Redis unreachable since ...", then "back after N s") would do.
 - **Transient errors inside Python tasks are not retried.** An exception in a
   Python task counts as a code error (`TASK_EXECUTION_FAILED`, never retried) -
   also an API's "overloaded" (503) or rate limit (429) when a task calls an

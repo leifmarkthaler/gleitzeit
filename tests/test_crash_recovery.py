@@ -118,3 +118,40 @@ async def test_a_dependency_worker_killed_during_a_map_leaves_a_correct_run():
     assert fan["result"] == [i * 2 for i in items]
     assert tasks["total"]["result"] == sum(i * 2 for i in items)
     assert getattr(state, "completed_tasks", len(tasks)) == getattr(state, "total_tasks", len(tasks))
+
+
+@pytest.mark.parametrize("seconds", [20, 45])
+async def test_a_stalled_redis_is_ridden_out(seconds):
+    """Redis stops answering for a while (a swapped-out Redis did, for minutes):
+    the workers ride through it - 45 s is past their socket timeout (30 s) -
+    none of them dies, every task runs once, the run completes with the right
+    result. CLIENT PAUSE ... ALL holds every client's commands, as a stalled
+    Redis would (DEBUG SLEEP is disabled by default since Redis 7)."""
+    import time
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.sharding import default_sharding as sh
+    from gleitzeit.core.task_record import attempts_key
+    before = {t: sorted(pids(t)) for t in ("task_execution", "dependency", "retry", "workflow_loader")}
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": f"redis-stall-{seconds}", "tasks": [
+            {"name": "fan", "type": "python", "map": list(range(20)),
+             "params": {"code": "import time\ntime.sleep(1)\nresult = inputs['item'] * 2",
+                        "inputs": {"item": "${item}"}}},
+            py("total", "result = sum(inputs['fan'])", deps=["fan"])]})).workflow_id
+        await asyncio.sleep(3)                                    # items are running
+        r = aioredis.from_url(REDIS_URL)
+        await r.execute_command("CLIENT", "PAUSE", seconds * 1000, "ALL")
+        await r.aclose()
+        t = time.time()
+        r = aioredis.from_url(REDIS_URL)
+        await r.ping()                                            # held until the pause ends
+        assert time.time() - t > seconds - 2
+        status, tasks = await finish(c, wf, timeout=300)
+        attempts = {name: await r.llen(attempts_key(t["task_id"], wf)) for name, t in tasks.items()
+                    if name.startswith("fan[")}
+        await r.aclose()
+    assert status == "completed", tasks
+    assert tasks["total"]["result"] == sum(x * 2 for x in range(20))
+    assert {t: sorted(pids(t)) for t in before} == before           # no worker died
+    assert set(attempts.values()) <= {1}, attempts                  # no task ran twice

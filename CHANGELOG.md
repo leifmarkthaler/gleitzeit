@@ -38,6 +38,19 @@
 
 ### Fixed
 
+- **Waiting for a run rides out a server restart.** `.run()`,
+  `gleitzeit submit --wait` and `client.wait_for_workflow` waited by
+  polling; a server restarting for half a minute ended the wait with "Cannot
+  connect to host" while the run went on. Waiting now goes on while the
+  server is unreachable (connection errors, timeouts, 5xx) and says so once.
+  It gives up at its timeout or, without one, after 10 minutes of no server
+  (`unreachable_timeout`), saying the run may still be going on. Checked by
+  stopping and starting the server while a script waited.
+- **A stalled Redis is ridden out** - now tested: Redis held for 20 s and 45
+  s (past the workers' 30 s socket timeout, with `CLIENT PAUSE ... ALL`)
+  during a map run. No worker dies, every task runs once, the run completes
+  correctly (tests/test_crash_recovery.py, opt-in, in CI).
+
 Runs that stayed in Redis forever, found among the leftovers of a developer's
 server and each reproduced in tests/test_stall_detection.py:
 
