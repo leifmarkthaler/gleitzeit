@@ -144,7 +144,9 @@ async def test_a_stalled_redis_is_ridden_out(seconds):
         await r.execute_command("CLIENT", "PAUSE", seconds * 1000, "ALL")
         await r.aclose()
         t = time.time()
-        r = aioredis.from_url(REDIS_URL)
+        # this probe waits out the pause - redis-py 8 gives every connection a 5 s
+        # socket timeout by default (6.x: none)
+        r = aioredis.from_url(REDIS_URL, socket_timeout=seconds + 30)
         await r.ping()                                            # held until the pause ends
         assert time.time() - t > seconds - 2
         status, tasks = await finish(c, wf, timeout=300)

@@ -55,7 +55,7 @@ handlers:
     execution:
       mode: subprocess          # or: container
       container:                # used with mode: container
-        image: gleitzeit:0.5.2
+        image: gleitzeit:0.5.3
         network: none
         memory: 512m
         cpus: 1.0

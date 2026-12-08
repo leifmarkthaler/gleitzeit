@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gleitzeit"
-version = "0.5.2"
+version = "0.5.3"
 description = "Auditable agentic workflow engine"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -58,8 +58,8 @@ s3 = [
 
 [project.urls]
 Homepage = "https://github.com/leifmarkthaler/gleitzeit"
-Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.5.2"
-Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.5.2/CHANGELOG.md"
+Source = "https://github.com/leifmarkthaler/gleitzeit/tree/0.5.3"
+Changelog = "https://github.com/leifmarkthaler/gleitzeit/blob/0.5.3/CHANGELOG.md"
 Issues = "https://github.com/leifmarkthaler/gleitzeit/issues"
 
 [project.scripts]

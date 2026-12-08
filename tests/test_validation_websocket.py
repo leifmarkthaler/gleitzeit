@@ -187,7 +187,9 @@ async def test_validation_assertion_failure_websocket():
                     "name": "setup",
                     "protocol": "python/v1",
                     "method": "python/execute",
-                    "params": {"code": "result = {'ready': True}"}
+                    # a second: the event stream below is subscribed before the
+                    # assertion fails (a stream shows what happens after it starts)
+                    "params": {"code": "import time; time.sleep(1); result = {'ready': True}"}
                 },
                 {
                     "name": "assert_check",
@@ -243,9 +245,12 @@ async def test_validation_assertion_failure_websocket():
         await asyncio.wait_for(workflow_done.wait(), timeout=65)
         monitor_task.cancel()
 
-        # Give time for final events
-        await asyncio.sleep(0.5)
-        stream_task.cancel()
+        # until the stream has delivered the run's end (it stops there) - a fixed
+        # 0.5 s missed the task:failed event under load (0.5.3's release check)
+        try:
+            await asyncio.wait_for(stream_task, timeout=15)
+        except asyncio.TimeoutError:
+            pass
 
         # Verify assertion failure was captured
         assert len(failed_tasks) > 0, "Should capture task:failed event for assertion"
