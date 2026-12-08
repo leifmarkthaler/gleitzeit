@@ -99,7 +99,7 @@ handlers:
   laptop a larger model with many requests at once can outgrow the memory
   (Kev-4B, 16 GB). With a limit, the other tasks wait in Gleitzeit with status
   `queued` and their timeout starts when Kev takes them
-  ([concurrency](../../src/gleitzeit/core/concurrency.py)).
+  (`core/concurrency.py`).
 - **The key** - a server started with `KEV_API_KEY` wants a bearer key:
   `KEV_API_KEY` in the worker's environment, else `api_key_file`, else
   `api_key`. Never a task parameter, so it is not in the run's record; an
