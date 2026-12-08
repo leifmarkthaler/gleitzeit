@@ -24,6 +24,7 @@ from ..core import files as run_files
 from ..core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, get_workflow_status,
                                    is_workflow_finished)
 from ..core.cache import LRUCache
+from ..core.worker_registry import is_alive
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
 
@@ -31,6 +32,24 @@ logger = logging.getLogger(__name__)
 
 # KEYS: tasks:completed, the run's state hash. ARGV: task id, its dispatch counter,
 # the terminal run statuses. 1: counted now; 0: counted before.
+# This process - a restarted worker keeps its worker id, not this.
+_BOOT = __import__("uuid").uuid4().hex
+
+# A once-guard and who holds it while the work runs (dependency_worker._once).
+# KEYS: the guard set, its holders hash. ARGV: member, holder. 1: taken.
+_GUARD_TAKE = """
+if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
+return 1
+"""
+# Take a guard over from a holder known to be dead - only if it still holds it.
+# KEYS: holders hash. ARGV: member, the dead holder, the new holder. 1: taken over.
+_GUARD_TAKE_OVER = """
+if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[3])
+return 1
+"""
+
 # KEYS: the run's state hash. ARGV: its initial field/value pairs (with
 # initialized_at). 1: written; 0: written before (a redelivered submission).
 _INIT_STATE = """
@@ -878,7 +897,11 @@ class DependencyWorker(BaseWorker):
             if expanded and not graph.instances(dependent):
                 # another worker is expanding it right now (or it has zero items -
                 # _expand collects those itself): its instances are not committed
-                # yet. Their completions decide the collector again later.
+                # yet. Their completions decide the collector again later. Unless
+                # that worker died at it: _expand takes the guard over and expands.
+                admitted, done = await self._expand(workflow_id, graph, dependent, trigger)
+                ready += admitted
+                resolved += done
                 continue
             if expanded:
                 # a collector waits for its instances, under its join rule (a map's)
@@ -958,13 +981,41 @@ class DependencyWorker(BaseWorker):
         guard is released so the redelivered message does it (it used to stay
         set: a crash in between left a loop or map waiting forever)."""
         key = default_sharding.get_workflow_key(guard, workflow_id).encode()
-        if not await self.redis.sadd(key, member.encode()):
-            return None
+        holders = default_sharding.get_workflow_key(f"{guard}:holders", workflow_id).encode()
+        holder = f"{self.config.worker_id}|{_BOOT}".encode()
+        if not await self.redis.eval(_GUARD_TAKE, 2, key, holders, member.encode(), holder):
+            # done - or held: by a live worker (it is at it), or by one that died
+            # at it (a crash is no exception: the guard stayed, and the map waited
+            # forever for instances "another worker is committing") - take that over
+            if not await self._take_over(holders, member, holder):
+                return None
         try:
-            return await work()
+            result = await work()
         except Exception:
             await self.redis.srem(key, member.encode())
+            await self.redis.hdel(holders, member.encode())
             raise
+        await self.redis.hdel(holders, member.encode())      # done: nobody holds it
+        return result
+
+    async def _take_over(self, holders: bytes, member: str, holder: bytes) -> bool:
+        """A guard whose work is unfinished (it still has a holder) and whose
+        holder died: this worker id under another boot (restarted), or a
+        worker with no heartbeat. True if this caller took it over."""
+        held = await self.redis.hget(holders, member.encode())
+        if not held:
+            return False                               # done (or taken before holders were kept)
+        worker, _, boot = held.decode().partition("|")
+        if worker == self.config.worker_id:
+            dead = boot != _BOOT                       # our own previous process
+        else:
+            dead = not await is_alive(self.redis, self.config.worker_type, worker)
+        if not dead:
+            return False
+        taken = await self.redis.eval(_GUARD_TAKE_OVER, 1, holders, member.encode(), held, holder)
+        if taken:
+            logger.warning(f"Taking over {holders.decode()} {member} from {held.decode()} - it died at it")
+        return bool(taken)
 
     async def _expand(self, workflow_id: str, graph, collector_id: str,
                       trigger: Optional[str] = None) -> Tuple[List[str], List[str]]:

@@ -63,6 +63,12 @@
   committed but not all sent when the worker died used to stay unsent). Found
   with the new crash tests (tests/test_crash_recovery.py, opt-in), which
   SIGKILL a task worker mid-task and the DependencyWorker during a map.
+- A map's or loop's once-guard (expand, step, collect) is set before the
+  work it guards; a DependencyWorker that died in between left it set - a
+  map without instances waited forever ("another worker is expanding it").
+  A guard now records its holder (worker id and process) while the work
+  runs; a guard held by a dead worker (restarted, or without heartbeat) is
+  taken over and the work done.
 - A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
   held a worker slot while it waited: with a local model limited to 2 at
   once, the queued calls of one run filled every worker slot, and every

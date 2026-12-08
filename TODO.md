@@ -29,11 +29,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   SIGKILL workers of the running serve) covers a task worker killed mid-task
   and the DependencyWorker killed while it expands a map and handles
   completions. Still open:
-  - A DependencyWorker killed between a map's once-guard (tasks:expanded)
-    and committing its instances: the guard stays, no instances - the next
-    decision reads "another worker is expanding it" and waits forever. Give
-    the guard a lease, or let the repair sweep expand a guarded collector
-    that has no instances after a while.
   - Redis stalls or restarts (e.g. `DEBUG SLEEP`): workers ride through the
     timeouts and the run completes. (Seen for real: with Redis swapped out,
     reads timed out for minutes and submits failed.)
