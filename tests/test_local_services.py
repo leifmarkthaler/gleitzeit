@@ -116,10 +116,13 @@ def test_supervisors_are_stopped_before_orphans(monkeypatch):
         "import signal, subprocess, sys, time\n"
         "w = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', '-m', 'gleitzeit.workers.fake'],"
         " start_new_session=True)\n"
-        "print(w.pid, flush=True)\n"
         "def stop(*_):\n"
         "    w.terminate(); w.wait(); sys.exit(0)\n"
         "signal.signal(signal.SIGTERM, stop)\n"
+        # the handler before the pid: the test signals as soon as it has read
+        # the pid - printed first, a SIGTERM could arrive before the handler
+        # (seen on a CI runner) and the supervisor died without its worker
+        "print(w.pid, flush=True)\n"
         "time.sleep(60)\n"
     )
     sup = subprocess.Popen([sys.executable, "-c", sup_code], stdout=subprocess.PIPE, text=True)
