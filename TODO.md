@@ -52,6 +52,15 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
+- **Log storage grows without bound under load** - every log line is two
+  Redis keys (the entry + its metadata, 35 h TTL; errors 30 days) plus a
+  place in index sorted sets that are never trimmed (their TTL is renewed
+  on every write). After a day of benchmarks: ~970,000 keys, mostly log
+  lines; with swap it filled a 16 GB laptop's disk (2026-12-08, cleaned by
+  hand: 680,000 keys). Options: one Redis stream per level with MAXLEN /
+  MINID (trimmed by time), index trimming, a size cap in the config, an
+  INFO level that logs less per task.
+
 - **A map body item by item (depth first)** - the steps after a body's first
   one are appended to the run's queue behind all first steps (one stream per
   shard, first in first out): with 208 items every item's second step waits
