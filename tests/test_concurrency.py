@@ -173,3 +173,80 @@ async def test_a_slow_openai_endpoint_does_not_open_the_circuit_breaker():
         with pytest.raises(EndpointTimeout):
             await breaker.call(slow)
     assert not breaker.is_open()
+
+
+def a_worker(slots=2):
+    """What _WorkerSlot needs of a worker: its slots and the count of tasks waiting outside them."""
+    return SimpleNamespace(_semaphore=asyncio.Semaphore(slots), _waiting=0)
+
+
+async def in_a_worker_slot(worker, body):
+    """As BaseWorker._process_with_semaphore runs a message: a worker slot, WORKER_SLOT set."""
+    from gleitzeit.core.concurrency import WORKER_SLOT
+    from gleitzeit.workers.base import _WorkerSlot
+    slot = _WorkerSlot(worker)
+    await slot.take()
+    token = WORKER_SLOT.set(slot)
+    try:
+        return await body()
+    finally:
+        WORKER_SLOT.reset(token)
+        slot.done()
+
+
+@pytest.mark.redis
+async def test_a_task_waiting_for_an_endpoint_gives_its_worker_slot_back(redis):
+    """Found running a Claude benchmark next to one for qwen3.5:4b (max_concurrent 2): the
+    Ollama tasks waiting for a slot held all worker slots, the Claude tasks ran one at a time."""
+    slots, worker, started = Slots(), a_worker(2), {}
+    slots.attach_redis(redis)
+    loop = asyncio.get_running_loop()
+    t0 = loop.time()
+
+    def model_call(i):
+        async def body():
+            task = a_task(i)
+            await running(redis, task)
+            async with slots.slot("ollama-local", 1, task, timeout=60):
+                await asyncio.sleep(0.4)
+        return body
+
+    async def other_task():
+        started["other"] = loop.time() - t0
+
+    calls = [asyncio.create_task(in_a_worker_slot(worker, model_call(i))) for i in range(3)]
+    await asyncio.sleep(0.15)                  # one call runs, two wait for the endpoint
+    assert worker._waiting == 2
+    await in_a_worker_slot(worker, other_task)
+    assert started["other"] < 0.3              # not after the model calls (1.2 s)
+    await asyncio.gather(*calls)
+    assert worker._waiting == 0 and worker._semaphore._value == 2       # all given back
+    assert await redis.zcard(PREFIX + "ollama-local") == 0
+
+
+@pytest.mark.redis
+async def test_cancelled_while_waiting_outside_its_worker_slot_leaves_the_counts_right(redis):
+    slots, worker = Slots(), a_worker(2)
+    slots.attach_redis(redis)
+    task_a, task_b = a_task("a"), a_task("b")
+    await running(redis, task_a)
+    await running(redis, task_b)
+
+    async def hold():
+        async with slots.slot("ollama-local", 1, task_a, timeout=60):
+            await asyncio.sleep(0.5)
+
+    async def wait():
+        async with slots.slot("ollama-local", 1, task_b, timeout=60):
+            pass
+
+    holder = asyncio.create_task(in_a_worker_slot(worker, hold))
+    await asyncio.sleep(0.05)
+    waiter = asyncio.create_task(in_a_worker_slot(worker, wait))
+    await asyncio.sleep(0.2)
+    assert worker._waiting == 1
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    await holder
+    assert worker._waiting == 0 and worker._semaphore._value == 2

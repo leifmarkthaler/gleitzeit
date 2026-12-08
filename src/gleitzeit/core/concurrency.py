@@ -12,14 +12,25 @@ instead, with status `queued`, until one of N slots is free; then it is
 shows). The slots are held in Redis - a sorted set of holders, each with a
 lease (the task's timeout plus a margin) so a crashed worker's slot frees
 itself - and taken atomically on Redis's clock. Without Redis: per process.
+
+While it waits, a task gives its worker slot back (WORKER_SLOT): the worker
+runs other tasks meanwhile - a run's Python, shell or cloud-model tasks are
+not held up behind a queue for a local model (found running a Claude
+benchmark next to one for qwen3.5:4b with max_concurrent 2: the waiting
+Ollama tasks held all ten worker slots).
 """
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import uuid
 from datetime import datetime
 from typing import Any, Dict, Optional
+
+# The worker slot the current task holds (workers/base.py): released while the task
+# waits for an endpoint slot, taken again before it runs. None outside a worker.
+WORKER_SLOT: contextvars.ContextVar = contextvars.ContextVar("gleitzeit_worker_slot", default=None)
 
 from .sharding import default_sharding
 
@@ -91,14 +102,24 @@ class Slots:
         lease_ms = int((float(timeout or 300) + LEASE_MARGIN_S) * 1000)
         task_key = _task_key(task)
         waited, delay, queued = 0.0, 0.1, False
+        worker_slot, gave_back = WORKER_SLOT.get(), False
         while not await self._redis.eval(_ACQUIRE, 1, PREFIX + key, limit, lease_ms, holder):
             if not queued and task_key:
                 await self._redis.hset(task_key, mapping={b"status": b"queued",
                                                           b"queued_at": datetime.utcnow().isoformat().encode()})
                 queued = True
+            if worker_slot is not None and not gave_back:
+                worker_slot.wait_outside()              # the worker runs other tasks meanwhile
+                gave_back = True
             await asyncio.sleep(delay)
             waited += delay
             delay = min(delay * 1.5, 1.0)
+        if gave_back:
+            try:
+                await worker_slot.take()                # a worker slot again before it runs
+            except BaseException:
+                await self._redis.zrem(PREFIX + key, holder)
+                raise
         if queued and task_key:
             started = await self._redis.eval(_START, 1, task_key, datetime.utcnow().isoformat(), f"{waited:.1f}")
             if not started:                 # cancelled while it waited: give the slot back, do not run

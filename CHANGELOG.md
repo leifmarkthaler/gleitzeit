@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
+  held a worker slot while it waited: with a local model limited to 2 at
+  once, the queued calls of one run filled every worker slot, and every
+  other task - another run's Claude calls, Python, shell - ran one at a time
+  behind them. A waiting task now gives its worker slot back and takes one
+  again when the endpoint takes it; a worker keeps reading other tasks
+  meanwhile, with at most `max_waiting` waiting (default 4 x its slots).
 - `json/repair` (and `extract: json` answers it repairs): a closing bracket
   that does not match the one it should close - `}` where a `[` is open, as
   a small model wrote it at the end of a long TrialGPT answer - is read both

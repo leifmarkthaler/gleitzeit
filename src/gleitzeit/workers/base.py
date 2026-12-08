@@ -18,11 +18,47 @@ import uuid
 
 from ..core.redis_cluster import GleitzeitRedisCluster, RedisConfig
 from .pending_recovery import PendingRecoveryMixin
+from ..core.concurrency import WORKER_SLOT
 from ..core.logging_mixin import LoggingMixin
 from ..core.worker_commands import EXIT_STOPPED
 from ..core.worker_registry import register as register_worker, unregister as unregister_worker
 
 logger = logging.getLogger(__name__)
+
+
+class _WorkerSlot:
+    """One of a worker's max_concurrent slots, held by a message while it is processed -
+    given back while its task waits for an endpoint slot (core/concurrency.py), so the
+    worker runs other tasks meanwhile; taken again before the task runs."""
+
+    def __init__(self, worker: "BaseWorker"):
+        self._worker = worker
+        self._held = False
+        self._waiting = False
+
+    async def take(self) -> None:
+        await self._worker._semaphore.acquire()
+        self._held = True
+        if self._waiting:
+            self._waiting = False
+            self._worker._waiting -= 1
+
+    def wait_outside(self) -> None:
+        """The task waits for something else (an endpoint slot): the worker slot is free."""
+        if self._held:
+            self._worker._semaphore.release()
+            self._held = False
+        if not self._waiting:
+            self._waiting = True
+            self._worker._waiting += 1
+
+    def done(self) -> None:
+        if self._held:
+            self._worker._semaphore.release()
+            self._held = False
+        if self._waiting:
+            self._waiting = False
+            self._worker._waiting -= 1
 
 
 @dataclass
@@ -34,6 +70,9 @@ class WorkerConfig:
     redis_url: str = None  # Not used with cluster
     assigned_shards: List[int] = None
     max_concurrent: int = 10
+    # Tasks waiting for an endpoint's slot (status queued, core/concurrency.py) hold no
+    # worker slot; at most this many wait in one worker (None: 4 x max_concurrent)
+    max_waiting: Optional[int] = None
     batch_size: int = 10
     block_timeout: int = 5000  # milliseconds
     heartbeat_interval: int = 30  # seconds
@@ -97,6 +136,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         # Worker state
         self._running = False
         self._semaphore = asyncio.Semaphore(config.max_concurrent)
+        self._waiting = 0                    # in flight, but waiting for an endpoint slot
         self._in_flight: Dict[str, asyncio.Task] = {}      # message id -> its processing
         self._tasks: Dict[str, asyncio.Task] = {}
         self.messages_processed = 0
@@ -380,7 +420,12 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                     # read as soon as a slot is free. (A batch used to be read and
                     # waited for as a whole - one slow task, an LLM call, held up
                     # every task behind it while the other slots were idle.)
-                    free = self.config.max_concurrent - len(self._in_flight)
+                    # (a task waiting for an endpoint slot holds none - up to max_waiting of them)
+                    max_waiting = self.config.max_waiting
+                    if max_waiting is None:
+                        max_waiting = 4 * self.config.max_concurrent
+                    free = min(self.config.max_concurrent - (len(self._in_flight) - self._waiting),
+                               self.config.max_concurrent + max_waiting - len(self._in_flight))
                     if free <= 0:
                         await asyncio.wait(set(self._in_flight.values()), timeout=1.0,
                                            return_when=asyncio.FIRST_COMPLETED)
@@ -441,7 +486,10 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
 
     async def _process_with_semaphore(self, stream: str, msg_id: str, raw_data: Dict):
         """Process message with concurrency control and proper ACK/NACK handling"""
-        async with self._semaphore:
+        slot = _WorkerSlot(self)
+        await slot.take()
+        token = WORKER_SLOT.set(slot)
+        try:
             try:
                 # Decode data
                 data = {}
@@ -472,6 +520,9 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                 # Don't ACK on exception either - same retry path as above
                 self.logger.error(f"Exception processing message {msg_id}: {e}", exc_info=True)
                 self.messages_failed += 1
+        finally:
+            WORKER_SLOT.reset(token)
+            slot.done()
 
     async def _register_worker(self):
         """Register worker in Redis Cluster for service discovery"""
