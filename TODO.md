@@ -4,6 +4,14 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Tests
 
+- **Intermittent end-to-end failures under parallel load** - in about one
+  of three full runs (`-n 8`) one timing-sensitive end-to-end test fails, a
+  different one each time (test_resume_retries_a_failed_item_and_collects,
+  test_first_succeeded_with_cancel_remaining_stops_the_others,
+  test_a_slow_task_does_not_hold_up_others), each passing alone; seen
+  2026-12-08 also against the server before that day's changes. Find which
+  waits are too tight.
+
 - **CI on GitHub (0.5.1)** - a GitHub Actions workflow on every push and
   pull request: Redis as a service, build the wheel and install it into a
   fresh environment (newest dependencies - not the checkout, so a broken
@@ -44,6 +52,16 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
+- **A map body item by item (depth first)** - the steps after a body's first
+  one are appended to the run's queue behind all first steps (one stream per
+  shard, first in first out): with 208 items every item's second step waits
+  for the 208th first step - results arrive only at the end. Release an
+  item's next step ahead of later first steps (a priority within the run).
+  Found: TrialGPT benchmark, map of model call -> repair -> record.
+- **`.run()` / `wait_for_workflow` survive a server restart** - a script
+  waiting for a run died with `Cannot connect to host localhost:8000` while
+  the server restarted; the run went on. Retry the connection while waiting.
+
 - **Transient errors inside Python tasks are not retried.** An exception in a
   Python task counts as a code error (`TASK_EXECUTION_FAILED`, never retried) -
   also an API's "overloaded" (503) or rate limit (429) when a task calls an
@@ -69,6 +87,10 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   start; docs/configuration.md says not to use it).
 
 ## Features
+
+- **`gleitzeit workflow cancel <run>`** - the client and the API cancel a
+  run, the CLI cannot (found cancelling a benchmark that would have filled
+  the disk).
 
 - **Pause a workflow** - `gleitzeit workflow pause <run>` / `resume`, the
   client, the API and a button in the UI: no new task of the run starts

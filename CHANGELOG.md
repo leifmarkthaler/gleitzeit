@@ -10,7 +10,15 @@
   other task - another run's Claude calls, Python, shell - ran one at a time
   behind them. A waiting task now gives its worker slot back and takes one
   again when the endpoint takes it; a worker keeps reading other tasks
-  meanwhile, with at most `max_waiting` waiting (default 4 x its slots).
+  meanwhile, with at most `max_waiting` waiting (default 50 x its slots).
+- A worker read up to 16 times as many messages as it had free slots (Redis
+  counts a read's limit per stream, one per shard): the extra tasks waited
+  in that worker while others had nothing to do. It now reads shard by shard
+  until its free slots are used, from a different shard each time.
+- A restart left the endpoint slots of tasks that ran at that moment taken
+  until their lease ran out (the task's timeout plus two minutes - half an
+  hour for a local model). A worker now frees the slots it held before it
+  started; a slot is recorded with the worker that holds it.
 - `json/repair` (and `extract: json` answers it repairs): a closing bracket
   that does not match the one it should close - `}` where a `[` is open, as
   a small model wrote it at the end of a long TrialGPT answer - is read both

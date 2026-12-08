@@ -18,7 +18,7 @@ import uuid
 
 from ..core.redis_cluster import GleitzeitRedisCluster, RedisConfig
 from .pending_recovery import PendingRecoveryMixin
-from ..core.concurrency import WORKER_SLOT
+from ..core.concurrency import WORKER_SLOT, release_stale
 from ..core.logging_mixin import LoggingMixin
 from ..core.worker_commands import EXIT_STOPPED
 from ..core.worker_registry import register as register_worker, unregister as unregister_worker
@@ -35,6 +35,7 @@ class _WorkerSlot:
         self._worker = worker
         self._held = False
         self._waiting = False
+        self.owner = worker.config.worker_id       # in the endpoint slots it takes
 
     async def take(self) -> None:
         await self._worker._semaphore.acquire()
@@ -71,7 +72,9 @@ class WorkerConfig:
     assigned_shards: List[int] = None
     max_concurrent: int = 10
     # Tasks waiting for an endpoint's slot (status queued, core/concurrency.py) hold no
-    # worker slot; at most this many wait in one worker (None: 4 x max_concurrent)
+    # worker slot; at most this many wait in one worker (None: 50 x max_concurrent - a
+    # waiting task costs a Redis check a second; too few and a long queue for one model
+    # fills them, and the worker stops reading other runs' tasks)
     max_waiting: Optional[int] = None
     batch_size: int = 10
     block_timeout: int = 5000  # milliseconds
@@ -398,6 +401,12 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         # Start pending recovery (adopts messages of dead consumers) and schedule
         # a drain of our own pending messages before reading anything new
         await self.start_recovery_task()
+        try:                                 # endpoint slots it held before a restart
+            freed = await release_stale(self.redis, self.config.worker_id)
+            if freed:
+                self.logger.info(f"Freed {freed} endpoint slot(s) held before the restart")
+        except Exception as e:
+            self.logger.warning(f"Could not free endpoint slots held before the restart: {e}")
 
         try:
             while self._running:
@@ -423,12 +432,36 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                     # (a task waiting for an endpoint slot holds none - up to max_waiting of them)
                     max_waiting = self.config.max_waiting
                     if max_waiting is None:
-                        max_waiting = 4 * self.config.max_concurrent
+                        max_waiting = 50 * self.config.max_concurrent
                     free = min(self.config.max_concurrent - (len(self._in_flight) - self._waiting),
                                self.config.max_concurrent + max_waiting - len(self._in_flight))
                     if free <= 0:
                         await asyncio.wait(set(self._in_flight.values()), timeout=1.0,
                                            return_when=asyncio.FIRST_COMPLETED)
+                        continue
+
+                    # At most `free` messages in all: Redis applies COUNT per stream, so
+                    # one read over the 16 shard streams could take up to 16 x free -
+                    # tasks then queued in this worker while the others had nothing to
+                    # do (the suite took 3.5 min instead of 80 s once many tasks could
+                    # wait for an endpoint). First shard by shard without blocking,
+                    # from a different shard each time (every run gets its turn);
+                    # only if there is nothing, a blocking read for one message.
+                    budget = min(self.config.batch_size, free)
+                    taken = 0
+                    keys = list(streams)
+                    self._read_from = (getattr(self, "_read_from", -1) + 1) % max(len(keys), 1)
+                    for key in keys[self._read_from:] + keys[:self._read_from]:
+                        if taken >= budget:
+                            break
+                        messages = await self.redis.xreadgroup(
+                            self.config.consumer_group.encode(), self.config.worker_id.encode(),
+                            {key: streams[key]}, count=budget - taken)
+                        for stream_key, stream_messages in messages or []:
+                            for msg_id, data in stream_messages:
+                                self._start(stream_key.decode(), msg_id.decode(), data)
+                                taken += 1
+                    if taken:
                         continue
 
                     # Blocking read of new messages (short while tasks run, so
@@ -437,7 +470,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                         self.config.consumer_group.encode(),
                         self.config.worker_id.encode(),
                         streams,
-                        count=min(self.config.batch_size, free),
+                        count=1,
                         block=self.config.block_timeout if not self._in_flight else 1000
                     )
 

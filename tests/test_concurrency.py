@@ -177,7 +177,8 @@ async def test_a_slow_openai_endpoint_does_not_open_the_circuit_breaker():
 
 def a_worker(slots=2):
     """What _WorkerSlot needs of a worker: its slots and the count of tasks waiting outside them."""
-    return SimpleNamespace(_semaphore=asyncio.Semaphore(slots), _waiting=0)
+    return SimpleNamespace(_semaphore=asyncio.Semaphore(slots), _waiting=0,
+                           config=SimpleNamespace(worker_id="task_execution-0@test"))
 
 
 async def in_a_worker_slot(worker, body):
@@ -250,3 +251,33 @@ async def test_cancelled_while_waiting_outside_its_worker_slot_leaves_the_counts
         await waiter
     await holder
     assert worker._waiting == 0 and worker._semaphore._value == 2
+
+
+
+@pytest.mark.redis
+async def test_a_restarted_worker_frees_the_endpoint_slots_it_held_before(redis):
+    """A restart left a local model's two slots taken until their leases ran out (32 min)."""
+    from gleitzeit.core.concurrency import release_stale
+    slots, worker, other = Slots(), a_worker(2), a_worker(2)
+    other.config.worker_id = "task_execution-1@test"
+    slots.attach_redis(redis)
+    held = asyncio.Event()
+
+    async def hold():
+        task = a_task("held")
+        await running(redis, task)
+        async with slots.slot("ollama-local", 2, task, timeout=60):
+            held.set()
+            await asyncio.sleep(30)                      # the worker dies here
+
+    mine = asyncio.create_task(in_a_worker_slot(worker, hold))
+    theirs = asyncio.create_task(in_a_worker_slot(other, hold))
+    await held.wait()
+    await asyncio.sleep(0.1)
+    assert await redis.zcard(PREFIX + "ollama-local") == 2
+    assert await release_stale(redis, "task_execution-0@test") == 1      # only its own
+    holders = [h.decode() for h in await redis.zrange(PREFIX + "ollama-local", 0, -1)]
+    assert len(holders) == 1 and holders[0].startswith("task_execution-1@test|")
+    for t in (mine, theirs):
+        t.cancel()
+    await asyncio.gather(mine, theirs, return_exceptions=True)

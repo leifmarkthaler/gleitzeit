@@ -37,6 +37,7 @@ from .sharding import default_sharding
 logger = logging.getLogger(__name__)
 
 PREFIX = "gleitzeit:slots:"
+INDEX = PREFIX + "index"          # the slot sets in use - for release_stale()
 LEASE_MARGIN_S = 120
 
 # KEYS[1] the slot set; ARGV: limit, lease (ms), holder. 1 if taken, else 0.
@@ -78,7 +79,9 @@ class Slots:
             yield
             return
         if self._redis is not None:
-            holder = uuid.uuid4().hex
+            # "<worker id>|<random>": a restarted worker frees what it held before (release_stale)
+            worker_slot = WORKER_SLOT.get()
+            holder = f"{getattr(worker_slot, 'owner', None) or '-'}|{uuid.uuid4().hex}"
             try:
                 await self._acquire(key, int(limit), holder, task, timeout)
             except (asyncio.CancelledError, CancelledWhileQueued):
@@ -114,6 +117,8 @@ class Slots:
             await asyncio.sleep(delay)
             waited += delay
             delay = min(delay * 1.5, 1.0)
+        with contextlib.suppress(Exception):
+            await self._redis.sadd(INDEX, PREFIX + key)
         if gave_back:
             try:
                 await worker_slot.take()                # a worker slot again before it runs
@@ -125,6 +130,21 @@ class Slots:
             if not started:                 # cancelled while it waited: give the slot back, do not run
                 await self._redis.zrem(PREFIX + key, holder)
                 raise CancelledWhileQueued("the task was cancelled while it waited for a free slot")
+
+
+async def release_stale(redis, worker_id: str) -> int:
+    """Free the endpoint slots this worker held before it (re)started - none of its tasks
+    runs any more. Without this a restart left them taken until their lease ran out
+    (the task's timeout plus two minutes): a local model's two slots blocked for half
+    an hour while nothing ran. Returns how many were freed."""
+    freed = 0
+    for key in await redis.smembers(INDEX):
+        key = key.decode() if isinstance(key, bytes) else key
+        mine = [h for h in await redis.zrange(key, 0, -1)
+                if (h.decode() if isinstance(h, bytes) else h).startswith(f"{worker_id}|")]
+        if mine:
+            freed += await redis.zrem(key, *mine)
+    return freed
 
 
 class CancelledWhileQueued(RuntimeError):
