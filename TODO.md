@@ -52,16 +52,11 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
-- **Dispatch and signal races (found auditing recovery, 2026-12-08)** - the
-  rest of the family fixed in 0.5.1 (counting a completion, writing it, retries):
-  - A dependent is claimed (SADD tasks:running, in `_admit`) before it is sent
-    to task:ready (`_dispatch`, after resolving its parameters): a crash in
-    between leaves it claimed and never sent - the run waits, then fails as
-    a zombie. Claim and send in one Lua script (resolve first), or a
-    reconciliation that re-sends claimed tasks with no state after a while.
-  - signal/send and broadcast go out before the status is written: after a
-    crash a signal can be sent twice.
-  Test with the SIGKILL tests above.
+- **Signals sent twice after a crash** - signal/send and broadcast go out
+  before the task's status is written (task execution worker); a worker that
+  dies in between runs the task again and sends the signal again. Send them
+  with the completion (one script), or mark them sent per task. Found
+  auditing recovery, 2026-12-08; test with the SIGKILL tests above.
 
 - **HTTP tasks: a User-Agent of their own** - the HTTP handler (and the
   scholarly handlers) send aiohttp's default `Python/3.x aiohttp/...`; the

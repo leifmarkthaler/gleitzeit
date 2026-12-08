@@ -44,6 +44,14 @@
     and only once; a fired retry timer sets the task pending and re-queues
     it in one step (a crash in between left it pending with no message);
   - a replay's reused task wrote its result and its completion separately.
+  - a dependent was claimed when it was decided and sent to task:ready only
+    after its parameters were resolved: a crash in between left it claimed
+    and never sent. It is now resolved first, then claimed, counted and sent
+    in one Lua script, on every path (completions, failures, resume, tasks
+    added at runtime, the initial tasks; a redelivered submission sends only
+    what was not sent). A replay's reused task is claimed, counted and
+    completed in one script; a map's or loop's collector records and reports
+    its outcome in one transaction.
 - A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
   held a worker slot while it waited: with a local model limited to 2 at
   once, the queued calls of one run filled every worker slot, and every

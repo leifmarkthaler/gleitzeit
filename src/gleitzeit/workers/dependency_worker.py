@@ -31,6 +31,32 @@ logger = logging.getLogger(__name__)
 
 # KEYS: tasks:completed, the run's state hash. ARGV: task id, its dispatch counter,
 # the terminal run statuses. 1: counted now; 0: counted before.
+# KEYS: tasks:running (the claims), the run's state hash, the run's task:ready
+# stream. ARGV: task id, the counter to increment ('' none), '1' to take it from
+# pending_tasks, then the ready message's field/value pairs (none: claim only).
+# 1: claimed (and sent); 0: another caller claimed it first.
+_CLAIM_AND_SEND = """
+if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+if ARGV[2] ~= '' then redis.call('HINCRBY', KEYS[2], ARGV[2], 1) end
+if ARGV[3] == '1' then redis.call('HINCRBY', KEYS[2], 'pending_tasks', -1) end
+if #ARGV > 3 then redis.call('XADD', KEYS[3], '*', unpack(ARGV, 4)) end
+return 1
+"""
+
+# A replay's reused task: claimed, counted and completed in one step.
+# KEYS: tasks:running, state hash, the task's state hash, task:completed stream.
+# ARGV: task id, its dispatch counter, n, n task field/value pairs, then the
+# completion message's pairs. 1: done; 0: another caller claimed it first.
+_CLAIM_AND_REUSE = """
+if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+redis.call('HINCRBY', KEYS[2], ARGV[2], 1)
+redis.call('HINCRBY', KEYS[2], 'pending_tasks', -1)
+local n = tonumber(ARGV[3])
+redis.call('HSET', KEYS[3], unpack(ARGV, 4, 3 + 2 * n))
+redis.call('XADD', KEYS[4], '*', unpack(ARGV, 4 + 2 * n))
+return 1
+"""
+
 _COUNT_COMPLETION = """
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], 'completed_tasks', 1)
@@ -246,12 +272,12 @@ class DependencyWorker(BaseWorker):
         initial_tasks = [t for t in initial_tasks if not _is_collector(t)]
 
         for task_data in initial_tasks:
-            # Record it as dispatched, like tasks dispatched later on (a failure
-            # elsewhere must not mark an executing initial task as blocked)
-            await self.redis.sadd(
-                default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
-                task_data['id'].encode()
-            )
+            # Recorded as dispatched (a failure elsewhere must not mark an
+            # executing initial task as blocked) and sent, in one Lua script; a
+            # redelivered submission sends only what was not sent yet. Its
+            # counters are set below, for all initial tasks at once.
+            if not await self._send(workflow_id, task_data['id'], task_data):
+                continue
 
             # Emit task ready event
             await self.event_store.store_event(
@@ -265,17 +291,6 @@ class DependencyWorker(BaseWorker):
                 }
             )
 
-            # All tasks go to task:ready stream (including timer tasks)
-            # Timer provider will handle the sleeping status
-            await self.redis.xadd(
-                default_sharding.get_stream_key("task:ready", workflow_id).encode(),
-                {
-                    b"workflow_id": workflow_id.encode(),
-                    b"task_id": task_data['id'].encode(),
-                    b"task": json.dumps(task_data).encode(),
-                    b"timestamp": datetime.utcnow().isoformat().encode()
-                }
-            )
             logger.info(f"Emitted initial task {task_data['id']} to shard {shard}")
 
         # Log INFO: Initial tasks emitted
@@ -736,17 +751,8 @@ class DependencyWorker(BaseWorker):
             if not task_def:
                 continue
             resolved = await self.resolve_task_parameters(task_def.copy(), workflow_id)
-            await self.redis.xadd(
-                default_sharding.get_stream_key("task:ready", workflow_id).encode(),
-                {
-                    b"workflow_id": workflow_id.encode(),
-                    b"task_id": tid.encode(),
-                    b"task": json.dumps(resolved).encode(),
-                    b"timestamp": datetime.utcnow().isoformat().encode(),
-                },
-            )
-            await self.redis.hincrby(state_key, run_progress.dispatch_counter(task_def), 1)
-            dispatched.append(tid)
+            if await self._send(workflow_id, tid, resolved, counter=run_progress.dispatch_counter(task_def)):
+                dispatched.append(tid)
 
         await self.event_store.store_event(
             event_type=EventType.WORKFLOW_RESUMED,
@@ -882,9 +888,7 @@ class DependencyWorker(BaseWorker):
                 continue
             if decision == joins.READY:
                 if await self._admit(workflow_id, dependent, deps, dependency_map):
-                    await self.redis.hincrby(state_key, run_progress.dispatch_counter(graph.task(dependent)), 1)
-                    await self.redis.hincrby(state_key, b"pending_tasks", -1)
-                    ready.append(dependent)
+                    ready.append(dependent)         # claimed and counted when it is sent (_dispatch)
                     if (graph.task(dependent) or {}).get("cancel_remaining") is True:
                         # the quorum is there: stop the dependencies still open
                         for d in deps:
@@ -1102,24 +1106,29 @@ class DependencyWorker(BaseWorker):
     async def _complete_collector(self, workflow_id: str, collector_id: str, stored: Any) -> None:
         """Record a collector's result and report it like any completion."""
         encoded = json.dumps(stored).encode()
-        await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
+        # recorded and reported in one transaction: it runs once (a once-guard), so
+        # a crash in between left a completed collector nobody heard
+        pipe = self.redis.pipeline(transaction=True)
+        pipe.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
             b"status": b"completed", b"result": encoded, b"workflow_id": workflow_id.encode(),
             b"completed_at": datetime.utcnow().isoformat().encode()})
-        await self.redis.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
+        pipe.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
             b"workflow_id": workflow_id.encode(), b"task_id": collector_id.encode(), b"result": encoded,
             b"worker_id": self.config.worker_id.encode(), b"timestamp": datetime.utcnow().isoformat().encode()})
+        await pipe.execute()
 
     async def _fail_collector(self, workflow_id: str, collector_id: str, error: str) -> None:
         """A map that cannot expand fails like a task that failed for good."""
         logger.warning(f"Workflow {workflow_id}: map {collector_id} failed: {error}")
-        await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
+        pipe = self.redis.pipeline(transaction=True)        # recorded and reported together
+        pipe.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
             b"status": b"failed", b"error": error.encode(), b"workflow_id": workflow_id.encode(),
             b"failed_at": datetime.utcnow().isoformat().encode()})
-        await self.redis.sadd(default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
-                              collector_id.encode())
-        await self.redis.xadd(default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode(), {
+        pipe.sadd(default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(), collector_id.encode())
+        pipe.xadd(default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode(), {
             b"workflow_id": workflow_id.encode(), b"task_id": collector_id.encode(), b"status": b"failed",
             b"error": error.encode(), b"timestamp": datetime.utcnow().isoformat().encode()})
+        await pipe.execute()
 
     async def _evaluate_dependents(self, workflow_id: str, task_id: str) -> List[str]:
         """`task_id` reached a final state: decide each dependent by its join
@@ -1173,6 +1182,10 @@ class DependencyWorker(BaseWorker):
             resolved_task = await self.resolve_task_parameters(task_data.copy(), workflow_id)
             if await self._reuse_instance(workflow_id, ready_task_id, task_data, resolved_task):
                 continue
+            # All tasks go to task:ready (timer tasks too - the TimerWorker sleeps them)
+            if not await self._send(workflow_id, ready_task_id, resolved_task,
+                                    counter=run_progress.dispatch_counter(task_data), from_pending=True):
+                continue                       # another caller sent it
             await self.event_store.store_event(
                 event_type=EventType.TASK_READY,
                 workflow_id=workflow_id,
@@ -1181,17 +1194,21 @@ class DependencyWorker(BaseWorker):
                 data={'is_initial': False, 'triggered_by': triggered_by,
                       'dependencies': task_data.get('dependencies', [])}
             )
-            # All tasks go to task:ready (timer tasks too - the TimerWorker sleeps them)
-            await self.redis.xadd(
-                default_sharding.get_stream_key("task:ready", workflow_id).encode(),
-                {
-                    b"workflow_id": workflow_id.encode(),
-                    b"task_id": ready_task_id.encode(),
-                    b"task": json.dumps(resolved_task).encode(),
-                    b"timestamp": datetime.utcnow().isoformat().encode()
-                }
-            )
             logger.info(f"Emitted ready task {ready_task_id}")
+
+    async def _send(self, workflow_id: str, task_id: str, resolved_task: Optional[Dict], counter: bytes = b"",
+                    from_pending: bool = False) -> bool:
+        """Claim a task, count it and send it to task:ready - one Lua script.
+        False: another caller claimed it first. `resolved_task` None: claim only."""
+        message = [] if resolved_task is None else [
+            b"workflow_id", workflow_id.encode(), b"task_id", task_id.encode(),
+            b"task", json.dumps(resolved_task).encode(), b"timestamp", datetime.utcnow().isoformat().encode()]
+        return bool(await self.redis.eval(
+            _CLAIM_AND_SEND, 3,
+            default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
+            default_sharding.get_stream_key("task:ready", workflow_id).encode(),
+            task_id.encode(), counter or b"", b"1" if from_pending else b"0", *message))
 
     async def _reuse_instance(self, workflow_id: str, task_id: str, task_data: Dict, resolved: Dict) -> bool:
         """In a replay: a task of a map's or loop's body (`fetch[3]`, `improve[0]#2`)
@@ -1247,17 +1264,23 @@ class DependencyWorker(BaseWorker):
         except ValueError:
             pass
         now = datetime.utcnow().isoformat().encode()
-        # completed and its completion in one transaction (as in the task execution worker)
-        pipe = self.redis.pipeline(transaction=True)
-        pipe.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
-            b"status": b"completed", b"result": result, b"completed_at": now, b"workflow_id": workflow_id.encode(),
-            b"reused_from": f"{original}/{source_id}".encode(),
-            **({b"files": source_files} if source_files else {}),           # its files: records by hash
-            **({b"input_files": source_inputs} if source_inputs else {})})
-        pipe.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
-            b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
-            b"worker_id": self.config.worker_id.encode(), b"timestamp": now})
-        await pipe.execute()
+        # claimed, counted, completed and announced in one Lua script (a crash in
+        # between left it claimed and never completed)
+        fields = {b"status": b"completed", b"result": result, b"completed_at": now,
+                  b"workflow_id": workflow_id.encode(), b"reused_from": f"{original}/{source_id}".encode(),
+                  **({b"files": source_files} if source_files else {}),           # its files: records by hash
+                  **({b"input_files": source_inputs} if source_inputs else {})}
+        message = {b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
+                   b"worker_id": self.config.worker_id.encode(), b"timestamp": now}
+        if not await self.redis.eval(
+                _CLAIM_AND_REUSE, 4,
+                default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
+                default_sharding.get_workflow_key("state", workflow_id).encode(),
+                default_sharding.get_task_key(task_id, workflow_id).encode(),
+                default_sharding.get_stream_key("task:completed", workflow_id).encode(),
+                task_id.encode(), run_progress.dispatch_counter(task_data), len(fields),
+                *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv]):
+            return True                       # another caller claimed it - not ours to run either
         logger.info(f"Replay {workflow_id}: {name} reuses {original}/{source_id} (same work, same input)")
         return True
 
@@ -1277,11 +1300,13 @@ class DependencyWorker(BaseWorker):
             return False
         if outcome == "failed":
             return False            # RetryWorker -> permanent failure -> workflow fails
-        # Claim atomically: SADD returns 1 only for the caller that added it (a
-        # separate SISMEMBER + SADD let two completing dependencies both dispatch it)
-        return bool(await self.redis.sadd(
+        # Not claimed here: the claim, its counters and the message to task:ready
+        # are one Lua script (_send) - claiming first and sending later left a
+        # task claimed and never sent when a worker died in between. Two callers
+        # may both admit it; the script lets one send it.
+        return not await self.redis.sismember(
             default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
-            task_id.encode()))
+            task_id.encode())
 
     # How each task status counts for the workflow's *in-progress* status
     _ACTIVE_TASK_STATUSES = {"pending", "queued", "routed", "validating", "executing", "running",
