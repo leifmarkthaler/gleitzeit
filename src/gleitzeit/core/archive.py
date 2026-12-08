@@ -440,7 +440,8 @@ WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "s
                       "tasks:skipped", "tasks:cancelled", "tasks:pending", "tasks:waiting",
                       # map / loop once-guards (dependency_worker._once)
                       "tasks:expanded", "tasks:loop_steps", "tasks:collected",
-                      "tasks:expanded:holders", "tasks:loop_steps:holders", "tasks:collected:holders")
+                      "tasks:expanded:holders", "tasks:loop_steps:holders", "tasks:collected:holders",
+                      "tasks:limited")
 
 
 async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]] = None) -> List[str]:

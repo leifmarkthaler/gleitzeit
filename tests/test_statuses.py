@@ -24,7 +24,9 @@ def test_no_copies_of_the_final_status_lists():
 
 
 def test_the_sets():
-    assert S.WORKFLOW_FINAL == {"completed", "completed_with_skips", "completed_with_failures", "failed", "cancelled"}
+    assert S.WORKFLOW_FINAL == {"completed", "completed_with_skips", "completed_with_warnings",
+                                "completed_with_failures", "failed", "cancelled"}
+    assert S.WORKFLOW_SUCCEEDED == {"completed", "completed_with_skips", "completed_with_warnings"}
     assert S.WORKFLOW_SUCCEEDED < S.WORKFLOW_FINAL
     assert not set(S.WORKFLOW_ACTIVE) & S.WORKFLOW_FINAL
     assert S.TASK_FINAL == {"completed", "failed", "cancelled", "skipped", "blocked"}
@@ -37,3 +39,19 @@ def test_the_aliases_are_the_one_list():
     assert workflow_state.TERMINAL_WORKFLOW_STATUSES is S.WORKFLOW_FINAL
     assert replay.FINISHED is S.WORKFLOW_FINAL
     assert set(archive.TERMINAL) == S.WORKFLOW_FINAL and archive.ALL_STATUSES == S.WORKFLOW_ALL
+
+
+def test_the_loop_and_commit_limits_come_from_the_environment():
+    """GLEITZEIT_MAX_LOOP_ITERATIONS / GLEITZEIT_MAX_COMMITS_PER_RUN - read at
+    start (where the server runs); a bad value falls back to the default."""
+    import os
+    import subprocess
+    import sys
+    code = "from gleitzeit.core import loops, commits; print(loops.MAX_ITERATIONS_LIMIT, commits.MAX_COMMITS)"
+    def limits(**env):
+        e = {k: v for k, v in os.environ.items() if not k.startswith("GLEITZEIT_MAX_")}
+        return subprocess.run([sys.executable, "-c", code], env={**e, **env}, capture_output=True, text=True,
+                              check=True).stdout.split()
+    assert limits() == ["100", "200"]
+    assert limits(GLEITZEIT_MAX_LOOP_ITERATIONS="500", GLEITZEIT_MAX_COMMITS_PER_RUN="2000") == ["500", "2000"]
+    assert limits(GLEITZEIT_MAX_LOOP_ITERATIONS="0", GLEITZEIT_MAX_COMMITS_PER_RUN="lots") == ["100", "200"]

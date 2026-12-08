@@ -36,7 +36,7 @@
 <script>
 const PAGE = 25;
 const RUNNING = {{ WORKFLOW_ACTIVE|tojson }};     // core/statuses.py
-const GROUPS = {completed: ['completed', 'completed_with_skips'], running: RUNNING,
+const GROUPS = {completed: {{ WORKFLOW_SUCCEEDED|tojson }}, running: RUNNING,
                 failed: ['failed', 'completed_with_failures'], cancelled: ['cancelled']};
 let runs = [], shown = PAGE, status = '';
 const open = new Set();

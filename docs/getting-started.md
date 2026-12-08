@@ -110,6 +110,7 @@ gleitzeit workflow status <workflow id>  # one run and its tasks
 ```
 
 A run ends `completed`, `completed_with_skips` (a check skipped a branch),
+`completed_with_warnings` (a loop reached its limit without meeting its `until`),
 `completed_with_failures` (a join rule tolerated a failure), `failed` or
 `cancelled`. While it waits for a signal it is `waiting`.
 

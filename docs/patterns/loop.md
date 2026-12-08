@@ -28,7 +28,7 @@ tasks:
             inputs: {text: "${previous}", notes: "${critique.notes}"}
             code: "result = rewrite(inputs['text'], inputs['notes'])"
       until: critique.approved == True    # checked after each iteration (optional)
-      max_iterations: 3                   # required (1-100)
+      max_iterations: 3                   # required (1-100, see Limits)
       on_limit: complete                  # or fail
 
   - name: publish
@@ -52,10 +52,15 @@ tasks:
 4. Met, or the limit reached: the loop task completes with the **last
    iteration's result** (the result of the body's final task). With
    `on_limit: fail`, reaching the limit without `until` having held fails the
-   loop task (`until '...' not met after N iterations`).
+   loop task (`until '...' not met after N iterations`). With `on_limit:
+   complete` (the default) the loop completes with that last result, but the
+   run ends **`completed_with_warnings`**, and the loop task records
+   `until_met: false` and `ended: limit` - a result, but not the one the loop
+   was waiting for (it used to end plain `completed`, indistinguishable).
 
 Without `until` the loop runs exactly `max_iterations` times - use it with the
-default `on_limit: complete` (with `on_limit: fail` such a loop always fails).
+default `on_limit: complete` (with `on_limit: fail` such a loop always fails);
+reaching the limit is then its normal end, no warning.
 
 `until` may use `len`, `abs`, `min`, `max`, `round`, `str`, `int`, `float`
 and `bool`.
@@ -92,7 +97,8 @@ evaluated fails the loop task.
 
 ## Rules checked at submit
 
-- `loop:` has `tasks` and `max_iterations` (a whole number from 1 to 100),
+- `loop:` has `tasks` and `max_iterations` (a whole number from 1 to 100;
+  the server's `GLEITZEIT_MAX_LOOP_ITERATIONS` raises the 100),
   optionally `until` (an expression, as text), `on_limit` (`complete` or
   `fail`) and `start`; any other key inside `loop:` is an error.
 - `start: ${task}` needs that task in the loop's `depends_on`.

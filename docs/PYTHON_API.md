@@ -359,8 +359,9 @@ run.workflow_id                           # for the UI, the client, replay
 results. A run that is still going then has the status `"timeout"` - it goes
 on running; look at it later in the UI or with the client. The statuses a run
 can end in: `completed`, `completed_with_skips` (a branch was skipped),
-`completed_with_failures` (a join rule tolerated a failure), `failed`,
-`cancelled`.
+`completed_with_warnings` (a loop reached its limit without meeting its
+`until`), `completed_with_failures` (a join rule tolerated a failure),
+`failed`, `cancelled`.
 
 Results that are dicts can be read as attributes (`run["say"].stdout`), also
 the dicts in a map's list. `run()` works in scripts and in Jupyter (where an

@@ -139,12 +139,16 @@ def failure_ends_run(counts: Dict[str, int], absorbed_failed: int = 0) -> bool:
 
 
 def final_status(counts: Dict[str, int], absorbed_failed: int = 0, absorbed_cancelled: int = 0,
-                 absorbed_blocked: int = 0) -> Optional[str]:
+                 absorbed_blocked: int = 0, limited: int = 0) -> Optional[str]:
     """None while tasks are open; else the run's final status. absorbed_*: how
     many failed / cancelled tasks a join rule (or optional: true) absorbed. A
     cancel nothing absorbed (a task cancelled on its own, its dependents
     cancelled with it) ends the run `cancelled` - once the rest has finished;
-    an absorbed cancel counts like a skip (cancel_remaining after a quorum)."""
+    an absorbed cancel counts like a skip (cancel_remaining after a quorum).
+    limited: loops that ended at max_iterations with their `until` not met
+    (on_limit: complete) - the run is `completed_with_warnings`: it has a
+    result, but not the one its loop was waiting for (it used to be plain
+    "completed", indistinguishable from a loop that met its condition)."""
     if sum(counts.values()) == 0 or open_tasks(counts) > 0:
         return None
     if counts.get("failed", 0) - absorbed_failed > 0 or counts.get("blocked", 0) - absorbed_blocked > 0:
@@ -153,6 +157,8 @@ def final_status(counts: Dict[str, int], absorbed_failed: int = 0, absorbed_canc
         return "cancelled"
     if absorbed_failed:
         return "completed_with_failures"
+    if limited:
+        return "completed_with_warnings"
     if counts.get("skipped", 0) or absorbed_cancelled:
         return "completed_with_skips"
     return "completed"
@@ -174,3 +180,12 @@ def progress_status(counts: Dict[str, int]) -> str:
     if counts.get("paused", 0):
         return "paused"
     return "running"
+
+
+LIMITED = "tasks:limited"   # loops that ended at max_iterations, `until` not met
+
+
+async def limited(redis, workflow_id: str) -> int:
+    """How many loops of the run ended at their limit with `until` not met."""
+    from .sharding import default_sharding
+    return int(await redis.scard(default_sharding.get_workflow_key(LIMITED, workflow_id).encode()) or 0)

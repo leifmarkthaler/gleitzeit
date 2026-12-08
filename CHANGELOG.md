@@ -28,8 +28,20 @@
   nothing; a run without a temperature ran at the model's own, e.g. 1) and
   `model_details`. Embeddings had the digest already.
 
+- The loop and commit limits are settable where the server runs:
+  `GLEITZEIT_MAX_LOOP_ITERATIONS` (the highest `max_iterations`, default 100)
+  and `GLEITZEIT_MAX_COMMITS_PER_RUN` (graph versions per run, default 200 -
+  an agent loop with a map per round uses two per round).
+
 ### Fixed
 
+- A loop that reached `max_iterations` without meeting its `until`
+  (`on_limit: complete`, the default) ended the run plain `completed` -
+  indistinguishable from a loop that met its condition; found in a
+  simulation whose world had not ended. The run now ends
+  `completed_with_warnings` (a new final status, counted as succeeded), the
+  loop task records `ended: limit`; a loop without `until` (it runs exactly
+  `max_iterations` times) ends as before. The UI groups it with completed.
 - A completion could be lost in a crash: a worker stored a task's status
   and result, then sent `task:completed` in a separate step. A worker that
   died in between left a `completed` task nobody heard - its message was

@@ -8,11 +8,13 @@ into the timeout), the timer worker did not know `skipped`/`blocked`.
 
 # Workflows (runs)
 WORKFLOW_ACTIVE = ("pending", "submitted", "loaded", "running", "waiting", "scheduled", "paused")
+# completed_with_warnings: a loop ended at max_iterations without meeting its `until`
 # completed_with_failures: every task finished, every failure absorbed by a join rule
-WORKFLOW_FINAL_ORDERED = ("completed", "completed_with_skips", "completed_with_failures", "failed", "cancelled")
+WORKFLOW_FINAL_ORDERED = ("completed", "completed_with_skips", "completed_with_warnings", "completed_with_failures",
+                          "failed", "cancelled")
 WORKFLOW_FINAL = frozenset(WORKFLOW_FINAL_ORDERED)
 WORKFLOW_ALL = WORKFLOW_ACTIVE + WORKFLOW_FINAL_ORDERED
-WORKFLOW_SUCCEEDED = frozenset({"completed", "completed_with_skips"})
+WORKFLOW_SUCCEEDED = frozenset({"completed", "completed_with_skips", "completed_with_warnings"})
 
 # Tasks: a final task never runs (again) in this run
 TASK_FINAL = frozenset({"completed", "failed", "cancelled", "skipped", "blocked"})

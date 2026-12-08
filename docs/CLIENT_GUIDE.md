@@ -114,9 +114,11 @@ validated right after. An invalid one (unknown field, duplicate name, a
 
 A run is active while it is `pending`, `submitted`, `loaded`, `running`,
 `waiting` (for a signal), `scheduled` or `paused`, and ends `completed`,
-`completed_with_skips` (a check skipped a branch), `completed_with_failures`
+`completed_with_skips` (a check skipped a branch), `completed_with_warnings`
+(a loop reached its limit without meeting its `until`), `completed_with_failures`
 (a join rule tolerated a failure), `failed` or `cancelled`. "Finished without
-failure" is `status in ("completed", "completed_with_skips")`. Several task
+failure" is `status in ("completed", "completed_with_skips",
+"completed_with_warnings")` - `gleitzeit.core.statuses.WORKFLOW_SUCCEEDED`. Several task
 methods also accept `workflow_id=` (unused by the server).
 
 ## Cancelling

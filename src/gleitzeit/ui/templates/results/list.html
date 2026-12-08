@@ -52,7 +52,7 @@
 <script>
 const PAGE = 25;
 const FINAL = {{ WORKFLOW_FINAL|tojson }};        // core/statuses.py: only finished runs have a result
-const GROUPS = {completed: ['completed', 'completed_with_skips'], failed: ['failed', 'completed_with_failures'],
+const GROUPS = {completed: {{ WORKFLOW_SUCCEEDED|tojson }}, failed: ['failed', 'completed_with_failures'],
                 cancelled: ['cancelled']};
 let runs = [], shown = PAGE, status = '';
 const open = new Set();

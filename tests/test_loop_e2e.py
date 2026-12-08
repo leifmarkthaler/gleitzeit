@@ -54,13 +54,16 @@ async def test_revise_until_approved():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("on_limit,expected", [(None, "completed"), ("fail", "failed")])
+@pytest.mark.parametrize("on_limit,expected", [(None, "completed_with_warnings"), ("fail", "failed")])
 async def test_the_limit(on_limit, expected):
+    """At max_iterations with `until` not met: on_limit complete (the default)
+    keeps the last result - and the run says it is not the awaited one
+    (completed_with_warnings; it used to be plain completed)."""
     status, tasks = await run([py("draft", "result = 'a'"),
                                improve_loop(max_iterations=2, on_limit=on_limit, approve_at=99)], timeout=60)
     assert status == expected
     assert "critique#2" in tasks and "critique#3" not in tasks
-    if expected == "completed":
+    if expected == "completed_with_warnings":
         assert tasks["improve"]["result"] == "a++"                 # the last iteration's result
     else:
         assert "not met after 2 iterations" in tasks["improve"]["error"]

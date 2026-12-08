@@ -529,9 +529,18 @@ class TestDecisionsFromTaskStatuses:
     @pytest.mark.asyncio
     async def test_completion_with_skips_is_detected(self, worker):
         state = {b'status': b'running', b'failed_tasks': b'0'}
-        with patch.object(run_progress, "count_tasks", AsyncMock(return_value=_counts(completed=2, skipped=1))):
+        with patch.object(run_progress, "count_tasks", AsyncMock(return_value=_counts(completed=2, skipped=1))), \
+                patch.object(run_progress, "limited", AsyncMock(return_value=0)):
             found = await worker.check_workflow_consistency("wf", state, 0)
         assert "completion_undetected: completed_with_skips" in found     # completed == total only, before
+
+    @pytest.mark.asyncio
+    async def test_completion_with_a_loop_at_its_limit_is_detected_with_warnings(self, worker):
+        state = {b'status': b'running', b'failed_tasks': b'0'}
+        with patch.object(run_progress, "count_tasks", AsyncMock(return_value=_counts(completed=2, skipped=1))), \
+                patch.object(run_progress, "limited", AsyncMock(return_value=1)):
+            found = await worker.check_workflow_consistency("wf", state, 0)
+        assert "completion_undetected: completed_with_warnings" in found
 
     @pytest.mark.asyncio
     async def test_leaked_in_flight_counters_are_stale(self, worker):
@@ -555,6 +564,12 @@ def test_final_status_rule():
     assert run_progress.final_status(_counts(completed=2, running=1)) is None
     assert run_progress.final_status(_counts(completed=2)) == "completed"
     assert run_progress.final_status(_counts(completed=1, skipped=1)) == "completed_with_skips"
+    # a loop that ended at its limit, `until` not met: warnings - above skips, below failures
+    assert run_progress.final_status(_counts(completed=2), limited=1) == "completed_with_warnings"
+    assert run_progress.final_status(_counts(completed=1, skipped=1), limited=1) == "completed_with_warnings"
+    assert run_progress.final_status(_counts(completed=1, failed=1), absorbed_failed=1, limited=1) == \
+        "completed_with_failures"
+    assert run_progress.final_status(_counts(completed=1, failed=1), limited=1) == "failed"
     assert run_progress.final_status(_counts(completed=1, blocked=1)) == "failed"
     assert run_progress.final_status(_counts()) is None
     assert run_progress.category(None) == "pending" and run_progress.category(b"executing") == "running"

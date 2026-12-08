@@ -43,7 +43,27 @@ from simpleeval import SimpleEval
 
 from . import scopes
 
-MAX_ITERATIONS_LIMIT = 100
+def _positive_int_env(name: str, default: int) -> int:
+    """A limit from the environment - a whole number of at least 1, else the default
+    (a bad value is reported, not silently used)."""
+    import logging
+    import os
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+        if value >= 1:
+            return value
+    except ValueError:
+        pass
+    logging.getLogger(__name__).warning(f"{name}={raw!r} is not a whole number >= 1 - using {default}")
+    return default
+
+
+# the highest max_iterations a loop may ask for - a guard against runaway loops;
+# raise it deliberately for long agent loops (the server's setting decides)
+MAX_ITERATIONS_LIMIT = _positive_int_env("GLEITZEIT_MAX_LOOP_ITERATIONS", 100)
 MAX_DEPTH = 3                   # levels of nested map / loop bodies
 PREVIOUS, ITERATION = "previous", "iteration"
 ON_LIMIT = ("complete", "fail")

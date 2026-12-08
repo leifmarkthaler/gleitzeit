@@ -367,7 +367,8 @@ There is no `gleitzeit validate` command.
 |---|---|---|
 | Tasks per run, including the tasks maps and loops add | 10000 | `GLEITZEIT_MAX_TASKS_PER_WORKFLOW` |
 | Items per map | 100 (`max_items`), at most 1000 | `max_items:` |
-| Iterations per loop | `max_iterations`, at most 100 | `max_iterations:` |
+| Iterations per loop | `max_iterations`, at most 100 | `max_iterations:`; the 100: `GLEITZEIT_MAX_LOOP_ITERATIONS` |
+| Graph versions per run (each loop iteration, map expansion, added tasks is one) | 200 | `GLEITZEIT_MAX_COMMITS_PER_RUN` |
 | Nesting of maps and loops | 3 levels | - |
 | Task timeout | 3600 s | - |
 | A single task result | 50 MB | `storage.max_value_mb` |

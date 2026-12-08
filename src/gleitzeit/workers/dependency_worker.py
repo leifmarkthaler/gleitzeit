@@ -1158,6 +1158,15 @@ class DependencyWorker(BaseWorker):
         task_key = default_sharding.get_task_key(collector_id, workflow_id).encode()
         await self.redis.hset(task_key, mapping={b"iterations": str(n).encode(),
                                                  b"until_met": b"1" if finished else b"0"})
+        if not finished and spec.get("until") and spec.get("on_limit") != "fail":
+            # ended at its limit, its condition not met: the run says so
+            # (completed_with_warnings); a loop without `until` runs exactly
+            # max_iterations times - that is its normal end
+            await self.redis.hset(task_key, b"ended", b"limit")
+            await self.redis.sadd(default_sharding.get_workflow_key(run_progress.LIMITED, workflow_id).encode(),
+                                  collector_id.encode())
+            logger.warning(f"Workflow {workflow_id}: loop {graph.key_of(collector_id)} ended at max_iterations "
+                           f"({n}) - until '{spec.get('until')}' not met")
         if not finished and spec.get("on_limit") == "fail":
             await self._fail_collector(workflow_id, collector_id,
                                        f"until '{spec.get('until')}' not met after {n} iterations (max_iterations)")
@@ -1526,7 +1535,8 @@ class DependencyWorker(BaseWorker):
                           failed=failed_count, cancelled=cancelled_count,
                           pending=max(0, total - accounted_tasks))
             absorbed_failed, absorbed_cancelled, absorbed_blocked = await run_progress.absorbed(self.redis, workflow_id)
-            final = run_progress.final_status(counts, absorbed_failed, absorbed_cancelled, absorbed_blocked) if total > 0 else None
+            final = run_progress.final_status(counts, absorbed_failed, absorbed_cancelled, absorbed_blocked,
+                                              await run_progress.limited(self.redis, workflow_id)) if total > 0 else None
 
             if final:
                 workflow_status = final.encode()

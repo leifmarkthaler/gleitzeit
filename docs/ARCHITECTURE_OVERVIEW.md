@@ -290,7 +290,7 @@ API.
   is one Lua script: it applies only if HEAD is still the expected parent
   (compare-and-swap) and the run is in an addable status, and in the same
   step adds the nodes to the dependency index, the task index and the
-  counters, and writes an outbox entry. At most 200 commits per run.
+  counters, and writes an outbox entry. At most 200 commits per run (`GLEITZEIT_MAX_COMMITS_PER_RUN`).
 - **Verify**: `verify_chain` re-hashes every object and checks the parent
   chain. `GET /workflows/{id}/history?verify=true` also compares HEAD with
   the backup: in_sync, behind or differs.

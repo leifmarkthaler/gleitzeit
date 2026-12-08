@@ -28,7 +28,7 @@ class WebSocketMixin:
 
     async def _workflow_final_event(self, workflow_id: str) -> Optional[Dict[str, Any]]:
         """If the run is in a final status: a synthetic workflow event for it
-        (event_type workflow:completed for completed / completed_with_skips /
+        (event_type workflow:completed for completed / completed_with_skips / completed_with_warnings /
         completed_with_failures, else workflow:<status>), with
         data["already_completed"]. None while it runs (or if its state cannot
         be read). An end can happen without an event reaching a subscriber -
@@ -135,7 +135,7 @@ class WebSocketMixin:
 
         async def finished() -> bool:
             """If the run is in a final status, report it (on_complete for
-            completed / completed_with_skips / completed_with_failures,
+            completed / completed_with_skips / completed_with_warnings / completed_with_failures,
             on_failure for failed / cancelled) and return True."""
             event = await self._workflow_final_event(workflow_id)
             if event is None:
@@ -315,7 +315,7 @@ class WebSocketMixin:
         """
         Monitor multiple workflows simultaneously.
 
-        A run counts as completed for completed, completed_with_skips and
+        A run counts as completed for completed, completed_with_skips, completed_with_warnings and
         completed_with_failures, as failed for failed and cancelled - also
         when it had ended before this subscribed (its status is checked at the
         start and whenever no event came for 5 s).

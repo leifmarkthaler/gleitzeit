@@ -36,7 +36,27 @@ from .sharding import default_sharding
 # started it, not after it finished)
 ADDABLE_STATUSES = ("running", "waiting", "scheduled")
 
-MAX_COMMITS = 200          # per run (design: limits)
+def _positive_int_env(name: str, default: int) -> int:
+    """A limit from the environment - a whole number of at least 1, else the default
+    (a bad value is reported, not silently used)."""
+    import logging
+    import os
+    raw = os.environ.get(name)
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        value = int(raw)
+        if value >= 1:
+            return value
+    except ValueError:
+        pass
+    logging.getLogger(__name__).warning(f"{name}={raw!r} is not a whole number >= 1 - using {default}")
+    return default
+
+
+# graph versions per run (each loop iteration, map expansion, added tasks is one) -
+# a guard against unbounded growth; raise it deliberately (the server's setting decides)
+MAX_COMMITS = _positive_int_env("GLEITZEIT_MAX_COMMITS_PER_RUN", 200)
 
 # fields the API puts into a submitted definition that belong to the run, not
 # to the definition - left out, so the same definition has the same address

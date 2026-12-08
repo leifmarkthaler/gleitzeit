@@ -1271,7 +1271,8 @@ async def get_workflow_events(
             workflow_events["workflow_started"]["timestamp"] = min_task_start.isoformat()
 
         # Update workflow completion timestamp to latest task completion
-        for completion_type in ["workflow_completed", "workflow_failed", "workflow_completed_with_skips"]:
+        for completion_type in ["workflow_completed", "workflow_failed", "workflow_completed_with_skips",
+                                "workflow_completed_with_warnings"]:
             if task_completion_times and completion_type in workflow_events:
                 max_task_completion = max(task_completion_times)
                 workflow_events[completion_type]["timestamp"] = max_task_completion.isoformat()
@@ -1289,7 +1290,8 @@ async def get_workflow_events(
         "task_failed": 5,
         "workflow_completed": 6,
         "workflow_failed": 6,
-        "workflow_completed_with_skips": 6
+        "workflow_completed_with_skips": 6,
+        "workflow_completed_with_warnings": 6
     }
 
     def sort_key(event):
