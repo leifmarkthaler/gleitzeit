@@ -411,6 +411,57 @@ crossref = _Source("crossref", {"search": "query", "work": "doi"})
 academic = _Source("academic", {"search": "query", "lookup": None})
 
 
+class _Kev:
+    """Kev, a decision model with calibrated probabilities, as steps (`type: kev`,
+    docs/handlers/kev.md): `gz.kev.decide(state, questions)` -> .answers
+    ({id: {choice, probabilities, ...}}), .response (the answers as a line),
+    .model (the checkpoint that answered); `gz.kev.permute(state, questions,
+    question)` - does the option order change a choice?; `gz.kev.models()`.
+
+    A question: {"type": "choice", "instructions": "...", "criteria": {option:
+    description}} - or "noul" (yes/no: the probability of yes), or "score"
+    (criteria: ordered levels)."""
+
+    @staticmethod
+    def _task(method: str, params: Dict[str, Any], name, timeout, retry, depends_on, join, optional,
+              cancel_remaining) -> Ref:
+        graph = _graph(f"kev.{method}()")
+        return _add_task(graph, _common(graph, name, "kev" if method == "decide" else method), "kev", params,
+                         method=f"kev/{method}", depends_on=depends_on, timeout=timeout, retry=retry,
+                         options=_options(join, optional, cancel_remaining))
+
+    def decide(self, state, questions, *, model: Optional[str] = None, separate: bool = False,
+               name: Optional[str] = None, timeout=None, retry=None, depends_on=None, join=None,
+               optional=None, cancel_remaining=None) -> Ref:
+        """Typed questions about `state` (a text, an object or a list - or a task's result)."""
+        params = {"state": state, "questions": questions}
+        if model:
+            params["model"] = model
+        if separate:
+            params["separate"] = True
+        return self._task("decide", params, name, timeout, retry, depends_on, join, optional, cancel_remaining)
+
+    def permute(self, state, questions, question: str, *, n_perm: int = 6, seed: int = 0,
+                model: Optional[str] = None, name: Optional[str] = None, timeout=None, retry=None,
+                depends_on=None, join=None, optional=None, cancel_remaining=None) -> Ref:
+        """One choice question (its id in `questions`) under `n_perm` option orders."""
+        params = {"state": state, "questions": questions, "question": question, "n_perm": n_perm, "seed": seed}
+        if model:
+            params["model"] = model
+        return self._task("permute", params, name, timeout, retry, depends_on, join, optional, cancel_remaining)
+
+    def models(self, *, name: Optional[str] = None, timeout=None, retry=None, depends_on=None, join=None,
+               optional=None, cancel_remaining=None) -> Ref:
+        """The Kev server's model record: checkpoint, base model, calibration temperature."""
+        return self._task("models", {}, name, timeout, retry, depends_on, join, optional, cancel_remaining)
+
+    def __repr__(self):
+        return "<gz.kev: decide, permute, models>"
+
+
+kev = _Kev()
+
+
 def embed(texts, model: str, *, name: Optional[str] = None, timeout=None, retry=None,
           depends_on=None, join=None, optional=None, cancel_remaining=None, **params) -> Ref:
     """Embeddings from a local Ollama model (`ollama/embeddings`, one call):

@@ -98,6 +98,18 @@ handlers:
       # email: you@example.org         # for OpenAlex and Crossref
       # pubmed: {api_key_file: ~/.gleitzeit/ncbi_api_key}
 
+  # Kev (type: kev) - a decision model with calibrated probabilities, served by
+  # its own server (python -m kev.serve). Not a text model: typed questions about
+  # a text, a probability per answer. max_concurrent: requests it gets at once
+  # across all workers - set it on a laptop (a 4B model outgrows 16 GB with many).
+  # A key (server started with KEV_API_KEY): KEV_API_KEY or api_key_file.
+  kev:
+    config:
+      base_url: http://127.0.0.1:8009
+      timeout: 600                     # per request
+      # max_concurrent: 1
+      # api_key_file: ~/.gleitzeit/kev_api_key
+
   # HTTP handler configuration
   http:
     execution:

@@ -93,6 +93,7 @@ handlers:
 | `vllm.config.*` | | `base_url`, `timeout`, `default_max_tokens`, `default_temperature`, `api_key`, `circuit_breaker` - see [handlers/vllm.md](handlers/vllm.md) |
 | `timer.config.max_duration` | 86400 | longest `timer/sleep` in seconds |
 | `signal.config.signal_registry_ttl` | 3600 | how long a signal sent by a `signal/send` task waits for a task to wait for it (seconds) |
+| `kev.config.*` | | `base_url` (http://127.0.0.1:8009), `timeout` (600, per request), `max_concurrent`, `api_key_file` / `api_key` (or `KEV_API_KEY`) - see [handlers/kev.md](handlers/kev.md) |
 | `pubmed.config.*` | | `email`, `tool`, `timeout` (60, per request), `api_key_file` / `api_key` (or `NCBI_API_KEY`) - see [handlers/pubmed.md](handlers/pubmed.md) |
 | `openalex.config.*`, `arxiv.config.*`, `crossref.config.*` | | `timeout` (60, per request), `rate_limit` (requests per second, across all workers), `email` (OpenAlex, Crossref) - see [handlers/academic.md](handlers/academic.md) |
 | `academic.config.*` | | the same keys for all its sources, or per source (`openalex:`, ...); `pubmed:` for PubMed - see [handlers/academic.md](handlers/academic.md) |
@@ -190,6 +191,7 @@ A variable that is set (and not empty) wins over the configuration file.
 | `GLEITZEIT_API_TOKEN` | the API token (wins over `auth.token` and the token file) |
 | `GLEITZEIT_TOKEN_FILE` | the token file (default `~/.gleitzeit/api_token`) |
 | `GLEITZEIT_LABELS` | labels the client adds to every run it submits (comma-separated, e.g. `test`) |
+| `KEV_API_KEY` | the bearer key for a Kev server started with one (else `handlers.kev.config.api_key_file`) |
 | `NCBI_API_KEY` | the NCBI API key for PubMed (else `handlers.pubmed.config.api_key_file`) |
 | `GLEITZEIT_ARCHIVE_BACKEND` | overrides `archive.backend` |
 | `GLEITZEIT_ARCHIVE_PATH` | overrides `archive.path` (the filesystem archive's directory) |

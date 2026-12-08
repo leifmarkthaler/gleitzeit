@@ -105,6 +105,7 @@ other tasks' results through validation tasks - see
 | `timer` (`sleep`, `delay`, `schedule`) | Waits for a time - [timers](features/timers.md) | `timer/sleep` | `timer/wait_until`, `timer/schedule` |
 | `file` (`file_load`, `file_list`) | Reads files | `file/load` | `file/load_multiple`, `file/list`, `file/exists`, `file/metadata` |
 | `json` | JSON tools: repairs almost-valid JSON, checks JSON against a schema - [json](handlers/json.md) | `json/repair` | `json/validate` |
+| `kev` | Kev, a decision model with calibrated probabilities - [kev](handlers/kev.md) | `kev/decide` | `kev/permute`, `kev/models` |
 | `pubmed` | PubMed and PMC - [pubmed](handlers/pubmed.md) | `pubmed/search` | `pubmed/summary`, `pubmed/abstract`, `pubmed/fulltext` |
 | `openalex`, `arxiv`, `crossref` | Scholarly sources in one record format - [academic](handlers/academic.md) | `<type>/search` | `openalex/work`, `arxiv/paper`, `arxiv/pdf`, `crossref/work` |
 | `academic` | One search across the sources (merged); a publication looked up and checked - [academic](handlers/academic.md) | `academic/search` | `academic/lookup` |

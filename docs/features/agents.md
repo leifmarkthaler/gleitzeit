@@ -11,7 +11,7 @@ nothing about how runs run changes.
 ```yaml
 # gleitzeit.yaml - these are the defaults; a key given replaces its default
 agents:
-  methods: [ollama/generate, ollama/chat, openai/chat, vllm/chat, vllm/completions]
+  methods: [ollama/generate, ollama/chat, openai/chat, vllm/chat, vllm/completions, kev/decide, kev/permute]
   programs: [claude, codex, gemini, llm, aichat, aider, goose, opencode, cursor-agent, ollama]
   names: []          # glob patterns over task names, e.g. ["agent*", "*-reviewer"]
 ```
@@ -27,8 +27,10 @@ agents:
 ## What is shown
 
 Per agent: how it was found, the model (a model task's `model`; for a
-program its `--model` / `-m`), status, duration, tokens where the provider
-reports them (Ollama, OpenAI-compatible), the prompt - or the conversation
+program its `--model` / `-m`; for Kev the checkpoint that answered), status,
+duration, tokens where the provider reports them (Ollama, OpenAI-compatible,
+Kev), the prompt (for Kev: the text it read, then each question with its
+options; the answer is the choices with their probabilities) - or the conversation
 (`messages`), system prompt, the tools offered - the tool calls the model asked
 for, the answer (the same view as a result: text / tree, copy, open), stderr
 and the exit code of a program, where it sits (a map's item, a loop's round),

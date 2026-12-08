@@ -17,11 +17,12 @@ from .builder import map_ as map  # gz.map(fn, items) - like Python's map; impor
 from .builder import all_ as all  # gz.all(*results) - shadows the builtin only as gleitzeit.all
 from .builder import first, quorum, approval, when, agent, tool_specs
 from .builder import pubmed  # gz.pubmed.search / fulltext / summary / abstract
+from .builder import kev  # gz.kev.decide / permute / models
 from .builder import openalex, arxiv, crossref, academic  # scholarly sources, academic search across them
 
 __all__ = [
     "task", "workflow", "shell", "http", "ollama", "embed", "openai", "repair_json", "validate_json", "python", "custom", "map", "loop",
-    "first", "quorum", "all", "approval", "when", "agent", "tool_specs", "pubmed", "openalex", "arxiv", "crossref", "academic",
+    "first", "quorum", "all", "approval", "when", "agent", "tool_specs", "pubmed", "kev", "openalex", "arxiv", "crossref", "academic",
     "item", "item_index", "iteration",
     "run_file", "run_file_async", "Run", "DefinitionError", "TaskFailed",
     "BaseWorker",

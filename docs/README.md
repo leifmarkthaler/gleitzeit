@@ -62,6 +62,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [handlers/validation.md](handlers/validation.md) - `type: validation`: checks, skip, assert, gate
 - [handlers/json.md](handlers/json.md) - `type: json`: JSON tools - repairing almost-valid JSON, checking JSON against a schema
 - [handlers/academic.md](handlers/academic.md) - `type: openalex`, `arxiv`, `crossref`: scholarly sources in one record format; `type: academic`: one search across them and PubMed (merged, a failing source recorded), publications looked up and checked (DOI first, then the title)
+- [handlers/kev.md](handlers/kev.md) - `type: kev`: Kev, a decision model - typed questions about a text, answers with calibrated probabilities; its own server, a concurrency limit, Kev tasks as agents
 - [handlers/pubmed.md](handlers/pubmed.md) - `type: pubmed`: PubMed and PMC - search, summaries, abstracts, open-access full texts as files of the run; NCBI's rate limit, an optional API key
 
 ## Internals

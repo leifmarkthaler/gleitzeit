@@ -192,7 +192,7 @@ process if so. Then:
 - `signal/send` and `signal/broadcast`: delivered through core/signals.py.
 
 Handlers live in src/gleitzeit/handlers/: python, shell, http, ollama, vllm,
-openai, json, file, validation, timer, signal, and the research sources
+openai, kev, json, file, validation, timer, signal, and the research sources
 pubmed, openalex, arxiv, crossref, academic (see the handler docs, e.g.
 [python](handlers/python.md)).
 
@@ -458,7 +458,7 @@ All paths under src/gleitzeit/.
 | core/circuit_breaker.py | the circuit breaker of model handlers |
 | core/worker_registry.py, core/worker_commands.py | registry, worker ids, commands |
 | core/redis_persistence.py, core/api_token.py | durability check, API token |
-| handlers/ | python, shell, http, ollama, vllm, openai, json, file, validation, timer, signal, pubmed, openalex / arxiv / crossref (scholarly.py), academic |
+| handlers/ | python, shell, http, ollama, vllm, openai, kev, json, file, validation, timer, signal, pubmed, openalex / arxiv / crossref (scholarly.py), academic |
 | api/ | FastAPI app and routes |
 | ui/ | the web UI |
 | builder.py | the Python API (`@gz.workflow`) |

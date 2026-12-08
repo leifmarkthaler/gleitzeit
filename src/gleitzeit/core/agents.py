@@ -7,7 +7,7 @@ What counts as an agent - rules, configurable in gleitzeit.yaml (`agents:`),
 these the defaults:
 
     agents:
-      methods: [ollama/generate, ollama/chat, openai/chat, vllm/chat, vllm/completions]
+      methods: [ollama/generate, ollama/chat, openai/chat, vllm/chat, vllm/completions, kev/decide, kev/permute]
       programs: [claude, codex, gemini, llm, aichat, aider, goose, opencode, cursor-agent, ollama]
       names: []            # glob patterns over task names, e.g. ["agent*", "*-reviewer"]
 
@@ -34,7 +34,8 @@ from typing import Any, Dict, List, Optional
 from . import run_times
 
 DEFAULT_RULES = {
-    "methods": ["ollama/generate", "ollama/chat", "openai/chat", "vllm/chat", "vllm/completions"],
+    "methods": ["ollama/generate", "ollama/chat", "openai/chat", "vllm/chat", "vllm/completions",
+                "kev/decide", "kev/permute"],
     "programs": ["claude", "codex", "gemini", "llm", "aichat", "aider", "goose", "opencode", "cursor-agent", "ollama"],
     "names": [],
 }
@@ -100,6 +101,8 @@ MODEL_TYPES = ("ollama", "openai", "vllm")       # an archive summary from befor
 def model_of(node: Dict[str, Any]) -> Optional[str]:
     """The model a task names: a model task's `model`, a program's --model / -m."""
     params = node.get("params") or {}
+    if str(node.get("method") or "").startswith("kev/"):
+        return None                  # "kev-latest" says nothing - the result names the checkpoint that answered
     if params.get("model"):
         return str(params["model"])
     if node.get("method") == "shell/exec":
@@ -146,6 +149,23 @@ def node_from_summary(task: Dict[str, Any]) -> Dict[str, Any]:
     if task.get("model"):
         params["model"] = task["model"]
     return {"method": method or "", "type": task.get("type"), "params": params}
+
+
+def _kev_prompt(state: Any, questions: Dict[str, Any]) -> str:
+    """What a Kev task was asked: the text it read, then each question with its options."""
+    text = state if isinstance(state, str) else json.dumps(state, ensure_ascii=False, indent=2, default=str)
+    lines = [text, ""]
+    for qid, q in questions.items():
+        q = q if isinstance(q, dict) else {}
+        instructions = q.get("instructions")
+        instructions = instructions if isinstance(instructions, str) else json.dumps(instructions, ensure_ascii=False)
+        lines.append(f"[{qid}] ({q.get('type')}) {instructions or ''}".rstrip())
+        criteria = q.get("criteria")
+        if isinstance(criteria, dict):
+            lines += [f"    - {k}: {v}" if v else f"    - {k}" for k, v in criteria.items()]
+        elif isinstance(criteria, list):
+            lines += [f"    {i}. {v}" for i, v in enumerate(criteria)]
+    return "\n".join(lines)
 
 
 def _cut(text: Any, limit: int = TEXT_CHARS) -> Dict[str, Any]:
@@ -263,6 +283,8 @@ async def agents_of(manifest: Dict[str, Any], reader=None, archive=None, summary
             inputs = inputs or {}
             if node.get("method") == "shell/exec":
                 agent["prompt"] = _cut(await value_of(_shell_prompt(inputs)))
+            elif str(node.get("method") or "").startswith("kev/"):
+                agent["prompt"] = _cut(_kev_prompt(await value_of(inputs.get("state", "")), inputs.get("questions") or {}))
             elif inputs.get("messages"):
                 agent["messages"] = [{"role": m.get("role"), "content": _cut(await value_of(m.get("content")))}
                                      for m in inputs["messages"] if isinstance(m, dict)]

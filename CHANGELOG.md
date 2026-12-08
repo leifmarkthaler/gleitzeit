@@ -2,6 +2,19 @@
 
 ## 0.5.1 (in progress)
 
+### Added
+
+- **Kev handler** (`type: kev`, `gz.kev.decide` / `.permute` / `.models`,
+  docs/handlers/kev.md): [Kev](https://github.com/jaredpalmer/kev), a
+  decision model - typed questions about a text (choice, yes/no, ordered
+  levels), each answer with calibrated probabilities - on its own server.
+  Every result names the checkpoint that answered and its calibration;
+  `max_concurrent` limits the requests the server gets across all workers
+  (a 4B model with many at once outgrew a 16 GB laptop); a request is checked
+  before it is sent; a key comes from `KEV_API_KEY` / `api_key_file`, never a
+  task. Kev tasks are agents: the Agents tab shows the text and questions,
+  the answers with probabilities, tokens.
+
 ### Fixed
 
 - A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
