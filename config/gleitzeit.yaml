@@ -6,6 +6,20 @@ redis:
   single_node:
     host: localhost
     port: 6379
+  # The Redis monitor (docs/features/monitoring.md): looks at Redis and the
+  # work queues every interval, keeps the samples (System -> Storage, /metrics)
+  # and logs conditions when they start and end (component "redis")
+  monitoring:
+    enabled: true
+    interval_seconds: 30
+    keep_hours: 48
+    limits:
+      memory_warning: 0.80              # of maxmemory
+      memory_error: 0.95
+      unbounded_memory_bytes: 2147483648   # no maxmemory and more than this used (2 GB)
+      latency_ms: 100                   # a PING's round trip
+      lag: 1000                         # queue entries waiting for a worker
+      pending_age_s: 1800               # an entry delivered and not acknowledged this long
 
 # Handler Configuration Section
 handlers:

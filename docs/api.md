@@ -94,8 +94,10 @@ Tasks are addressed by their internal `task_id` (from
 | `GET /system/status` | Overall status. |
 | `GET /system/metrics` | Run and task counts, worker and queue figures, `history_backup` (commits waiting for backup). |
 | `GET /system/metrics/workflows`, `GET /system/metrics/tasks` | Counts by status (and by task type). |
-| `GET /system/queues` | Length of every work stream. |
+| `GET /system/queues` | `queues`: every work stream's length over all shards (processed entries are kept for a day). `groups`: per stream and consumer group, `lag` (entries waiting for a worker), `pending` (delivered, not acknowledged), `oldest_pending_s`. |
+| `GET /system/redis` | Redis's health: `now` (a live sample: latency, memory, clients, persistence, the queues), `conditions` active now, `monitor` (running, last sample), `history` of the last `hours` (default 48). See [features/monitoring.md](features/monitoring.md). |
 | `GET /system/redis/info` | Redis server information. |
+| `GET /metrics` | Prometheus text format: Redis, the queues, runs by status, workers, log lines, active conditions ([monitoring](features/monitoring.md)). |
 | `GET /system/resources` | CPU, memory and disk of the API host. |
 | `GET /system/config` | The configuration, without secrets. |
 | `GET /system/overview` | Reachable: Redis (where), the archive (folder or S3: endpoint, bucket - no keys), the Ollama endpoint and its models; the version |

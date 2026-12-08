@@ -30,9 +30,34 @@
   (`file_keep`) - a developer's `logs/` held 4,428 files.
 - The `logging` section of gleitzeit.yaml is read once per process (it was
   read again for every log line).
+- An optional process that fails to start (the Redis monitor, the Loki
+  exporter) is reported and the server runs on. A failed start stopped
+  every service.
 
 ### Added
 
+- **Redis monitoring** (docs/features/monitoring.md), on by default:
+  - **What it looks at:** every 30 s, Redis itself (latency, memory against
+    its limit and eviction policy, evictions, refused connections,
+    persistence, clients, throughput) and Gleitzeit's queues in it. For every
+    work stream and consumer group over all shards: the lag, the pending
+    entries and the oldest pending one.
+  - **Conditions are logged** (component `redis`) when they start and end:
+    memory near its limit or unbounded, an evicting policy, evictions, slow
+    answers, a failing save, refused connections, a queue backing up, an
+    entry stuck. An outage is recorded when Redis is back.
+  - **Where to see it:** samples are kept for 48 h. The UI shows them
+    (System, then Storage, then Redis health: conditions, queues, charts of
+    memory, backlog and latency), as do `GET /system/redis` and `GET /metrics`.
+  - **The old monitor** stored a Python repr, searched for streams with the
+    wrong pattern and was off.
+- **`/metrics` is Prometheus text**: Redis, the queues (lag, pending, oldest
+  pending per stream and group), runs by status, workers, log lines, active
+  conditions. It returned the log counts only, as a JSON string Prometheus
+  could not parse.
+- `GET /system/queues` also answers each consumer group's lag and pending
+  entries (`groups`), not only the streams' lengths (which count processed
+  entries for a day); `queues` is now per stream over all shards.
 - `gleitzeit clean --old-redis-logs` removes the log keys of 0.5.2 and before
   (they also expire within 48 hours by themselves).
 

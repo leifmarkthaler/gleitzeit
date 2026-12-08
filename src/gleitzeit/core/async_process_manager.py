@@ -862,15 +862,15 @@ class AsyncServiceManager:
     async def start_redis_monitor(self, monitor_config: dict):
         """Start the Redis monitor worker as a standalone process"""
         redis_url = self.redis_url       # the Redis serve uses (--redis-url / REDIS_URL)
-        check_interval = monitor_config.get('check_interval', 10)
-        retention = monitor_config.get('retention_seconds', 3600)
-
-        command = [
-            sys.executable, "-m", "gleitzeit.workers.redis_monitor_worker",
-            "--redis-url", redis_url,
-            "--check-interval", str(check_interval),
-            "--retention", str(retention)
-        ]
+        # interval and history from redis.monitoring (the monitor reads the file;
+        # given here only when set)
+        command = [sys.executable, "-m", "gleitzeit.workers.redis_monitor_worker", "--redis-url", str(redis_url),
+                   "--config", str(self.config_file)]
+        interval = monitor_config.get('interval_seconds') or monitor_config.get('check_interval')
+        if interval:
+            command += ["--interval", str(interval)]
+        if monitor_config.get('keep_hours'):
+            command += ["--keep-hours", str(monitor_config['keep_hours'])]
 
         logger.info(f"Starting redis_monitor: {' '.join(command)}")
 
@@ -1040,18 +1040,26 @@ class AsyncServiceManager:
         # Start Loki exporter if enabled (still separate - not a worker)
         logging_config = self.config_manager.get_value('logging') or {}
         loki_config = logging_config.get('loki', {})
+        # optional processes: one that fails to start is reported, it does not
+        # stop the server (a bad argument to the Redis monitor stopped it all)
         if loki_config.get('enabled', False):
             logger.info("🚀 Starting Loki exporter...")
-            await self.start_loki_exporter(loki_config)
+            try:
+                await self.start_loki_exporter(loki_config)
+            except Exception as e:
+                logger.error(f"The Loki exporter did not start: {e}", exc_info=True)
         else:
             logger.info(f"Loki exporter not enabled (config: {loki_config})")
 
-        # Start Redis monitor if enabled (standalone process)
+        # The Redis monitor (standalone process; on unless redis.monitoring.enabled is false)
         redis_config = self.config_manager.get_value('redis') or {}
-        monitor_config = redis_config.get('monitoring', {})
-        if monitor_config.get('enabled', False):
+        monitor_config = redis_config.get('monitoring') or {}
+        if monitor_config.get('enabled', True):
             logger.info("🚀 Starting Redis monitor...")
-            await self.start_redis_monitor(monitor_config)
+            try:
+                await self.start_redis_monitor(monitor_config)
+            except Exception as e:
+                logger.error(f"The Redis monitor did not start: {e}", exc_info=True)
         else:
             logger.info(f"Redis monitor not enabled (config: {monitor_config})")
 

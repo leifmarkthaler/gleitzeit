@@ -210,33 +210,37 @@ async def get_redis_info(
 
 
 @router.get("/queues")
-async def get_queue_depths(
-    redis: aioredis.Redis = Depends(get_redis)
-):
-    """Get queue depths for all streams"""
+async def get_queue_depths(redis: aioredis.Redis = Depends(get_redis)):
+    """Gleitzeit's work streams, per consumer group over all shards: `lag`
+    (entries not delivered yet - waiting for a worker), `pending` (delivered,
+    not acknowledged), `oldest_pending_s`, and the stream's `length` (processed
+    entries are kept for a day, so the length alone says little - it was all
+    this answered before)."""
+    from ...core import redis_health
+    rows = await redis_health.queues(redis)
+    lengths = {}
+    for r in rows:
+        lengths[r["stream"]] = r["length"]
+    # `queues` as before ({stream: length} - now per stream over all shards),
+    # the consumer groups' lag and pending in `groups`
+    return {"queues": lengths, "groups": rows,
+            "waiting": sum(r["lag"] or 0 for r in rows), "pending": sum(r["pending"] for r in rows)}
 
-    # Define known stream patterns
-    stream_patterns = [
-        "workflow:*",
-        "task:*",
-        "handler:*"
-    ]
 
-    queues = {}
-
-    for pattern in stream_patterns:
-        async for key in redis.scan_iter(match=f"{{shard:*}}:{pattern}".encode(), count=200):
-            try:
-                length = await redis.xlen(key)
-                queues[key.decode()] = length
-            except Exception:
-                continue
-
-    return {
-        "queues": queues,
-        "total_queues": len(queues),
-        "total_messages": sum(queues.values())
-    }
+@router.get("/redis")
+async def get_redis_health(redis: aioredis.Redis = Depends(get_redis), hours: float = 48):
+    """Redis's health now (a live sample: memory, latency, clients, persistence,
+    the queues), the conditions active now and the monitor's history of the
+    last `hours` (docs/features/monitoring.md)."""
+    import time as _time
+    from ...core import redis_health
+    now = await redis_health.sample(redis)
+    latest = await redis_health.latest(redis, max_age_s=600)
+    return {"now": now, "conditions": await redis_health.alerts(redis),
+            "assessment": redis_health.assess(now),
+            "monitor": {"running": latest is not None,
+                        "last_sample_age_s": round(_time.time() - latest["ts"] / 1000, 1) if latest else None},
+            "history": await redis_health.history(redis, since_ms=int((_time.time() - hours * 3600) * 1000))}
 
 
 @router.get("/logs/errors")

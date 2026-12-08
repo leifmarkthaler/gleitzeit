@@ -176,7 +176,7 @@ class StatelessLogService:
         keep = retention(stream)
         num_shards = _sharding().num_shards
         keys = [level_key(shard, stream)] + ([run_key(workflow_id)] if workflow_id else [])
-        fields = [b"log_id", log_id, b"level", entry["level"], b"component", component,
+        fields = [b"log_id", log_id, b"ts", str(timestamp), b"level", entry["level"], b"component", component,
                   b"workflow_id", workflow_id or "", b"task_id", task_id or "",
                   b"data", json.dumps(entry, default=str)]
         await redis.eval(_WRITE, len(keys), *keys,
@@ -255,7 +255,8 @@ class StatelessLogService:
             upper = "(" + _text(batch[-1][0])           # exclusive: the next page (Redis >= 6.2)
 
     @staticmethod
-    def _filter(level: str, workflow_id: Optional[str], component: Optional[str]):
+    def _filter(level: str, workflow_id: Optional[str], component: Optional[str],
+                start_time: Optional[int] = None, end_time: Optional[int] = None):
         levels = {"ERROR", "CRITICAL"} if _stream_level(level) == "error" else {level.upper()}
         wf = (workflow_id or "").encode()
         comp = (component or "").encode()
@@ -265,12 +266,24 @@ class StatelessLogService:
                 return False
             if component and fields.get(b"component") != comp:
                 return False
+            if start_time or end_time:
+                # the line's own time (its writer's clock) decides - the stream id is
+                # Redis's clock at the write, a few ms later under load
+                ts = int(_text(fields.get(b"ts") or b"0") or 0) or int(_entry(fields).get("timestamp") or 0)
+                if (start_time and ts < start_time) or (end_time and ts > end_time):
+                    return False
             return _text(fields.get(b"level", b"")) in levels
         return want
 
+    CLOCK_MARGIN_MS = 5000      # stream ids vs. the writers' clocks
+
     @staticmethod
     def _range(start_time: Optional[int], end_time: Optional[int]) -> Tuple[str, str]:
-        return (str(int(start_time)) if start_time else "-"), (str(int(end_time)) if end_time else "+")
+        """The stream-id range to read: the times, widened by CLOCK_MARGIN_MS
+        (the exact cut is the line's own time - _filter)."""
+        m = StatelessLogService.CLOCK_MARGIN_MS
+        return (str(max(0, int(start_time) - m)) if start_time else "-"), \
+               (str(int(end_time) + m) if end_time else "+")
 
     @staticmethod
     async def query_logs(redis, level: str = "INFO", workflow_id: Optional[str] = None,
@@ -280,7 +293,7 @@ class StatelessLogService:
         or all (the shards' level streams, merged by time). Times in ms."""
         import asyncio
         start, end = StatelessLogService._range(start_time, end_time)
-        want = StatelessLogService._filter(level, workflow_id, component)
+        want = StatelessLogService._filter(level, workflow_id, component, start_time, end_time)
         needed = offset + limit
         if workflow_id:
             found = await StatelessLogService._scan(redis, run_key(workflow_id), start, end, want, needed)
@@ -289,7 +302,8 @@ class StatelessLogService:
                 StatelessLogService._scan(redis, level_key(s, level), start, end, want, needed)
                 for s in range(_sharding().num_shards)))
             found = [e for shard_entries in per_shard for e in shard_entries]
-            found.sort(key=lambda e: tuple(int(x) for x in _text(e[0]).split("-")), reverse=True)
+            found.sort(key=lambda e: (int(_text(e[1].get(b"ts") or b"0") or 0),
+                                      tuple(int(x) for x in _text(e[0]).split("-"))), reverse=True)
         return [_entry(fields) for _, fields in found[offset:offset + limit]]
 
     @staticmethod
@@ -304,7 +318,7 @@ class StatelessLogService:
             lengths = [await redis.xlen(level_key(s, level).encode()) for s in range(_sharding().num_shards)]
             return sum(lengths)
         start, end = StatelessLogService._range(start_time, end_time)
-        want = StatelessLogService._filter(level, workflow_id, component)
+        want = StatelessLogService._filter(level, workflow_id, component, start_time, end_time)
         if workflow_id:
             return len(await StatelessLogService._scan(redis, run_key(workflow_id), start, end, want, None))
         total = 0

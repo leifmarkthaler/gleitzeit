@@ -333,6 +333,12 @@ async def api_system_storage():
     return await _forward_get("/system/storage")
 
 
+@app.get("/api/system/redis")
+async def api_system_redis():
+    """Redis's health: now, the active conditions, the monitor's history"""
+    return await _forward_get("/system/redis")
+
+
 @app.get("/api/system/workers-view")
 async def api_system_workers_view():
     """The registered workers with their process - running here or gone, CPU,

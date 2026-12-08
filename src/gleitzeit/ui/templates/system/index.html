@@ -30,6 +30,13 @@
 .sy-dot.ok { background: #22c55e; }
 .sy-dot.bad { background: #ef4444; }
 .sy-dot.off { background: #cbd5e1; }
+.sy-dot.warn { background: #f59e0b; }
+.sy-sparks { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0.75rem 0; color: var(--accent, #3b82f6); }
+.sy-spark { display: flex; flex-direction: column; gap: 0.2rem; }
+.sy-queues { margin: 0.5rem 0 1rem; font-size: 0.88rem; }
+.sy-queues summary { cursor: pointer; color: var(--text-secondary); }
+.sy-table { border-collapse: collapse; margin-top: 0.5rem; }
+.sy-table th, .sy-table td { text-align: left; padding: 0.2rem 0.9rem 0.2rem 0; border-bottom: 1px solid var(--border, #e5e7eb); }
 .sy-sub { color: var(--text-secondary); font-size: 0.8rem; }
 .sy-lines { display: grid; grid-template-columns: 9rem 1fr; gap: 0.45rem 1rem; font-size: 0.92rem; margin: 0; }
 .sy-lines dt { color: var(--text-secondary); }
@@ -138,11 +145,40 @@ document.getElementById('sy-workers').addEventListener('click', event => {
     renderWorkers();
 });
 
+// ---- Redis health (GET /system/redis: now, conditions, the monitor's history)
+function spark(points, key, label, fmt) {
+    const vals = points.map(p => p[key]).filter(v => v != null);
+    if (vals.length < 2) return '';
+    const w = 260, h = 40, max = Math.max(...vals, 1e-9), min = Math.min(...vals, 0);
+    const xy = vals.map((v, i) => `${(i / (vals.length - 1) * w).toFixed(1)},${(h - 2 - (v - min) / (max - min || 1) * (h - 4)).toFixed(1)}`);
+    return `<div class="sy-spark"><span class="sy-sub">${label} - now ${fmt(vals[vals.length - 1])}, highest ${fmt(max)}</span>
+        <svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" role="img" aria-label="${label}"><polyline fill="none" stroke="currentColor" stroke-width="1.5" points="${xy.join(' ')}"/></svg></div>`;
+}
+
+function redisHealth(hd) {
+    if (!hd || hd.error) return `<h3 class="sy-h">Redis health</h3><p class="sy-bad">${esc((hd && hd.error) || 'not available')}</p>`;
+    const n = hd.now, conds = Object.entries(hd.conditions || {}), hist = hd.history || [];
+    let out = `<h3 class="sy-h">Redis health</h3><dl class="sy-lines">
+        <dt>Conditions</dt><dd>${conds.length ? conds.map(([k, c]) => `<div><span class="sy-dot ${c.level === 'ERROR' ? 'bad' : 'warn'}"></span> ${esc(c.message)} <span class="sy-sub">since ${esc(c.since || '')}</span></div>`).join('')
+            : '<span class="sy-dot ok"></span> none'}</dd>
+        <dt>Answers</dt><dd class="sy-num">${(hist.length && hd.monitor.running ? hist[hist.length - 1].latency_ms : n.latency_ms).toFixed(1)} ms · ${(n.redis.ops_per_sec || 0).toLocaleString()} commands/s · ${n.redis.clients} clients · ${(n.redis.evicted_keys || 0).toLocaleString()} keys evicted ever</dd>
+        <dt>Queues</dt><dd class="sy-num">${(n.totals.lag || 0).toLocaleString()} waiting for a worker · ${(n.totals.pending || 0).toLocaleString()} being worked on${n.totals.oldest_pending_s != null ? ` (oldest ${seconds(n.totals.oldest_pending_s)})` : ''}</dd>
+        <dt>Monitor</dt><dd>${hd.monitor.running ? `looked ${seconds(hd.monitor.last_sample_age_s)} ago · ${hist.length} samples kept` : '<span class="sy-bad">not running</span> <span class="sy-sub">(redis.monitoring.enabled) - no history, conditions not logged</span>'}</dd></dl>`;
+    if (hist.length > 1) out += `<div class="sy-sparks">${spark(hist, 'used_memory', 'Memory', fmtBytes)}${spark(hist, 'lag', 'Waiting for a worker', v => v.toLocaleString())}${spark(hist, 'latency_ms', 'Latency', v => `${v.toFixed(1)} ms`)}</div>`;
+    const busy = (n.queues || []).filter(q => q.lag || q.pending);
+    out += `<details class="sy-queues"><summary>${(n.queues || []).length} queues${busy.length ? ` · ${busy.length} with work` : ' · all idle'}</summary>
+        <table class="sy-table"><thead><tr><th>Stream</th><th>Group</th><th>Waiting</th><th>Being worked on</th><th>Oldest</th><th>Kept</th></tr></thead><tbody>
+        ${(n.queues || []).map(q => `<tr><td>${esc(q.stream)}</td><td>${esc(q.group)}</td><td class="sy-num">${q.lag == null ? '?' : q.lag.toLocaleString()}</td><td class="sy-num">${q.pending.toLocaleString()}</td><td class="sy-num">${q.oldest_pending_s == null ? '' : seconds(q.oldest_pending_s)}</td><td class="sy-num">${q.length.toLocaleString()}</td></tr>`).join('')}
+        </tbody></table></details>`;
+    return out;
+}
+
 // ---- Storage: Redis, the archive (folder or S3) and the files of runs
 async function loadStorage() {
     const panel = document.getElementById('sy-storage');
     panel.innerHTML = '<p class="rd-muted">Counting the archive…</p>';
-    const d = await getJson('/api/system/storage');
+    const [d, health] = await Promise.all([getJson('/api/system/storage'),
+                                           getJson('/api/system/redis').catch(e => ({error: e.message}))]);
     const r = d.redis, a = d.archive, f = d.files || {};
     const p = r.persistence || {};
     const saved = p.rdb_last_save ? new Date(p.rdb_last_save * 1000) : null;
@@ -157,6 +193,7 @@ async function loadStorage() {
         <dt>Persistence</dt><dd>${saved ? `saved ${agoSpan(saved.toISOString().replace('Z', ''))}` : 'never saved'}${p.rdb_last_status && p.rdb_last_status !== 'ok' ? ` <span class="sy-bad">(last save: ${esc(p.rdb_last_status)})</span>` : ''}
             · ${(p.rdb_changes_since || 0).toLocaleString()} changes since · append-only file ${p.aof ? 'on' : 'off'}</dd>
         <dt>Runs</dt><dd class="sy-num">${a.runs.in_redis.toLocaleString()} in Redis</dd></dl>`;
+    html += redisHealth(health);
     html += `<h3 class="sy-h">Archive</h3>`;
     if (!a.enabled) html += '<p class="rd-muted">Off - finished runs stay in Redis (gleitzeit.yaml, <code>archive.enabled</code>).</p>';
     else html += `<dl class="sy-lines">

@@ -176,6 +176,13 @@ How logs are stored: [features/logs.md](features/logs.md).
 
 ## redis
 
+| Key | Default | |
+|---|---|---|
+| `monitoring.enabled` | `true` | run the Redis monitor ([features/monitoring.md](features/monitoring.md)) |
+| `monitoring.interval_seconds` | 30 | how often it looks |
+| `monitoring.keep_hours` | 48 | how long its samples are kept |
+| `monitoring.limits.*` | see the file | when a condition starts: `memory_warning` 0.80 / `memory_error` 0.95 of `maxmemory`, `unbounded_memory_bytes` (no limit and more used), `latency_ms` 100, `lag` 1000, `pending_age_s` 1800 |
+
 `serve` and its workers connect to the Redis given by `--redis-url` or
 `REDIS_URL` (default `redis://localhost:6379`), with all of that URL: user and
 password (`redis://user:password@host:6379`), database (`.../2`) and TLS
