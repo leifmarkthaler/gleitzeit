@@ -81,15 +81,19 @@ class TestBug1_CorrectKeyPatterns:
         workflow_id = "wf-123"
         shard = 0
 
-        worker.redis.hget = AsyncMock(return_value=b'2025-10-12T10:00:00')
+        worker.redis.hmget = AsyncMock(return_value=[b'2025-10-12T10:00:00', None, None, None, None])
+        worker.redis.xrevrange = AsyncMock(return_value=[])
 
-        await worker.get_last_workflow_activity(workflow_id, shard)
+        found = await worker.get_last_workflow_activity(workflow_id, shard)
 
+        # the state's times and the newest entry of the run's event stream
+        # (updated_at alone: most runs have none - they were never checked)
         expected_key = default_sharding.get_workflow_key("state", workflow_id)
-        worker.redis.hget.assert_called_once_with(
-            expected_key.encode(),
-            b'updated_at'
-        )
+        assert worker.redis.hmget.call_args[0][0] == expected_key.encode()
+        assert b'updated_at' in worker.redis.hmget.call_args[0][1]
+        events_key = f"{{shard:{default_sharding.get_shard(workflow_id)}}}:events:{workflow_id}".encode()
+        assert worker.redis.xrevrange.call_args[0][0] == events_key
+        assert found == datetime(2025, 10, 12, 10, 0)
 
 
 class TestBug13_TaskKeyHelper:
@@ -231,11 +235,18 @@ class TestBug3_ZombieDetection:
             b'updated_at': datetime.utcnow().isoformat().encode()
         }
 
-        worker.redis.hget = AsyncMock(return_value=workflow[b'updated_at'])
+        worker.redis.hmget = AsyncMock(return_value=[workflow[b'updated_at'], None, None, None, None])
+        worker.redis.xrevrange = AsyncMock(return_value=[])
+        from gleitzeit.core import run_progress
+        run_progress_collectors = run_progress.collectors_waiting
+        run_progress.collectors_waiting = AsyncMock(return_value=0)
 
-        inconsistencies = await worker.check_workflow_consistency(
-            workflow_id, workflow, shard
-        )
+        try:
+            inconsistencies = await worker.check_workflow_consistency(
+                workflow_id, workflow, shard
+            )
+        finally:
+            run_progress.collectors_waiting = run_progress_collectors
 
         # Should NOT be marked as zombie
         assert not any('zombie_workflow' in i for i in inconsistencies)
@@ -263,11 +274,18 @@ class TestBug3_ZombieDetection:
             b'updated_at': old_iso.encode()
         }
 
-        worker.redis.hget = AsyncMock(return_value=workflow[b'updated_at'])
+        worker.redis.hmget = AsyncMock(return_value=[workflow[b'updated_at'], None, None, None, None])
+        worker.redis.xrevrange = AsyncMock(return_value=[])
+        from gleitzeit.core import run_progress
+        run_progress_collectors = run_progress.collectors_waiting
+        run_progress.collectors_waiting = AsyncMock(return_value=0)
 
-        inconsistencies = await worker.check_workflow_consistency(
-            workflow_id, workflow, shard
-        )
+        try:
+            inconsistencies = await worker.check_workflow_consistency(
+                workflow_id, workflow, shard
+            )
+        finally:
+            run_progress.collectors_waiting = run_progress_collectors
 
         # SHOULD be marked as zombie
         assert any('zombie_workflow' in i for i in inconsistencies)

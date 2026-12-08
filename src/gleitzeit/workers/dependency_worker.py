@@ -88,7 +88,10 @@ redis.call('XADD', KEYS[4], '*', unpack(ARGV, 4 + 2 * n))
 return 1
 """
 
+# -1: the run is gone (deleted or archived): nothing is counted - incrementing
+# would make its state again, a run that looked live with only counters in it
 _COUNT_COMPLETION = """
+if redis.call('EXISTS', KEYS[2]) == 0 then return -1 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], 'completed_tasks', 1)
 local status = redis.call('HGET', KEYS[2], 'status')
@@ -96,6 +99,20 @@ for i = 3, #ARGV do
     if status == ARGV[i] then return 1 end
 end
 redis.call('HINCRBY', KEYS[2], ARGV[2], -1)
+return 1
+"""
+
+
+# A run's in-progress status, changed only if it is still the one it was read
+# as and the run is not paused - a cancel (or any final status) written in
+# between used to be overwritten: a cancelled run became "waiting" again.
+# KEYS: state, the old status index, the new one. ARGV: expected, new, run id, score.
+_TRANSITION = """
+if redis.call('HGET', KEYS[1], 'status') ~= ARGV[1] then return 0 end
+if redis.call('HEXISTS', KEYS[1], 'paused_at') == 1 then return 0 end
+redis.call('HSET', KEYS[1], 'status', ARGV[2])
+redis.call('ZREM', KEYS[2], ARGV[3])
+redis.call('ZADD', KEYS[3], ARGV[4], ARGV[3])
 return 1
 """
 
@@ -506,6 +523,9 @@ class DependencyWorker(BaseWorker):
             default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
             default_sharding.get_workflow_key("state", workflow_id).encode(),
             task_id.encode(), counter, *[s.encode() for s in TERMINAL_WORKFLOW_STATUSES])
+        if first == -1:
+            logger.info(f"Task {task_id} completed for {workflow_id}, which is gone (deleted or archived) - ignored")
+            return
         if not first:
             # counted before - but its dependents may not have been released
             # (handled again below: deciding a dependent is idempotent - one
@@ -1480,31 +1500,19 @@ class DependencyWorker(BaseWorker):
             # Compute workflow status from actual task states
             new_status, task_counts = await self.compute_workflow_status(workflow_id)
 
-            # Update status if it changed
+            # Update status if it changed - only if it is still what was read (one script)
             if new_status is not None and new_status != current_status:
                 shard = default_sharding.get_shard(workflow_id)
-                logger.info(
-                    f"Transitioning workflow {workflow_id} from {current_status} to {new_status} "
-                    f"(task counts: {task_counts})"
-                )
-
-                # Update workflow status
-                await self.redis.hset(
-                    state_key.encode(),
-                    b"status",
-                    new_status.encode()
-                )
-
-                # Update status indices
-                old_index = f"{{shard:{shard}}}:workflows:by_status:{current_status}"
-                new_index = f"{{shard:{shard}}}:workflows:by_status:{new_status}"
-
-                # Remove from old index and add to new index
-                await self.redis.zrem(old_index.encode(), workflow_id.encode())
-                await self.redis.zadd(
-                    new_index.encode(),
-                    {workflow_id.encode(): time.time()}
-                )
+                changed = await self.redis.eval(
+                    _TRANSITION, 3, state_key.encode(),
+                    f"{{shard:{shard}}}:workflows:by_status:{current_status}".encode(),
+                    f"{{shard:{shard}}}:workflows:by_status:{new_status}".encode(),
+                    current_status, new_status, workflow_id, time.time())
+                if changed:
+                    logger.info(f"Transitioning workflow {workflow_id} from {current_status} to {new_status} "
+                                f"(task counts: {task_counts})")
+                else:
+                    logger.info(f"Workflow {workflow_id}: status changed meanwhile - {new_status} not written")
 
         except Exception as e:
             logger.error(f"Failed to check workflow status transition for {workflow_id}: {e}")

@@ -412,14 +412,17 @@ class TestRedeliveredCompletion:
         dependents used - and is not announced again."""
         import uuid
         import redis.asyncio as aioredis
-        from conftest import REDIS_URL
+        from conftest import TEST_DB
         from gleitzeit.core.models import TaskResult, TaskStatus
         from gleitzeit.core.sharding import default_sharding as sh
 
         wf, task = f"wf-once-{uuid.uuid4().hex[:8]}", "t-1"
         worker = TaskExecutionWorker(WorkerConfig(worker_type="task_execution", worker_id="exec-1",
                                                   consumer_group="execution-group"))
-        worker.redis = aioredis.from_url(REDIS_URL)
+        # its own database: in the server's, the running DependencyWorker took the
+        # completion and made a state for this run that never existed (debris
+        # found in the server's Redis)
+        worker.redis = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")
         worker.handlers = {}
         worker.event_store = AsyncMock()
         state, stream = sh.get_task_key(task, wf).encode(), sh.get_stream_key("task:completed", wf).encode()

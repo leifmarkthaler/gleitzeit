@@ -491,9 +491,12 @@ class WorkflowReconciliationWorker(BaseWorker):
             # every task is final but the run was not finished (it used to look
             # for completed == total only: a run with skipped tasks never matched)
             inconsistencies.append(f"completion_undetected: {final}")
-        elif counts["running"] + counts["waiting"] + counts["scheduled"] == 0 and b"paused_at" not in workflow:
+        elif counts["running"] - await run_progress.collectors_waiting(self.redis, workflow_id) \
+                + counts["waiting"] + counts["scheduled"] == 0 and b"paused_at" not in workflow:
             # tasks are open but nothing runs, waits or sleeps: stuck if no activity
-            # (not a paused run: nothing starts there on purpose)
+            # (not a paused run: nothing starts there on purpose). A map or loop
+            # waiting for its tasks is not work of its own - with none of them
+            # running it waited forever ("mapping" counted as running).
             last_activity = await self.get_last_workflow_activity(workflow_id, shard)
             if last_activity:
                 idle = (datetime.utcnow() - last_activity).total_seconds()
@@ -827,17 +830,29 @@ class WorkflowReconciliationWorker(BaseWorker):
         """
         Get timestamp of last activity for a workflow.
 
-        Checks updated_at timestamp on workflow state.
+        The latest of: the state's `updated_at`, its start and resume times, and
+        the newest entry of the run's event stream. It used to be `updated_at`
+        only - which most runs do not have: the zombie check then skipped the
+        run, and a stalled run stayed "running" forever (one for 15 hours).
         """
-        # Bug #1: Use helper for workflow key
         workflow_key = default_sharding.get_workflow_key("state", workflow_id)
 
         try:
-            updated_at = await self.redis.hget(workflow_key.encode(), b'updated_at')
-            if updated_at:
-                updated_at_str = updated_at.decode() if isinstance(updated_at, bytes) else updated_at
-                return datetime.fromisoformat(updated_at_str)
-            return None
+            times = []
+            for value in await self.redis.hmget(workflow_key.encode(), [
+                    b'updated_at', b'resumed_at', b'started_at', b'loaded_at', b'submitted_at']):
+                if value:
+                    try:
+                        times.append(datetime.fromisoformat(value.decode() if isinstance(value, bytes) else value))
+                    except ValueError:
+                        pass
+            newest = await self.redis.xrevrange(
+                f"{{shard:{default_sharding.get_shard(workflow_id)}}}:events:{workflow_id}".encode(), count=1)
+            if newest:
+                entry_id = newest[0][0]
+                ms = int((entry_id.decode() if isinstance(entry_id, bytes) else entry_id).split("-")[0])
+                times.append(datetime.utcfromtimestamp(ms / 1000))
+            return max(times) if times else None
         except Exception as e:
             logger.error(f"Failed to get last activity for workflow {workflow_id}: {e}")
             return None

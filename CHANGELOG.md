@@ -36,6 +36,30 @@
 - `gleitzeit clean --old-redis-logs` removes the log keys of 0.5.2 and before
   (they also expire within 48 hours by themselves).
 
+### Fixed
+
+Runs that stayed in Redis forever, found among the leftovers of a developer's
+server and each reproduced in tests/test_stall_detection.py:
+
+- **A cancelled run became "waiting" again.** The status update read the
+  status, computed the new one and wrote it; a cancel in between was
+  overwritten (any final status could be). It now writes only if the status
+  is still the one it read, and never on a paused run (one Lua script).
+- **A stalled run was never failed.** The zombie check measured idleness by
+  the state's `updated_at` only. Most runs have none, and the check then
+  skipped the run: one stood "running" for 15 hours. Idleness is now the
+  latest of `updated_at`, the start and resume times and the newest event of
+  the run.
+- **A map stuck in "mapping"** (its DependencyWorker died during the
+  expansion) counted as running, so its run never counted as stalled. A map
+  or loop waiting for its tasks is no work of its own: with none of its tasks
+  running, the run is stalled.
+- **A completion after a run was deleted made its state again**: a run that
+  looked live, with only counters in it. The completion is now ignored.
+- A test wrote a completion into the server's Redis, where the running
+  DependencyWorker made a state for a run that never existed. It uses its
+  own test database now.
+
 ## 0.5.2 (2026-12-08)
 
 ### Added

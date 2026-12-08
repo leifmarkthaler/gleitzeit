@@ -56,6 +56,22 @@ def empty_counts() -> Dict[str, int]:
     return {c: 0 for c in CATEGORIES}
 
 
+COLLECTING = (b"mapping", b"looping")
+
+
+async def collectors_waiting(redis, workflow_id: str) -> int:
+    """Maps and loops of the run waiting for their tasks (`mapping`,
+    `looping`): counted as running by count_tasks, but no work of their own."""
+    ids = await run_graph.task_ids(redis, workflow_id)
+    if not ids:
+        return 0
+    async with redis.pipeline(transaction=False) as pipe:
+        for task_id in ids:
+            pipe.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+        statuses = await pipe.execute()
+    return sum(1 for s in statuses if s in COLLECTING)
+
+
 async def count_tasks(redis, workflow_id: str) -> Dict[str, int]:
     """The run's tasks by category, from their statuses. A task dispatched but
     without a status yet (its worker has not picked it up) counts by its type -
