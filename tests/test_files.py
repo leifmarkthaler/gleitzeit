@@ -372,7 +372,9 @@ def test_ollama_sends_the_images_with_the_prompt_or_the_last_user_message():
                     params={"model": "m", "_images": IMG, **params})
         with patch("aiohttp.ClientSession", return_value=session_cm):
             aio.run(OllamaHandler({"base_url": "http://o:11434"}).execute(task))
-        return session.post.call_args.kwargs["json"]
+        # the model call - not the provenance lookup (/api/show) that follows it
+        return next(c for c in session.post.call_args_list
+                    if str(c.args[0]).endswith(("/api/generate", "/api/chat"))).kwargs["json"]
 
     assert sent("ollama/generate", {"prompt": "What is it?"})["images"] == ["iVBORw0KGgo="]
     body = sent("ollama/chat", {"messages": [{"role": "system", "content": "Brief."},

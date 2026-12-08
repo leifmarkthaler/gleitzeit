@@ -22,6 +22,12 @@
 - The Python client takes its default API URL from `GLEITZEIT_API_URL`, as
   the CLI and the UI do (it was always `http://localhost:8000`).
 
+- Ollama generate and chat results name the model that answered and its
+  settings: `model_digest`, the `options` sent, the model's default
+  `model_parameters` (from `/api/show` - they apply where a request sets
+  nothing; a run without a temperature ran at the model's own, e.g. 1) and
+  `model_details`. Embeddings had the digest already.
+
 ### Fixed
 
 - A completion could be lost in a crash: a worker stored a task's status

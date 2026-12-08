@@ -36,6 +36,15 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
+- **A loop that hit its limit says so** - a loop with `on_limit: complete`
+  (the default) that reaches `max_iterations` completes like one whose
+  `until` was met; the run is "completed" (the loop task records
+  `until_met: false`, nothing else shows it). Found running a simulation
+  whose world had not ended (CES, 2026-12-08). Make it visible in the run's
+  status or report (e.g. completed_with_warnings), and consider configurable
+  limits: 100 iterations per loop and 200 graph commits per run are tight
+  for agent loops with a map per round (two commits a round).
+
 - **Signals sent twice after a crash** - signal/send and broadcast go out
   before the task's status is written (task execution worker); a worker that
   dies in between runs the task again and sends the signal again. Send them

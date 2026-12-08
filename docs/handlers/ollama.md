@@ -36,11 +36,19 @@ In Python: `gz.ollama(prompt, model, ...)` ([PYTHON_API.md](../PYTHON_API.md)).
 
 | Method | Required | Optional | Result |
 |---|---|---|---|
-| `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format`, `images` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` |
-| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format`, `tools`, `images` | `{response, message: {role, content}, model, created_at, ...durations and counts}` - `response` is the message's text |
+| `ollama/generate` (default) | `model`, `prompt` | `system`, `options`, `template`, `context`, `raw`, `stream`, `think`, `format`, `images` | `{response, model, created_at, total_duration, load_duration, prompt_eval_count, eval_count, eval_duration}` plus provenance (below) |
+| `ollama/chat` | `model`, `messages` | `options`, `template`, `stream`, `think`, `format`, `tools`, `images` | `{response, message: {role, content}, model, created_at, ...durations and counts}` plus provenance (below) - `response` is the message's text |
 | `ollama/embeddings` | `model`, and `input` or `prompt` | `options`, `truncate`, `keep_alive` | `input` - a text or a list of texts, one call: `{embeddings: [[...], ...], model, model_digest, dimensions}` (one vector per text, in order, normalised; `model_digest`: the exact model version, from the same Ollama - `null` when it cannot be found out). `prompt` - one text: `{embedding: [...], model}` |
 | `ollama/list_models` | - | - | the models Ollama has (a list, as Ollama's `/api/tags` returns them) |
 | `ollama/pull_model` | `model` | `stream` | `{model, status}` (with `stream: true` also `updates`) |
+
+**Provenance** - `ollama/generate` and `ollama/chat` results also say which
+model exactly answered, with which settings: `model_digest` (the model's
+version on that Ollama), `options` (what the request sent), `model_parameters`
+(the model's own defaults from `/api/show` - they apply wherever the request
+sets nothing, e.g. its temperature), `model_details` (family, size,
+quantisation). Looked up once per model and kept for five minutes; `null`
+where Ollama cannot tell - the call itself is fine either way.
 
 `ollama/generate` and `ollama/chat` also take `extract: json` and
 `invalid_json`: the JSON in the answer, checked on the server, as `json` in

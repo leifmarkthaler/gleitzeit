@@ -151,6 +151,12 @@ class OllamaHandler(BaseHandler):
                         result.setdefault('response', (result.get('message') or {}).get('content') or '')
                     else:
                         result = await self._embeddings(task)
+                if task.method in ('ollama/generate', 'ollama/chat'):
+                    # which model exactly answered, with which settings - for a
+                    # record that can be re-run: the model's digest, the options
+                    # this request sent, the model's own defaults for the rest
+                    result.update(await self._provenance(result.get('model') or task.params.get('model'),
+                                                         task.params.get('options', self.default_options)))
             elif task.method == 'ollama/list_models':
                 result = await self._list_models(task)
             elif task.method == 'ollama/pull_model':
@@ -531,6 +537,36 @@ class OllamaHandler(BaseHandler):
         return {'embeddings': embeddings, 'model': result.get('model', params['model']),
                 'model_digest': digest, 'dimensions': len(embeddings[0]) if embeddings else 0}
 
+    PROVENANCE_TTL_S = 300
+
+    async def _provenance(self, model: str, options: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """model_digest, the options sent, the model's default parameters
+        (`/api/show` - they apply where a request sets nothing) and its details
+        (family, size, quantisation). Cached per model for a few minutes; None
+        where Ollama cannot tell - the call itself succeeded either way."""
+        cache = self.__dict__.setdefault('_provenance_cache', {})
+        now = asyncio.get_event_loop().time()
+        hit = cache.get(model)
+        if hit is None or now - hit[0] > self.PROVENANCE_TTL_S:
+            info: Dict[str, Any] = {'model_digest': None, 'model_parameters': None, 'model_details': None}
+            try:
+                async with aiohttp.ClientSession() as session:
+                    info['model_digest'] = await self._model_digest(session, model, 10)
+                    async with session.post(f"{self.base_url}/api/show", json={'model': model},
+                                            timeout=aiohttp.ClientTimeout(total=10)) as response:
+                        if response.status == 200:
+                            shown = await response.json()
+                            info['model_parameters'] = _parameters(shown.get('parameters'))
+                            details = shown.get('details') or {}
+                            info['model_details'] = {k: details.get(k) for k in
+                                                     ('family', 'parameter_size', 'quantization_level', 'format')
+                                                     if details.get(k) is not None} or None
+            except Exception:                       # unknown provenance, not a failed task
+                pass
+            hit = (now, info)
+            cache[model] = hit
+        return {**hit[1], 'options': dict(options or {})}
+
     async def _model_digest(self, session, model: str, timeout) -> Optional[str]:
         """The digest of `model` on the Ollama that just embedded - the exact model
         version, so an index can tell vectors of two versions apart. None when it
@@ -634,3 +670,25 @@ class OllamaHandler(BaseHandler):
                     code=ErrorCode.CONNECTION_REFUSED,
                     data={'task_id': task.id, 'base_url': self.base_url}
                 )
+
+
+def _parameters(text: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Ollama's `parameters` (modelfile lines "temperature 0.6", "stop \"<x>\"")
+    as a dict - numbers as numbers, repeated keys as lists."""
+    if not text:
+        return None
+    out: Dict[str, Any] = {}
+    for line in str(text).splitlines():
+        key, _, value = line.strip().partition(' ')
+        if not key:
+            continue
+        value = value.strip().strip('"')
+        try:
+            value = int(value) if value.lstrip('-').isdigit() else float(value)
+        except ValueError:
+            pass
+        if key in out:
+            out[key] = (out[key] if isinstance(out[key], list) else [out[key]]) + [value]
+        else:
+            out[key] = value
+    return out
