@@ -4,15 +4,11 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Tests
 
-- **CI on GitHub (0.5.1)** - .github/workflows/ci.yml is written and was
-  rehearsed locally (the built wheel in a fresh 3.12 environment, its own
-  serve and Redis: suite and crash tests pass, apart from one test that
-  needs the server on :8000 - the planner's task code runs without the
-  test's environment). To do: push it and see it run on GitHub (3.11 and
-  3.12), then make "CI passes" a required check on the release branch (now
-  only protected against force pushes and deletion). 0.6.0 is the first Beta
-  (decided 2026-12-07): `Development Status :: 4 - Beta` in pyproject.toml
-  with that release.
+- **0.6.0 is the first Beta** (decided 2026-12-07): `Development Status :: 4 -
+  Beta` in pyproject.toml with that release. (CI runs on every push since
+  0.5.1 - .github/workflows/ci.yml; on branch 0.5.1 "test (3.11)" and
+  "test (3.12)" are required checks for pull requests, admins may push
+  directly.)
 - **Crash recovery end to end** - tests/test_crash_recovery.py (opt-in:
   `GLEITZEIT_CRASH_TESTS=1 pytest tests/test_crash_recovery.py -n0`; they
   SIGKILL workers of the running serve) covers a task worker killed mid-task
