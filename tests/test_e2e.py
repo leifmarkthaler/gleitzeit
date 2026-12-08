@@ -479,6 +479,42 @@ async def test_a_redelivered_failure_is_counted_once(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_completion_lost_in_a_crash_is_sent_again():
+    """A worker that died after storing a task's result but before sending
+    task:completed: the task is `completed` in Redis, nobody heard it, its
+    message is still pending and is delivered again. The worker used to ack
+    it without a word - the dependents never started and the run failed as a
+    zombie. Now it sends the completion again (and does not run the task)."""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.sharding import default_sharding as sh
+
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "lost-completion", "tasks": [
+            sig("first", "signal/wait", signal_name="never-sent-lost-completion", timeout=120),
+            py("after", "result = inputs['first']", deps=["first"])]})).workflow_id
+        for _ in range(120):                            # the signal task is waiting
+            first = (await _tasks(c, wf)).get("first") or {}
+            if first.get("status") == "waiting":
+                break
+            await asyncio.sleep(0.25)
+        assert first.get("status") == "waiting", first
+        first = first["task_id"]
+        r = aioredis.from_url(REDIS_URL)
+        # the state the crash left: result stored, status completed, no event sent
+        await r.hset(sh.get_task_key(first, wf).encode(), mapping={b"status": b"completed", b"result": b'"stored"'})
+        # ... and the task's message delivered again
+        await r.xadd(sh.get_stream_key("task:ready", wf).encode(), {
+            b"workflow_id": wf.encode(), b"task_id": first.encode(),
+            b"task": json.dumps({"id": first, "workflow_id": wf, "name": "first"}).encode(),
+            b"timestamp": b"2026-01-01T00:00:00"})
+        await r.aclose()
+        status, tasks = await finish(c, wf, timeout=30)
+    assert status == "completed" and tasks["after"]["status"] == "completed"
+    assert tasks["after"]["result"] == "stored"
+
+
+@pytest.mark.asyncio
 async def test_resume_evaluates_validations_again(tmp_path):
     """A task a validation stopped (on_failure: fail) must not run on a resume
     while the validation still fails - resume used to skip the check."""

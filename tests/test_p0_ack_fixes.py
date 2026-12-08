@@ -375,3 +375,54 @@ class TestStatelessDesign:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+class TestRedeliveredCompletion:
+    """A worker that died between storing a task's result and sending
+    task:completed left a completed task nobody heard about: its dependents
+    never started and the run failed as a zombie. The redelivered message now
+    sends the completion again (the DependencyWorker counts it once) and does
+    not run the task again."""
+
+    @pytest.mark.asyncio
+    async def test_a_redelivered_completed_task_sends_its_completion_again(self):
+        worker = TaskExecutionWorker(WorkerConfig(worker_type="task_execution", worker_id="exec-1",
+                                                  consumer_group="execution-group"))
+        worker.redis = AsyncMock()
+        worker.handlers = {}
+        worker.event_store = AsyncMock()
+        worker.redis.hgetall = AsyncMock(return_value={b"status": b"completed", b"result": b'{"answer": 42}'})
+        worker.redis.xadd = AsyncMock()
+        worker.redis.hset = AsyncMock()
+        with patch("gleitzeit.workers.task_execution_worker.is_workflow_finished", AsyncMock(return_value=False)):
+            acked = await worker.process_message("task:ready", "1-0", {"workflow_id": "wf-1", "task_id": "t-1",
+                                                                      "task": json.dumps({"id": "t-1"})})
+        assert acked is True
+        sent = [c for c in worker.redis.xadd.call_args_list if b"task:completed" in c.args[0]]
+        assert len(sent) == 1
+        message = sent[0].args[1]
+        assert message[b"task_id"] == b"t-1" and message[b"workflow_id"] == b"wf-1"
+        assert message[b"result"] == b'{"answer": 42}' and message[b"redelivered"] == b"1"
+        written = [str(c.args[0]) for c in worker.redis.hset.call_args_list]
+        assert not [k for k in written if "t-1" in k and ":log:" not in k]   # not run again, its record untouched
+
+    @pytest.mark.asyncio
+    async def test_status_and_completion_are_written_in_one_transaction(self):
+        from gleitzeit.core.models import TaskResult, TaskStatus
+        worker = TaskExecutionWorker(WorkerConfig(worker_type="task_execution", worker_id="exec-1",
+                                                  consumer_group="execution-group"))
+        worker.redis = AsyncMock()
+        worker.handlers = {}
+        worker.event_store = AsyncMock()
+        pipe = MagicMock()
+        pipe.execute = AsyncMock()
+        worker.redis.pipeline = MagicMock(return_value=pipe)
+        with patch("gleitzeit.workers.task_execution_worker.store_value", AsyncMock(return_value={"v": 1})), \
+             patch("gleitzeit.workers.task_execution_worker.finish_attempt", AsyncMock()):
+            await worker.emit_task_completed("t-1", "wf-1", TaskResult(task_id="t-1", workflow_id="wf-1",
+                                                                        status=TaskStatus.COMPLETED, result={"v": 1}))
+        worker.redis.pipeline.assert_called_once_with(transaction=True)
+        assert b"task:status:t-1" in pipe.hset.call_args.args[0]
+        assert pipe.hset.call_args.kwargs["mapping"][b"status"] == TaskStatus.COMPLETED.encode()
+        assert b"task:completed" in pipe.xadd.call_args.args[0]
+        pipe.execute.assert_awaited_once()
+        assert not [c for c in worker.redis.xadd.call_args_list if b"task:completed" in c.args[0]]   # not outside it

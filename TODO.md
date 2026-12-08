@@ -52,6 +52,26 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
+- **Completion and retry races (found auditing recovery, 2026-12-08)** - the
+  same family as the lost completion fixed in 0.5.1:
+  - DependencyWorker: a completion is marked counted (SADD tasks:completed)
+    before its dependents are released, in separate steps; a crash or an
+    exception in between and the redelivered message is skipped as a
+    duplicate - the dependents never start, the run fails as a zombie. The
+    same between claiming a dependent (SADD tasks:running) and sending it to
+    task:ready.
+  - A retry ignores a completion that arrived late: the RetryWorker does not
+    check whether the task completed meanwhile and sets it back to pending -
+    a completed task runs again.
+  - A duplicate completion overwrites the stored result (last writer wins)
+    after dependents may have used the first - write only if not completed.
+  - retry_count is read, then written: a redelivered failure can use up an
+    extra attempt.
+  - signal/send and broadcast go out before the status is written: after a
+    crash a signal can be sent twice.
+  Fix with atomic writes (Lua / MULTI) and "only if not completed"; test with
+  the SIGKILL tests above.
+
 - **HTTP tasks: a User-Agent of their own** - the HTTP handler (and the
   scholarly handlers) send aiohttp's default `Python/3.x aiohttp/...`; the
   medRxiv/bioRxiv API answered it with "Request limit exceeded" (HTTP 200,

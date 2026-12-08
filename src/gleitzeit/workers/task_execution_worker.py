@@ -249,8 +249,25 @@ class TaskExecutionWorker(BaseWorker):
                 if current_status == "completed":
                     # Redelivered after the result was already stored (e.g. the
                     # worker died between storing the result and ACKing): don't
-                    # run it again.
-                    logger.info(f"Task {task_id} already completed, skipping redelivered message")
+                    # run it again - but send its completion again. The result
+                    # is stored before task:completed is sent; a worker that
+                    # died in between left a completed task whose completion
+                    # nobody heard: its dependents never started, the run
+                    # failed as a zombie. The DependencyWorker counts a
+                    # completion once (tasks:completed), so a second one is
+                    # harmless.
+                    logger.info(f"Task {task_id} already completed - sending its completion again, not running it")
+                    await self.redis.xadd(
+                        default_sharding.get_stream_key("task:completed", workflow_id).encode(),
+                        {
+                            b"workflow_id": workflow_id.encode(),
+                            b"task_id": task_id.encode(),
+                            b"result": task_state.get(b"result") or b"null",
+                            b"timestamp": datetime.utcnow().isoformat().encode(),
+                            b"worker_id": self.config.worker_id.encode(),
+                            b"redelivered": b"1",
+                        }
+                    )
                     return True
                 if current_status == "cancelled":
                     logger.info(f"Task {task_id} was cancelled, skipping execution")
@@ -717,19 +734,6 @@ class TaskExecutionWorker(BaseWorker):
                     )
                 logger.info(f"Broadcast '{name}' from {workflow_id} reached {len(targets)} waiting workflow(s)")
 
-        # Update task status in Redis
-        await self.redis.hset(
-            default_sharding.get_task_key(task_id, workflow_id).encode(),
-            mapping={
-                b"status": TaskStatus.COMPLETED.encode(),
-                b"result": self._encode_result(stored_result),
-                b"completed_at": datetime.utcnow().isoformat().encode(),
-                b"handler_id": result.handler_id.encode() if hasattr(result, 'handler_id') and result.handler_id else b"",
-                b"worker_id": self.config.worker_id.encode(),
-                b"workflow_id": workflow_id.encode()
-            }
-        )
-
         # Build stream message with handler tracking
         message = {
             b"workflow_id": workflow_id.encode(),
@@ -755,20 +759,35 @@ class TaskExecutionWorker(BaseWorker):
             hostname = socket.gethostname()
             message[b"worker_instance_url"] = hostname.encode()
 
-        # Store task-to-handler mapping for quick lookup
-        if protocol and protocol in self.handlers:
-            handler = self.handlers[protocol]
+            # Store task-to-handler mapping for quick lookup
             await self.redis.set(
                 f"task:handler:{task_id}".encode(),
                 handler.handler_id.encode(),
                 ex=86400  # 24 hour TTL
             )
 
-        # Emit to task:completed stream with enriched data
-        await self.redis.xadd(
+        # The task's status and result, and task:completed, in one transaction
+        # (MULTI/EXEC; both keys are in the run's shard, one hash slot): a
+        # worker that died between the two left a completed task whose
+        # completion nobody heard - its dependents never started. A redelivered
+        # message of a completed task also sends it again (process_message).
+        pipe = self.redis.pipeline(transaction=True)
+        pipe.hset(
+            default_sharding.get_task_key(task_id, workflow_id).encode(),
+            mapping={
+                b"status": TaskStatus.COMPLETED.encode(),
+                b"result": self._encode_result(stored_result),
+                b"completed_at": datetime.utcnow().isoformat().encode(),
+                b"handler_id": result.handler_id.encode() if hasattr(result, 'handler_id') and result.handler_id else b"",
+                b"worker_id": self.config.worker_id.encode(),
+                b"workflow_id": workflow_id.encode()
+            }
+        )
+        pipe.xadd(
             default_sharding.get_stream_key("task:completed", workflow_id).encode(),
             message
         )
+        await pipe.execute()
 
         logger.info(f"Task {task_id} completed successfully by handler {message.get(b'handler_id', b'unknown').decode()}")
 

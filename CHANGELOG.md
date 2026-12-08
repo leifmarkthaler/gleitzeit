@@ -17,6 +17,15 @@
 
 ### Fixed
 
+- A completion could be lost in a crash: a worker stored a task's status
+  and result, then sent `task:completed` in a separate step. A worker that
+  died in between left a `completed` task nobody heard - its message was
+  delivered again, the worker saw `completed` and acknowledged it without a
+  word, the dependents never started and the run failed as a zombie after
+  ten minutes. The status, the result and `task:completed` are now written
+  in one transaction (MULTI/EXEC, one hash slot), and a redelivered message
+  of a completed task sends its completion again (counted once). Found
+  auditing recovery for a simulation built on Gleitzeit.
 - A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
   held a worker slot while it waited: with a local model limited to 2 at
   once, the queued calls of one run filled every worker slot, and every
