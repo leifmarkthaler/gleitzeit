@@ -208,10 +208,20 @@ def repair(text: str):
         raise RepairError(f"{len(blocks)} fenced blocks in the answer - which one is meant is unclear")
     region = blocks[0] if blocks else text
     offset = text.index(region) if blocks else 0
+    value, changes = _repair_region(region)
+    line_of = lambda pos: text.count("\n", 0, offset + pos) + 1          # noqa: E731
+    return value, _summary(changes, line_of)
+
+
+_MAX_BRACKET_FIXES = 4
+
+
+def _repair_region(region: str):
+    """(value, changes) of the JSON in `region` (each { or [ tried as its start)."""
     errors = []
     for start in _starts(region):
         try:
-            repaired, end, changes = _scan(region, start)
+            repaired, end, changes = _scan_fixing(region, start)
         except RepairError as e:
             errors.append(e)
             continue
@@ -222,12 +232,52 @@ def repair(text: str):
             continue
         if _standing(region[end:]):
             raise RepairError("several JSON values in the answer - which one is meant is unclear")
-        line_of = lambda pos: text.count("\n", 0, offset + pos) + 1          # noqa: E731
-        return value, _summary(changes, line_of)
+        return value, changes
     if not errors:
         raise RepairError("no JSON in the answer - nothing to repair")
     truncated = [e for e in errors if "truncated" in str(e)]
     raise (truncated or errors)[0]
+
+
+def _scan_fixing(region: str, start: int, fixes: int = 0):
+    """_scan, and a closing bracket that does not match the one it should close
+    ('}' where a '[' is open) read both ways - a wrong bracket ('}' -> ']') or a
+    missing one (']' added before the '}'). A reading counts if the value from
+    the same start then is valid JSON and uses the brackets after it (none left
+    over); repaired only if exactly one reading counts, or all give the same
+    value - never by guessing between two different values."""
+    try:
+        return _scan(region, start)
+    except _Mismatch as e:
+        if e.expected is None or fixes >= _MAX_BRACKET_FIXES:
+            raise
+        p, found = e.position, region[e.position]
+        readings = []
+        for variant, change, shift in ((region[:p] + e.expected + region[p + 1:], f"'{found}' -> '{e.expected}'", 0),
+                                       (region[:p] + e.expected + region[p:], f"'{e.expected}' added before '{found}'", 1)):
+            try:
+                repaired, end, changes = _scan_fixing(variant, start, fixes + 1)
+                value = json.loads(repaired)
+            except (RepairError, ValueError):
+                continue
+            if any(ch in variant[end:] for ch in "{}[]"):          # stopped early: brackets left over
+                continue
+            readings.append((value, repaired, end - shift, [(change, p)] + changes))
+        if len({json.dumps(r[0], sort_keys=True) for r in readings}) > 1:
+            raise RepairError(f"a '{found}' where a '{e.expected}' is expected - two readings give "
+                              "different values, which one is meant is unclear")
+        if not readings:
+            raise
+        _, repaired, end, changes = readings[0]
+        return repaired, end, changes
+
+
+class _Mismatch(RepairError):
+    """A closing bracket that does not close what is open (`expected`: the one that
+    would; None when nothing is open)."""
+    def __init__(self, message: str, position: int, expected: Optional[str]):
+        super().__init__(message)
+        self.position, self.expected = position, expected
 
 
 def _starts(text: str):
@@ -253,7 +303,8 @@ def _scan(s: str, i: int):
             i += 1
         elif c in "}]":
             if not stack or _CLOSES[stack[-1]] != c:
-                raise RepairError(f"a '{c}' that closes nothing it opened - not repaired")
+                raise _Mismatch(f"a '{c}' that closes nothing it opened - not repaired", i,
+                                _CLOSES[stack[-1]] if stack else None)
             last = len(out) - 1
             while last >= 0 and out[last].isspace():
                 last -= 1

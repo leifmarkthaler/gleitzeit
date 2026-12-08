@@ -258,7 +258,7 @@ def test_the_notation_is_repaired_and_the_changes_named(text, expected, changes)
     ('Entwurf: {"approved": false}\nFinal: {"approved": true,}', "which one is meant is unclear"),
     ('{"a": 1}\n{"b": 2,}', "which one is meant is unclear"),
     ('```json\n{"a": 1,}\n```\n```json\n{"a": 2,}\n```', "2 fenced blocks"),
-    ('{"a": [1, 2}', "closes nothing it opened"),
+    ('[[[[[1}}}}}', "closes nothing it opened"),                            # more brackets wrong than a slip
 ])
 def test_what_would_have_to_be_made_up_is_refused(text, reason):
     with pytest.raises(json_answer.RepairError, match=reason):
@@ -465,3 +465,19 @@ async def test_an_invalid_answer_fails_the_validate_task():
     assert status == "failed"
     assert tasks["checked"]["error"] == "[TASK_RESULT_INVALID] not valid: approved: should be true or false, is a text"
     assert int(tasks["checked"]["attempts"]) == 1
+
+
+
+@pytest.mark.parametrize("text,value,change", [
+    # a small model closing the last list of a long answer with '}' (TrialGPT matching, qwen3.5:4b)
+    ('{\n  "0": ["reason", [3], "not enough information"],\n  "1": ["reason", [], "not excluded"\n  }\n}',
+     {"0": ["reason", [3], "not enough information"], "1": ["reason", [], "not excluded"]}, "'}' -> ']'"),
+    ('{"a": [1, 2}', {"a": [1, 2]}, "']' added before '}'"),                    # a ']' missing
+    ('[{"a": 1], 2]', [{"a": 1}, 2], "']' -> '}'"),
+])
+def test_a_closing_bracket_that_does_not_match_is_repaired_when_only_one_reading_works(text, value, change):
+    """Read both ways - a wrong bracket, or a missing one before it; repaired only if exactly
+    one reading gives valid JSON (or both the same value)."""
+    repaired, changes = json_answer.repair(text)
+    assert repaired == value
+    assert any(change in c for c in changes), changes

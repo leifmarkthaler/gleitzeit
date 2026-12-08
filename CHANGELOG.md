@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.1 (in progress)
+
+### Fixed
+
+- `json/repair` (and `extract: json` answers it repairs): a closing bracket
+  that does not match the one it should close - `}` where a `[` is open, as
+  a small model wrote it at the end of a long TrialGPT answer - is read both
+  ways, a wrong bracket (`}` -> `]`) or a missing one (`]` added before the
+  `}`), and repaired only if exactly one reading gives valid JSON (or both
+  the same value); two different values stay refused, as do more than four
+  such brackets. It used to be refused always ("closes nothing it opened").
+
 ## 0.5.0
 
 **License: MIT** again (0.4.0 to 0.4.2 were PolyForm Noncommercial 1.0.0).
