@@ -70,6 +70,14 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
+- **Pause a workflow** - `gleitzeit workflow pause <run>` / `resume`, the
+  client, the API and a button in the UI: no new task of the run starts
+  (tasks running finish, or are stopped with `--now`); resume releases what
+  is ready. The status `paused` exists in the engine (counted as active) but
+  nothing sets it. To decide: does a pause stop the run's timers and signal
+  waits; is it a commit in the run's history (who paused, when, why); a
+  replay of a paused run.
+
 - **Users and user groups (0.6.0)** - today one API token for everyone, so
   `author` on added tasks and `sender` on signals are names the caller
   gives (docs/guarantees.md, "Who someone is"). With users, the API knows
