@@ -39,6 +39,17 @@ TEST_WORKFLOW = {
 }
 
 
+
+async def _until_status(client, workflow_id, wanted, timeout=30):
+    """The run's status once it is `wanted` (or the last seen after `timeout` s)."""
+    status = None
+    for _ in range(int(timeout * 4)):
+        status = await client.get_workflow_status(workflow_id)
+        if status.status == wanted:
+            return status
+        await asyncio.sleep(0.25)
+    return status
+
 @pytest.mark.asyncio
 async def test_connection_stats():
     """Test WebSocket connection health statistics."""
@@ -300,8 +311,8 @@ async def test_already_completed_task():
         response = await client.submit_workflow(fast_workflow)
         workflow_id = response.workflow_id
 
-        # Wait for task to complete
-        await asyncio.sleep(2)
+        # Wait for the task to complete (polled - a fixed 2 s was too short on a loaded CI runner)
+        await _until_status(client, workflow_id, 'completed')
 
         # Get task ID
         tasks = await client.get_workflow_tasks(workflow_id)
@@ -356,11 +367,9 @@ async def test_already_completed_workflow():
         response = await client.submit_workflow(fast_workflow)
         workflow_id = response.workflow_id
 
-        # Wait for workflow to complete
-        await asyncio.sleep(2)
-
-        # Verify workflow is completed
-        status = await client.get_workflow_status(workflow_id)
+        # Wait for the workflow to complete - polled, not a fixed 2 s (a loaded
+        # CI runner was still running it then)
+        status = await _until_status(client, workflow_id, 'completed')
         assert status.status == 'completed'
 
         # Now wait for it - callback should fire immediately
@@ -406,8 +415,8 @@ async def test_validation_error_reporting():
         response = await client.submit_workflow(invalid_workflow)
         workflow_id = response.workflow_id
 
-        # Wait for validation to complete
-        await asyncio.sleep(2)
+        # Wait for the validation to fail the run (polled, not a fixed 2 s)
+        await _until_status(client, workflow_id, 'failed')
 
         # Check that error is available via REST API
         status = await client.get_workflow_status(workflow_id)
