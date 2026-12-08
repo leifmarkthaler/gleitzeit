@@ -145,6 +145,39 @@ gleitzeit workflow status workflow-6f0c...
 
 Option: `--api-url URL`.
 
+### workflow cancel
+
+Cancels running runs: their open tasks are cancelled and running tasks
+stopped; each ends `cancelled`. A finished run stays as it ended (the command
+reports it and exits 1). Several ids at once.
+
+```bash
+gleitzeit workflow cancel workflow-6f0c... workflow-81aa...
+```
+
+Option: `--api-url URL`.
+
+### workflow pause / resume
+
+`pause` stops a run from starting new tasks; `resume` lets it go on. Tasks
+running at the pause finish; timers keep running and signals are received - a
+pause stops starts, not time. A run can be paused once it has started (status
+`running`, `waiting` or `scheduled`); while paused its status is `paused`.
+Who paused and resumed it, when and why are recorded (run state and the
+`workflow:paused` / `workflow:resumed` events). A paused run can be
+cancelled. See [features/pause.md](features/pause.md).
+
+```bash
+gleitzeit workflow pause workflow-6f0c... --reason "check the first results"
+gleitzeit workflow resume workflow-6f0c...
+```
+
+| Option | |
+|---|---|
+| `--reason TEXT` | why (pause only; recorded) |
+| `--by NAME` | who (recorded; default `$USER`) |
+| `--api-url URL` | the API |
+
 ### workflow submit
 
 Submits one file - the same as `gleitzeit submit`, with `--format`, `--wait`

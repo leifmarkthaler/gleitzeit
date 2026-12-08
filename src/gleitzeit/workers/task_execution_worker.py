@@ -16,6 +16,7 @@ from datetime import datetime
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.signals import deliver as deliver_signal
+from ..core.pause import park as park_task
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
@@ -293,6 +294,11 @@ class TaskExecutionWorker(BaseWorker):
                         }
                     )
                     return True  # ACK the message, task won't be retried
+
+            # The run is paused (core/pause.py): park the task - sent again on resume
+            if await park_task(self.redis, workflow_id, task_id, data):
+                logger.info(f"Task {task_id} parked: workflow {workflow_id} is paused")
+                return True
 
             # Get task data
             task_data = data.get('task')
@@ -729,7 +735,8 @@ class TaskExecutionWorker(BaseWorker):
                         sender_workflow_id=workflow_id,
                         signal_name=result.metadata.get('signal_name'),
                         payload=result.metadata.get('payload', {}),
-                        target_workflow=target_wf
+                        target_workflow=target_wf,
+                        sender_task_id=task_id
                     )
             elif signal_action == 'broadcast':
                 # Deliver to every workflow that is waiting for this signal now
@@ -741,7 +748,8 @@ class TaskExecutionWorker(BaseWorker):
                         sender_workflow_id=workflow_id,
                         signal_name=name,
                         payload=result.metadata.get('payload', {}),
-                        target_workflow=target_wf
+                        target_workflow=target_wf,
+                        sender_task_id=task_id
                     )
                 logger.info(f"Broadcast '{name}' from {workflow_id} reached {len(targets)} waiting workflow(s)")
 
@@ -952,15 +960,25 @@ class TaskExecutionWorker(BaseWorker):
         sender_workflow_id: str,
         signal_name: str,
         payload: Dict[str, Any],
-        target_workflow: Optional[str] = None
+        target_workflow: Optional[str] = None,
+        sender_task_id: Optional[str] = None
     ):
-        """Emit a signal to the signal processing system"""
+        """Emit a signal to the signal processing system - once per sending
+        task and target: the signals go out before the task's status is
+        written, so a task that runs again (its worker died in between) would
+        send them twice; the delivery is idempotent per (run, task)."""
         # Default to sender workflow if no target specified
         if target_workflow is None:
             target_workflow = sender_workflow_id
         # the one delivery (core/signals.py - the API sends from outside with it)
+        once = f"{sender_workflow_id}:{sender_task_id}" if sender_task_id else None
         signal_id = await deliver_signal(self.redis, target_workflow, signal_name, payload,
-                                         sender=sender_workflow_id, registry_ttl=self.signal_registry_ttl)
+                                         sender=sender_workflow_id, registry_ttl=self.signal_registry_ttl,
+                                         once=once)
+        if signal_id is None:
+            logger.info(f"Signal '{signal_name}' of task {sender_task_id} to {target_workflow} was sent "
+                        f"already (the task ran again) - not sent twice")
+            return
 
         # Publish signal sent event
         await self.event_store.store_event(

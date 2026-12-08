@@ -56,6 +56,8 @@ answer then has `"archived": true`.
 | `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body: `from_task`, `workflow` (a corrected definition), both optional. Answers the new `workflow_id`, `rerun`, `reused`. See [features/replay.md](features/replay.md). |
 | `POST /workflows/{id}/retry` | Resume a failed run in place: its failed tasks run again, then the tasks they blocked. Answers `retried_tasks`. |
 | `POST /workflows/{id}/cancel` | Cancel a run and all its open tasks; running tasks are stopped. Each cancelled task gets a `task:cancelled` event. 409 if it is finished. |
+| `POST /workflows/{id}/pause` | Pause a running run: no new task starts until it is resumed; running tasks finish, timers and signals go on ([pause](features/pause.md)). Body (optional): `by`, `reason`. Answers `changed` (false: paused already). 409 if it has not started or is finished. |
+| `POST /workflows/{id}/resume` | Resume a paused run: what became ready meanwhile starts. Body (optional): `by`. Answers `parked_tasks_sent`. 409 if it is not paused. (A failed run: `/retry`.) |
 | `DELETE /workflows/{id}` | Delete a run and all its keys from Redis. An archived copy is not touched. Cannot be undone. |
 
 ## Tasks

@@ -232,6 +232,61 @@ def workflow_submit(workflow_file, file_format, api_url, wait):
     asyncio.run(_submit_files(api_url, [workflow_file], file_format, wait))
 
 
+def _run_action(workflow_ids, api_url, call, done) -> None:
+    """Call `call(client, id)` for each run; report each; exit 1 if any failed."""
+    from ..client import GleitzeitClient
+
+    async def act():
+        failed = 0
+        async with GleitzeitClient(api_url) as client:
+            for wid in workflow_ids:
+                try:
+                    click.echo(done(wid, await call(client, wid)))
+                except Exception as e:
+                    failed += 1
+                    text = str(getattr(e, "message", "") or e).removeprefix("Client error: ")
+                    click.echo(f"❌ {wid}: {text}", err=True)
+        return failed
+    if asyncio.run(act()):
+        raise SystemExit(1)
+
+
+@workflow.command('cancel')
+@click.argument('workflow_ids', nargs=-1, required=True)
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def workflow_cancel(workflow_ids, api_url):
+    """Cancel running workflows: their open tasks are cancelled, running tasks stopped.
+    A finished workflow stays as it ended."""
+    _run_action(workflow_ids, api_url, lambda c, wid: c.cancel_workflow(wid),
+                lambda wid, r: f"🛑 {wid}: cancelled ({r.get('tasks_cancelled', 0)} open task(s))")
+
+
+@workflow.command('pause')
+@click.argument('workflow_ids', nargs=-1, required=True)
+@click.option('--reason', default=None, help='Why (recorded)')
+@click.option('--by', default=None, help='Who pauses it (recorded; default: $USER)')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def workflow_pause(workflow_ids, reason, by, api_url):
+    """Pause running workflows: no new task starts until `workflow resume`.
+    Tasks running now finish; timers keep running, signals are received."""
+    who = by or os.environ.get("USER")
+    _run_action(workflow_ids, api_url, lambda c, wid: c.pause_workflow(wid, reason=reason, by=who),
+                lambda wid, r: f"⏸  {wid}: {r.get('message')}")
+
+
+@workflow.command('resume')
+@click.argument('workflow_ids', nargs=-1, required=True)
+@click.option('--by', default=None, help='Who resumes it (recorded; default: $USER)')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def workflow_resume(workflow_ids, by, api_url):
+    """Resume paused workflows: tasks that became ready meanwhile start.
+    (A failed workflow is run again with POST /workflows/{id}/retry - client.retry_workflow.)"""
+    who = by or os.environ.get("USER")
+    _run_action(workflow_ids, api_url, lambda c, wid: c.resume_workflow(wid, by=who),
+                lambda wid, r: f"▶️  {wid}: resumed" + (f" ({r['parked_tasks_sent']} parked task(s) sent again)"
+                                                      if r.get("parked_tasks_sent") else ""))
+
+
 @cli.group()
 def signal():
     """Send signals to running workflows"""

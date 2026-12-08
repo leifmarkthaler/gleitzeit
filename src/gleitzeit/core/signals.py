@@ -15,21 +15,50 @@ from .sharding import default_sharding
 
 SIGNALS_ANNOUNCED = "signal:announced"
 DEFAULT_REGISTRY_TTL = 3600
+SENT_TTL = 7 * 24 * 3600          # how long a task's "sent" mark is kept (a re-run comes within minutes)
 NAME = re.compile(r"^[A-Za-z0-9_.:\-]{1,200}$")
+
+# Once per key: the mark and the stream entry together (both in the target
+# run's hash slot). A signal/send task that ran again - its worker died after
+# sending and before the task's status was written - finds the mark and sends
+# nothing a second time.
+_DELIVER_ONCE = """
+if redis.call('EXISTS', KEYS[1]) == 1 then return false end
+local id = redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2))
+redis.call('SET', KEYS[1], id, 'EX', tonumber(ARGV[1]))
+return id
+"""
+
+
+def sent_key(target_workflow: str, once: str) -> str:
+    return default_sharding.get_workflow_key(f"signal:sent:{once}", target_workflow)
 
 
 async def deliver(redis, target_workflow: str, name: str, payload: Optional[Dict[str, Any]] = None,
-                  sender: str = "", registry_ttl: int = DEFAULT_REGISTRY_TTL) -> str:
-    """Deliver signal `name` to a run; returns the stream entry id."""
-    entry = await redis.xadd(
-        default_sharding.get_workflow_key("signals", target_workflow).encode(),
-        {
-            b"signal": name.encode(),
-            b"payload": json.dumps(payload or {}).encode(),
-            b"sender_workflow": (sender or "").encode(),
-            b"timestamp": datetime.utcnow().isoformat().encode(),
-        })
+                  sender: str = "", registry_ttl: int = DEFAULT_REGISTRY_TTL,
+                  once: Optional[str] = None) -> Optional[str]:
+    """Deliver signal `name` to a run; returns the stream entry id.
+
+    `once`: an idempotency key (a signal/send task: its run and task id) -
+    delivered at most once per key and target; a second delivery returns None.
+    The registry entry and the announcement are written either way (they are
+    idempotent): a worker that died after the stream entry and before them
+    completes them when the task runs again."""
+    fields = {
+        b"signal": name.encode(),
+        b"payload": json.dumps(payload or {}).encode(),
+        b"sender_workflow": (sender or "").encode(),
+        b"timestamp": datetime.utcnow().isoformat().encode(),
+    }
+    stream = default_sharding.get_workflow_key("signals", target_workflow).encode()
+    if once is None:
+        entry = await redis.xadd(stream, fields)
+    else:
+        entry = await redis.eval(_DELIVER_ONCE, 2, sent_key(target_workflow, once).encode(), stream,
+                                 SENT_TTL, *[x for kv in fields.items() for x in kv])
     registry_entry_key = f"signal:registry:{target_workflow}:{name}"
     await redis.setex(registry_entry_key, registry_ttl, "1")
     await redis.sadd(SIGNALS_ANNOUNCED, registry_entry_key)
+    if entry is None:
+        return None
     return entry.decode() if isinstance(entry, bytes) else entry

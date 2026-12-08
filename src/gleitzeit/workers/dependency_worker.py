@@ -61,8 +61,10 @@ return 1
 # KEYS: tasks:running (the claims), the run's state hash, the run's task:ready
 # stream. ARGV: task id, the counter to increment ('' none), '1' to take it from
 # pending_tasks, then the ready message's field/value pairs (none: claim only).
-# 1: claimed (and sent); 0: another caller claimed it first.
+# 1: claimed (and sent); 0: another caller claimed it first; 2: the run is
+# paused (core/pause.py) - not claimed, it stays pending until the resume.
 _CLAIM_AND_SEND = """
+if redis.call('HEXISTS', KEYS[2], 'paused_at') == 1 then return 2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 if ARGV[2] ~= '' then redis.call('HINCRBY', KEYS[2], ARGV[2], 1) end
 if ARGV[3] == '1' then redis.call('HINCRBY', KEYS[2], 'pending_tasks', -1) end
@@ -73,8 +75,10 @@ return 1
 # A replay's reused task: claimed, counted and completed in one step.
 # KEYS: tasks:running, state hash, the task's state hash, task:completed stream.
 # ARGV: task id, its dispatch counter, n, n task field/value pairs, then the
-# completion message's pairs. 1: done; 0: another caller claimed it first.
+# completion message's pairs. 1: done; 0: another caller claimed it first;
+# 2: the run is paused - nothing done.
 _CLAIM_AND_REUSE = """
+if redis.call('HEXISTS', KEYS[2], 'paused_at') == 1 then return 2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], ARGV[2], 1)
 redis.call('HINCRBY', KEYS[2], 'pending_tasks', -1)
@@ -708,6 +712,12 @@ class DependencyWorker(BaseWorker):
         that can run now. Blocks by a validation (on_failure: block) stay, as do
         tasks downstream of failed tasks that are not retried.
         """
+        if data.get("kind") == "unpause":
+            # resumed after a pause (core/pause.py): send what became ready meanwhile
+            await self._release_ready(workflow_id, "resumed after a pause")
+            await self.check_workflow_status_transition(workflow_id)
+            await self.check_workflow_completion(workflow_id)
+            return
         if await get_workflow_status(self.redis, workflow_id) != "failed":
             logger.info(f"Not resuming {workflow_id}: it is not failed")
             return
@@ -1304,11 +1314,12 @@ class DependencyWorker(BaseWorker):
     async def _send(self, workflow_id: str, task_id: str, resolved_task: Optional[Dict], counter: bytes = b"",
                     from_pending: bool = False) -> bool:
         """Claim a task, count it and send it to task:ready - one Lua script.
-        False: another caller claimed it first. `resolved_task` None: claim only."""
+        False: another caller claimed it first, or the run is paused (it stays
+        pending; the resume sends it). `resolved_task` None: claim only."""
         message = [] if resolved_task is None else [
             b"workflow_id", workflow_id.encode(), b"task_id", task_id.encode(),
             b"task", json.dumps(resolved_task).encode(), b"timestamp", datetime.utcnow().isoformat().encode()]
-        return bool(await self.redis.eval(
+        return 1 == (await self.redis.eval(
             _CLAIM_AND_SEND, 3,
             default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
             default_sharding.get_workflow_key("state", workflow_id).encode(),
@@ -1377,14 +1388,17 @@ class DependencyWorker(BaseWorker):
                   **({b"input_files": source_inputs} if source_inputs else {})}
         message = {b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
                    b"worker_id": self.config.worker_id.encode(), b"timestamp": now}
-        if not await self.redis.eval(
+        claimed = await self.redis.eval(
                 _CLAIM_AND_REUSE, 4,
                 default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
                 default_sharding.get_workflow_key("state", workflow_id).encode(),
                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                 default_sharding.get_stream_key("task:completed", workflow_id).encode(),
                 task_id.encode(), run_progress.dispatch_counter(task_data), len(fields),
-                *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv]):
+                *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv])
+        if claimed == 2:
+            return True                       # the run is paused - it stays pending, the resume decides again
+        if not claimed:
             return True                       # another caller claimed it - not ours to run either
         logger.info(f"Replay {workflow_id}: {name} reuses {original}/{source_id} (same work, same input)")
         return True
@@ -1445,6 +1459,8 @@ class DependencyWorker(BaseWorker):
                 return
 
             current_status = workflow_state.get(b"status", b"running").decode()
+            if b"paused_at" in workflow_state:
+                return                   # paused (core/pause.py): it stays "paused" until resumed
 
             # Only check transitions for active workflows
             if current_status not in ["running", "waiting", "scheduled", "pending", "paused"]:

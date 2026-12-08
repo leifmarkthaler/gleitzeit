@@ -284,6 +284,17 @@ class WorkflowMixin:
         logger.info(f"Cancelled workflow {workflow_id}")
         return response
 
+    async def pause_workflow(self, workflow_id: str, reason: Optional[str] = None,
+                             by: Optional[str] = None) -> Dict[str, Any]:
+        """Pause a running workflow: no new task of it starts until resume_workflow.
+        Tasks running now finish; timers keep running, signals are received."""
+        return await self._request("POST", f"/workflows/{workflow_id}/pause",
+                                   json_data={"reason": reason, "by": by})
+
+    async def resume_workflow(self, workflow_id: str, by: Optional[str] = None) -> Dict[str, Any]:
+        """Resume a paused workflow (a failed one: retry_workflow)."""
+        return await self._request("POST", f"/workflows/{workflow_id}/resume", json_data={"by": by})
+
     async def cancel_workflows_batch(
         self,
         workflow_ids: List[str],

@@ -127,6 +127,12 @@ See [PYTHON_API.md](../PYTHON_API.md).
   sent by `signal/send` tasks: `handlers.signal.config.signal_registry_ttl`
   seconds, default 3600). Each
   signal wakes the tasks waiting for it once.
+- **A `signal/send` task sends once** - also when it runs again: its signals
+  go out before its status is written, and a task whose worker died in
+  between runs again. The delivery is marked per sending task and target (the
+  mark and the mailbox entry are one Lua script), so the second run sends
+  nothing. Signals from outside (CLI, client, API) are not deduplicated: a
+  person who sends twice sends twice.
 - **Broadcast** reaches the runs that have a task waiting for the name at the
   moment it is sent, including the sending run. It is not kept for runs that
   start waiting later - use `signal/send` with `target_workflows` for those.

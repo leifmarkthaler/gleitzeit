@@ -128,6 +128,8 @@ methods also accept `workflow_id=` (unused by the server).
 | `cancel_workflow(workflow_id)` | stops the run: running tasks are stopped, the rest is not started; ends `cancelled` |
 | `cancel_workflows_batch(workflow_ids, max_concurrent=5)` | the same for several; an error per run is returned, not raised |
 | `cancel_task(task_id)` | this task only; the run goes on, and its dependents follow their [join rules](patterns/join_rules.md) (cancelled too by default) |
+| `pause_workflow(workflow_id, reason=None, by=None)` | no new task of the run starts; running tasks finish, timers and signals go on ([pause](features/pause.md)) |
+| `resume_workflow(workflow_id, by=None)` | a paused run goes on (a failed one: `retry_workflow`) |
 
 ## Resume, replay, history
 

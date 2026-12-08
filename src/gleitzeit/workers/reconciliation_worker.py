@@ -344,7 +344,8 @@ class WorkflowReconciliationWorker(BaseWorker):
             status_bytes = workflow.get(b'status', b'unknown')
             status_str = status_bytes.decode() if isinstance(status_bytes, bytes) else str(status_bytes)
 
-            if status_str in ("running", "waiting", "scheduled"):
+            # a paused run's running tasks still finish - and can still be lost
+            if status_str in ("running", "waiting", "scheduled", "paused"):
                 await self.detect_lost_tasks(workflow_id)
 
             if status_str != WorkflowStatus.RUNNING.value:
@@ -490,8 +491,9 @@ class WorkflowReconciliationWorker(BaseWorker):
             # every task is final but the run was not finished (it used to look
             # for completed == total only: a run with skipped tasks never matched)
             inconsistencies.append(f"completion_undetected: {final}")
-        elif counts["running"] + counts["waiting"] + counts["scheduled"] == 0:
+        elif counts["running"] + counts["waiting"] + counts["scheduled"] == 0 and b"paused_at" not in workflow:
             # tasks are open but nothing runs, waits or sleeps: stuck if no activity
+            # (not a paused run: nothing starts there on purpose)
             last_activity = await self.get_last_workflow_activity(workflow_id, shard)
             if last_activity:
                 idle = (datetime.utcnow() - last_activity).total_seconds()

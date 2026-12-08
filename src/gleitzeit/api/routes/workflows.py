@@ -878,6 +878,7 @@ async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") ->
     open_tasks = sum(1 for status in await pipe.execute()
                      if not status or status.decode() not in TASK_FINAL)
     await mark_finished(redis, workflow_id)
+    await redis.delete(default_sharding.get_workflow_key("paused:parked", workflow_id).encode())
     await redis.hset(
         state_key.encode(),
         mapping={
@@ -918,6 +919,46 @@ async def cancel_workflow(
         "tasks_cancelled": cancelled_count,
         "message": f"Workflow cancelled successfully, {cancelled_count} tasks were cancelled"
     }
+
+
+class PauseRequest(BaseModel):
+    by: Optional[str] = Field(None, description="Who pauses or resumes it (recorded; a name the caller gives)")
+    reason: Optional[str] = Field(None, description="Why (recorded) - pause only")
+
+
+@router.post("/{workflow_id}/pause")
+async def pause_workflow(workflow_id: str, request: Optional[PauseRequest] = None,
+                         redis: aioredis.Redis = Depends(get_redis)):
+    """Pause a running workflow: no new task of it starts until it is resumed.
+    Tasks running now finish; timers keep running and signals are received
+    (core/pause.py)."""
+    from ...core.pause import PauseError, pause_run
+    request = request or PauseRequest()
+    try:
+        changed = await pause_run(redis, workflow_id, by=request.by or "", reason=request.reason or "")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    except PauseError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"workflow_id": workflow_id, "status": "paused", "changed": changed,
+            "message": "Paused - no new task starts until it is resumed" if changed else "Already paused"}
+
+
+@router.post("/{workflow_id}/resume")
+async def resume_workflow(workflow_id: str, request: Optional[PauseRequest] = None,
+                          redis: aioredis.Redis = Depends(get_redis)):
+    """Resume a paused workflow: tasks that became ready meanwhile start.
+    (A failed workflow is run again with POST /retry.)"""
+    from ...core.pause import PauseError, resume_run
+    request = request or PauseRequest()
+    try:
+        sent = await resume_run(redis, workflow_id, by=request.by or "")
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    except PauseError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    return {"workflow_id": workflow_id, "status": "running", "parked_tasks_sent": sent,
+            "message": "Resumed"}
 
 
 @router.delete("/{workflow_id}")

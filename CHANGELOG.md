@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.2 (unreleased)
+
+### Added
+
+- **Pause and resume a run** (`gleitzeit workflow pause` / `resume`,
+  `client.pause_workflow` / `resume_workflow`, `POST /workflows/{id}/pause`
+  and `/resume`; docs/features/pause.md). No new task of a paused run starts
+  - the claim script refuses it, and a task already sent is parked by the
+  worker that picks it up and sent again on resume. Running tasks finish;
+  timers and signals go on. The status is `paused` (it existed, nothing set
+  it), the reconciliation no longer takes such a run for a stalled one, and
+  who paused or resumed it, when and why is recorded (run state, events).
+- **`gleitzeit workflow cancel <run>...`** - the client and the API could
+  cancel a run, the command line could not (missed stopping a benchmark that
+  would have filled the disk).
+
+### Fixed
+
+- **A `signal/send` task sent its signals twice after a crash.** They go out
+  before the task's status is written; a worker that died in between left the
+  task running, recovery ran it again, and every signal went out a second time
+  (a waiting run released twice, an approval counted twice). The delivery is
+  now marked per sending task and target, the mark and the mailbox entry in
+  one Lua script; the second run sends nothing (tests/test_signal_once.py,
+  with an injected crash at that point).
+
 ## 0.5.1 (2026-12-08)
 
 ### Added

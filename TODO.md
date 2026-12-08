@@ -36,12 +36,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
-- **Signals sent twice after a crash** - signal/send and broadcast go out
-  before the task's status is written (task execution worker); a worker that
-  dies in between runs the task again and sends the signal again. Send them
-  with the completion (one script), or mark them sent per task. Found
-  auditing recovery, 2026-12-08; test with the SIGKILL tests above.
-
 - **Log storage grows without bound under load** - every log line is two
   Redis keys (the entry + its metadata, 35 h TTL; errors 30 days) plus a
   place in index sorted sets that are never trimmed (their TTL is renewed
@@ -87,17 +81,9 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Features
 
-- **`gleitzeit workflow cancel <run>`** - the client and the API cancel a
-  run, the CLI cannot (found cancelling a benchmark that would have filled
-  the disk).
-
-- **Pause a workflow** - `gleitzeit workflow pause <run>` / `resume`, the
-  client, the API and a button in the UI: no new task of the run starts
-  (tasks running finish, or are stopped with `--now`); resume releases what
-  is ready. The status `paused` exists in the engine (counted as active) but
-  nothing sets it. To decide: does a pause stop the run's timers and signal
-  waits; is it a commit in the run's history (who paused, when, why); a
-  replay of a paused run.
+- **Pause: the rest** (pause and resume are in 0.5.2 - docs/features/pause.md):
+  `--now` (stop running tasks at the pause, start them again at the resume),
+  a pause that also stops timers, a "Pause" button in the UI.
 
 - **Users and user groups (0.6.0)** - today one API token for everyone, so
   `author` on added tasks and `sender` on signals are names the caller
