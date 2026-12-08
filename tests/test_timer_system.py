@@ -106,9 +106,29 @@ async def test_retry_timer_requeues_the_failed_payload(env):
 
     await (await worker())._scan_all_shards_for_expired_timers(time.time())
 
-    ready = sent(client, "task:ready")
-    assert len(ready) == 1 and ready[0][b"task"] == payload.encode()
+    # re-queued by a Lua script (status and message together) - in the stream
+    # itself, not through client.xadd (test database, not serve's)
+    stream = sh.get_stream_key("task:ready", wf).encode()
+    ready = [e for e in await client.xrange(stream) if e[1][b"workflow_id"] == wf.encode()]
+    await client.xdel(stream, *[e[0] for e in ready]) if ready else None
+    assert len(ready) == 1 and ready[0][1][b"task"] == payload.encode()
     assert await client.hget(sh.get_task_key("t1", wf).encode(), b"status") == b"pending"
+
+
+async def test_a_retry_of_a_task_that_completed_meanwhile_is_dropped(env):
+    """It ran twice (a redelivery, a lost-task retry) and the other run
+    finished: its completion stands - the retry used to set it back to
+    pending and run it again."""
+    client, wf, index, timer, worker = env
+    await client.hset(sh.get_workflow_key("state", wf).encode(), mapping={"status": "running"})
+    await timer("t1", -1, timer_type="retry", task_payload=json.dumps({"id": "t1"}))
+    await client.hset(sh.get_task_key("t1", wf).encode(), b"status", b"completed")
+
+    await (await worker())._scan_all_shards_for_expired_timers(time.time())
+
+    stream = sh.get_stream_key("task:ready", wf).encode()
+    assert not [e for e in await client.xrange(stream) if e[1][b"workflow_id"] == wf.encode()]
+    assert await client.hget(sh.get_task_key("t1", wf).encode(), b"status") == b"completed"
 
 
 async def test_stale_and_rescheduled_index_entries_are_repaired(env):

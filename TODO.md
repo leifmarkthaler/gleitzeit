@@ -52,25 +52,16 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Engine
 
-- **Completion and retry races (found auditing recovery, 2026-12-08)** - the
-  same family as the lost completion fixed in 0.5.1:
-  - DependencyWorker: a completion is marked counted (SADD tasks:completed)
-    before its dependents are released, in separate steps; a crash or an
-    exception in between and the redelivered message is skipped as a
-    duplicate - the dependents never start, the run fails as a zombie. The
-    same between claiming a dependent (SADD tasks:running) and sending it to
-    task:ready.
-  - A retry ignores a completion that arrived late: the RetryWorker does not
-    check whether the task completed meanwhile and sets it back to pending -
-    a completed task runs again.
-  - A duplicate completion overwrites the stored result (last writer wins)
-    after dependents may have used the first - write only if not completed.
-  - retry_count is read, then written: a redelivered failure can use up an
-    extra attempt.
+- **Dispatch and signal races (found auditing recovery, 2026-12-08)** - the
+  rest of the family fixed in 0.5.1 (counting a completion, writing it, retries):
+  - A dependent is claimed (SADD tasks:running, in `_admit`) before it is sent
+    to task:ready (`_dispatch`, after resolving its parameters): a crash in
+    between leaves it claimed and never sent - the run waits, then fails as
+    a zombie. Claim and send in one Lua script (resolve first), or a
+    reconciliation that re-sends claimed tasks with no state after a while.
   - signal/send and broadcast go out before the status is written: after a
     crash a signal can be sent twice.
-  Fix with atomic writes (Lua / MULTI) and "only if not completed"; test with
-  the SIGKILL tests above.
+  Test with the SIGKILL tests above.
 
 - **HTTP tasks: a User-Agent of their own** - the HTTP handler (and the
   scholarly handlers) send aiohttp's default `Python/3.x aiohttp/...`; the

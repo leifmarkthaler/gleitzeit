@@ -20,11 +20,28 @@ from ..core.stateless_retry_service import (
     RetryDecision
 )
 from ..core.sharding import default_sharding
-from ..core.timers import schedule_timer
+from ..core.timers import due_index_key
 from ..core.workflow_state import is_workflow_finished
 from ..core import run_graph
 
 logger = logging.getLogger(__name__)
+
+# KEYS: the task's state hash, its timer metadata, the shard's due index, the
+# run's pending-timer set. ARGV: task id, wake time, n, n task field/value pairs,
+# then the timer's field/value pairs. 1: scheduled; 0: the task completed
+# meanwhile; -1: a retry is scheduled already (a redelivered failure).
+_SCHEDULE_RETRY = """
+local status = redis.call('HGET', KEYS[1], 'status')
+if status == 'completed' then return 0 end
+if status == 'scheduled' and redis.call('HGET', KEYS[1], 'timer_type') == 'retry'
+   and redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+local n = tonumber(ARGV[3])
+redis.call('HSET', KEYS[1], unpack(ARGV, 4, 3 + 2 * n))
+redis.call('HSET', KEYS[2], unpack(ARGV, 4 + 2 * n))
+redis.call('ZADD', KEYS[3], tonumber(ARGV[2]), KEYS[2])
+redis.call('SADD', KEYS[4], ARGV[1])
+return 1
+"""
 
 
 class RetryWorker(BaseWorker):
@@ -165,6 +182,13 @@ class RetryWorker(BaseWorker):
             task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
             task_data = await self.redis.hgetall(task_key)
 
+            # It completed meanwhile (it ran twice - a redelivery, a lost-task
+            # retry - and the other run finished): its completion stands; a
+            # retry used to set it back to pending and run it again.
+            if task_data.get(b"status") == b"completed":
+                logger.info(f"Not retrying {task_id}: it completed meanwhile")
+                return True
+
             # The task's own `retry:` settings from the workflow definition
             task_def = await run_graph.task(self.redis, workflow_id, task_id)
             task_retry = (task_def or {}).get('retry') or None
@@ -249,21 +273,15 @@ class RetryWorker(BaseWorker):
 
         task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
 
-        # Update task status
-        await self.redis.hset(
-            task_key,
-            mapping={
-                b"status": TaskStatus.SCHEDULED.encode(),
-                b"retry_count": str(next_attempt).encode(),
-                b"last_error": error_msg.encode(),
-                b"wake_time": str(wake_time).encode(),
-                b"timer_type": b"retry",
-                b"last_attempt_at": datetime.utcnow().isoformat().encode()
-            }
-        )
-
-        # Store the retry timer, indexed by wake time (the TimerWorker fires it)
-        await schedule_timer(self.redis, workflow_id, task_id, wake_time, {
+        task_fields = {
+            b"status": TaskStatus.SCHEDULED.encode(),
+            b"retry_count": str(next_attempt).encode(),
+            b"last_error": error_msg.encode(),
+            b"wake_time": str(wake_time).encode(),
+            b"timer_type": b"retry",
+            b"last_attempt_at": datetime.utcnow().isoformat().encode()
+        }
+        timer = {
             b"workflow_id": workflow_id.encode(),
             b"task_id": task_id.encode(),
             b"shard": str(shard).encode(),
@@ -272,8 +290,22 @@ class RetryWorker(BaseWorker):
             b"created_at": datetime.utcnow().isoformat().encode(),
             b"retry_attempt": str(next_attempt).encode(),
             b"last_error": error_msg.encode(),
-            **({b"task_payload": task_payload.encode()} if task_payload else {})
-        })
+            **({b"task_payload": task_payload.encode()} if task_payload else {})}
+        # The task's status and its retry timer in one Lua script (core/timers.py
+        # keeps a timer as metadata + due-index entry + pending set, one hash
+        # slot with the task): not for a task that completed meanwhile, and not
+        # twice - a redelivered failure message used to count one more attempt.
+        scheduled = await self.redis.eval(
+            _SCHEDULE_RETRY, 4, task_key,
+            default_sharding.get_timer_key("metadata", workflow_id, task_id).encode(),
+            due_index_key(shard).encode(),
+            default_sharding.get_timer_key("pending", workflow_id).encode(),
+            task_id.encode(), str(wake_time).encode(), len(task_fields),
+            *[x for kv in task_fields.items() for x in kv], *[x for kv in timer.items() for x in kv])
+        if scheduled != 1:
+            logger.info(f"Retry of {task_id} not scheduled: "
+                        f"{'it completed meanwhile' if scheduled == 0 else 'already scheduled'}")
+            return
 
         # Emit retry scheduled event
         if hasattr(self, 'event_store'):

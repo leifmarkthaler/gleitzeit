@@ -24,6 +24,15 @@ from ..core.event_store import EventStore, EventLevel
 
 logger = logging.getLogger(__name__)
 
+# KEYS: the task's state hash, the run's task:ready stream. ARGV: the message's
+# field/value pairs. 1: pending and queued; 0: the task completed meanwhile.
+_REQUEUE_RETRY = """
+if redis.call('HGET', KEYS[1], 'status') == 'completed' then return 0 end
+redis.call('HSET', KEYS[1], 'status', 'pending')
+redis.call('XADD', KEYS[2], '*', unpack(ARGV))
+return 1
+"""
+
 
 class TimerWorker(BaseWorker):
     """
@@ -359,23 +368,18 @@ class TimerWorker(BaseWorker):
                 return
             task_json = json.dumps(task_data)
 
-        # Update task status back to pending
-        task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
-        await self.redis.hset(
-            task_key,
-            b"status", b"pending"
-        )
-
-        # Put task back in ready queue
-        ready_stream = default_sharding.get_stream_key("task:ready", workflow_id).encode()
-        await self.redis.xadd(
-            ready_stream,
-            {
-                b"workflow_id": workflow_id.encode(),
-                b"task_id": task_id.encode(),
-                b"task": task_json.encode(),
-                b"timestamp": datetime.utcnow().isoformat().encode()
-            }
-        )
+        # Back to pending and into the ready queue in one Lua script: the timer is
+        # gone once fired (get-and-delete) - a crash between the two writes left
+        # the task pending with no message. Not for a task that completed
+        # meanwhile (it ran twice and the other run finished).
+        requeued = await self.redis.eval(
+            _REQUEUE_RETRY, 2,
+            default_sharding.get_task_key(task_id, workflow_id).encode(),
+            default_sharding.get_stream_key("task:ready", workflow_id).encode(),
+            b"workflow_id", workflow_id.encode(), b"task_id", task_id.encode(),
+            b"task", task_json.encode(), b"timestamp", datetime.utcnow().isoformat().encode())
+        if not requeued:
+            logger.info(f"Dropping retry of {task_id}: it completed meanwhile")
+            return
 
         logger.info(f"Task {task_id} re-queued to task:ready stream for retry")

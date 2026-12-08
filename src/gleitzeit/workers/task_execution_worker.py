@@ -31,6 +31,17 @@ from ..handlers import handler_loader, HandlerRegistry
 
 logger = logging.getLogger(__name__)
 
+# KEYS: the task's state hash, the run's task:completed stream. ARGV: n, then n
+# field/value pairs for the task, then the stream message's field/value pairs.
+# 1: written and announced; 0: the task had completed already - nothing written.
+_COMPLETE = """
+if redis.call('HGET', KEYS[1], 'status') == 'completed' then return 0 end
+local n = tonumber(ARGV[1])
+redis.call('HSET', KEYS[1], unpack(ARGV, 2, 1 + 2 * n))
+redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2 + 2 * n))
+return 1
+"""
+
 
 class TaskExecutionWorker(BaseWorker):
     """
@@ -766,28 +777,30 @@ class TaskExecutionWorker(BaseWorker):
                 ex=86400  # 24 hour TTL
             )
 
-        # The task's status and result, and task:completed, in one transaction
-        # (MULTI/EXEC; both keys are in the run's shard, one hash slot): a
-        # worker that died between the two left a completed task whose
-        # completion nobody heard - its dependents never started. A redelivered
-        # message of a completed task also sends it again (process_message).
-        pipe = self.redis.pipeline(transaction=True)
-        pipe.hset(
+        # The task's status and result, and task:completed, in one Lua script
+        # (atomic; both keys are in the run's shard, one hash slot): a worker
+        # that died between the two left a completed task whose completion
+        # nobody heard - its dependents never started. A task that completed
+        # already (it ran twice: a redelivery, a lost-task retry) keeps its
+        # first result - the one its dependents used - and is not announced
+        # again. A redelivered message of a completed task sends its
+        # completion again (process_message).
+        fields = {
+            b"status": TaskStatus.COMPLETED.encode(),
+            b"result": self._encode_result(stored_result),
+            b"completed_at": datetime.utcnow().isoformat().encode(),
+            b"handler_id": result.handler_id.encode() if hasattr(result, 'handler_id') and result.handler_id else b"",
+            b"worker_id": self.config.worker_id.encode(),
+            b"workflow_id": workflow_id.encode()
+        }
+        written = await self.redis.eval(
+            _COMPLETE, 2,
             default_sharding.get_task_key(task_id, workflow_id).encode(),
-            mapping={
-                b"status": TaskStatus.COMPLETED.encode(),
-                b"result": self._encode_result(stored_result),
-                b"completed_at": datetime.utcnow().isoformat().encode(),
-                b"handler_id": result.handler_id.encode() if hasattr(result, 'handler_id') and result.handler_id else b"",
-                b"worker_id": self.config.worker_id.encode(),
-                b"workflow_id": workflow_id.encode()
-            }
-        )
-        pipe.xadd(
             default_sharding.get_stream_key("task:completed", workflow_id).encode(),
-            message
-        )
-        await pipe.execute()
+            len(fields), *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv])
+        if not written:
+            logger.warning(f"Task {task_id} completed a second time - its first result stands")
+            return
 
         logger.info(f"Task {task_id} completed successfully by handler {message.get(b'handler_id', b'unknown').decode()}")
 

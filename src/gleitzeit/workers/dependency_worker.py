@@ -29,6 +29,19 @@ from ..core.event_store import EventStore, EventLevel
 
 logger = logging.getLogger(__name__)
 
+# KEYS: tasks:completed, the run's state hash. ARGV: task id, its dispatch counter,
+# the terminal run statuses. 1: counted now; 0: counted before.
+_COUNT_COMPLETION = """
+if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+redis.call('HINCRBY', KEYS[2], 'completed_tasks', 1)
+local status = redis.call('HGET', KEYS[2], 'status')
+for i = 3, #ARGV do
+    if status == ARGV[i] then return 1 end
+end
+redis.call('HINCRBY', KEYS[2], ARGV[2], -1)
+return 1
+"""
+
 
 def _is_collector(task) -> bool:
     """A map or loop task: expanded by this worker, never sent to a worker."""
@@ -420,36 +433,28 @@ class DependencyWorker(BaseWorker):
             logger.info(f"Task {task_id} completed after it was cancelled - stays cancelled")
             return
 
-        # Check if task is already completed to prevent duplicate processing
-        completed_key = default_sharding.get_workflow_key("tasks:completed", workflow_id)
-        was_added = await self.redis.sadd(completed_key.encode(), task_id.encode())
-
-        if not was_added:
-            # Task already processed, skip to avoid double-counting
-            logger.debug(f"Task {task_id} already completed, skipping duplicate processing")
-            return
-
-        # Update completed tasks count in consolidated state
-        await self.redis.hincrby(
+        # Count the completion once - the guard and the counters in one Lua
+        # script: separate commands left a counted completion whose counters,
+        # or whose dependents, a crash or an exception in between never
+        # updated - and the redelivered message was skipped as a duplicate:
+        # the dependents never started, the run failed as a zombie.
+        counter = run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id))
+        first = await self.redis.eval(
+            _COUNT_COMPLETION, 2,
+            default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
             default_sharding.get_workflow_key("state", workflow_id).encode(),
-            b"completed_tasks",
-            1
-        )
+            task_id.encode(), counter, *[s.encode() for s in TERMINAL_WORKFLOW_STATUSES])
+        if not first:
+            # counted before - but its dependents may not have been released
+            # (handled again below: deciding a dependent is idempotent - one
+            # already decided or claimed is skipped)
+            logger.debug(f"Task {task_id} already counted - releasing its dependents again")
 
         # A finished workflow (e.g. failed because another branch failed for good)
         # must not start new tasks or have its final status recomputed.
         if await is_workflow_finished(self.redis, workflow_id):
             logger.info(f"Task {task_id} completed after workflow {workflow_id} finished - not dispatching dependents")
             return
-
-        # It left the counter it was dispatched in (running / scheduled / waiting).
-        # (A finished run has all in-flight counters at 0 - decrementing them then
-        # made them negative.)
-        await self.redis.hincrby(
-            default_sharding.get_workflow_key("state", workflow_id).encode(),
-            run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)),
-            -1
-        )
 
         # The run's dependencies (the index; core/run_graph.py)
         dependency_graph = await run_graph.dependency_map(self.redis, workflow_id)
@@ -1242,14 +1247,17 @@ class DependencyWorker(BaseWorker):
         except ValueError:
             pass
         now = datetime.utcnow().isoformat().encode()
-        await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
+        # completed and its completion in one transaction (as in the task execution worker)
+        pipe = self.redis.pipeline(transaction=True)
+        pipe.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
             b"status": b"completed", b"result": result, b"completed_at": now, b"workflow_id": workflow_id.encode(),
             b"reused_from": f"{original}/{source_id}".encode(),
             **({b"files": source_files} if source_files else {}),           # its files: records by hash
             **({b"input_files": source_inputs} if source_inputs else {})})
-        await self.redis.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
+        pipe.xadd(default_sharding.get_stream_key("task:completed", workflow_id).encode(), {
             b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
             b"worker_id": self.config.worker_id.encode(), b"timestamp": now})
+        await pipe.execute()
         logger.info(f"Replay {workflow_id}: {name} reuses {original}/{source_id} (same work, same input)")
         return True
 

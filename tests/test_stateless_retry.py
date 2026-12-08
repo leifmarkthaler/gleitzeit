@@ -285,6 +285,38 @@ class TestRetryWorker:
         assert state[b"status"] == b"scheduled" and state[b"retry_count"] == b"1"
 
     @pytest.mark.asyncio
+    async def test_a_task_that_completed_meanwhile_is_not_retried(self, retry_env):
+        """It ran twice and the other run finished: its completion stands (a
+        retry used to set it back and run it again)."""
+        worker, client, wf, task, setup, sh = retry_env
+        await setup(retry={"max_retries": 3, "base_delay": 0.1})
+        await client.hset(sh.get_task_key(task, wf), "status", "completed")
+
+        assert await worker._handle_task_failure(failure(wf, task, "HTTP 503 from x: down")) is True
+
+        assert await client.hget(sh.get_task_key(task, wf), "status") == b"completed"
+        assert not await client.exists(sh.get_timer_key("metadata", wf, task))
+        assert not [f for _, f in await client.xrange(sh.get_stream_key("task:permanently_failed", wf))
+                    if f.get(b"workflow_id") == wf.encode()]
+
+    @pytest.mark.asyncio
+    async def test_a_redelivered_failure_does_not_count_another_attempt(self, retry_env):
+        from gleitzeit.core.timers import due_index_key
+        worker, client, wf, task, setup, sh = retry_env
+        await setup(retry={"max_retries": 3, "base_delay": 30})
+
+        for _ in range(2):                    # the same failure message, delivered twice
+            assert await worker._handle_task_failure(failure(wf, task, "HTTP 503 from x: down")) is True
+
+        state = await client.hgetall(sh.get_task_key(task, wf))
+        assert state[b"status"] == b"scheduled" and state[b"retry_count"] == b"1"      # it used to be 2
+        timer = sh.get_timer_key("metadata", wf, task)
+        index = due_index_key(sh.get_shard(wf))
+        assert await client.zscore(index, timer) is not None                        # indexed with it
+        assert await client.sismember(sh.get_timer_key("pending", wf), task)
+        await client.zrem(index, timer)
+
+    @pytest.mark.asyncio
     async def test_code_error_fails_permanently(self, retry_env):
         worker, client, wf, task, setup, sh = retry_env
         await setup(retry={"max_retries": 3})

@@ -26,6 +26,24 @@
   in one transaction (MULTI/EXEC, one hash slot), and a redelivered message
   of a completed task sends its completion again (counted once). Found
   auditing recovery for a simulation built on Gleitzeit.
+- More of the same family (crashes and retries racing with completions):
+  - the DependencyWorker marked a completion counted, then updated its
+    counters and released its dependents in separate steps; a crash or an
+    exception in between and the redelivered completion was skipped as a
+    duplicate - the dependents never started. Counting is one Lua script
+    now, and a redelivered completion releases the dependents again
+    (deciding a dependent is idempotent);
+  - a task that ran twice kept the result of whichever run finished last,
+    though its dependents may have used the first; the first result now
+    stands and a second completion is not announced again;
+  - a retry ignored a completion that arrived meanwhile and set the task
+    back to pending - it ran again; neither the RetryWorker nor the retry
+    timer touch a completed task now;
+  - a redelivered failure message counted one more attempt; the task's
+    status and its retry timer are now written together (one Lua script)
+    and only once; a fired retry timer sets the task pending and re-queues
+    it in one step (a crash in between left it pending with no message);
+  - a replay's reused task wrote its result and its completion separately.
 - A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
   held a worker slot while it waited: with a local model limited to 2 at
   once, the queued calls of one run filled every worker slot, and every

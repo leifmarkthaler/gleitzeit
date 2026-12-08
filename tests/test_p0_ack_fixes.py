@@ -406,23 +406,37 @@ class TestRedeliveredCompletion:
         assert not [k for k in written if "t-1" in k and ":log:" not in k]   # not run again, its record untouched
 
     @pytest.mark.asyncio
-    async def test_status_and_completion_are_written_in_one_transaction(self):
+    async def test_a_completion_is_written_once_with_its_announcement(self):
+        """Against Redis: status, result and task:completed together; a second
+        completion (the task ran twice) leaves the first result - the one its
+        dependents used - and is not announced again."""
+        import uuid
+        import redis.asyncio as aioredis
+        from conftest import REDIS_URL
         from gleitzeit.core.models import TaskResult, TaskStatus
+        from gleitzeit.core.sharding import default_sharding as sh
+
+        wf, task = f"wf-once-{uuid.uuid4().hex[:8]}", "t-1"
         worker = TaskExecutionWorker(WorkerConfig(worker_type="task_execution", worker_id="exec-1",
                                                   consumer_group="execution-group"))
-        worker.redis = AsyncMock()
+        worker.redis = aioredis.from_url(REDIS_URL)
         worker.handlers = {}
         worker.event_store = AsyncMock()
-        pipe = MagicMock()
-        pipe.execute = AsyncMock()
-        worker.redis.pipeline = MagicMock(return_value=pipe)
-        with patch("gleitzeit.workers.task_execution_worker.store_value", AsyncMock(return_value={"v": 1})), \
-             patch("gleitzeit.workers.task_execution_worker.finish_attempt", AsyncMock()):
-            await worker.emit_task_completed("t-1", "wf-1", TaskResult(task_id="t-1", workflow_id="wf-1",
-                                                                        status=TaskStatus.COMPLETED, result={"v": 1}))
-        worker.redis.pipeline.assert_called_once_with(transaction=True)
-        assert b"task:status:t-1" in pipe.hset.call_args.args[0]
-        assert pipe.hset.call_args.kwargs["mapping"][b"status"] == TaskStatus.COMPLETED.encode()
-        assert b"task:completed" in pipe.xadd.call_args.args[0]
-        pipe.execute.assert_awaited_once()
-        assert not [c for c in worker.redis.xadd.call_args_list if b"task:completed" in c.args[0]]   # not outside it
+        state, stream = sh.get_task_key(task, wf).encode(), sh.get_stream_key("task:completed", wf).encode()
+        try:
+            with patch("gleitzeit.workers.task_execution_worker.finish_attempt", AsyncMock()):
+                for value in ({"v": 1}, {"v": 2}):
+                    await worker.emit_task_completed(task, wf, TaskResult(task_id=task, workflow_id=wf,
+                                                                          status=TaskStatus.COMPLETED, result=value))
+            stored = await worker.redis.hgetall(state)
+            # the stream is the shard's (every run of it): only this run's entries
+            entries = [e for e in await worker.redis.xrange(stream) if e[1][b"workflow_id"] == wf.encode()]
+            assert stored[b"status"] == b"completed" and json.loads(stored[b"result"]) == {"v": 1}
+            assert len(entries) == 1 and entries[0][1][b"task_id"] == b"t-1"
+            assert json.loads(entries[0][1][b"result"]) == {"v": 1}
+        finally:                    # never the stream itself - it is shared, with the workers' groups
+            mine = [e[0] for e in await worker.redis.xrange(stream) if e[1].get(b"workflow_id") == wf.encode()]
+            if mine:
+                await worker.redis.xdel(stream, *mine)
+            await worker.redis.delete(state)
+            await worker.redis.aclose()

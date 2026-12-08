@@ -515,6 +515,45 @@ async def test_a_completion_lost_in_a_crash_is_sent_again():
 
 
 @pytest.mark.asyncio
+async def test_a_counted_completion_whose_dependents_were_not_released_releases_them():
+    """The DependencyWorker counted a completion, then died (or raised) before
+    releasing its dependents; the message is delivered again. It used to be
+    skipped as a duplicate - the dependents never started, the run failed as
+    a zombie. Now counting is atomic and the release runs again."""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.sharding import default_sharding as sh
+
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "counted-not-released", "tasks": [
+            sig("first", "signal/wait", signal_name="never-sent-counted", timeout=120),
+            py("after", "result = inputs['first']", deps=["first"])]})).workflow_id
+        for _ in range(120):
+            first = (await _tasks(c, wf)).get("first") or {}
+            if first.get("status") == "waiting":
+                break
+            await asyncio.sleep(0.25)
+        assert first.get("status") == "waiting", first
+        first = first["task_id"]
+        r = aioredis.from_url(REDIS_URL)
+        # what the crash left: completed, stored, counted - dependents not released
+        await r.hset(sh.get_task_key(first, wf).encode(), mapping={b"status": b"completed", b"result": b'"counted"'})
+        await r.sadd(sh.get_workflow_key("tasks:completed", wf).encode(), first.encode())
+        state = sh.get_workflow_key("state", wf).encode()
+        await r.hincrby(state, b"completed_tasks", 1)
+        await r.hincrby(state, b"waiting_tasks", -1)
+        # ... and its completion delivered again
+        await r.xadd(sh.get_stream_key("task:completed", wf).encode(), {
+            b"workflow_id": wf.encode(), b"task_id": first.encode(), b"result": b'"counted"',
+            b"timestamp": b"2026-01-01T00:00:00"})
+        status, tasks = await finish(c, wf, timeout=30)
+        counters = await r.hmget(state, b"completed_tasks", b"waiting_tasks", b"running_tasks")
+        await r.aclose()
+    assert status == "completed" and tasks["after"]["result"] == "counted"
+    assert [int(v or 0) for v in counters] == [2, 0, 0]          # counted once, nothing left in flight
+
+
+@pytest.mark.asyncio
 async def test_resume_evaluates_validations_again(tmp_path):
     """A task a validation stopped (on_failure: fail) must not run on a resume
     while the validation still fails - resume used to skip the check."""
