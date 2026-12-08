@@ -237,12 +237,14 @@ class TaskExecutionWorker(BaseWorker):
 
         logger.info(f"Processing task {task_id} from workflow {workflow_id}")
 
-        # Log INFO: Task execution started
-        await self.log_worker_info(
+        # DEBUG: the run's event store records the start (task:started) - an INFO
+        # line per task start and completion was most of the log volume
+        await self.log_worker_debug(
             "task_execution_started",
             f"Starting execution of task {task_id}",
             workflow_id=workflow_id,
             task_id=task_id,
+            sample_rate=1.0,              # every one: a task's logs show its start (kept 6 h)
             stream=stream
         )
 
@@ -638,12 +640,13 @@ class TaskExecutionWorker(BaseWorker):
                                  str(getattr(result.status, "value", result.status)))
 
         if result.status == TaskStatus.COMPLETED:
-            # Log INFO: Task completed successfully
-            await self.log_worker_info(
+            # DEBUG: recorded as task:completed in the run's event store
+            await self.log_worker_debug(
                 "task_execution_completed",
                 f"Task {task_id} completed successfully",
                 workflow_id=workflow_id,
                 task_id=task_id,
+                sample_rate=1.0,
                 status=result.status,
                 duration=result.duration_seconds if hasattr(result, 'duration_seconds') else None
             )

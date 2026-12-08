@@ -527,11 +527,12 @@ class DependencyWorker(BaseWorker):
         # Its dependents: each one's join rule decides (core/joins.py)
         ready_tasks = await self._evaluate_dependents(workflow_id, task_id)
         if ready_tasks:
-            await self.log_worker_info(
+            await self.log_worker_debug(          # task:ready events record each of them
                 "dependencies_resolved",
                 f"Resolved {len(ready_tasks)} newly ready tasks after {task_id} completion",
                 workflow_id=workflow_id,
                 task_id=task_id,
+                sample_rate=1.0,
                 ready_task_count=len(ready_tasks)
             )
         await self._dispatch(workflow_id, ready_tasks, triggered_by=task_id)

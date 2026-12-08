@@ -57,7 +57,6 @@ class LokiExporterWorker:
         self.worker_id = worker_id
         self.redis: Optional[aioredis.Redis] = None
         self.session: Optional[aiohttp.ClientSession] = None
-        self.last_exported_timestamp: Dict[str, int] = {}  # Track per level
         self.running = False
 
         # Leader election for multi-instance coordination
@@ -265,46 +264,62 @@ class LokiExporterWorker:
             self.logger.error(f"Failed to export logs to Loki: {e}", exc_info=True)
             return False
 
-    async def fetch_logs_from_redis(
-        self,
-        level: str,
-        limit: int
-    ) -> List[Dict[str, Any]]:
-        """Fetch logs from Redis that haven't been exported yet"""
-        from ..core.stateless_log_service import StatelessLogService
+    # The exporter reads the log streams (core/stateless_log_service.py) through
+    # a consumer group: Redis keeps its position, a line is acknowledged only
+    # after Loki accepted it, and a new leader (the same consumer name) takes
+    # over what the previous one read but did not acknowledge. (It used to
+    # keep a timestamp in memory - lost on restart - and fetched only the
+    # newest batch after it: more new lines than a batch were skipped.)
+    GROUP = "loki"
+    CONSUMER = "exporter"
 
-        # Get last timestamp for this level
-        min_timestamp = self.last_exported_timestamp.get(level, 0)
+    async def _read_stream(self, key: str) -> List[tuple]:
+        """Entries of one stream to export: first those read but not
+        acknowledged (a failed push, a previous leader), then new ones."""
+        from redis.exceptions import ResponseError
+        try:
+            for start in ("0", ">"):
+                reply = await self.redis.xreadgroup(self.GROUP, self.CONSUMER, {key: start},
+                                                    count=self.batch_size)
+                read = [e for _, batch in (reply or []) for e in batch]
+                gone = [entry_id for entry_id, fields in read if not fields]
+                if gone:
+                    # trimmed (older than the retention) before they were exported:
+                    # lost to Loki - acknowledged, so they leave the pending list
+                    await self.redis.xack(key, self.GROUP, *gone)
+                    self.logger.warning(f"{len(gone)} log lines of {key} were trimmed before export")
+                entries = [e for e in read if e[1]]
+                if entries:
+                    return entries
+            return []
+        except ResponseError as e:
+            if "NOGROUP" not in str(e):
+                raise
+            # the stream is new or expired: export what it holds from the start
+            await self.redis.xgroup_create(key, self.GROUP, id="0", mkstream=True)
+            return []
 
-        # Query logs newer than last export
-        logs = await StatelessLogService.query_logs(
-            redis=self.redis,
-            level=level,
-            limit=limit,
-            start_time=min_timestamp + 1  # +1 to avoid duplicates
-        )
-
-        return logs
+    async def export_stream(self, key: str) -> int:
+        """Export one stream's pending and new lines; returns how many."""
+        from ..core.stateless_log_service import _entry
+        entries = await self._read_stream(key)
+        if not entries:
+            return 0
+        logs = [_entry(fields) for _, fields in entries]
+        if not await self.export_logs_to_loki(logs):
+            return 0                                   # not acknowledged: read again next time
+        await self.redis.xack(key, self.GROUP, *[entry_id for entry_id, _ in entries])
+        return len(logs)
 
     async def export_level(self, level: str):
-        """Export all new logs for a specific level"""
+        """Export every shard's stream of a level."""
+        from ..core.stateless_log_service import level_key
         try:
-            # Fetch new logs
-            logs = await self.fetch_logs_from_redis(level, self.batch_size)
-
-            if not logs:
-                return
-
-            # Export to Loki
-            success = await self.export_logs_to_loki(logs)
-
-            if success:
-                # Update last exported timestamp
-                max_timestamp = max(log.get("timestamp", 0) for log in logs)
-                self.last_exported_timestamp[level] = max_timestamp
-
-                self.logger.info(f"✅ Exported {len(logs)} {level} logs (up to {max_timestamp})")
-
+            exported = 0
+            for shard in range(default_sharding.num_shards):
+                exported += await self.export_stream(level_key(shard, level))
+            if exported:
+                self.logger.info(f"Exported {exported} {level} log lines to Loki")
         except Exception as e:
             self.logger.error(f"Error exporting {level} logs: {e}", exc_info=True)
 

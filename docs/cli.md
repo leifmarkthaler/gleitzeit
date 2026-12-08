@@ -308,3 +308,8 @@ removes its Redis and archive data too).
 ```bash
 gleitzeit clean --logs
 ```
+
+`--old-redis-logs` removes the log keys of Gleitzeit 0.5.2 and before from
+Redis (`{shard:N}:log:...`). They expire within 48 hours by themselves; this
+frees the memory at once. It is safe while services run, and takes
+`--redis-url` (or `REDIS_URL`).

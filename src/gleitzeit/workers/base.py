@@ -289,6 +289,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         message: str,
         workflow_id: Optional[str] = None,
         task_id: Optional[str] = None,
+        sample_rate: float = 0.1,
         **metadata
     ) -> None:
         """
@@ -316,7 +317,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
                     'shard': self.config.assigned_shards[0] if self.config.assigned_shards else None,
                     **metadata
                 },
-                sample_rate=0.1  # 10% sampling for debug logs
+                sample_rate=sample_rate  # 10% of debug lines by default
             )
         except Exception as e:
             logger.warning(f"Failed to log worker debug: {e}")

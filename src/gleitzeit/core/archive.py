@@ -457,6 +457,7 @@ async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]]
     keys = [default_sharding.get_workflow_key(kind, workflow_id) for kind in WORKFLOW_KEY_KINDS]
     keys += [f"{{shard:{shard}}}:events:{workflow_id}"]
     keys += [f"{{shard:{shard}}}:log:workflow:{workflow_id}:{lvl}" for lvl in ("errors", "info", "debug", "warning")]
+    keys += [f"{{shard:{shard}}}:logs:run:{workflow_id}"]         # its log lines (since 0.5.3)
     for tid in task_ids:
         keys += [default_sharding.get_task_key(tid, workflow_id), attempts_key(tid, workflow_id),
                  default_sharding.get_signal_key("metadata", workflow_id, tid),

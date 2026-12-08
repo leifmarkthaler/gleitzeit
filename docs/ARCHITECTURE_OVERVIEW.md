@@ -75,7 +75,7 @@ The default configuration (src/gleitzeit/config/gleitzeit.yaml.default) starts
 
 `api` and `ui` always run once per machine (they bind a fixed port). Two
 optional processes are not in the `workers:` list: the Loki log exporter
-(`logging.loki.enabled`) and the Redis monitor (`redis.monitoring.enabled`).
+(`logging.loki.enabled`; logs: [features/logs.md](features/logs.md)) and the Redis monitor (`redis.monitoring.enabled`).
 
 ### Worker ids and the registry
 

@@ -240,14 +240,28 @@ logging:
   # Useful for debugging or when Redis logging is not sufficient
   file_logging_enabled: true
 
-  # TTL (time to live) in seconds for log retention in Redis
-  # With Loki integration, Redis serves as hot storage for fast queries
-  # while Loki provides long-term persistent storage
+  # Logs in Redis: one stream per shard and level, a line on its run's shard
+  # (docs/features/logs.md). Kept for `ttl` seconds and at most `max_entries`
+  # lines (all shards together) - Redis is the window for the UI and the API;
+  # Loki (below) keeps them longer.
   ttl:
-    debug: 172800     # 48 hours (2 days)
-    info: 172800      # 48 hours (2 days)
-    warning: 172800   # 48 hours (2 days)
-    error: 172800     # 48 hours (2 days)
+    debug: 21600      # 6 hours
+    info: 172800      # 48 hours
+    warning: 604800   # 7 days
+    error: 2592000    # 30 days (critical too)
+  max_entries:
+    debug: 50000
+    info: 200000      # about 100 MB
+    warning: 50000
+    error: 50000
+    run: 2000         # one run's own lines
+
+  # The processes' own log files (logs/<process>_<start>.log): rotated at
+  # file_max_bytes into file_backups parts; the files of the last file_keep
+  # starts of each process are kept
+  file_max_bytes: 10485760   # 10 MB
+  file_backups: 3
+  file_keep: 5
 
   # Loki Integration for long-term log storage
   loki:

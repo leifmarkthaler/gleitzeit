@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.5.3 (unreleased)
+
+### Changed
+
+- **Logs no longer grow without bound, and they scale with the shards**
+  (docs/features/logs.md). A log line used to be two keys plus three index
+  entries, the indexes and the metadata on shard 0: every line of every
+  machine wrote to shard 0 three times (it held 15 times the keys of any other
+  shard), and the indexes' TTL was renewed on every write, so they were never
+  trimmed - a day of benchmarks left 970,000 keys and filled a laptop's disk.
+  Now a line is an entry in two streams on the shard of its run (one per shard
+  and level, one per run; one Lua script), with no global index: the global
+  view is merged from the shards when it is read. Every write trims its stream
+  by time and size - defaults: debug 6 h, info 48 h, warning 7 days, error 30
+  days; at most 50,000 / 200,000 / 50,000 / 50,000 lines and 2,000 per run
+  (`logging.ttl`, the new `logging.max_entries`). A run's stream is deleted
+  with it. Measured: about 800 bytes per line.
+- A task's start and completion and the dependents it released are **debug**
+  lines now (unsampled) - the run's events record them already; they were most
+  of the log volume.
+- **The Loki exporter reads through a consumer group**: Redis keeps its
+  position, a line is acknowledged only after Loki took it, a new leader
+  takes over the rest. Before, it kept a timestamp in memory (lost on a
+  restart) and fetched only the newest batch after it - more new lines than
+  a batch per interval were skipped.
+- **Process log files rotate** (10 MB x 3, `logging.file_max_bytes` /
+  `file_backups`), and only the last 5 starts of each process are kept
+  (`file_keep`) - a developer's `logs/` held 4,428 files.
+- The `logging` section of gleitzeit.yaml is read once per process (it was
+  read again for every log line).
+
+### Added
+
+- `gleitzeit clean --old-redis-logs` removes the log keys of 0.5.2 and before
+  (they also expire within 48 hours by themselves).
+
 ## 0.5.2 (2026-12-08)
 
 ### Added

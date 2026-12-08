@@ -41,6 +41,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [features/signals.md](features/signals.md) - wait for and send signals; approvals
 - [features/timers.md](features/timers.md) - wait for a duration or a point in time
 - [features/pause.md](features/pause.md) - pause a run (no new task starts) and resume it
+- [features/logs.md](features/logs.md) - where log lines, events and process logs go; retention; Loki
 - [features/retries.md](features/retries.md) - retries of transient errors
 - [features/run_history.md](features/run_history.md) - a run's versioned graph; adding tasks to a running workflow
 - [features/replay.md](features/replay.md) - resume, replay, attempts, lineage

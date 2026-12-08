@@ -18,7 +18,11 @@ from .mode_utils import detect_running_mode
 @click.option('--cache', is_flag=True, help='Remove cache files (__pycache__, .pytest_cache, ...)')
 @click.option('--all', is_flag=True, help='Remove logs and cache files')
 @click.option('--force', is_flag=True, help='Force removal without confirmation')
-def clean(logs: bool, cache: bool, all: bool, force: bool):
+@click.option('--old-redis-logs', is_flag=True,
+              help='Remove the log keys of Gleitzeit 0.5.2 and before from Redis (they expire within '
+                   '48 h by themselves; safe while running)')
+@click.option('--redis-url', envvar='REDIS_URL', default='redis://localhost:6379', show_default=True)
+def clean(logs: bool, cache: bool, all: bool, force: bool, old_redis_logs: bool, redis_url: str):
     """
     Clean up local Gleitzeit files: logs and Python caches.
 
@@ -29,6 +33,12 @@ def clean(logs: bool, cache: bool, all: bool, force: bool):
         gleitzeit clean --all         # Remove logs and caches
         gleitzeit clean --all --force # ... without confirmation
     """
+    if old_redis_logs:
+        removed = clean_old_redis_logs(redis_url)
+        click.echo(f"✅ Removed {removed} log keys of the old format from Redis")
+        if not any([logs, cache, all]):
+            return
+
     if all:
         logs = cache = True
 
@@ -70,6 +80,23 @@ def clean(logs: bool, cache: bool, all: bool, force: bool):
         click.echo("✅ Cleanup completed successfully")
     else:
         click.echo("⚠️  Some cleanup operations failed. Check messages above.")
+
+
+def clean_old_redis_logs(redis_url: str) -> int:
+    """Delete the log keys of 0.5.2 and before - `{shard:N}:log:...` (entries,
+    metadata, indexes). The streams since 0.5.3 are `...:logs:...` and are not
+    touched. Returns how many keys were deleted."""
+    import redis
+    r = redis.Redis.from_url(redis_url)
+    removed, batch = 0, []
+    for key in r.scan_iter(match="{shard:*}:log:*", count=5000):
+        batch.append(key)
+        if len(batch) >= 1000:
+            removed += r.delete(*batch)
+            batch = []
+    if batch:
+        removed += r.delete(*batch)
+    return removed
 
 
 def clean_log_files() -> bool:

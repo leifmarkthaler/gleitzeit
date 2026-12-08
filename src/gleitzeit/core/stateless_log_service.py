@@ -1,17 +1,44 @@
 """
-Stateless Log Service for Gleitzeit
+Stateless Log Service for Gleitzeit - logs in Redis streams, sharded like the runs.
 
-A completely stateless log service using Redis with global index for efficient querying.
-Follows the same pattern as StatelessRetryService and StatelessSignalManager.
+Every log line is written on ONE shard, nothing is central:
+
+    {shard:N}:logs:<level>            one stream per shard and level (debug, info,
+                                      warning, error - critical goes with error)
+    {shard:N}:logs:run:<workflow_id>  a run's own lines, every level (capped)
+
+A line of a run goes to the run's shard; a line without a run to a shard
+picked by the process that writes it. Both streams of a line are written by
+one Lua script (one hash slot - also in a Redis Cluster). There is no global
+index: the global view is assembled when it is read - the newest entries of
+every shard, merged by time (stream ids are millisecond timestamps). Reads are
+rare and small, writes frequent: the cost belongs to the reads.
+
+(Until 0.5.2 each line was two keys plus three index entries, the indexes and
+the metadata on shard 0: every log line of every machine wrote to the node
+holding shard 0 three times - it held 15 times the keys of any other shard -
+and the indexes were never trimmed.)
+
+Bounded, per shard, by time and by size: every write trims its level stream
+to the level's retention (MINID) and to its share of the level's cap
+(MAXLEN, approximate - cheap). Retention and caps: `logging.ttl.<level>`
+(seconds) and `logging.max_entries.<level>` (lines in all shards together; a
+run's stream: `max_entries.run`) in gleitzeit.yaml. Redis is the window for
+the UI and the API; for longer or larger, export the logs (Loki:
+workers/loki_exporter_worker.py, a consumer group on these streams). A run's
+history is its event store (core/event_store.py), archived with the run.
 """
 
-import time
 import json
-import uuid
+import os
 import random
-from typing import Dict, List, Any, Optional
+import socket
+import time
+import uuid
 from datetime import datetime
 from enum import Enum
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class LogLevel(Enum):
@@ -23,267 +50,108 @@ class LogLevel(Enum):
     CRITICAL = "CRITICAL"
 
 
+LEVELS = ("debug", "info", "warning", "error")          # one stream each; critical -> error
+
+DEFAULT_TTL = {"debug": 6 * 3600, "info": 48 * 3600, "warning": 7 * 86400, "error": 30 * 86400}
+DEFAULT_MAX_ENTRIES = {"debug": 50_000, "info": 200_000, "warning": 50_000, "error": 50_000, "run": 2_000}
+
+# KEYS: the level stream[, the run's stream]. ARGV: the level stream's cap,
+# its oldest id to keep (ms), its ttl, the run stream's cap, its ttl, then the
+# entry's field/value pairs. Returns the level stream's entry id.
+_WRITE = """
+local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', unpack(ARGV, 6))
+redis.call('XTRIM', KEYS[1], 'MINID', '~', ARGV[2])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+if #KEYS > 1 then
+    redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[4], '*', unpack(ARGV, 6))
+    if redis.call('TTL', KEYS[2]) < tonumber(ARGV[5]) then
+        redis.call('EXPIRE', KEYS[2], ARGV[5])
+    end
+end
+return id
+"""
+
+
+def _stream_level(level: str) -> str:
+    level = level.lower()
+    return "error" if level == "critical" else level
+
+
+@lru_cache(maxsize=1)
+def _logging_config() -> Dict[str, Any]:
+    """The `logging` section of gleitzeit.yaml - read once per process (it was
+    read again for every log line)."""
+    try:
+        from gleitzeit.core.config_manager import ConfigurationManager
+        path = os.environ.get('GLEITZEIT_CONFIG', 'gleitzeit.yaml')
+        return ConfigurationManager(path, {}).get_all_config().get('logging', {}) or {}
+    except Exception:
+        return {}
+
+
+def retention(level: str) -> int:
+    """Seconds a line of this level is kept (logging.ttl.<level>)."""
+    level = _stream_level(level)
+    try:
+        return int((_logging_config().get("ttl") or {}).get(level, DEFAULT_TTL[level]))
+    except (TypeError, ValueError):
+        return DEFAULT_TTL[level]
+
+
+def max_entries(kind: str) -> int:
+    """Lines kept of a level in all shards together, or of one run ("run")."""
+    kind = kind if kind == "run" else _stream_level(kind)
+    try:
+        return int((_logging_config().get("max_entries") or {}).get(kind, DEFAULT_MAX_ENTRIES[kind]))
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_ENTRIES[kind]
+
+
+def _sharding():
+    from gleitzeit.core.sharding import default_sharding
+    return default_sharding
+
+
+def level_key(shard: int, level: str) -> str:
+    return f"{{shard:{shard}}}:logs:{_stream_level(level)}"
+
+
+def run_key(workflow_id: str) -> str:
+    return f"{{shard:{_sharding().get_shard(workflow_id)}}}:logs:run:{workflow_id}"
+
+
+@lru_cache(maxsize=1)
+def _process_shard() -> int:
+    """The shard for this process's lines without a run - spread over the
+    shards by process, so no shard takes every system line."""
+    return _sharding().get_shard(f"{socket.gethostname()}:{os.getpid()}")
+
+
+def _text(v) -> str:
+    return v.decode() if isinstance(v, bytes) else str(v)
+
+
+def _entry(fields: Dict) -> Dict[str, Any]:
+    data = fields.get(b"data", fields.get("data"))
+    try:
+        return json.loads(_text(data)) if data is not None else {}
+    except ValueError:
+        return {}
+
+
 class StatelessLogService:
-    """
-    Stateless log service with global index for efficient querying.
+    """Write and read logs (see the module docstring)."""
 
-    Design:
-    - Logs stored on workflow shard (locality)
-    - Global index on shard 0 (queryability)
-    - Metadata on shard 0 (for fetching from correct shard)
-    """
-
-    # Default TTLs by level (seconds) - can be overridden by gleitzeit.yaml
-    DEFAULT_TTL = {
-        "DEBUG": 172800,     # 48 hours (2 days)
-        "INFO": 172800,      # 48 hours (2 days)
-        "WARNING": 172800,   # 48 hours (2 days)
-        "ERROR": 172800,     # 48 hours (2 days)
-        "CRITICAL": 172800,  # 48 hours (2 days)
-    }
+    DEFAULT_TTL = {k.upper(): v for k, v in DEFAULT_TTL.items()}
 
     @staticmethod
     def _get_ttl_from_config(level: str) -> int:
-        """Get TTL for a log level from configuration, or use default"""
-        try:
-            from gleitzeit.core.config_manager import ConfigurationManager
-            import os
-            config_path = os.environ.get('GLEITZEIT_CONFIG', 'gleitzeit.yaml')
-            config_manager = ConfigurationManager(config_path, {})
-            logging_config = config_manager.get_all_config().get('logging', {})
-            ttl_config = logging_config.get('ttl', {})
-            return ttl_config.get(level.lower(), StatelessLogService.DEFAULT_TTL.get(level, 172800))
-        except Exception:
-            # Fall back to default if config fails
-            return StatelessLogService.DEFAULT_TTL.get(level, 172800)
+        return retention(level)
 
     @staticmethod
     def _get_shard(workflow_id: str) -> int:
         """Get shard number for workflow_id."""
-        from gleitzeit.core.sharding import default_sharding
-        return default_sharding.get_shard(workflow_id)
-
-    @staticmethod
-    async def log_error(
-        redis,
-        message: str,
-        workflow_id: Optional[str] = None,
-        task_id: Optional[str] = None,
-        component: str = "system",
-        error_type: Optional[str] = None,
-        stack_trace: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        ttl: Optional[int] = None
-    ) -> str:
-        """
-        Log an error to Redis with global index.
-
-        Args:
-            redis: Redis connection
-            message: Error message
-            workflow_id: Optional workflow ID
-            task_id: Optional task ID
-            component: Component that logged the error
-            error_type: Type of error (e.g., "ConnectionTimeout")
-            stack_trace: Stack trace if available
-            metadata: Additional metadata
-            ttl: Time to live (defaults to 30 days for errors)
-
-        Returns:
-            Log ID
-        """
-        # Generate log ID with timestamp
-        timestamp = int(time.time() * 1000)
-        log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
-
-        # Determine shard
-        if workflow_id:
-            shard = StatelessLogService._get_shard(workflow_id)
-        else:
-            shard = 0  # System errors on shard 0
-
-        # Use default TTL if not specified
-        if ttl is None:
-            ttl = StatelessLogService.DEFAULT_TTL["ERROR"]
-
-        # Build error log entry
-        log_entry = {
-            "log_id": log_id,
-            "timestamp": timestamp,
-            "level": "ERROR",
-            "message": message,
-            "component": component,
-            "workflow_id": workflow_id or "",
-            "task_id": task_id or "",
-            "error_type": error_type or "UnknownError",
-            "stack_trace": stack_trace or "",
-            "metadata": metadata or {}
-        }
-
-        # 1. Store full log entry on workflow shard
-        log_key = f"{{shard:{shard}}}:log:error:{log_id}"
-        await redis.set(
-            log_key,
-            json.dumps(log_entry),
-            ex=ttl
-        )
-
-        # 2. Add to global error index (shard 0)
-        global_index_key = f"{{shard:0}}:log:global:error"
-        await redis.zadd(
-            global_index_key,
-            {log_id: timestamp}
-        )
-        await redis.expire(global_index_key, ttl)
-
-        # 3. Store metadata for fetching (shard 0)
-        meta_key = f"{{shard:0}}:log:meta:{log_id}"
-        await redis.hset(
-            meta_key,
-            mapping={
-                "shard": str(shard),
-                "workflow_id": workflow_id or "",
-                "error_type": error_type or "UnknownError",
-                "level": "ERROR",
-                "timestamp": str(timestamp)
-            }
-        )
-        await redis.expire(meta_key, ttl)
-
-        # 4. If workflow_id exists, add to workflow error index
-        if workflow_id:
-            workflow_error_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:errors"
-            await redis.zadd(
-                workflow_error_key,
-                {log_id: timestamp}
-            )
-            await redis.expire(workflow_error_key, ttl)
-
-        # 5. Publish to WebSocket pub/sub channel for real-time broadcasting
-        try:
-            await redis.publish(
-                'gleitzeit:events',
-                json.dumps({
-                    'type': 'log_event',
-                    'level': 'ERROR',
-                    'message': message,
-                    'workflow_id': workflow_id,
-                    'task_id': task_id,
-                    'component': component,
-                    'error_type': error_type,
-                    'log_id': log_id,
-                    'timestamp': datetime.utcnow().isoformat(),
-                    'metadata': metadata or {}
-                })
-            )
-        except Exception as e:
-            # Don't fail if pub/sub fails - logging is more important
-            import logging
-            logging.getLogger(__name__).error(f"Failed to publish log to WebSocket: {e}")
-
-        return log_id
-
-    @staticmethod
-    async def query_errors(
-        redis,
-        workflow_id: Optional[str] = None,
-        limit: int = 100,
-        offset: int = 0,
-        start_time: Optional[int] = None,
-        end_time: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
-        """
-        Query error logs.
-
-        Args:
-            redis: Redis connection
-            workflow_id: Optional workflow ID to filter by
-            limit: Maximum number of results
-            offset: Offset for pagination
-            start_time: Start timestamp (milliseconds)
-            end_time: End timestamp (milliseconds)
-
-        Returns:
-            List of error log entries
-        """
-        # Determine which index to query
-        if workflow_id:
-            # Query workflow-specific errors
-            shard = StatelessLogService._get_shard(workflow_id)
-            index_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:errors"
-        else:
-            # Query global error index
-            index_key = f"{{shard:0}}:log:global:error"
-
-        # Time range
-        min_score = start_time if start_time else "-inf"
-        max_score = end_time if end_time else "+inf"
-
-        # Get log IDs from index (newest first)
-        log_ids = await redis.zrevrangebyscore(
-            index_key,
-            max_score,
-            min_score,
-            start=offset,
-            num=limit
-        )
-
-        # Fetch error logs
-        errors = []
-        for log_id in log_ids:
-            log_id_str = log_id.decode() if isinstance(log_id, bytes) else log_id
-
-            if workflow_id:
-                # We know the shard from workflow_id
-                log_key = f"{{shard:{shard}}}:log:error:{log_id_str}"
-                log_data = await redis.get(log_key)
-            else:
-                # Fetch metadata to find which shard
-                meta_key = f"{{shard:0}}:log:meta:{log_id_str}"
-                meta = await redis.hgetall(meta_key)
-
-                if not meta:
-                    continue
-
-                # Get log from correct shard
-                log_shard = int(meta[b'shard'].decode())
-                log_key = f"{{shard:{log_shard}}}:log:error:{log_id_str}"
-                log_data = await redis.get(log_key)
-
-            if log_data:
-                errors.append(json.loads(log_data))
-
-        return errors
-
-    @staticmethod
-    async def get_error_count(
-        redis,
-        workflow_id: Optional[str] = None,
-        start_time: Optional[int] = None,
-        end_time: Optional[int] = None
-    ) -> int:
-        """
-        Get count of errors.
-
-        Args:
-            redis: Redis connection
-            workflow_id: Optional workflow ID
-            start_time: Start timestamp (milliseconds)
-            end_time: End timestamp (milliseconds)
-
-        Returns:
-            Count of errors
-        """
-        if workflow_id:
-            shard = StatelessLogService._get_shard(workflow_id)
-            index_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:errors"
-        else:
-            index_key = f"{{shard:0}}:log:global:error"
-
-        min_score = start_time if start_time else "-inf"
-        max_score = end_time if end_time else "+inf"
-
-        return await redis.zcount(index_key, min_score, max_score)
+        return _sharding().get_shard(workflow_id)
 
     @staticmethod
     def _should_sample(sample_rate: float) -> bool:
@@ -294,473 +162,168 @@ class StatelessLogService:
             return False
         return random.random() < sample_rate
 
+    # ---------------------------------------------------------------- writing
+
     @staticmethod
-    async def log_info(
-        redis,
-        message: str,
-        workflow_id: Optional[str] = None,
-        task_id: Optional[str] = None,
-        component: str = "system",
-        operation: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        ttl: Optional[int] = None
-    ) -> str:
-        """
-        Log an INFO level event to Redis with global index.
-
-        Args:
-            redis: Redis connection
-            message: Log message
-            workflow_id: Optional workflow ID
-            task_id: Optional task ID
-            component: Component that logged the event
-            operation: Operation name (e.g., "task_execution_started")
-            metadata: Additional metadata
-            ttl: Time to live (defaults to 7 days for INFO)
-
-        Returns:
-            Log ID
-        """
-        # Generate log ID with timestamp
+    async def _write(redis, level: str, message: str, workflow_id: Optional[str], task_id: Optional[str],
+                     component: str, extra: Dict[str, Any]) -> str:
         timestamp = int(time.time() * 1000)
         log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
-
-        # Determine shard
-        if workflow_id:
-            shard = StatelessLogService._get_shard(workflow_id)
-        else:
-            shard = 0  # System logs on shard 0
-
-        # Use default TTL if not specified
-        if ttl is None:
-            ttl = StatelessLogService.DEFAULT_TTL["INFO"]
-
-        # Build log entry
-        log_entry = {
-            "log_id": log_id,
-            "timestamp": timestamp,
-            "level": "INFO",
-            "message": message,
-            "component": component,
-            "workflow_id": workflow_id or "",
-            "task_id": task_id or "",
-            "operation": operation or "",
-            "metadata": metadata or {}
-        }
-
-        # 1. Store full log entry on workflow shard
-        log_key = f"{{shard:{shard}}}:log:info:{log_id}"
-        await redis.set(
-            log_key,
-            json.dumps(log_entry),
-            ex=ttl
-        )
-
-        # 2. Add to global info index (shard 0)
-        global_index_key = f"{{shard:0}}:log:global:info"
-        await redis.zadd(
-            global_index_key,
-            {log_id: timestamp}
-        )
-        await redis.expire(global_index_key, ttl)
-
-        # 3. Store metadata for fetching (shard 0)
-        meta_key = f"{{shard:0}}:log:meta:{log_id}"
-        await redis.hset(
-            meta_key,
-            mapping={
-                "shard": str(shard),
-                "workflow_id": workflow_id or "",
-                "component": component,
-                "level": "INFO",
-                "timestamp": str(timestamp)
-            }
-        )
-        await redis.expire(meta_key, ttl)
-
-        # 4. If workflow_id exists, add to workflow info index
-        if workflow_id:
-            workflow_info_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:info"
-            await redis.zadd(
-                workflow_info_key,
-                {log_id: timestamp}
-            )
-            await redis.expire(workflow_info_key, ttl)
-
-        # 5. Add to component index (shard 0)
-        component_index_key = f"{{shard:0}}:log:component:{component}:info"
-        await redis.zadd(
-            component_index_key,
-            {log_id: timestamp}
-        )
-        await redis.expire(component_index_key, ttl)
-
+        entry = {"log_id": log_id, "timestamp": timestamp, "level": level.upper(), "message": message,
+                 "component": component, "workflow_id": workflow_id or "", "task_id": task_id or "", **extra}
+        stream = _stream_level(level)
+        shard = _sharding().get_shard(workflow_id) if workflow_id else _process_shard()
+        keep = retention(stream)
+        num_shards = _sharding().num_shards
+        keys = [level_key(shard, stream)] + ([run_key(workflow_id)] if workflow_id else [])
+        fields = [b"log_id", log_id, b"level", entry["level"], b"component", component,
+                  b"workflow_id", workflow_id or "", b"task_id", task_id or "",
+                  b"data", json.dumps(entry, default=str)]
+        await redis.eval(_WRITE, len(keys), *keys,
+                         max(1, -(-max_entries(stream) // num_shards)), timestamp - keep * 1000, keep,
+                         max_entries("run"), max(retention(lvl) for lvl in LEVELS), *fields)
         return log_id
 
     @staticmethod
-    async def log_debug(
-        redis,
-        message: str,
-        workflow_id: Optional[str] = None,
-        task_id: Optional[str] = None,
-        component: str = "system",
-        operation: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        ttl: Optional[int] = None,
-        sample_rate: float = 1.0
-    ) -> Optional[str]:
-        """
-        Log a DEBUG level event with optional sampling.
-
-        Args:
-            redis: Redis connection
-            message: Log message
-            workflow_id: Optional workflow ID
-            task_id: Optional task ID
-            component: Component that logged the event
-            operation: Operation name
-            metadata: Additional metadata
-            ttl: Time to live (defaults to 1 day for DEBUG)
-            sample_rate: Sampling rate (0.0 - 1.0). 0.1 = 10% of logs
-
-        Returns:
-            Log ID if logged, None if sampled out
-        """
-        # Check sampling
-        if not StatelessLogService._should_sample(sample_rate):
-            return None
-
-        # Generate log ID with timestamp
-        timestamp = int(time.time() * 1000)
-        log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
-
-        # Determine shard
-        if workflow_id:
-            shard = StatelessLogService._get_shard(workflow_id)
-        else:
-            shard = 0
-
-        # Use default TTL if not specified
-        if ttl is None:
-            ttl = StatelessLogService.DEFAULT_TTL["DEBUG"]
-
-        # Build log entry
-        log_entry = {
-            "log_id": log_id,
-            "timestamp": timestamp,
-            "level": "DEBUG",
-            "message": message,
-            "component": component,
-            "workflow_id": workflow_id or "",
-            "task_id": task_id or "",
-            "operation": operation or "",
-            "metadata": metadata or {},
-            "sample_rate": sample_rate
-        }
-
-        # 1. Store full log entry on workflow shard
-        log_key = f"{{shard:{shard}}}:log:debug:{log_id}"
-        await redis.set(
-            log_key,
-            json.dumps(log_entry),
-            ex=ttl
-        )
-
-        # 2. Add to global debug index (shard 0)
-        global_index_key = f"{{shard:0}}:log:global:debug"
-        await redis.zadd(
-            global_index_key,
-            {log_id: timestamp}
-        )
-        await redis.expire(global_index_key, ttl)
-
-        # 3. Store metadata for fetching (shard 0)
-        meta_key = f"{{shard:0}}:log:meta:{log_id}"
-        await redis.hset(
-            meta_key,
-            mapping={
-                "shard": str(shard),
-                "workflow_id": workflow_id or "",
-                "component": component,
-                "level": "DEBUG",
-                "timestamp": str(timestamp)
-            }
-        )
-        await redis.expire(meta_key, ttl)
-
-        # 4. If workflow_id exists, add to workflow debug index
-        if workflow_id:
-            workflow_debug_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:debug"
-            await redis.zadd(
-                workflow_debug_key,
-                {log_id: timestamp}
-            )
-            await redis.expire(workflow_debug_key, ttl)
-
-        # 5. Add to component index (shard 0)
-        component_index_key = f"{{shard:0}}:log:component:{component}:debug"
-        await redis.zadd(
-            component_index_key,
-            {log_id: timestamp}
-        )
-        await redis.expire(component_index_key, ttl)
-
-        return log_id
-
-    @staticmethod
-    async def log_warning(
-        redis,
-        message: str,
-        workflow_id: Optional[str] = None,
-        task_id: Optional[str] = None,
-        component: str = "system",
-        warning_type: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-        ttl: Optional[int] = None
-    ) -> str:
-        """
-        Log a WARNING level event to Redis with global index.
-
-        Args:
-            redis: Redis connection
-            message: Warning message
-            workflow_id: Optional workflow ID
-            task_id: Optional task ID
-            component: Component that logged the warning
-            warning_type: Type of warning (e.g., "slow_execution")
-            metadata: Additional metadata
-            ttl: Time to live (defaults to 14 days for WARNING)
-
-        Returns:
-            Log ID
-        """
-        # Generate log ID with timestamp
-        timestamp = int(time.time() * 1000)
-        log_id = f"{timestamp}-{uuid.uuid4().hex[:8]}"
-
-        # Determine shard
-        if workflow_id:
-            shard = StatelessLogService._get_shard(workflow_id)
-        else:
-            shard = 0
-
-        # Use default TTL if not specified
-        if ttl is None:
-            ttl = StatelessLogService.DEFAULT_TTL["WARNING"]
-
-        # Build log entry
-        log_entry = {
-            "log_id": log_id,
-            "timestamp": timestamp,
-            "level": "WARNING",
-            "message": message,
-            "component": component,
-            "workflow_id": workflow_id or "",
-            "task_id": task_id or "",
-            "warning_type": warning_type or "unknown",
-            "metadata": metadata or {}
-        }
-
-        # 1. Store full log entry on workflow shard
-        log_key = f"{{shard:{shard}}}:log:warning:{log_id}"
-        await redis.set(
-            log_key,
-            json.dumps(log_entry),
-            ex=ttl
-        )
-
-        # 2. Add to global warning index (shard 0)
-        global_index_key = f"{{shard:0}}:log:global:warning"
-        await redis.zadd(
-            global_index_key,
-            {log_id: timestamp}
-        )
-        await redis.expire(global_index_key, ttl)
-
-        # 3. Store metadata for fetching (shard 0)
-        meta_key = f"{{shard:0}}:log:meta:{log_id}"
-        await redis.hset(
-            meta_key,
-            mapping={
-                "shard": str(shard),
-                "workflow_id": workflow_id or "",
-                "component": component,
-                "level": "WARNING",
-                "timestamp": str(timestamp)
-            }
-        )
-        await redis.expire(meta_key, ttl)
-
-        # 4. If workflow_id exists, add to workflow warning index
-        if workflow_id:
-            workflow_warning_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:warning"
-            await redis.zadd(
-                workflow_warning_key,
-                {log_id: timestamp}
-            )
-            await redis.expire(workflow_warning_key, ttl)
-
-        # 5. Add to component index (shard 0)
-        component_index_key = f"{{shard:0}}:log:component:{component}:warning"
-        await redis.zadd(
-            component_index_key,
-            {log_id: timestamp}
-        )
-        await redis.expire(component_index_key, ttl)
-
-        # 6. Publish to WebSocket pub/sub channel for real-time broadcasting
+    async def log_error(redis, message: str, workflow_id: Optional[str] = None, task_id: Optional[str] = None,
+                        component: str = "system", error_type: Optional[str] = None,
+                        stack_trace: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None,
+                        ttl: Optional[int] = None) -> str:
+        """Log an error. `ttl` is not used any more: retention is per level
+        (logging.ttl.error). Also published on the `gleitzeit:events` channel."""
+        log_id = await StatelessLogService._write(
+            redis, "ERROR", message, workflow_id, task_id, component,
+            {"error_type": error_type or "UnknownError", "stack_trace": stack_trace or "",
+             "metadata": metadata or {}})
         try:
-            await redis.publish(
-                'gleitzeit:events',
-                json.dumps({
-                    'type': 'log_event',
-                    'level': 'WARNING',
-                    'message': message,
-                    'workflow_id': workflow_id,
-                    'task_id': task_id,
-                    'component': component,
-                    'warning_type': warning_type,
-                    'log_id': log_id,
-                    'timestamp': datetime.utcnow().isoformat(),
-                    'metadata': metadata or {}
-                })
-            )
+            await redis.publish('gleitzeit:events', json.dumps({
+                'type': 'log_event', 'level': 'ERROR', 'message': message, 'workflow_id': workflow_id,
+                'task_id': task_id, 'component': component, 'error_type': error_type, 'log_id': log_id,
+                'timestamp': datetime.utcnow().isoformat(), 'metadata': metadata or {}}, default=str))
         except Exception as e:
-            # Don't fail if pub/sub fails - logging is more important
             import logging
             logging.getLogger(__name__).error(f"Failed to publish log to WebSocket: {e}")
-
         return log_id
 
     @staticmethod
-    async def query_logs(
-        redis,
-        level: str = "INFO",
-        workflow_id: Optional[str] = None,
-        component: Optional[str] = None,
-        limit: int = 100,
-        offset: int = 0,
-        start_time: Optional[int] = None,
-        end_time: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
-        """
-        Query logs by level with optional filters.
-
-        Args:
-            redis: Redis connection
-            level: Log level (INFO, DEBUG, WARNING, ERROR)
-            workflow_id: Optional workflow ID to filter by
-            component: Optional component to filter by
-            limit: Maximum number of results
-            offset: Offset for pagination
-            start_time: Start timestamp (milliseconds)
-            end_time: End timestamp (milliseconds)
-
-        Returns:
-            List of log entries
-        """
-        level = level.upper()
-        level_lower = level.lower()
-
-        # Determine which index to query
-        if workflow_id:
-            # Query workflow-specific logs
-            shard = StatelessLogService._get_shard(workflow_id)
-            if level == "ERROR":
-                index_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:errors"
-            else:
-                index_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:{level_lower}"
-        elif component:
-            # Query component-specific logs
-            index_key = f"{{shard:0}}:log:component:{component}:{level_lower}"
-        else:
-            # Query global index
-            index_key = f"{{shard:0}}:log:global:{level_lower}"
-
-        # Time range
-        min_score = start_time if start_time else "-inf"
-        max_score = end_time if end_time else "+inf"
-
-        # Get log IDs from index (newest first)
-        log_ids = await redis.zrevrangebyscore(
-            index_key,
-            max_score,
-            min_score,
-            start=offset,
-            num=limit
-        )
-
-        # Fetch logs
-        logs = []
-        for log_id in log_ids:
-            log_id_str = log_id.decode() if isinstance(log_id, bytes) else log_id
-
-            if workflow_id:
-                # We know the shard from workflow_id
-                log_key = f"{{shard:{shard}}}:log:{level_lower}:{log_id_str}"
-                log_data = await redis.get(log_key)
-            else:
-                # Fetch metadata to find which shard
-                meta_key = f"{{shard:0}}:log:meta:{log_id_str}"
-                meta = await redis.hgetall(meta_key)
-
-                if not meta:
-                    continue
-
-                # Get log from correct shard
-                shard_bytes = meta.get(b'shard')
-                if not shard_bytes:
-                    # Fallback: try shard 0 if metadata is missing shard
-                    log_shard = 0
-                else:
-                    log_shard = int(shard_bytes.decode())
-
-                log_key = f"{{shard:{log_shard}}}:log:{level_lower}:{log_id_str}"
-                log_data = await redis.get(log_key)
-
-            if log_data:
-                logs.append(json.loads(log_data))
-
-        return logs
+    async def log_warning(redis, message: str, workflow_id: Optional[str] = None, task_id: Optional[str] = None,
+                          component: str = "system", warning_type: Optional[str] = None,
+                          metadata: Optional[Dict[str, Any]] = None, ttl: Optional[int] = None) -> str:
+        return await StatelessLogService._write(
+            redis, "WARNING", message, workflow_id, task_id, component,
+            {"warning_type": warning_type or "", "metadata": metadata or {}})
 
     @staticmethod
-    async def get_log_count(
-        redis,
-        level: str = "INFO",
-        workflow_id: Optional[str] = None,
-        component: Optional[str] = None,
-        start_time: Optional[int] = None,
-        end_time: Optional[int] = None
-    ) -> int:
-        """
-        Get count of logs by level.
+    async def log_info(redis, message: str, workflow_id: Optional[str] = None, task_id: Optional[str] = None,
+                       component: str = "system", operation: Optional[str] = None,
+                       metadata: Optional[Dict[str, Any]] = None, ttl: Optional[int] = None) -> str:
+        return await StatelessLogService._write(
+            redis, "INFO", message, workflow_id, task_id, component,
+            {"operation": operation or "", "metadata": metadata or {}})
 
-        Args:
-            redis: Redis connection
-            level: Log level (INFO, DEBUG, WARNING, ERROR)
-            workflow_id: Optional workflow ID
-            component: Optional component
-            start_time: Start timestamp (milliseconds)
-            end_time: End timestamp (milliseconds)
+    @staticmethod
+    async def log_debug(redis, message: str, workflow_id: Optional[str] = None, task_id: Optional[str] = None,
+                        component: str = "system", operation: Optional[str] = None,
+                        metadata: Optional[Dict[str, Any]] = None, ttl: Optional[int] = None,
+                        sample_rate: float = 1.0) -> Optional[str]:
+        """A DEBUG line, optionally sampled (0.1: one in ten). None if sampled out."""
+        if not StatelessLogService._should_sample(sample_rate):
+            return None
+        return await StatelessLogService._write(
+            redis, "DEBUG", message, workflow_id, task_id, component,
+            {"operation": operation or "", "metadata": metadata or {}, "sample_rate": sample_rate})
 
-        Returns:
-            Count of logs
-        """
-        level = level.upper()
-        level_lower = level.lower()
+    # ---------------------------------------------------------------- reading
 
+    @staticmethod
+    async def _scan(redis, key: str, start: str, end: str, want, needed: Optional[int]) -> List[Tuple[bytes, Dict]]:
+        """Entries of one stream, newest first, between start and end, that pass
+        `want(fields)` - until `needed` are found (None: all)."""
+        out: List[Tuple[bytes, Dict]] = []
+        upper = end
+        while True:
+            batch = await redis.xrevrange(key.encode(), upper, start, count=500)
+            if not batch:
+                return out
+            for entry_id, fields in batch:
+                if want(fields):
+                    out.append((entry_id, fields))
+                    if needed is not None and len(out) >= needed:
+                        return out
+            if len(batch) < 500:
+                return out
+            upper = "(" + _text(batch[-1][0])           # exclusive: the next page (Redis >= 6.2)
+
+    @staticmethod
+    def _filter(level: str, workflow_id: Optional[str], component: Optional[str]):
+        levels = {"ERROR", "CRITICAL"} if _stream_level(level) == "error" else {level.upper()}
+        wf = (workflow_id or "").encode()
+        comp = (component or "").encode()
+
+        def want(fields):
+            if workflow_id and fields.get(b"workflow_id") != wf:
+                return False
+            if component and fields.get(b"component") != comp:
+                return False
+            return _text(fields.get(b"level", b"")) in levels
+        return want
+
+    @staticmethod
+    def _range(start_time: Optional[int], end_time: Optional[int]) -> Tuple[str, str]:
+        return (str(int(start_time)) if start_time else "-"), (str(int(end_time)) if end_time else "+")
+
+    @staticmethod
+    async def query_logs(redis, level: str = "INFO", workflow_id: Optional[str] = None,
+                         component: Optional[str] = None, limit: int = 100, offset: int = 0,
+                         start_time: Optional[int] = None, end_time: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Lines of a level, newest first - of a run (its stream), of a component
+        or all (the shards' level streams, merged by time). Times in ms."""
+        import asyncio
+        start, end = StatelessLogService._range(start_time, end_time)
+        want = StatelessLogService._filter(level, workflow_id, component)
+        needed = offset + limit
         if workflow_id:
-            shard = StatelessLogService._get_shard(workflow_id)
-            if level == "ERROR":
-                index_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:errors"
-            else:
-                index_key = f"{{shard:{shard}}}:log:workflow:{workflow_id}:{level_lower}"
-        elif component:
-            index_key = f"{{shard:0}}:log:component:{component}:{level_lower}"
+            found = await StatelessLogService._scan(redis, run_key(workflow_id), start, end, want, needed)
         else:
-            index_key = f"{{shard:0}}:log:global:{level_lower}"
+            per_shard = await asyncio.gather(*(
+                StatelessLogService._scan(redis, level_key(s, level), start, end, want, needed)
+                for s in range(_sharding().num_shards)))
+            found = [e for shard_entries in per_shard for e in shard_entries]
+            found.sort(key=lambda e: tuple(int(x) for x in _text(e[0]).split("-")), reverse=True)
+        return [_entry(fields) for _, fields in found[offset:offset + limit]]
 
-        min_score = start_time if start_time else "-inf"
-        max_score = end_time if end_time else "+inf"
+    @staticmethod
+    async def get_log_count(redis, level: str = "INFO", workflow_id: Optional[str] = None,
+                            component: Optional[str] = None, start_time: Optional[int] = None,
+                            end_time: Optional[int] = None) -> int:
+        """How many lines of a level are kept - all of them (the streams' lengths,
+        cheap), or of a run, a component or a time range (counted in the window,
+        which the caps bound)."""
+        if not workflow_id and not component and not start_time and not end_time and \
+                _stream_level(level) != "error":
+            lengths = [await redis.xlen(level_key(s, level).encode()) for s in range(_sharding().num_shards)]
+            return sum(lengths)
+        start, end = StatelessLogService._range(start_time, end_time)
+        want = StatelessLogService._filter(level, workflow_id, component)
+        if workflow_id:
+            return len(await StatelessLogService._scan(redis, run_key(workflow_id), start, end, want, None))
+        total = 0
+        for s in range(_sharding().num_shards):
+            if not component and _stream_level(level) == "error" and start == "-" and end == "+":
+                total += await redis.xlen(level_key(s, level).encode())       # error + critical: the whole stream
+            else:
+                total += len(await StatelessLogService._scan(redis, level_key(s, level), start, end, want, None))
+        return total
 
-        return await redis.zcount(index_key, min_score, max_score)
+    @staticmethod
+    async def query_errors(redis, workflow_id: Optional[str] = None, limit: int = 100, offset: int = 0,
+                           start_time: Optional[int] = None, end_time: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Error lines (and critical ones), newest first."""
+        return await StatelessLogService.query_logs(redis, "ERROR", workflow_id=workflow_id, limit=limit,
+                                                    offset=offset, start_time=start_time, end_time=end_time)
+
+    @staticmethod
+    async def get_error_count(redis, workflow_id: Optional[str] = None, start_time: Optional[int] = None,
+                              end_time: Optional[int] = None) -> int:
+        return await StatelessLogService.get_log_count(redis, "ERROR", workflow_id=workflow_id,
+                                                       start_time=start_time, end_time=end_time)

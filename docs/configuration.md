@@ -166,8 +166,13 @@ generated token file. See [authentication.md](authentication.md).
 | Key | Default | |
 |---|---|---|
 | `file_logging_enabled` | `true` in the default file | write each process's output to `./logs/<process>_<time>.log` |
-| `ttl.debug`, `ttl.info`, `ttl.warning`, `ttl.error` | 172800 | how long logs stay in Redis (seconds) |
+| `file_max_bytes`, `file_backups` | 10485760, 3 | rotate a process's log file at this size into this many parts (`.log.1`, ...) |
+| `file_keep` | 5 | keep the files of a process's last this many starts |
+| `ttl.debug`, `ttl.info`, `ttl.warning`, `ttl.error` | 21600, 172800, 604800, 2592000 | how long log lines stay in Redis (seconds: 6 h, 48 h, 7 days, 30 days; critical lines go with errors) |
+| `max_entries.debug`, `.info`, `.warning`, `.error`, `.run` | 50000, 200000, 50000, 50000, 2000 | at most this many lines in Redis (all shards together; `run`: one run's own lines) |
 | `loki.enabled`, `loki.url`, `loki.batch_size`, `loki.poll_interval` | off | also ship logs to a Loki server |
+
+How logs are stored: [features/logs.md](features/logs.md).
 
 ## redis
 

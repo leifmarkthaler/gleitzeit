@@ -6,6 +6,7 @@ to properly handle process I/O without deadlocking.
 """
 
 import asyncio
+import contextlib
 import os
 import sys
 import signal
@@ -59,6 +60,63 @@ class ProcessInfo:
     cwd: Optional[Path] = None
 
 
+class RotatingLogFile:
+    """A process's log file, shared by its stdout and stderr drains (one writer,
+    so a rotation moves the file once): at `max_bytes` the file becomes
+    `<file>.1` (`.1` -> `.2` ..., at most `backups`) and a new one is started.
+    The files used to grow without limit (one 40 MB, 4,428 files in a
+    developer's logs/)."""
+
+    def __init__(self, path: Path, max_bytes: int = 10 * 1024 * 1024, backups: int = 3):
+        self.path, self.max_bytes, self.backups = Path(path), max_bytes, backups
+        self.f = open(self.path, "a")
+
+    def write(self, text: str) -> None:
+        self.f.write(text)
+        self.f.flush()
+        if self.max_bytes and self.f.tell() >= self.max_bytes:
+            self.rotate()
+
+    def rotate(self) -> None:
+        self.f.close()
+        if self.backups > 0:
+            for i in range(self.backups - 1, 0, -1):
+                older = Path(f"{self.path}.{i}")
+                if older.exists():
+                    older.replace(f"{self.path}.{i + 1}")
+            self.path.replace(f"{self.path}.1")
+        else:
+            self.path.unlink(missing_ok=True)
+        self.f = open(self.path, "a")
+
+    def flush(self) -> None:
+        self.f.flush()                   # write() flushes already
+
+    def close(self) -> None:
+        try:
+            self.f.close()
+        except Exception:
+            pass
+
+
+def prune_log_files(log_dir: Path, name: str, keep: int) -> int:
+    """Keep the newest `keep` log files of a process name (each start makes a
+    new one, named by its start time; their rotated parts go with them).
+    Returns how many files were deleted."""
+    if keep <= 0:
+        return 0
+    starts = sorted(log_dir.glob(f"{name}_2*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+    deleted = 0
+    for old in starts[keep:]:
+        for part in [old, *log_dir.glob(f"{old.name}.*")]:
+            try:
+                part.unlink()
+                deleted += 1
+            except OSError:
+                pass
+    return deleted
+
+
 class AsyncProcessManager:
     """
     Async process manager that fixes the subprocess deadlock issue.
@@ -70,10 +128,14 @@ class AsyncProcessManager:
     - Health monitoring without blocking
     """
 
-    def __init__(self, log_dir: Path = None, file_logging_enabled: bool = False):
+    def __init__(self, log_dir: Path = None, file_logging_enabled: bool = False,
+                 file_max_bytes: int = 10 * 1024 * 1024, file_backups: int = 3, file_keep: int = 5):
         self.processes: Dict[str, ProcessInfo] = {}
         self.log_dir = log_dir or Path("logs")
         self.file_logging_enabled = file_logging_enabled
+        # rotation (logging.file_max_bytes / file_backups) and how many starts'
+        # files are kept per process (logging.file_keep)
+        self.file_max_bytes, self.file_backups, self.file_keep = file_max_bytes, file_backups, file_keep
 
         # Only create log directory if file logging is enabled
         if self.file_logging_enabled:
@@ -83,7 +145,7 @@ class AsyncProcessManager:
 
     MAX_LOG_LINE = 16 * 1024  # longer lines are cut (with a note) in the log file
 
-    async def _stream_output(self, stream, name: str, log_file: Path, prefix: str = ""):
+    async def _stream_output(self, stream, name: str, log_file: "RotatingLogFile", prefix: str = ""):
         """Copy a worker's output to its log file until the process closes it.
 
         Reads in chunks, not readline(): a line longer than the stream limit (64 KB)
@@ -91,7 +153,7 @@ class AsyncProcessManager:
         more, so the worker blocked on its next write and stood still.
         """
         try:
-            with open(log_file, 'a') as f:
+            with contextlib.nullcontext(log_file) as f:     # shared with the other drain: not closed here
                 pending = b""
                 while True:
                     chunk = await stream.read(64 * 1024)
@@ -163,9 +225,11 @@ class AsyncProcessManager:
                 # Clean up dead process
                 del self.processes[name]
 
-        # Create log file
+        # Create log file (and drop this process's oldest ones)
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         log_file = self.log_dir / f"{name}_{timestamp}.log"
+        if self.file_logging_enabled:
+            prune_log_files(self.log_dir, name, max(0, self.file_keep - 1))
 
         logger.info(f"Starting {name}: {' '.join(command)}")
 
@@ -222,11 +286,12 @@ class AsyncProcessManager:
 
             # Start streaming output only if file logging is enabled (this prevents deadlock!)
             if self.file_logging_enabled:
+                shared = RotatingLogFile(log_file, self.file_max_bytes, self.file_backups)
                 info.stdout_task = asyncio.create_task(
-                    self._stream_output(process.stdout, name, log_file, "[STDOUT] ")
+                    self._stream_output(process.stdout, name, shared, "[STDOUT] ")
                 )
                 info.stderr_task = asyncio.create_task(
-                    self._stream_output(process.stderr, name, log_file, "[STDERR] ")
+                    self._stream_output(process.stderr, name, shared, "[STDERR] ")
                 )
 
             self.processes[name] = info
@@ -466,7 +531,15 @@ class AsyncServiceManager:
         logging_config = self.config_manager.get_all_config().get('logging', {})
         file_logging_enabled = logging_config.get('file_logging_enabled', False)
 
-        self.process_manager = AsyncProcessManager(log_dir, file_logging_enabled=file_logging_enabled)
+        def setting(key, default):
+            try:
+                return int(logging_config.get(key, default))
+            except (TypeError, ValueError):
+                return default
+        self.process_manager = AsyncProcessManager(
+            log_dir, file_logging_enabled=file_logging_enabled,
+            file_max_bytes=setting('file_max_bytes', 10 * 1024 * 1024),
+            file_backups=setting('file_backups', 3), file_keep=setting('file_keep', 5))
         self.python_path = sys.executable
 
         # Load handler configurations using ConfigurationManager
