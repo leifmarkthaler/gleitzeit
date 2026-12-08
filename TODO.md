@@ -141,6 +141,20 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   pre-checks first (repeats, round counts) so the model judges what code
   cannot. Found: PedTriageBench conversations (a verifier asking a new
   question every round; a simulated parent changing a fact).
+  **Open question: a handler or a workflow?**
+  - *As a handler* (`type: inspect`, `inspect/run`): one step in any
+    workflow, reads the run's data inside the worker (no API token in a
+    task), one place for the deterministic pre-checks - but the agent loop
+    inside one step is not visible round by round, and the handler needs
+    read access to other runs (a privilege a handler does not have today).
+  - *As a workflow of ordinary tasks* (`gz.agent` with tools that read the
+    run through the API): each round of the inspector is itself recorded and
+    replayable - the inspector is auditable like what it inspects - and needs
+    nothing new in the engine; but the tools need the API (a token the worker
+    holds, never in a task's params), and it costs a run per inspection.
+  - Possibly both: the workflow as the inspector, a handler only for the
+    read access (`run/history`, `run/task` as methods), which other agents
+    could use too.
 - **Chaining workflows** - one run's result as the next run's input, without
   files in between (the playground: step 1's procedures -> step 2's phrases,
   today via output/*.json by hand). To think through: a workflow step that
