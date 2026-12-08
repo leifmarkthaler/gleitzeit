@@ -1,0 +1,110 @@
+"""Crash recovery end to end: SIGKILL a worker of the running `gleitzeit serve`
+at the wrong moment and check the run still completes correctly.
+
+These kill real worker processes of the server the suite runs against - every
+run on it is interrupted for a few seconds (and must recover: that is the
+point). So they only run on request, alone:
+
+    GLEITZEIT_CRASH_TESTS=1 pytest tests/test_crash_recovery.py -n0
+
+The supervisor (`gleitzeit serve`) restarts a dead worker within ~5 s under
+its old id; the restarted worker reads the messages it had not acknowledged.
+"""
+
+import asyncio
+import os
+import signal
+import subprocess
+
+import pytest
+
+from gleitzeit.client import GleitzeitClient
+from test_e2e import finish     # loads each completed task's result
+
+API_URL = os.environ.get("GLEITZEIT_API_URL", "http://localhost:8000")
+
+pytestmark = [
+    pytest.mark.skipif(os.environ.get("GLEITZEIT_CRASH_TESTS") != "1",
+                       reason="kills workers of the running server - set GLEITZEIT_CRASH_TESTS=1, run alone (-n0)"),
+    pytest.mark.asyncio,
+]
+
+
+def pids(worker_type: str):
+    """The processes of one worker type (`task_execution`, `dependency`, ...) of this machine's serve."""
+    out = subprocess.run(["pgrep", "-f", f"worker:config:{worker_type}-"], capture_output=True, text=True).stdout
+    return [int(p) for p in out.split()]
+
+
+def kill(worker_type: str) -> int:
+    found = pids(worker_type)
+    assert found, f"no {worker_type} worker running - is `gleitzeit serve` up?"
+    for pid in found:
+        os.kill(pid, signal.SIGKILL)
+    return len(found)
+
+
+async def back(worker_type: str, count: int, timeout: float = 60):
+    """Until the supervisor has restarted them."""
+    for _ in range(int(timeout * 4)):
+        if len(pids(worker_type)) >= count:
+            await asyncio.sleep(3)                    # time to start reading again
+            return
+        await asyncio.sleep(0.25)
+    raise AssertionError(f"{worker_type} workers were not restarted")
+
+
+def py(name, code, deps=(), **extra):
+    return {"name": name, "type": "python", "depends_on": list(deps),
+            "params": {"code": code}, **extra}
+
+
+async def tasks_of(c, wf):
+    return {t["name"]: t for t in await c.get_workflow_tasks(wf)}
+
+
+async def test_a_task_worker_killed_mid_task_runs_the_task_again(tmp_path):
+    marker = tmp_path / "runs"
+    code = (f"import pathlib, time\np = pathlib.Path({str(marker)!r})\n"
+            f"p.write_text(p.read_text() + 'x' if p.exists() else 'x')\ntime.sleep(6)\n"
+            f"result = len(p.read_text())")
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "crash-task-worker", "tasks": [
+            py("slow", code), py("after", "result = inputs['slow'] * 10", deps=["slow"])]})).workflow_id
+        for _ in range(120):                          # it is running: the marker is written
+            if marker.exists():
+                break
+            await asyncio.sleep(0.25)
+        assert marker.exists(), "the task did not start"
+        workers = kill("task_execution")
+        await back("task_execution", workers)
+        status, tasks = await finish(c, wf, timeout=150)
+    assert status == "completed", tasks
+    assert marker.read_text() == "xx"                 # it ran again (at least once: twice here)
+    assert tasks["slow"]["result"] == 2 and tasks["after"]["result"] == 20
+
+
+async def test_a_dependency_worker_killed_during_a_map_leaves_a_correct_run():
+    items = list(range(60))
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "crash-dependency-worker", "tasks": [
+            {"name": "fan", "type": "python", "map": items, "max_items": 100,
+             "params": {"code": "import time\ntime.sleep(0.2)\nresult = inputs['item'] * 2",
+                        "inputs": {"item": "${item}"}}},
+            py("total", "result = sum(x for x in inputs['fan'])", deps=["fan"])]})).workflow_id
+        for delay in (0.3, 2.0, 2.0):                  # while it expands the map, then while items complete
+            await asyncio.sleep(delay)
+            if getattr(await c.get_workflow_status(wf), "status", None) not in ("running", "pending", None):
+                break
+            workers = kill("dependency")
+            await back("dependency", workers)
+        status, tasks = await finish(c, wf, timeout=150)
+        state = await c.get_workflow_status(wf)
+    instances = [n for n in tasks if n.startswith("fan[")]
+    assert status == "completed", {n: t.get("status") for n, t in tasks.items() if t.get("status") != "completed"}
+    assert len(instances) == len(items)               # expanded once - no item twice
+    fan = tasks["fan"]
+    assert fan.get("status") == "completed", {k: fan.get(k) for k in ("status", "error", "task_id")}
+    assert fan["result"] == [i * 2 for i in items]
+    assert tasks["total"]["result"] == sum(i * 2 for i in items)
+    assert getattr(state, "completed_tasks", len(tasks)) == getattr(state, "total_tasks", len(tasks))

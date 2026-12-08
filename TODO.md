@@ -8,7 +8,10 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   of three full runs (`-n 8`) one timing-sensitive end-to-end test fails, a
   different one each time (test_resume_retries_a_failed_item_and_collects,
   test_first_succeeded_with_cancel_remaining_stops_the_others,
-  test_a_slow_task_does_not_hold_up_others), each passing alone; seen
+  test_a_slow_task_does_not_hold_up_others; 2026-12-08 also the HTTP rate
+  limit tests test_the_rate_limit_holds_across_worker_processes and
+  test_different_keys_do_not_wait_for_each_other - gaps >= 0.2 s, five
+  requests in < 0.5 s), each passing alone; seen
   2026-12-08 also against the server before that day's changes. Find which
   waits are too tight.
 
@@ -21,18 +24,20 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   release branch (now only protected against force pushes and deletion).
   0.6.0 is the first Beta (decided 2026-12-07): `Development Status :: 4 -
   Beta` in pyproject.toml with that release.
-- **Crash recovery end to end** - against a running `gleitzeit serve`, kill
-  the right worker at the right moment and check the run still completes
-  correctly (each task's attempts recorded):
-  - `SIGKILL` a task execution worker while it runs a task: the supervisor
-    restarts it, the task runs again, the run completes.
-  - `SIGKILL` the DependencyWorker while it handles a completion: the message
-    is redelivered, the run completes, no map is expanded twice.
-  - The once-guards (expand / loop step / collect) are released when that
-    work fails - a crash in between must not leave a map or loop waiting.
+- **Crash recovery end to end** - tests/test_crash_recovery.py (opt-in:
+  `GLEITZEIT_CRASH_TESTS=1 pytest tests/test_crash_recovery.py -n0`; they
+  SIGKILL workers of the running serve) covers a task worker killed mid-task
+  and the DependencyWorker killed while it expands a map and handles
+  completions. Still open:
+  - A DependencyWorker killed between a map's once-guard (tasks:expanded)
+    and committing its instances: the guard stays, no instances - the next
+    decision reads "another worker is expanding it" and waits forever. Give
+    the guard a lease, or let the repair sweep expand a guarded collector
+    that has no instances after a while.
   - Redis stalls or restarts (e.g. `DEBUG SLEEP`): workers ride through the
     timeouts and the run completes. (Seen for real: with Redis swapped out,
     reads timed out for minutes and submits failed.)
+  - Run the crash tests in CI (a job of their own, against its own serve).
 - **Several machines for real** - so far tested as two nodes on one host
   sharing a Redis (`GLEITZEIT_NODE_ID`), not on two machines.
 - **Update the UI tests** - the web UI's tests have not kept up with the

@@ -31,6 +31,14 @@ logger = logging.getLogger(__name__)
 
 # KEYS: tasks:completed, the run's state hash. ARGV: task id, its dispatch counter,
 # the terminal run statuses. 1: counted now; 0: counted before.
+# KEYS: the run's state hash. ARGV: its initial field/value pairs (with
+# initialized_at). 1: written; 0: written before (a redelivered submission).
+_INIT_STATE = """
+if redis.call('HEXISTS', KEYS[1], 'initialized_at') == 1 then return 0 end
+redis.call('HSET', KEYS[1], unpack(ARGV))
+return 1
+"""
+
 # KEYS: tasks:running (the claims), the run's state hash, the run's task:ready
 # stream. ARGV: task id, the counter to increment ('' none), '1' to take it from
 # pending_tasks, then the ready message's field/value pairs (none: claim only).
@@ -320,9 +328,14 @@ class DependencyWorker(BaseWorker):
         initial_status = (b"running" if running_count or not initial_tasks
                           else b"waiting" if waiting_count else b"scheduled")
 
-        await self.redis.hset(
-            default_sharding.get_workflow_key("state", workflow_id).encode(),
-            mapping={
+        # The run's state - written once. A redelivered workflow:submitted (the
+        # DependencyWorker died while handling it) used to write it again from
+        # the definition: total_tasks back to the definition's count after a
+        # map had added its instances, completed_tasks back to 0 - the run then
+        # "completed" after a few completions, its map still mapping, the tasks
+        # after it never run. Everything else below may run again (sending a
+        # task claims it; expanding a map is guarded).
+        initial_state = {
                 # Core workflow info
                 b"workflow_id": workflow_id.encode(),
                 b"name": workflow_name.encode(),
@@ -348,9 +361,16 @@ class DependencyWorker(BaseWorker):
                 # Worker tracking
                 b"worker_id": self.config.worker_id.encode()
             }
-        )
+        initial_state[b"initialized_at"] = now.encode()
+        first_time = await self.redis.eval(
+            _INIT_STATE, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
+            *[x for kv in initial_state.items() for x in kv])
+        if not first_time:
+            logger.info(f"Workflow {workflow_id}: submission delivered again - state kept, sending what was not sent")
+            if await is_workflow_finished(self.redis, workflow_id):
+                return
 
-        if replay_plan:
+        if replay_plan and first_time:
             await self.redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(), mapping={
                 b"replay_of": replay_plan[b"replay_of"],
                 b"replay_from_task": replay_plan.get(b"from_task", b""),
@@ -361,12 +381,13 @@ class DependencyWorker(BaseWorker):
 
         # Add workflow to appropriate status index for reconciliation worker
         shard = default_sharding.get_shard(workflow_id)
-        status_str = initial_status.decode()
-        status_index_key = f"{{shard:{shard}}}:workflows:by_status:{status_str}"
-        await self.redis.zadd(
-            status_index_key.encode(),
-            {workflow_id.encode(): time.time()}
-        )
+        if first_time:
+            status_str = initial_status.decode()
+            status_index_key = f"{{shard:{shard}}}:workflows:by_status:{status_str}"
+            await self.redis.zadd(
+                status_index_key.encode(),
+                {workflow_id.encode(): time.time()}
+            )
 
         if initial_maps:
             graph = await run_graph.load(self.redis, workflow_id)
@@ -378,6 +399,9 @@ class DependencyWorker(BaseWorker):
             await self.check_workflow_completion(workflow_id)
         elif reused and not initial_tasks:
             await self.check_workflow_completion(workflow_id)   # everything reused
+        if not first_time:
+            await self._release_ready(workflow_id, "submission delivered again")
+            await self.check_workflow_completion(workflow_id)
 
     async def _apply_replay_plan(self, workflow_id: str, workflow_data: Dict):
         """Mark the tasks a replay reuses as completed, with the original's results.
@@ -488,6 +512,8 @@ class DependencyWorker(BaseWorker):
                 ready_task_count=len(ready_tasks)
             )
         await self._dispatch(workflow_id, ready_tasks, triggered_by=task_id)
+        if not first:
+            await self._release_ready(workflow_id, f"completion of {task_id} delivered again")
 
         # Check if workflow is complete
         await self.check_workflow_completion(workflow_id)
@@ -1129,6 +1155,25 @@ class DependencyWorker(BaseWorker):
             b"workflow_id": workflow_id.encode(), b"task_id": collector_id.encode(), b"status": b"failed",
             b"error": error.encode(), b"timestamp": datetime.utcnow().isoformat().encode()})
         await pipe.execute()
+
+    async def _release_ready(self, workflow_id: str, reason: str) -> None:
+        """A repair sweep, for a message delivered again (its first handling may
+        have died midway): decide every task that is not final and not sent by
+        its join rule - those ready are sent (claimed in the sending script: a
+        task already sent is skipped), the rest are left. A map's instances
+        committed but not all sent when the worker died used to stay unsent -
+        the map's guard said it was expanded."""
+        graph = await run_graph.load(self.redis, workflow_id)
+        if not graph or await is_workflow_finished(self.redis, workflow_id):
+            return
+        outcomes = await self._task_outcomes(workflow_id)
+        open_tasks = [t for t in graph.task_ids if t not in outcomes]
+        ready, resolved = await self._decide(workflow_id, graph, open_tasks, outcomes)
+        for task_id in resolved:
+            ready += await self._evaluate_dependents(workflow_id, task_id)
+        if ready:
+            logger.info(f"Workflow {workflow_id}: {reason} - sending {len(ready)} task(s) not sent before")
+        await self._dispatch(workflow_id, ready, triggered_by=None)
 
     async def _evaluate_dependents(self, workflow_id: str, task_id: str) -> List[str]:
         """`task_id` reached a final state: decide each dependent by its join

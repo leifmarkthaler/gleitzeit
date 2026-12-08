@@ -52,6 +52,17 @@
     what was not sent). A replay's reused task is claimed, counted and
     completed in one script; a map's or loop's collector records and reports
     its outcome in one transaction.
+- A redelivered workflow submission (the DependencyWorker died while
+  handling it) wrote the run's state again from the definition: total_tasks
+  back to the definition's count after a map had added its instances,
+  completed_tasks back to 0. The run then reported **completed** after a few
+  completions - its map still mapping, the tasks after it never run, no
+  error. The state is now written once (a Lua script), and a redelivered
+  submission or completion runs a repair sweep: every task that is not final
+  and not sent is decided again, the ready ones are sent (a map's instances
+  committed but not all sent when the worker died used to stay unsent). Found
+  with the new crash tests (tests/test_crash_recovery.py, opt-in), which
+  SIGKILL a task worker mid-task and the DependencyWorker during a map.
 - A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
   held a worker slot while it waited: with a local model limited to 2 at
   once, the queued calls of one run filled every worker slot, and every
