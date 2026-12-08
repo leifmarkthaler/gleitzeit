@@ -130,6 +130,17 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   on the run. No default model - the review sends the run's data to the
   model (a remote one: it leaves the machine - clinical data), so it is named
   explicitly; the docs say so.
+  **Extended: an agentic inspector** (asked for 2026-12-08) - for runs with
+  many loop rounds and agent steps, where reading the report is not enough:
+  an agent whose tools read the run (the history round by round, a task's
+  input and result, the files, the attempts) and that judges the *content*,
+  not only the mechanics - e.g. repeated or circular rounds, questions asked
+  again, an answer that contradicts an earlier step, a decision without
+  evidence in the inputs, a loop that never converges. Its findings point
+  to steps (task, round, evidence) and are checked JSON; deterministic
+  pre-checks first (repeats, round counts) so the model judges what code
+  cannot. Found: PedTriageBench conversations (a verifier asking a new
+  question every round; a simulated parent changing a fact).
 - **Chaining workflows** - one run's result as the next run's input, without
   files in between (the playground: step 1's procedures -> step 2's phrases,
   today via output/*.json by hand). To think through: a workflow step that
