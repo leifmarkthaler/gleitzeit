@@ -15,6 +15,9 @@
   task. Kev tasks are agents: the Agents tab shows the text and questions,
   the answers with probabilities, tokens.
 
+- The Python client takes its default API URL from `GLEITZEIT_API_URL`, as
+  the CLI and the UI do (it was always `http://localhost:8000`).
+
 ### Fixed
 
 - A completion could be lost in a crash: a worker stored a task's status
@@ -69,6 +72,14 @@
   A guard now records its holder (worker id and process) while the work
   runs; a guard held by a dead worker (restarted, or without heartbeat) is
   taken over and the work done.
+- Tests that failed now and then under parallel load asserted wall-clock
+  bounds rather than what they test: a chain "within 5 s" (now: before the
+  slow tasks finish), a rate limit's smallest gap (now: the k-th start no
+  earlier than k slots), five keys "in 0.5 s" (now 2 s - waiting would take
+  4), a cancel racing a 5 s task (now 15 s), a blocked dependent read the
+  moment the run failed (now waited for). Several tests ignored
+  GLEITZEIT_API_URL; the crash tests kill only the workers of the server
+  under test (its Redis URL), not another serve on the same machine.
 - A task waiting for an endpoint slot (`max_concurrent`, status `queued`)
   held a worker slot while it waited: with a local model limited to 2 at
   once, the queued calls of one run filled every worker slot, and every

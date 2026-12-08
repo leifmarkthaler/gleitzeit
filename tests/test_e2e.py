@@ -650,14 +650,16 @@ async def test_a_slow_task_does_not_hold_up_others():
     async with GleitzeitClient(API_URL) as c:
         start = _time.time()
         wf = (await c.submit_workflow({"name": "no-head-of-line", "tasks": [
-            py("slow1", "import time; time.sleep(8); result = 1"),
-            py("slow2", "import time; time.sleep(8); result = 2"),
+            py("slow1", "import time; time.sleep(10); result = time.time()"),
+            py("slow2", "import time; time.sleep(10); result = time.time()"),
             py("a", "result = 1"), py("b", "result = 2", deps=["a"]),
             py("c", "result = 3", deps=["b"]), py("d", "import time; result = time.time()", deps=["c"]),
         ]})).workflow_id
         status, tasks = await finish(c, wf, timeout=60)
     assert status == "completed"
-    assert tasks["d"]["result"] - start < 5          # the chain did not wait for the slow tasks
+    # the chain finished before the slow tasks - not "within 5 s", which a
+    # loaded machine (the suite with -n 8) did not always keep
+    assert tasks["d"]["result"] < min(tasks["slow1"]["result"], tasks["slow2"]["result"])
 
 
 async def test_a_task_that_has_not_started_is_pending_not_unknown():

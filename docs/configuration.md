@@ -187,7 +187,7 @@ A variable that is set (and not empty) wins over the configuration file.
 | `GLEITZEIT_CONFIG` | the configuration file; `serve` sets it for its workers |
 | `CONFIG_URL` | same as `serve --config-url` |
 | `GLEITZEIT_NODE_ID` | this machine's name in worker ids (`task_execution-0@<node>`); default: the host name. Set it when host names are not unique, or to run two `serve` on one host |
-| `GLEITZEIT_API_URL` | the API for `submit`, `workflow ...`, `signal send` (default `http://127.0.0.1:8000`) |
+| `GLEITZEIT_API_URL` | the API for `submit`, `workflow ...`, `signal send` and the Python client (`GleitzeitClient()`, `.run()`) when none is given (default `http://127.0.0.1:8000`) |
 | `GLEITZEIT_API_TOKEN` | the API token (wins over `auth.token` and the token file) |
 | `GLEITZEIT_TOKEN_FILE` | the token file (default `~/.gleitzeit/api_token`) |
 | `GLEITZEIT_LABELS` | labels the client adds to every run it submits (comma-separated, e.g. `test`) |

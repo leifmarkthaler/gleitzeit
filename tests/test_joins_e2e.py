@@ -165,11 +165,12 @@ async def test_first_succeeded_with_cancel_remaining_stops_the_others(tmp_path):
     marker = tmp_path / "slow-finished"
     status, tasks = await run([
         py("quick", "import time; time.sleep(0.5); result = 'quick'"),
-        py("slow", f"import time, pathlib\ntime.sleep(5)\npathlib.Path({str(marker)!r}).write_text('x')\nresult = 1"),
+        # long enough that the cancel reaches it under load too (5 s did not always)
+        py("slow", f"import time, pathlib\ntime.sleep(15)\npathlib.Path({str(marker)!r}).write_text('x')\nresult = 1"),
         py("waiting", "result = 0", deps=["slow"]),          # needs slow: cancelled with it
         py("winner", "result = inputs['quick']", deps=["quick", "slow"],
            join="first_succeeded", cancel_remaining=True),
-    ], timeout=20)
+    ], timeout=30)
     await asyncio.sleep(1)
     assert tasks["winner"]["result"] == "quick"
     assert tasks["slow"]["status"] == "cancelled" and not marker.exists()

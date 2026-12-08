@@ -31,9 +31,17 @@ pytestmark = [
 
 
 def pids(worker_type: str):
-    """The processes of one worker type (`task_execution`, `dependency`, ...) of this machine's serve."""
-    out = subprocess.run(["pgrep", "-f", f"worker:config:{worker_type}-"], capture_output=True, text=True).stdout
-    return [int(p) for p in out.split()]
+    """The processes of one worker type (`task_execution`, `dependency`, ...) of
+    the serve under test - the one on REDIS_URL: another serve on this machine
+    (a second instance, a developer's own) is left alone."""
+    from conftest import REDIS_URL
+    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    found = []
+    for line in out.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if f"worker:config:{worker_type}-" in command and f"--redis-url {REDIS_URL}" in command:
+            found.append(int(pid))
+    return found
 
 
 def kill(worker_type: str) -> int:

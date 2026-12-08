@@ -13,6 +13,7 @@ Tests all WebSocket methods in the GleitzeitClient:
 import pytest
 import asyncio
 from gleitzeit.client import GleitzeitClient
+from conftest import API_URL
 
 pytestmark = pytest.mark.api
 
@@ -41,7 +42,7 @@ TEST_WORKFLOW = {
 @pytest.mark.asyncio
 async def test_connection_stats():
     """Test WebSocket connection health statistics."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         stats = await client.get_connection_stats()
 
         assert stats["status"] == "healthy"
@@ -54,7 +55,7 @@ async def test_connection_stats():
 @pytest.mark.asyncio
 async def test_wait_for_workflow_async():
     """Test event-driven workflow monitoring with callbacks."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Submit workflow
         response = await client.submit_workflow(TEST_WORKFLOW)
         workflow_id = response.workflow_id
@@ -96,7 +97,7 @@ async def test_wait_for_workflow_async():
 @pytest.mark.asyncio
 async def test_watch_multiple_workflows():
     """Test monitoring multiple workflows simultaneously."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Submit 2 workflows (reduced from 3 to avoid rate limiting)
         ids = []
         for i in range(2):
@@ -132,7 +133,7 @@ async def test_watch_multiple_workflows():
 @pytest.mark.asyncio
 async def test_wait_for_task():
     """Test waiting for specific task completion via WebSocket."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Track callback
         task_completed = asyncio.Event()
         captured_event = None
@@ -193,7 +194,7 @@ async def test_wait_for_task():
 @pytest.mark.asyncio
 async def test_monitor_all_workflows():
     """Test global workflow activity monitoring."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Track events
         workflows_started = []
         workflows_completed = []
@@ -228,7 +229,7 @@ async def test_monitor_all_workflows():
 @pytest.mark.asyncio
 async def test_stream_workflow_events():
     """Test async event streaming."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Submit workflow
         response = await client.submit_workflow(TEST_WORKFLOW)
         workflow_id = response.workflow_id
@@ -255,7 +256,7 @@ async def test_stream_workflow_events():
 @pytest.mark.asyncio
 async def test_ping_keepalive():
     """Test that ping/pong keepalive works for long connections."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Submit slow workflow (or just monitor for 35s to trigger ping)
         response = await client.submit_workflow(TEST_WORKFLOW)
         workflow_id = response.workflow_id
@@ -284,7 +285,7 @@ async def test_ping_keepalive():
 @pytest.mark.asyncio
 async def test_already_completed_task():
     """Test that wait_for_task_ws fires callback immediately for already-completed tasks."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Submit a fast workflow
         fast_workflow = {
             "name": "test-already-completed-task",
@@ -340,7 +341,7 @@ async def test_already_completed_task():
 @pytest.mark.asyncio
 async def test_already_completed_workflow():
     """Test that wait_for_workflow_async fires callback immediately for already-completed workflows."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Submit a fast workflow
         fast_workflow = {
             "name": "test-already-completed-workflow",
@@ -390,7 +391,7 @@ async def test_already_completed_workflow():
 @pytest.mark.asyncio
 async def test_validation_error_reporting():
     """Test that workflow validation errors are properly reported with error details."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Submit an invalid workflow (missing required params)
         invalid_workflow = {
             "name": "test-validation-error",
@@ -441,7 +442,7 @@ async def test_validation_error_reporting():
 @pytest.mark.asyncio
 async def test_signal_events_websocket():
     """Test that signal task events are published to WebSocket."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Workflow with signal coordination
         signal_workflow = {
             "name": "test-signal-events",

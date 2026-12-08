@@ -11,6 +11,7 @@ Tests validation handler with real-time event monitoring via WebSocket:
 import pytest
 import asyncio
 from gleitzeit.client import GleitzeitClient
+from conftest import API_URL
 
 pytestmark = pytest.mark.api
 
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.api
 @pytest.mark.asyncio
 async def test_validation_success_websocket():
     """Test that successful validation events are streamed via WebSocket."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Workflow with validation
         validation_workflow = {
             "name": "test-validation-ws-success",
@@ -108,7 +109,7 @@ async def test_validation_success_websocket():
 @pytest.mark.asyncio
 async def test_validation_failure_websocket():
     """Test that failed validation events are streamed via WebSocket."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Workflow with failing validation
         validation_workflow = {
             "name": "test-validation-ws-failure",
@@ -177,7 +178,7 @@ async def test_validation_failure_websocket():
 @pytest.mark.asyncio
 async def test_validation_assertion_failure_websocket():
     """Test that assertion failures are reported via WebSocket."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Workflow with assertion that will fail
         assertion_workflow = {
             "name": "test-assertion-ws-failure",
@@ -262,7 +263,7 @@ async def test_validation_assertion_failure_websocket():
 @pytest.mark.asyncio
 async def test_validation_gate_websocket():
     """Test that validation gate events are streamed via WebSocket."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Workflow with gate control
         gate_workflow = {
             "name": "test-gate-ws",
@@ -348,7 +349,7 @@ async def test_validation_gate_websocket():
 @pytest.mark.asyncio
 async def test_validation_streaming_events():
     """Test streaming validation task events in real-time."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Complex workflow with multiple validations
         workflow = {
             "name": "test-validation-streaming",

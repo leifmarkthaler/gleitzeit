@@ -20,9 +20,11 @@ from pathlib import Path
 
 import pytest
 
-# Add src directory to Python path
+# Add src directory to Python path - unless the installed package is under test
+# (CI: the built wheel in a fresh environment, GLEITZEIT_TEST_INSTALLED=1, with
+# `-o pythonpath=` for pytest.ini's `pythonpath = src`)
 src_path = Path(__file__).parent / "src"
-if str(src_path) not in sys.path:
+if os.environ.get("GLEITZEIT_TEST_INSTALLED") != "1" and str(src_path) not in sys.path:
     sys.path.insert(0, str(src_path))
 
 # Every run the tests submit is labelled "test" (the client adds GLEITZEIT_LABELS):

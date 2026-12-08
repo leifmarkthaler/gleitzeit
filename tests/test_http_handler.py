@@ -459,9 +459,12 @@ async def test_the_rate_limit_holds_across_worker_processes(shared_redis):
         starts.append(loop.time())
     t0 = loop.time()
     await asyncio.gather(*(call(first if i % 2 else second) for i in range(8)))
-    gaps = [b - a for a, b in zip(sorted(starts), sorted(starts)[1:])]
-    assert min(gaps) >= 0.2                     # 1/4 s apart, minus scheduling slack
-    assert sorted(starts)[-1] - t0 >= 7 * 0.24  # 8 starts at 4/s: the last after ~1.75 s
+    # each start has its own slot, 1/4 s after the one before: the k-th start is
+    # never earlier than k/4 s (a late wake-up only delays - so no lower bound on
+    # a single gap: one late, the next on time, and that gap is short; it was
+    # asserted and failed under parallel load)
+    for k, start in enumerate(sorted(starts)):
+        assert start - t0 >= k * 0.24, (k, start - t0)
     assert await shared_redis.exists("gleitzeit:ratelimit:shared-api")
 
 
@@ -472,7 +475,7 @@ async def test_different_keys_do_not_wait_for_each_other(shared_redis):
     loop = asyncio.get_running_loop()
     t0 = loop.time()
     await asyncio.gather(*(handler._apply_rate_limit(_rate_task(f"api-{i}", rate=1)) for i in range(5)))
-    assert loop.time() - t0 < 0.5
+    assert loop.time() - t0 < 2.0               # waiting for each other (1/s): at least 4 s
 
 
 async def test_without_redis_the_limit_is_per_process():

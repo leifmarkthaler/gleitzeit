@@ -7,6 +7,7 @@ eliminating the need for custom context injection.
 import pytest
 import asyncio
 from gleitzeit.client import GleitzeitClient
+from conftest import API_URL
 
 pytestmark = pytest.mark.api
 
@@ -14,7 +15,7 @@ pytestmark = pytest.mark.api
 @pytest.mark.asyncio
 async def test_validation_can_access_dependency_inputs():
     """Test that validation task can access results from dependency tasks."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Workflow: compute a value, then validate it using the computed value
         workflow = {
             "name": "test-validation-inputs",
@@ -126,7 +127,7 @@ async def test_validation_can_access_dependency_inputs():
 @pytest.mark.asyncio
 async def test_validation_inputs_dynamic_access():
     """Test validation accessing dependency results dynamically (if inputs work)."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # This test will tell us if we can dynamically access inputs
         workflow = {
             "name": "test-validation-dynamic-inputs",
@@ -199,7 +200,7 @@ result = {
 @pytest.mark.asyncio
 async def test_validation_check_inputs_availability():
     """Check if Task object has inputs field and if it's populated."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         # Use a Python task to inspect what's available
         workflow = {
             "name": "test-inspect-inputs",
@@ -303,7 +304,7 @@ result = available_vars
 @pytest.mark.asyncio
 async def test_validation_gate_with_dependency():
     """Test validation/gate method with dependency results."""
-    async with GleitzeitClient(api_url="http://localhost:8000") as client:
+    async with GleitzeitClient(api_url=API_URL) as client:
         workflow = {
             "name": "test-validation-gate",
             "tasks": [

@@ -7,6 +7,7 @@ request handling, and configuration.
 
 import logging
 import asyncio
+import os
 import random
 from typing import Dict, Any, Optional
 import aiohttp
@@ -27,14 +28,15 @@ class BaseClient:
 
     def __init__(
         self,
-        api_url: str = "http://localhost:8000",
+        api_url: Optional[str] = None,
         pool_size: int = 5,
         timeout: int = 30,
         retry_config: Optional[Dict[str, Any]] = None,
         **kwargs  # Accept and ignore additional kwargs from mixins
     ):
         """Initialize base client with configuration."""
-        self.api_url = api_url.rstrip('/')
+        # none given: GLEITZEIT_API_URL, as for the CLI and the UI
+        self.api_url = (api_url or os.environ.get("GLEITZEIT_API_URL") or "http://localhost:8000").rstrip('/')
         self.pool_size = pool_size
         self.timeout = timeout
 

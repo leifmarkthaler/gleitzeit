@@ -130,7 +130,11 @@ async def test_resume_retries_a_failed_item_and_collects(tmp_path):
             py("after", "result = sum(inputs['each'])", deps=["each"]),
         ]})).workflow_id
         await _wait_status(c, wf, "failed")
-        _, tasks = await finish(c, wf)
+        for _ in range(40):          # the run is failed a moment before its dependents are marked blocked
+            _, tasks = await finish(c, wf)
+            if tasks["after"]["status"] == "blocked":
+                break
+            await asyncio.sleep(0.25)
         assert tasks["each[1]"]["status"] == "failed" and tasks["after"]["status"] == "blocked"
         marker.write_text("x")
         await c.retry_task(tasks["each[1]"]["task_id"])

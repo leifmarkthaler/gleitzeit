@@ -59,7 +59,7 @@ class GleitzeitClient(
 
     def __init__(
         self,
-        api_url: str = "http://localhost:8000",
+        api_url: Optional[str] = None,
         api_key: Optional[str] = None,
         pool_size: int = 5,
         timeout: int = 30,
@@ -69,7 +69,7 @@ class GleitzeitClient(
         Initialize Gleitzeit client with all mixin functionality.
 
         Args:
-            api_url: Base URL of the Gleitzeit API
+            api_url: Base URL of the Gleitzeit API (default: GLEITZEIT_API_URL, else http://localhost:8000)
             api_key: The API token (default: $GLEITZEIT_API_TOKEN, gleitzeit.yaml
                      or ~/.gleitzeit/api_token)
             pool_size: Size of the connection pool
@@ -83,7 +83,7 @@ class GleitzeitClient(
             timeout=timeout,
             retry_config=retry_config
         )
-        logger.info(f"Initialized Gleitzeit client for {api_url}")
+        logger.info(f"Initialized Gleitzeit client for {self.api_url}")
 
     async def initialize(self):
         """Alias for connect() for backward compatibility."""
