@@ -35,7 +35,9 @@ def pids(worker_type: str):
     the serve under test - the one on REDIS_URL: another serve on this machine
     (a second instance, a developer's own) is left alone."""
     from conftest import REDIS_URL
-    out = subprocess.run(["ps", "-axo", "pid=,command="], capture_output=True, text=True).stdout
+    # ww: the whole command line - Linux's ps cut it at 80 characters (the
+    # Redis URL is at its end: no worker found on GitHub's runners)
+    out = subprocess.run(["ps", "axww", "-o", "pid=,command="], capture_output=True, text=True).stdout
     found = []
     for line in out.splitlines():
         pid, _, command = line.strip().partition(" ")

@@ -42,12 +42,14 @@ async def test_min_succeeded_runs_without_waiting_and_absorbs_a_failure():
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "quorum", "tasks": [
             py("a", "result = 1"), py("b", FAIL), py("c", "result = 3"),
-            py("slow", "import time; time.sleep(4); result = 4"),
+            # long enough to still run when the quorum is met - also on a slow
+            # CI runner (4 s with 3.5 s to wait was not, on GitHub's)
+            py("slow", "import time; time.sleep(15); result = 4"),
             py("quorum", "result = sorted(k for k in inputs if not k.startswith('_'))",
                deps=["a", "b", "c", "slow"], join={"min_succeeded": 2}),
         ]})).workflow_id
         tasks = {}
-        for _ in range(14):
+        for _ in range(48):
             tasks = {t["name"]: t for t in await c.get_workflow_tasks(wf)}
             if tasks.get("quorum", {}).get("status") == "completed":
                 break
