@@ -1,0 +1,72 @@
+# CI: the built wheel, installed into a fresh environment with the newest
+# dependencies (not the checkout - a broken fresh install shows), against a
+# running `gleitzeit serve` and Redis. Tests needing Docker, Ollama, Claude or
+# S3 skip themselves. Then the crash tests (they SIGKILL workers of this serve).
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12"]
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      GLEITZEIT_TEST_INSTALLED: "1"          # conftest.py: test the installed package, not src/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Build the wheel
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel
+
+      - name: Install it into a fresh environment
+        run: |
+          python -m venv "$RUNNER_TEMP/gz"
+          "$RUNNER_TEMP/gz/bin/pip" install "$(ls dist/*.whl)[test]"
+          "$RUNNER_TEMP/gz/bin/gleitzeit" --help > /dev/null
+
+      - name: Start gleitzeit serve
+        run: |
+          "$RUNNER_TEMP/gz/bin/gleitzeit" serve > "$RUNNER_TEMP/serve.log" 2>&1 &
+          for i in $(seq 1 90); do
+            curl -sfL -o /dev/null http://localhost:8000/health && break
+            sleep 2
+          done
+          curl -sfL -o /dev/null http://localhost:8000/health || { cat "$RUNNER_TEMP/serve.log"; exit 1; }
+          sleep 5                               # the workers register and read
+
+      - name: Tests
+        run: '"$RUNNER_TEMP/gz/bin/python" -m pytest -o pythonpath= -n 8'
+
+      - name: Crash tests
+        env:
+          GLEITZEIT_CRASH_TESTS: "1"
+        run: '"$RUNNER_TEMP/gz/bin/python" -m pytest -o pythonpath= -n 0 tests/test_crash_recovery.py'
+
+      - name: Server log
+        if: failure()
+        run: tail -n 300 "$RUNNER_TEMP/serve.log"

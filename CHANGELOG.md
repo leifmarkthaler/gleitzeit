@@ -15,6 +15,10 @@
   task. Kev tasks are agents: the Agents tab shows the text and questions,
   the answers with probabilities, tokens.
 
+- **CI** (`.github/workflows/ci.yml`): on every push and pull request the
+  built wheel is installed into a fresh environment with the newest
+  dependencies and tested against a running `gleitzeit serve` and Redis,
+  Python 3.11 and 3.12, then the crash tests.
 - The Python client takes its default API URL from `GLEITZEIT_API_URL`, as
   the CLI and the UI do (it was always `http://localhost:8000`).
 

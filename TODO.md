@@ -4,26 +4,15 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
 
 ## Tests
 
-- **Intermittent end-to-end failures under parallel load** - in about one
-  of three full runs (`-n 8`) one timing-sensitive end-to-end test fails, a
-  different one each time (test_resume_retries_a_failed_item_and_collects,
-  test_first_succeeded_with_cancel_remaining_stops_the_others,
-  test_a_slow_task_does_not_hold_up_others; 2026-12-08 also the HTTP rate
-  limit tests test_the_rate_limit_holds_across_worker_processes and
-  test_different_keys_do_not_wait_for_each_other - gaps >= 0.2 s, five
-  requests in < 0.5 s), each passing alone; seen
-  2026-12-08 also against the server before that day's changes. Find which
-  waits are too tight.
-
-- **CI on GitHub (0.5.1)** - a GitHub Actions workflow on every push and
-  pull request: Redis as a service, build the wheel and install it into a
-  fresh environment (newest dependencies - not the checkout, so a broken
-  fresh install shows), `gleitzeit serve` in the background, the suite
-  (`-n 8`); tests needing Docker, Ollama, Claude or S3 skip themselves.
-  Python 3.11 and 3.12. Then make "CI passes" a required check on the
-  release branch (now only protected against force pushes and deletion).
-  0.6.0 is the first Beta (decided 2026-12-07): `Development Status :: 4 -
-  Beta` in pyproject.toml with that release.
+- **CI on GitHub (0.5.1)** - .github/workflows/ci.yml is written and was
+  rehearsed locally (the built wheel in a fresh 3.12 environment, its own
+  serve and Redis: suite and crash tests pass, apart from one test that
+  needs the server on :8000 - the planner's task code runs without the
+  test's environment). To do: push it and see it run on GitHub (3.11 and
+  3.12), then make "CI passes" a required check on the release branch (now
+  only protected against force pushes and deletion). 0.6.0 is the first Beta
+  (decided 2026-12-07): `Development Status :: 4 - Beta` in pyproject.toml
+  with that release.
 - **Crash recovery end to end** - tests/test_crash_recovery.py (opt-in:
   `GLEITZEIT_CRASH_TESTS=1 pytest tests/test_crash_recovery.py -n0`; they
   SIGKILL workers of the running serve) covers a task worker killed mid-task
@@ -32,7 +21,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   - Redis stalls or restarts (e.g. `DEBUG SLEEP`): workers ride through the
     timeouts and the run completes. (Seen for real: with Redis swapped out,
     reads timed out for minutes and submits failed.)
-  - Run the crash tests in CI (a job of their own, against its own serve).
 - **Several machines for real** - so far tested as two nodes on one host
   sharing a Redis (`GLEITZEIT_NODE_ID`), not on two machines.
 - **Update the UI tests** - the web UI's tests have not kept up with the
