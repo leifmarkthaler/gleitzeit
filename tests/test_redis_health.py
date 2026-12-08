@@ -137,3 +137,22 @@ async def test_the_api_answers_redis_health_and_metrics():
             body = await resp.text()
             assert resp.status == 200 and resp.headers["Content-Type"].startswith("text/plain")
     assert body.startswith("# HELP") and "gleitzeit_redis_up 1" in body                # not a JSON string
+
+
+@pytest.mark.api
+@pytest.mark.asyncio
+async def test_serve_runs_the_monitor():
+    """The server under test started a Redis monitor and it samples: a recent
+    entry in its history (it looks every 30 s, after electing a leader)."""
+    from conftest import REDIS_URL
+    server = aioredis.from_url(REDIS_URL)
+    try:
+        for _ in range(100):
+            if await h.latest(server, max_age_s=120):
+                break
+            await asyncio.sleep(1)
+        latest = await h.latest(server, max_age_s=120)
+    finally:
+        await server.aclose()
+    assert latest, "no sample in the last 2 minutes - is the Redis monitor running under serve?"
+    assert latest["latency_ms"] >= 0 and latest["used_memory"] > 0

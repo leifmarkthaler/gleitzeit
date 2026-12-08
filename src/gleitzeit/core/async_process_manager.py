@@ -1037,37 +1037,46 @@ class AsyncServiceManager:
         # This is the new unified approach - no special cases!
         started, failed = await self.start_essential_workers(cli_overrides)
 
-        # Start Loki exporter if enabled (still separate - not a worker)
-        logging_config = self.config_manager.get_value('logging') or {}
-        loki_config = logging_config.get('loki', {})
-        # optional processes: one that fails to start is reported, it does not
-        # stop the server (a bad argument to the Redis monitor stopped it all)
-        if loki_config.get('enabled', False):
-            logger.info("🚀 Starting Loki exporter...")
-            try:
-                await self.start_loki_exporter(loki_config)
-            except Exception as e:
-                logger.error(f"The Loki exporter did not start: {e}", exc_info=True)
-        else:
-            logger.info(f"Loki exporter not enabled (config: {loki_config})")
-
-        # The Redis monitor (standalone process; on unless redis.monitoring.enabled is false)
-        redis_config = self.config_manager.get_value('redis') or {}
-        monitor_config = redis_config.get('monitoring') or {}
-        if monitor_config.get('enabled', True):
-            logger.info("🚀 Starting Redis monitor...")
-            try:
-                await self.start_redis_monitor(monitor_config)
-            except Exception as e:
-                logger.error(f"The Redis monitor did not start: {e}", exc_info=True)
-        else:
-            logger.info(f"Redis monitor not enabled (config: {monitor_config})")
+        await self.start_optional_processes()
 
         # NOTE: serve no longer launches the Component Orchestrator. It started a second,
         # complete set of workers (bound to 0.0.0.0, using whatever `python` was on PATH)
         # next to the ones started above.
 
         return {'started': started, 'failed': failed}
+
+    async def start_optional_processes(self) -> Dict[str, str]:
+        """The processes that are not workers: the Loki exporter (if enabled) and
+        the Redis monitor (unless disabled). One that fails to start is reported;
+        the server runs on - a bad argument to the Redis monitor once stopped every
+        service. Returns {name: "started" | "off" | "failed: ..."}."""
+        result: Dict[str, str] = {}
+        logging_config = self.config_manager.get_value('logging') or {}
+        loki_config = logging_config.get('loki', {})
+        if loki_config.get('enabled', False):
+            logger.info("🚀 Starting Loki exporter...")
+            try:
+                await self.start_loki_exporter(loki_config)
+                result["loki_exporter"] = "started"
+            except Exception as e:
+                logger.error(f"The Loki exporter did not start: {e}", exc_info=True)
+                result["loki_exporter"] = f"failed: {e}"
+        else:
+            result["loki_exporter"] = "off"
+
+        redis_config = self.config_manager.get_value('redis') or {}
+        monitor_config = redis_config.get('monitoring') or {}
+        if monitor_config.get('enabled', True):
+            logger.info("🚀 Starting Redis monitor...")
+            try:
+                await self.start_redis_monitor(monitor_config)
+                result["redis_monitor"] = "started"
+            except Exception as e:
+                logger.error(f"The Redis monitor did not start: {e}", exc_info=True)
+                result["redis_monitor"] = f"failed: {e}"
+        else:
+            result["redis_monitor"] = "off"
+        return result
 
     async def stop_all(self, timeout: float = 10.0):
         """Stop all services we started and remove them from the service registry"""

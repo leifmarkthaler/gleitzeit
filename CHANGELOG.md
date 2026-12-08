@@ -71,6 +71,11 @@
   It gives up at its timeout or, without one, after 10 minutes of no server
   (`unreachable_timeout`), saying the run may still be going on. Checked by
   stopping and starting the server while a script waited.
+- Tests for this release's gaps: a client waiting while the API is gone
+  for 15 s (opt-in crash test - fails with the old wait); the server's
+  Redis monitor sampling; an optional process that fails to start; and a
+  first browser test of the UI (opt-in, Playwright: the logs tab, Storage
+  -> Redis health).
 - **A stalled Redis is ridden out** - now tested: Redis held for 20 s and 45
   s (past the workers' 30 s socket timeout, with `CLIENT PAUSE ... ALL`)
   during a map run. No worker dies, every task runs once, the run completes

@@ -155,3 +155,39 @@ async def test_a_stalled_redis_is_ridden_out(seconds):
     assert tasks["total"]["result"] == sum(x * 2 for x in range(20))
     assert {t: sorted(pids(t)) for t in before} == before           # no worker died
     assert set(attempts.values()) <= {1}, attempts                  # no task ran twice
+
+
+async def test_a_wait_rides_out_the_api_going_away():
+    """The API is gone for ~15 s (its worker killed again and again; the
+    supervisor starts it each time) while a client waits for a run: the wait
+    goes on and returns the run's end - it used to end with "Cannot connect
+    to host" (a server restart takes 15-30 s)."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "wait-through-api-restart", "tasks": [
+            {"name": "pause", "type": "timer", "method": "timer/sleep", "params": {"duration": 25}},
+            py("after", "result = 'survived'", deps=["pause"])]})).workflow_id
+        waiting = asyncio.create_task(c.wait_for_workflow(wf, timeout=180, poll_interval=0.5))
+        await asyncio.sleep(2)
+        workers = kill("api")
+        # away for ~15 s - longer than the client's own request retries (3 tries
+        # within ~3 s, which a single restart fits into): kill it again as
+        # often as the supervisor brings it back
+        until = asyncio.get_event_loop().time() + 15
+        while asyncio.get_event_loop().time() < until:
+            if pids("api"):
+                kill("api")
+            await asyncio.sleep(0.2)
+        gone = False
+        import aiohttp
+        try:                                          # the API is really away for a moment (one try, no retries)
+            async with aiohttp.ClientSession() as probe:
+                async with probe.get(f"{API_URL}/health/", timeout=aiohttp.ClientTimeout(total=2)):
+                    pass
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            gone = True
+        await back("api", workers)
+        status = await waiting
+        tasks = await tasks_of(c, wf)
+        after = await c.get_task_result(tasks["after"]["task_id"], wf)
+    assert gone, "the API answered right after its worker was killed - nothing was tested"
+    assert status.status == "completed" and after == "survived"

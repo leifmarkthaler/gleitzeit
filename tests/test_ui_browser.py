@@ -1,0 +1,73 @@
+"""The web UI in a real (headless) browser - the pages changed in 0.5.3: the
+logs (log streams) and System -> Storage -> Redis health. Opt-in: it needs
+Playwright and its Chromium, which are not test dependencies:
+
+    GLEITZEIT_UI_TESTS=1 uv run --no-sync --with playwright==1.65.3 \\
+        python -m pytest tests/test_ui_browser.py -n0
+
+(`playwright install chromium` once, if the browser is not there yet.)
+Against the running server's UI (GLEITZEIT_UI_URL, default
+http://localhost:8004); logs in with the API token.
+"""
+
+import os
+
+import pytest
+
+pytestmark = pytest.mark.skipif(os.environ.get("GLEITZEIT_UI_TESTS") != "1",
+                                reason="a browser test - set GLEITZEIT_UI_TESTS=1 (needs Playwright)")
+
+UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")
+
+
+@pytest.fixture(scope="module")
+def page():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    from gleitzeit.core.api_token import find_token
+    token, _ = find_token()
+    assert token, "no API token - is `gleitzeit serve` running here?"
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch()
+        pg = browser.new_page(viewport={"width": 1280, "height": 1000})
+        pg.errors = []
+        pg.on("pageerror", lambda e: pg.errors.append(str(e)))
+        pg.on("console", lambda m: m.type == "error" and pg.errors.append(m.text))
+        pg.goto(f"{UI_URL}/login")
+        pg.fill("input[name=token]", token)
+        pg.click("button[type=submit]")
+        pg.wait_for_load_state("load")
+        yield pg
+        browser.close()
+
+
+def open_tab(pg, tab):
+    pg.goto(f"{UI_URL}/system#{tab}")
+    pg.wait_for_load_state("load")
+    pg.locator(f'button[data-tab="{tab}"]').click()
+    pg.wait_for_timeout(3000)              # its data arrives; list pages poll (no networkidle)
+
+
+def test_the_logs_tab_lists_lines_from_the_log_streams(page):
+    open_tab(page, "logs")
+    logs = page.frame_locator("#sy-logs iframe")                     # the logs page, embedded
+    logs.locator("table tbody tr").first.wait_for(timeout=20000)     # the lines arrive after the tab
+    text = logs.locator("body").inner_text()
+    assert "Component" in text and "Message" in text
+    assert logs.locator("table tbody tr").count() > 0, "no log lines shown"
+    logs.locator("button:has-text('Debug')").first.click()           # a level filter works
+    page.wait_for_timeout(1500)
+    assert "Failed" not in logs.locator("body").inner_text()
+    assert page.errors == [], page.errors
+
+
+def test_storage_shows_redis_health(page):
+    page.errors.clear()
+    open_tab(page, "storage")
+    panel = page.locator("#sy-storage")
+    text = panel.inner_text()
+    assert "Redis health" in text and "Conditions" in text and "Queues" in text
+    assert "not available" not in text
+    page.locator("details.sy-queues summary").click()
+    assert panel.locator("table.sy-table tbody tr").count() > 0     # the work streams' groups
+    assert "task:ready" in panel.inner_text()
+    assert page.errors == [], page.errors
