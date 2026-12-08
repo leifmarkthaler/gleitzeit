@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+from ..core.user_agent import default_user_agent
 from typing import Any, Dict, List, Optional
 
 import aiohttp
@@ -158,7 +159,8 @@ class PubMedHandler(BaseHandler):
             text = _short(body)
             return text.replace(key, "***") if key else text
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout),
+                                             headers={"User-Agent": default_user_agent()}) as session:
                 async with session.get(url, params=query) as response:
                     body = await response.text()
                     if response.status == 429:

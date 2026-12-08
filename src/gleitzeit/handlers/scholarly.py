@@ -40,7 +40,9 @@ TASK_TIMEOUT: contextvars.ContextVar = contextvars.ContextVar("gleitzeit_source_
 
 logger = logging.getLogger(__name__)
 
-USER_AGENT = "gleitzeit (https://github.com/leifmarkthaler/gleitzeit)"
+from ..core.user_agent import default_user_agent
+
+USER_AGENT = default_user_agent()
 OPENALEX = "https://api.openalex.org"
 CROSSREF = "https://api.crossref.org"
 ARXIV = "https://export.arxiv.org/api/query"

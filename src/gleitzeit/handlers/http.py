@@ -10,6 +10,7 @@ import aiohttp
 import json
 import time
 import logging
+from ..core.user_agent import default_user_agent
 from typing import Dict, Any, Optional, List
 from enum import Enum
 from dataclasses import dataclass
@@ -132,9 +133,12 @@ class HttpHandler(BaseHandler):
                 ttl_dns_cache=300
             )
 
+            # a User-Agent of Gleitzeit's own (handlers.http.config.user_agent);
+            # a task's own `headers` win - aiohttp merges them over these
             self._session = aiohttp.ClientSession(
                 connector=connector,
-                timeout=aiohttp.ClientTimeout(total=60)
+                timeout=aiohttp.ClientTimeout(total=60),
+                headers={"User-Agent": self.config.get("user_agent") or default_user_agent()},
             )
             logger.info("HTTP session initialized")
 

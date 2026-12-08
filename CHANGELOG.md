@@ -35,6 +35,12 @@
 
 ### Fixed
 
+- HTTP tasks and PubMed sent aiohttp's default User-Agent
+  (`Python/3.x aiohttp/x`) - the medRxiv/bioRxiv API answered it "Request
+  limit exceeded" (HTTP 200, an empty result) while curl went through. They
+  now send `gleitzeit/<version> (+project URL)`, the scholarly sources too
+  (with the version); `handlers.http.config.user_agent` sets another, a
+  task's own `headers` still win.
 - A loop that reached `max_iterations` without meeting its `until`
   (`on_limit: complete`, the default) ended the run plain `completed` -
   indistinguishable from a loop that met its condition; found in a

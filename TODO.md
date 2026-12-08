@@ -42,14 +42,6 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   with the completion (one script), or mark them sent per task. Found
   auditing recovery, 2026-12-08; test with the SIGKILL tests above.
 
-- **HTTP tasks: a User-Agent of their own** - the HTTP handler (and the
-  scholarly handlers) send aiohttp's default `Python/3.x aiohttp/...`; the
-  medRxiv/bioRxiv API answered it with "Request limit exceeded" (HTTP 200,
-  empty result) while the same request from curl went through. Send
-  `gleitzeit/<version>` by default, configurable (`handlers.http.config.
-  user_agent`), a task's own `headers` still winning. Found 2026-12-08
-  fetching the CRAFT-MD preprint.
-
 - **Log storage grows without bound under load** - every log line is two
   Redis keys (the entry + its metadata, 35 h TTL; errors 30 days) plus a
   place in index sorted sets that are never trimmed (their TTL is renewed

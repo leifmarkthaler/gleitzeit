@@ -114,7 +114,9 @@ handlers:
   http:
     execution:
       mode: native
-    # no config: timeout, headers, auth, rate_limit are set per task (params)
+    # timeout, headers, auth, rate_limit are set per task (params)
+    # config:
+    #   user_agent: my-lab-bot/1.0     # default gleitzeit/<version> (+project URL); a task's headers win
 
   # File handler configuration
   file:

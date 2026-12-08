@@ -42,7 +42,7 @@ method").
 | Parameter | Default | |
 |---|---|---|
 | `url` | required | The URL |
-| `headers` | - | A dict of headers |
+| `headers` | - | A dict of headers. Without a `User-Agent` of its own a task sends `gleitzeit/<version> (+https://github.com/leifmarkthaler/gleitzeit)` - or `handlers.http.config.user_agent` (some APIs refuse aiohttp's default) |
 | `params` | - | Query parameters (a dict); `true`/`false` are sent as `true`/`false`, `null` as an empty value |
 | `json` | - | A request body sent as JSON (sets `Content-Type: application/json`) |
 | `data` | - | A form body (ignored when `json` is given) |
