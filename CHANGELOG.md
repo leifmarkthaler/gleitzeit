@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.1 (in progress)
+## 0.5.1 (2026-12-08)
 
 ### Added
 
