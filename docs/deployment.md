@@ -19,7 +19,7 @@ until it is healthy and prints the URLs and the token.
 
 ```bash
 sh scripts/install-docker.sh [DIRECTORY]        # default ./gleitzeit
-# GLEITZEIT_VERSION=0.5.3 pins a version, GLEITZEIT_WHEEL=path installs a local wheel
+# GLEITZEIT_VERSION=0.5.5 pins a version, GLEITZEIT_WHEEL=path installs a local wheel
 ```
 
 The setup is three containers:

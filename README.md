@@ -44,11 +44,14 @@ and named. What is and is not guaranteed:
 ### Replay and reproducibility
 
 A finished workflow can be replayed from any task of its definition onwards,
-or with a modified definition; a single task can be replayed with the input
-it had.
+from any version of its history, or with a modified definition; a single task
+can be replayed with the input it had.
 
-Unaffected results are reused. The original run remains unchanged, and the
-replay creates a new run with explicit lineage to its predecessor.
+Only what receives a different input runs again - one changed prompt runs
+that call and what its answer feeds; everything else is reused. The original
+run remains unchanged, and the replay creates a new run with explicit lineage
+to its predecessor. `gleitzeit diff` compares two runs task by task and names
+where they began to differ.
 
 Completed runs are archived to the filesystem or S3-compatible object storage,
 where they remain accessible, inspectable and replayable.
@@ -227,8 +230,10 @@ what each run recorded:
 
 - **Results** - the latest results at a glance, as text or an expandable JSON tree;
 - **Workflows** - every run with its result, tasks, timeline, the model calls
-  of its agents, its history (each graph version and why it was made), its
-  definition, report and logs; replay a run from here;
+  of its agents, its history (each graph version and why it was made, and
+  whether its records still match their seal), its definition, report and
+  logs; compare it with another run, replay it, download it as PROV or an
+  RO-Crate;
 - **Tasks** - each task's input, result and attempts (a model's invalid
   answers included), its events and logs; replay a single task;
 - **Agents** - the model calls across runs: who was asked what, in which
@@ -264,7 +269,8 @@ the task that wrote and the task that read each one:
 | Workflows in Python | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
 | Patterns: join rules, map, loops, branching, planner, agent loop | [docs/patterns/](docs/README.md) |
 | Task types: `python`, `shell`, `http`, `ollama`, `openai`, `vllm`, `validation`, `json`, `kev`, `pubmed`, `openalex`, `arxiv`, `crossref`, `academic` | [docs/handlers/](docs/README.md#handlers) |
-| Run history, replay, files, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
+| Run history, replay, diff, the evidence seal, exports (PROV, RO-Crate), files, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
+| What is guaranteed and what not | [docs/guarantees.md](docs/guarantees.md) |
 | Command line | [docs/cli.md](docs/cli.md) |
 | Everything | [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md) · [ROADMAP.md](ROADMAP.md) |
 

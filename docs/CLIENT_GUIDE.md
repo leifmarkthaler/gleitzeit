@@ -137,12 +137,17 @@ methods also accept `workflow_id=` (unused by the server).
 |---|---|
 | `retry_workflow(workflow_id)` | resumes a failed run in place: its failed tasks run again, then what they blocked; completed tasks are kept (`retry_failed_tasks` is the same) |
 | `retry_task(task_id)` | runs one failed task again (its run resumes; what it blocked follows once it succeeds) |
-| `replay_workflow(workflow_id, from_task=None, workflow=None)` | a finished run again as a new linked run - from a task (by name) onwards, or with a corrected definition; unchanged results are reused. Returns `{"workflow_id": <new run>, "rerun": [...], "reused": [...], ...}` |
+| `replay_workflow(workflow_id, from_task=None, workflow=None, version=None, reuse_items=False)` | a finished run again as a new linked run - from a task (by name) onwards, with a corrected definition, or from a version of its history (`version=N` or `"head"`); only what receives a different input runs again ([replay](features/replay.md)). Answers the groups `rerun`, `check`, `reused`. Returns `{"workflow_id": <new run>, "rerun": [...], "reused": [...], ...}` |
 | `replay_task(task_id, params=None)` | one task again as a new one-task run, with the input it had (`params` changes parts) |
 | `get_task_attempts(task_id)` | every attempt (worker, times, status, error) and the input the task received |
 | `get_lineage(workflow_id)` | where a run comes from and its replays |
 | `add_tasks(workflow_id, tasks, author=None)` | adds tasks to a running workflow - a new version of its graph. Returns `{"version", "commit", "tasks": [{"name", "task_id"}], "warnings"}` |
-| `get_workflow_history(workflow_id, verify=False)` | its versions (as submitted, then each commit); with `verify=True` `{"versions", "verified", "problems"}` |
+| `get_workflow_history(workflow_id, verify=False)` | its versions (as submitted, then each commit); with `verify=True` `{"versions", "verified", "problems", "backup", "evidence"}` - `evidence`: the run's records against its seal ([evidence](features/evidence.md)) |
+| `diff_runs(a, b, scope="outputs", ignore=None, only_changed=True)` | compare two runs task by task ([diff](features/diff.md)): `outcome` same / different / inconclusive, `roots`, `tasks` with their classification |
+| `diff_task(a, b, key)` | one task's values in both runs and how they differ |
+| `archive_workflow(workflow_id)` | archive one finished run now ([archive](features/archive.md)) |
+| `archive_workflows(workflow_ids=None, finished_after=None, finished_before=None, older_than_hours=None, status=None, all_finished=False, dry_run=False, limit=100)` | archive finished runs now, by id or by finish time and status; `remaining` says how many are left for another call |
+| `export_run(workflow_id, format="prov-json", profile="metadata", key=None, license=None, redaction=None)` | the run as W3C PROV or an RO-Crate (bytes) - profiles, your own key, the `redacted` profile's rules ([export](features/export.md)) |
 | `get_workflow_graph(workflow_id, version=None)` | its tasks at a version (default: the latest) |
 | `get_workflow_report(workflow_id, format="json")` | the run's report ([reports](features/reports.md)); `format="markdown"` as text |
 

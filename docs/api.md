@@ -54,13 +54,16 @@ answer then has `"archived": true`.
 | `GET /workflows/{id}/events` | The run's events, newest first. Query: `limit` (default 100), `event_types` (comma-separated; `task:completed` and `task_completed` both match). See [features/events.md](features/events.md). |
 | `GET /workflows/{a}/diff/{b}` | Compare two runs task by task (`scope`, `ignore`, `only`) - [features/diff.md](features/diff.md). |
 | `GET /workflows/{a}/diff/{b}/tasks/{name}` | One task's values in both runs and how they differ. |
-| `GET /workflows/{id}/export` | The run as W3C PROV (`format`, `profile`) - [features/export.md](features/export.md). `POST` with a key of your own in the body. |
+| `GET /workflows/{id}/export` | The run as W3C PROV or a Workflow Run RO-Crate (`format`: `prov-json`, `prov-n`, `prov-jsonld`, `prov-o`, `ro-crate`; `profile`: `metadata`, `full`; `license` for a crate) - [features/export.md](features/export.md). |
+| `POST /workflows/{id}/export` | As GET, with `key` (base64, your own - never in a URL) and `redaction` (the `redacted` profile's rules) in the body. 422 for bad rules, `redacted` without rules, or a key under 16 bytes. |
 | `GET /workflows/{id}/lineage` | Where the run comes from (`ancestors`), its `replays`, and `changes` of a replay. |
-| `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body: `from_task`, `workflow` (a corrected definition), both optional. Answers the new `workflow_id`, `rerun`, `reused`. See [features/replay.md](features/replay.md). |
+| `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body (all optional): `from_task`, `workflow` (a corrected definition), `version` (a number or `"head"`: start from that version of the run's history), `reuse_items`. Answers the new `workflow_id` and the groups `rerun`, `check`, `reused`. See [features/replay.md](features/replay.md). |
 | `POST /workflows/{id}/retry` | Resume a failed run in place: its failed tasks run again, then the tasks they blocked. Answers `retried_tasks`. |
 | `POST /workflows/{id}/cancel` | Cancel a run and all its open tasks; running tasks are stopped. Each cancelled task gets a `task:cancelled` event. 409 if it is finished. |
 | `POST /workflows/{id}/pause` | Pause a running run: no new task starts until it is resumed; running tasks finish, timers and signals go on ([pause](features/pause.md)). Body (optional): `by`, `reason`. Answers `changed` (false: paused already). 409 if it has not started or is finished. |
 | `POST /workflows/{id}/resume` | Resume a paused run: what became ready meanwhile starts. Body (optional): `by`. Answers `parked_tasks_sent`. 409 if it is not paused. (A failed run: `/retry`.) |
+| `POST /workflows/archive` | Archive finished runs now. Body: `workflow_ids`, or `finished_after` / `finished_before` (ISO 8601; no zone: UTC), `older_than_hours`, `status`, `all_finished`; `dry_run`, `limit` (default 100, max 1000). Answers `selected`, `archived`, `skipped` (with why - e.g. not matching its seal), `failed`, `remaining`. See [features/archive.md](features/archive.md). |
+| `POST /workflows/{id}/archive` | Archive one finished run now. 409 with the reason if it is not archived (running, or not matching its seal), 404 if unknown. |
 | `DELETE /workflows/{id}` | Delete a run and all its keys from Redis. An archived copy is not touched. Cannot be undone. |
 
 ## Tasks

@@ -71,7 +71,7 @@ The default configuration (src/gleitzeit/config/gleitzeit.yaml.default) starts
 | `timer` | timer_worker.py `TimerWorker` | 2 | due index | fires sleeps and retry delays |
 | `signal` | signal_worker.py `SignalWorker` | 1 | `signal:announced` (polled every 0.5 s) | wakes tasks waiting for a signal; signal timeouts |
 | `reconciliation` | reconciliation_worker.py `WorkflowReconciliationWorker` | 1 | scan every 60 s | repairs run status and counters; finds lost tasks |
-| `archive` | archive_worker.py `ArchiveWorker` | 1 | `objects:outbox` | backs up commits; archives finished runs; trims streams |
+| `archive` | archive_worker.py `ArchiveWorker` | 1 | `objects:outbox` | backs up commits; anchors evidence seals; seals finished runs left unsealed; archives finished runs (sealed and verified); trims streams |
 
 `api` and `ui` always run once per machine (they bind a fixed port). Two
 optional processes are not in the `workers:` list: the Loki log exporter
@@ -297,6 +297,10 @@ API.
 - **Backup**: the ArchiveWorker reads `{shard:N}:objects:outbox` and copies
   each commit's objects to the archive store (`objects/sha256/<ab>/<rest>`)
   and the run's ref (`refs/runs/<id>.json`), acknowledging after the write.
+  The same stream carries evidence seals (core/evidence.py): each is written
+  once to `seals/<run>/<version>.json`, read back, and the run marked
+  `anchored`; a seal that differs from the archive's copy marks the run
+  `mismatch` and is not retried. See [features/evidence.md](features/evidence.md).
 
 Every reader of a run's tasks goes through core/run_graph.py, never through
 the stored definition directly. The DependencyWorker caches the parsed graph

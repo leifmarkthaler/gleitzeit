@@ -194,6 +194,23 @@ input) and what is reused. See [features/replay.md](features/replay.md).
 | `--wait` | wait for the replay; exit 1 unless it completes |
 | `--api-url URL` | the API |
 
+### workflow archive
+
+`gleitzeit workflow archive [<id> ...]` archives finished runs now instead of
+after `archive.keep_in_redis_days`: each is written to the archive, read back,
+then removed from Redis - it stays readable (API, UI, replay). Running runs
+are never archived; a run is archived only sealed and verified
+([evidence](features/evidence.md)). See [features/archive.md](features/archive.md).
+
+| Option | |
+|---|---|
+| `--finished-after TIME` / `--finished-before TIME` | runs finished in this window (local time, e.g. `2026-12-09T01:55`) |
+| `--older-than 90m\|12h\|7d` | runs finished at least this long ago |
+| `--status STATUS` | only runs with this final status (repeatable; `failed` includes cancelled) |
+| `--all` | every finished run |
+| `--dry-run` | only show which runs would be archived |
+| `--api-url URL` | the API |
+
 ### workflow submit
 
 Submits one file - the same as `gleitzeit submit`, with `--format`, `--wait`
@@ -303,17 +320,28 @@ archived runs. [features/reports.md](features/reports.md)
 
 ### export
 
-`gleitzeit export <run>` writes the run as W3C PROV - reconstructed from its
-records, live or archived. See [features/export.md](features/export.md).
+`gleitzeit export <run>` writes the run as W3C PROV or a Workflow Run
+RO-Crate - reconstructed from its records, live or archived. See
+[features/export.md](features/export.md).
 
 | Option | |
 |---|---|
 | `--format prov-json\|prov-n\|prov-jsonld\|prov-o\|ro-crate` | the format (default `prov-json`); `ro-crate` writes a zip |
 | `--license URL\|TEXT` | `ro-crate`: its license (default: not specified - your decision) |
-| `--profile metadata\|full` | what leaves: `metadata` (default) the structure with pseudonyms and keyed digests; `full` everything |
+| `--profile metadata\|full\|redacted` | what leaves: `metadata` (default) the structure with pseudonyms and keyed digests; `full` everything; `redacted` everything under `--redaction` rules |
+| `--redaction FILE` | the `redacted` profile's rules (YAML or JSON) |
 | `--key-file FILE` | a key of your own - exports under it are comparable |
-| `-o, --out FILE` | write to a file (default: stdout) |
+| `--validate` | also check it formally (PROV-CONSTRAINTS) with the local validator container; exit 1 invalid, 2 not checked |
+| `-o, --out FILE` | write to a file (default: stdout; an `ro-crate` goes to `<run>.<profile>.crate.zip`) |
 | `--api-url URL` | the API |
+
+### prov validate
+
+`gleitzeit prov validate <file>` checks a PROV document (PROV-JSON or
+`.provn`) formally - PROV-CONSTRAINTS, with ProvToolbox's validator in a local
+container (`docker build -t gleitzeit-prov-validator tools/prov-validator`
+once). Exit code 0 valid, 1 invalid, 2 not checked (no validator, or it
+failed). See [features/export.md](features/export.md#formal-validation-prov-constraints).
 
 ### diff
 
