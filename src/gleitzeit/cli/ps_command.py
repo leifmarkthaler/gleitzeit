@@ -1,7 +1,8 @@
 """
 Enhanced ps command for Gleitzeit CLI
 
-Shows running services using Redis service registry as single source of truth.
+Shows the running workers from the worker registry (core/worker_registry.py) -
+every process of `serve` keeps its entry there by heartbeat.
 Also detects Docker containers for complete visibility.
 """
 
@@ -25,9 +26,8 @@ from ..core.worker_registry import list_workers as list_registered
 @click.option('--redis-url', default=None, help='Redis connection URL (uses gleitzeit.yaml if not provided)')
 def ps(all: bool, format: str, services: bool, redis_url: str):
     """
-    List running Gleitzeit services using Redis service registry.
-
-    Uses Redis as single source of truth for service discovery across all deployment modes.
+    List the running Gleitzeit processes - from the worker registry in Redis,
+    across all machines sharing it.
 
     Examples:
         gleitzeit ps              # Show healthy services
@@ -48,7 +48,7 @@ def ps(all: bool, format: str, services: bool, redis_url: str):
 
 
 async def show_redis_services(all: bool, output_format: str, group_services: bool, redis_url: str):
-    """Show services from Redis registry"""
+    """Show the processes from the worker registry"""
     try:
         redis = await aioredis.from_url(redis_url)
         await redis.ping()
@@ -61,42 +61,6 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
         services = []
         service_count = 0
         healthy_services = 0
-
-        # Scan for service registry entries
-        async for key in redis.scan_iter(match=b"service:registry:*", count=1000):
-            service_type = key.decode().split(":")[-1]
-            service_data = await redis.hgetall(key)
-
-            if service_data:
-                service_count += 1
-
-                # Decode service information
-                service_info = {}
-                for field, value in service_data.items():
-                    service_info[field.decode()] = value.decode()
-
-                # Determine service health based on registration time
-                try:
-                    started_at = datetime.fromisoformat(service_info.get('started_at', ''))
-                    # Use UTC time since workers store timestamps in UTC
-                    time_since_start = datetime.utcnow() - started_at
-
-                    # Consider service healthy if registered recently (within 30 minutes)
-                    is_healthy = time_since_start < timedelta(minutes=30)
-                    if is_healthy:
-                        healthy_services += 1
-
-                    service_info['health_status'] = 'healthy' if is_healthy else 'stale'
-                    service_info['uptime_seconds'] = int(time_since_start.total_seconds())
-                    service_info['service_type'] = service_type
-                except:
-                    service_info['health_status'] = 'unknown'
-                    service_info['uptime_seconds'] = 0
-                    service_info['service_type'] = service_type
-
-                # Only show healthy services unless --all is specified
-                if all or service_info['health_status'] == 'healthy':
-                    services.append(service_info)
 
         # Live workers, from the registry index (see core/worker_registry.py)
         for worker_info in await list_registered(redis):
@@ -167,7 +131,7 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
 
 def show_services_table(services: List[Dict[str, Any]], output_format: str, group_services: bool, healthy_count: int, total_count: int):
     """Display services in table format"""
-    click.echo("📊 Service Registry Status:")
+    click.echo("📊 Running processes (worker registry):")
     click.echo("-" * 80)
 
     if group_services:

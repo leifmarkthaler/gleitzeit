@@ -237,15 +237,6 @@ def clean_local_registry(redis_url: str) -> int:
         worker_id = info.get("worker_id")
         keys = [key] + ([f"{{shard:0}}:worker:metrics:{worker_id}"] if worker_id else [])
         deleted += client.delete(*keys)
-
-    # Service registry entries written by `serve` (pid of the started process)
-    for key in client.scan_iter(match="service:registry:*", count=1000):
-        try:
-            pid = int(client.hget(key, "pid") or 0)
-        except ValueError:
-            pid = 0
-        if pid and not _alive([pid]):
-            deleted += client.delete(key)
     return deleted
 
 
@@ -257,14 +248,13 @@ LEGACY_REGISTRY_PATTERNS = (
     "machine:registry", "machine:*:info", "machine:*:instances", "machine:*:ports",
     "datacenter:*:machines", "rack:*:machines",
     "port:allocated:*", "port:instance:*", "service:ownership:*",
+    "service:registry:*",        # the old service registry - the worker registry replaced it
 )
-LEGACY_REMOVED_FLAG = "gleitzeit:legacy_registry_removed"
+LEGACY_REMOVED_FLAG = "gleitzeit:legacy_registry_removed:2"   # :2 - the service registry too
 
 
 async def remove_legacy_registry(client) -> int:
-    """Delete the old registry's keys once (a flag marks it done). The
-    `service:registry:*` hashes stay - the Redis monitor and the Loki exporter
-    still keep theirs; only the old registry's sets of that name go."""
+    """Delete the old registries' keys once (a flag marks it done)."""
     if await client.exists(LEGACY_REMOVED_FLAG):
         return 0
     removed = 0
@@ -272,8 +262,5 @@ async def remove_legacy_registry(client) -> int:
         keys = [k async for k in client.scan_iter(match=pattern, count=1000)]
         if keys:
             removed += await client.delete(*keys)
-    async for key in client.scan_iter(match="service:registry:*", count=1000):
-        if (await client.type(key)) in (b"set", "set"):          # the old per-type sets
-            removed += await client.delete(key)
     await client.set(LEGACY_REMOVED_FLAG, "0.5.6")
     return removed

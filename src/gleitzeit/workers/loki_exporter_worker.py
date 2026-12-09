@@ -48,13 +48,18 @@ class LokiExporterWorker:
         loki_url: str = "http://localhost:3100",
         batch_size: int = 100,
         poll_interval: int = 5,
-        worker_id: str = "loki-exporter"
+        worker_id: Optional[str] = None
     ):
         self.redis_url = redis_url
         self.loki_url = loki_url.rstrip('/')
         self.batch_size = batch_size
         self.poll_interval = poll_interval
-        self.worker_id = worker_id
+        # one per machine: the id names the machine (leader election compares it -
+        # a shared "loki-exporter" made every machine's exporter the leader: logs twice)
+        from ..core.worker_registry import make_worker_id
+        from datetime import datetime
+        self.worker_id = worker_id or make_worker_id("loki_exporter", 0)
+        self.started_at = datetime.utcnow().isoformat()
         self.redis: Optional[aioredis.Redis] = None
         self.session: Optional[aiohttp.ClientSession] = None
         self.running = False
@@ -64,7 +69,7 @@ class LokiExporterWorker:
         self.leader_key = ""  # Will be set in initialize()
         self.leader_ttl = 30  # 30 second TTL with 10s heartbeat
 
-        # Service registry heartbeat
+        # Worker registry heartbeat
         self.heartbeat_interval = 30  # Refresh every 30s (TTL is 60s)
 
         # Set up logging with standard Python logger
@@ -106,31 +111,21 @@ class LokiExporterWorker:
         if self.session:
             await self.session.close()
         if self.redis:
+            try:
+                from ..core import worker_registry
+                await worker_registry.unregister(self.redis, "loki_exporter", self.worker_id)
+            except Exception:
+                pass
             await self.redis.close()
 
         self.logger.info("Loki exporter worker shutdown complete")
 
     async def _heartbeat_loop(self):
-        """Service registry heartbeat loop to maintain registration"""
-        self.logger.info(f"Starting service registry heartbeat for {self.worker_id}")
-
+        """The worker registry entry (core/worker_registry.py), refreshed - as every worker's"""
+        from ..core import worker_registry
         while self.running:
             try:
-                # Re-register in service registry to refresh TTL
-                from datetime import datetime
-                service_key = f"service:registry:{self.worker_id}"
-                service_info = {
-                    "worker_id": self.worker_id,
-                    "worker_type": "loki_exporter",
-                    "started_at": datetime.utcnow().isoformat(),
-                    "mode": "native",
-                    "last_heartbeat": datetime.utcnow().isoformat()
-                }
-
-                await self.redis.hset(service_key, mapping=service_info)
-                await self.redis.expire(service_key, 60)  # 60s TTL
-
-                self.logger.debug(f"Service registry heartbeat sent for {self.worker_id}")
+                await worker_registry.heartbeat(self.redis, "loki_exporter", self.worker_id, self.started_at)
                 await asyncio.sleep(self.heartbeat_interval)
 
             except asyncio.CancelledError:
@@ -387,7 +382,7 @@ async def main():
     parser.add_argument("--loki-url", default="http://localhost:3100", help="Loki URL")
     parser.add_argument("--batch-size", type=int, default=100, help="Batch size for export")
     parser.add_argument("--poll-interval", type=int, default=5, help="Polling interval in seconds")
-    parser.add_argument("--worker-id", default="loki-exporter", help="Worker ID")
+    parser.add_argument("--worker-id", default=None, help="Worker ID (default: loki_exporter-0@<this machine>)")
 
     args = parser.parse_args()
 

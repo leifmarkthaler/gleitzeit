@@ -173,16 +173,49 @@ def test_the_old_instance_registry_is_removed_once_and_nothing_else():
             await r.hset("machine:m1:info", "hostname", "h")
             await r.sadd("datacenter:default:machines", "m1")
             await r.sadd("service:registry:api", "gleitzei-1")             # the old per-type set
-            await r.hset("service:registry:redis-monitor", "pid", "1")     # still used: stays
+            await r.hset("service:registry:redis-monitor", "pid", "1")     # the old service registry: goes too
             await r.set("{shard:0}:instance:keep-me", "1")                 # a name that only looks alike
             first = await remove_legacy_registry(r)
             second = await remove_legacy_registry(r)
             left = sorted(k.decode() for k in await r.keys("*") if k != LEGACY_REMOVED_FLAG.encode()
                           and (b"instance" in k or b"registry" in k or b"machine" in k or b"datacenter" in k))
-            await r.delete("service:registry:redis-monitor", "{shard:0}:instance:keep-me", LEGACY_REMOVED_FLAG)
+            await r.delete("{shard:0}:instance:keep-me", LEGACY_REMOVED_FLAG)
             return first, second, left
         finally:
             await r.aclose()
     first, second, left = asyncio.run(go())
-    assert first == 5 and second == 0
-    assert left == ["service:registry:redis-monitor", "{shard:0}:instance:keep-me"]
+    assert first == 6 and second == 0
+    assert left == ["{shard:0}:instance:keep-me"]
+
+
+# --------------------------------------------------------------------------- one registry (0.5.6)
+
+def test_the_monitor_and_the_exporter_are_named_per_machine_and_in_the_worker_registry():
+    """Both used a fixed id ("redis-monitor", "loki-exporter") - on two machines
+    leader election (it compares ids) made both the leader; and they kept
+    their own registry. Now: an id with the machine, the worker registry."""
+    import asyncio
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL, TEST_DB
+    from gleitzeit.core import worker_registry
+    from gleitzeit.workers.loki_exporter_worker import LokiExporterWorker
+    from gleitzeit.workers.redis_monitor_worker import RedisMonitorWorker
+
+    monitor = RedisMonitorWorker(redis_url=f"{REDIS_URL}/{TEST_DB}")
+    exporter = LokiExporterWorker(redis_url=f"{REDIS_URL}/{TEST_DB}")
+    node = worker_registry.node_id()
+    assert monitor.worker_id == f"redis_monitor-0@{node}" and exporter.worker_id == f"loki_exporter-0@{node}"
+
+    async def go():
+        r = aioredis.from_url(f"{REDIS_URL}/{TEST_DB}")
+        try:
+            await worker_registry.heartbeat(r, "redis_monitor", monitor.worker_id, monitor.started_at)
+            listed = [w for w in await worker_registry.list_workers(r) if w["worker_id"] == monitor.worker_id]
+            await worker_registry.unregister(r, "redis_monitor", monitor.worker_id)
+            gone = [w for w in await worker_registry.list_workers(r) if w["worker_id"] == monitor.worker_id]
+            return listed, gone
+        finally:
+            await r.aclose()
+    listed, gone = asyncio.run(go())
+    assert len(listed) == 1 and listed[0]["host"] and listed[0]["pid"] == str(os.getpid())
+    assert listed[0]["started_at"] == monitor.started_at and gone == []

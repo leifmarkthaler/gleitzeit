@@ -30,6 +30,7 @@ from ..core import redis_health
 from ..core.config_manager import ConfigurationManager
 from ..core.leader_election import LeaderElection, LeaderStatus
 from ..core.sharding import default_sharding
+from ..core import worker_registry
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,7 @@ class RedisMonitorWorker:
     """Samples Redis health, keeps the samples, logs what starts and ends."""
 
     def __init__(self, redis_url: str = None, interval_seconds: float = None, keep_hours: float = None,
-                 worker_id: str = "redis-monitor", config_manager: ConfigurationManager = None,
+                 worker_id: Optional[str] = None, config_manager: ConfigurationManager = None,
                  limits: Optional[Dict[str, Any]] = None, **_ignored):
         self.config_manager = config_manager or ConfigurationManager(config_file="gleitzeit.yaml")
         settings = monitoring_settings(self.config_manager)
@@ -61,7 +62,10 @@ class RedisMonitorWorker:
         self.keep_hours = float(keep_hours or settings["keep_hours"])
         self.limits = {**settings["limits"], **(limits or {})}
         self.redis_url = redis_url or self.config_manager.get_redis_url()
-        self.worker_id = worker_id
+        # one per machine: the id names the machine (leader election compares it -
+        # a shared "redis-monitor" made every machine's monitor the leader)
+        self.worker_id = worker_id or worker_registry.make_worker_id("redis_monitor", 0)
+        self.started_at = datetime.utcnow().isoformat()
         self.redis: Optional[aioredis.Redis] = None
         self.running = False
         self.leader_election: Optional[LeaderElection] = None
@@ -118,11 +122,7 @@ class RedisMonitorWorker:
     async def heartbeat_loop(self):
         while self.running:
             try:
-                key = f"service:registry:{self.worker_id}"
-                now = datetime.utcnow().isoformat()
-                await self.redis.hset(key, mapping={"worker_id": self.worker_id, "worker_type": "redis_monitor",
-                                                    "mode": "native", "last_heartbeat": now})
-                await self.redis.expire(key, 60)
+                await worker_registry.heartbeat(self.redis, "redis_monitor", self.worker_id, self.started_at)
             except asyncio.CancelledError:
                 raise
             except UNREACHABLE:
@@ -165,6 +165,10 @@ class RedisMonitorWorker:
         except Exception:
             pass
         if self.redis:
+            try:
+                await worker_registry.unregister(self.redis, "redis_monitor", self.worker_id)
+            except Exception:
+                pass
             await self.redis.aclose()
 
     async def stop(self):
@@ -179,7 +183,7 @@ async def main():
     parser.add_argument("--keep-hours", type=float, default=None,
                         help="hours of samples kept (default: redis.monitoring.keep_hours, 48)")
     parser.add_argument("--retention", type=int, default=None, help=argparse.SUPPRESS)   # before 0.5.3
-    parser.add_argument("--worker-id", default="redis-monitor")
+    parser.add_argument("--worker-id", default=None, help="default: redis_monitor-0@<this machine>")
     parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     parser.add_argument("--config", default="gleitzeit.yaml")
     args = parser.parse_args()

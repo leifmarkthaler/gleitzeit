@@ -268,7 +268,9 @@ with `gleitzeit stop`, not here.
 
 ### ps
 
-Running services, read from the Redis service registry.
+The running processes of every machine sharing the Redis - each worker, the
+Redis monitor and the Loki exporter keep an entry in the worker registry by
+heartbeat (60 s).
 
 ```bash
 gleitzeit ps --format json

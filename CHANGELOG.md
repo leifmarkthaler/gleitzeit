@@ -28,6 +28,15 @@
   multi-node branch of the Redis client and `REDIS_CLUSTER_NODES`. Gleitzeit
   runs on one Redis node; Redis Cluster support is planned for a later
   release.
+- **One registry of running processes.** The Redis monitor and the Loki
+  exporter kept entries in a separate service registry; they are in the
+  worker registry now, as every worker (`gleitzeit ps`, `worker list` and
+  `stop` see them alike). **Fixed:** their fixed ids (`redis-monitor`,
+  `loki-exporter`) were the same on every machine - leader election compares
+  ids, so on several machines each one's monitor and exporter took the lead
+  (the exporter sending every log line to Loki twice); now
+  `redis_monitor-0@<machine>`, `loki_exporter-0@<machine>`. The exporter's
+  uptime no longer restarts at every heartbeat.
 - **Fixed:** `serve` crashed on start if the old registry could not be
   initialised (the sharding check used its connection); the reconciliation
   workers share the shards by their own worker ids.

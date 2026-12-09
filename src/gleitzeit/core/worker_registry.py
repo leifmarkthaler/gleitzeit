@@ -64,6 +64,19 @@ async def register(redis, worker_type: str, worker_id: str, info: Dict[str, Any]
         await tx.execute()
 
 
+async def heartbeat(redis, worker_type: str, worker_id: str, started_at: str) -> None:
+    """The entry of a process that is not a BaseWorker (the Redis monitor, the
+    Loki exporter) - the same fields as a worker's, so `ps`, `worker list`
+    and `stop` treat it alike."""
+    import os
+    import socket
+    from datetime import datetime
+    await register(redis, worker_type, worker_id, {
+        "worker_type": worker_type, "worker_id": worker_id, "started_at": started_at,
+        "status": "running", "host": socket.gethostname(), "pid": os.getpid(),
+        "last_heartbeat": datetime.utcnow().isoformat()})
+
+
 async def unregister(redis, worker_type: str, worker_id: str) -> None:
     key = registry_key(worker_type, worker_id).encode()
     async with redis.pipeline(transaction=True) as tx:
