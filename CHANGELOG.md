@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **The evidence seal** (docs/features/evidence.md): a finished run's records
+  - every task's input (as recorded when its attempt ran, and as
+  reconstructed), result, error, attempts and files, by digest, and the
+  run's own outcome and lineage - sealed under a Merkle root (RFC 6962, JCS
+  RFC 8785) bound to the graph's history, anchored in the archive (written
+  once, read back), verifiable by `GET .../history?verify=true` (`deep=true`
+  re-hashes every value and file); a change is named by task. A resumed run
+  gets a second seal naming the first; the sealed state is kept before
+  reopening (else the retry is refused). A run is archived only sealed and
+  verified; runs from before are sealed retrospectively. Closes "results are
+  not sealed" (docs/guarantees.md).
 - **The Gleitzeit icon** in the browser tab (the UI's pages, `/favicon.ico` -
   it redirected to the login page -, the API's `/docs` and `/redoc`) and the
   UI's navigation; the README. Also as ICO and PNG (`/favicon.ico`,

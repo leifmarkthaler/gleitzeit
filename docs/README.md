@@ -46,6 +46,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [features/retries.md](features/retries.md) - retries of transient errors
 - [features/run_history.md](features/run_history.md) - a run's versioned graph; adding tasks to a running workflow
 - [features/replay.md](features/replay.md) - resume, replay, attempts, lineage
+- [features/evidence.md](features/evidence.md) - the evidence seal: a finished run's records sealed, anchored, verifiable
 - [features/diff.md](features/diff.md) - comparing two runs task by task: what differs, why, where it started
 - [features/files.md](features/files.md) - the files a run's tasks produce: an output folder per task, stored by content, the Files tab
 - [features/archive.md](features/archive.md) - finished runs in an object store
@@ -76,4 +77,5 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [decisions/reports.md](decisions/reports.md) - design record: run reports (built in 0.3.3)
 - [decisions/diff.md](decisions/diff.md) - design record: comparing two runs (built in 0.5.4)
 - [decisions/replay.md](decisions/replay.md) - design record: replay from a version, reuse decided by input (built in 0.5.4)
+- [decisions/evidence.md](decisions/evidence.md) - design record: the evidence seal (built in 0.5.5)
 - [../CHANGELOG.md](../CHANGELOG.md) - what changed in each release

@@ -80,6 +80,15 @@ Manifests are never changed after they are written. There is no separate API
 or CLI to browse the archive: archived runs are read through the normal
 endpoints below.
 
+## Evidence
+
+A run is archived only **sealed and verified** - its evidence seal
+([evidence.md](evidence.md)) checked deep (every value and file re-hashed)
+just before; a run that does not match its seal stays in Redis, marked
+`mismatch`. The archive keeps each seal (`seals/<run>/<version>.json`,
+written once) and, for a run that was reopened, the sealed state before it
+(`seals/<run>/<version>/manifest.json`).
+
 ## Reading archived runs
 
 Everything falls back to the archive when a run is no longer in Redis:
