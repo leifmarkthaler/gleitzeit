@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5.4 (2026-12-09)
+
+Comparing two runs, a replay that runs again only what receives a different
+input, replay from a version, archiving on demand, a bounded Redis.
 
 ### Added
 
