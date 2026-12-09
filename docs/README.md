@@ -79,5 +79,6 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [decisions/diff.md](decisions/diff.md) - design record: comparing two runs (built in 0.5.4)
 - [decisions/replay.md](decisions/replay.md) - design record: replay from a version, reuse decided by input (built in 0.5.4)
 - [decisions/evidence.md](decisions/evidence.md) - design record: the evidence seal (built in 0.5.5)
+- [vocabulary.md](vocabulary.md) - the `gz:` terms of the PROV exports (`https://w3id.org/gleitzeit/ns#`)
 - [decisions/export.md](decisions/export.md) - design record: a run as W3C PROV and RO-Crate, profiles, validation (built in 0.5.5)
 - [../CHANGELOG.md](../CHANGELOG.md) - what changed in each release

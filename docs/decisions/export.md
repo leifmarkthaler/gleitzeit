@@ -121,10 +121,22 @@ definition in a crate follow the export's profile.**
 The profile is recorded in the export (`gz:exportProfile`); `full` is never
 the default.
 
-**The key**: a fresh random key per export by default - two exports cannot be
-linked. A key of one's own (`--key-file`, at least 16 bytes; over the API only
+**The key**: a fresh random key per export by default - the pseudonyms and
+keyed digests of two exports cannot be matched. *Narrowed after review:* the
+exports themselves can be linked - run and task ids, times and the graph's
+shape are the same; the key hides names and content, not which run it is.
+A key of one's own (`--key-file`, at least 16 bytes; over the API only
 in a POST body, never in a URL) makes pseudonyms and digests equal across
 exports, to compare the runs of one experiment. No installation-wide key.
+
+**A digest of content the export does not show in the clear is keyed**
+(added after review): a plain SHA-256 of a predictable content can be found
+by trying - a record number from a small range, a yes/no, a definition whose
+redacted part is the only unknown. In `metadata` every digest is keyed; in
+`redacted` a changed value's or file's recorded digest, a withheld file's,
+the commit addresses, the history head (also in the crate's report) and the
+input fingerprints. Only `full` has plain digests. The key's holder can check
+them against the records.
 
 **Redaction** (`core/redaction.py`): rules as YAML or JSON - `fields` (values
 replaced, by key name or dotted path, glob-style), `remove_fields`,
@@ -141,8 +153,8 @@ replaced, by key name or dotted path, glob-style), `remove_fields`,
   digest is (`gz:rulesDigest`), with counts of what was changed.
 
 **Redaction does not pretend to be the original.** A changed value or file is
-its own entity with `gz:recordedDigest` (what Gleitzeit recorded - checkable
-against the archive and the seal), `gz:exportedDigest` and `gz:transformed`;
+its own entity with `gz:recordedDigest` (what Gleitzeit recorded, keyed -
+checkable with the key against the archive and the seal), `gz:exportedDigest` and `gz:transformed`;
 it `wasDerivedFrom` the recorded content and `wasGeneratedBy` a `gz:Redaction`
 activity of the export. The result still specialises the recorded content -
 integrity claims refer to it, never to transformed content. A withheld file

@@ -72,6 +72,7 @@ class _Names:
 
     def __init__(self, profile: str, key: bytes, redactor=None):
         self.keyed = profile == "metadata"
+        self.profile = profile
         self.key = key
         self.redactor = redactor                  # `redacted`: names through the rules' patterns
 
@@ -103,6 +104,18 @@ class _Names:
         equal within the export, a predictable value cannot be guessed."""
         if d is None or not self.keyed:
             return d
+        return self._hmac(d)
+
+    def hidden(self, d: Optional[str]) -> Optional[str]:
+        """A digest of content the export does not show in the clear - a
+        definition (its commit address), an input, a redacted value or file:
+        keyed unless the profile is `full`. A plain SHA-256 of a predictable
+        content can be guessed: a record number from a small range, a yes/no."""
+        if d is None or self.profile == "full":
+            return d
+        return self._hmac(d)
+
+    def _hmac(self, d: str) -> str:
         return "hmac-sha256:" + hmac.new(self.key, d.encode(), hashlib.sha256).hexdigest()
 
 
@@ -185,7 +198,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
         commit = objects.get(address) or {}
         cause = commit.get("cause") or {}
         ent = g.node("entity", _content_id("run", f"{wf}.version-{i}"),
-                     **{"prov:type": "prov:Plan" if i == 0 else "gz:GraphVersion", "gz:commit": address,
+                     **{"prov:type": "prov:Plan" if i == 0 else "gz:GraphVersion", "gz:commit": names.hidden(address),
                         "gz:version": i, "gz:cause": cause.get("kind"), "gz:time": commit.get("time")})
         if previous:
             g.rel("wasDerivedFrom", **{"prov:generatedEntity": ent, "prov:usedEntity": previous,
@@ -255,7 +268,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                 "prov:type": "gz:Attempt", "gz:task": names.task(tkey), "gz:attempt": n,
                 "gz:protocol": node.get("protocol"), "gz:status": a.get("status"),
                 "prov:startTime": a.get("started_at"), "prov:endTime": a.get("finished_at"),
-                "gz:inputFingerprint": names.digest(a.get("input_fingerprint")),
+                "gz:inputFingerprint": names.hidden(a.get("input_fingerprint")),
                 "gz:error": (names._r(a.get("error")) if full else _error_kind(a.get("error"))),
                 "gz:template": names.task(key_of.get(node.get("template"), "")) if node.get("template") else None,
                 "gz:addedBy": names.other("author", node.get("origin")) if node.get("origin") == "added" else None})
@@ -281,11 +294,14 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                                                                   "gz:size": rec.get("size"), "gz:mime": rec.get("mime")})
                     g.rel("wasGeneratedBy", **{"prov:entity": fent, "prov:activity": act})
                     if rec.get("sha256"):
-                        content = g.node("entity", _content_id("file", names.digest(rec["sha256"])),
-                                         **{"prov:type": "gz:FileContent"})
+                        outcome = await _redact_file(g, names, rec) if red else ("kept", None)
+                        digest = names.digest(rec["sha256"]) if outcome[0] == "kept" else names.hidden(rec["sha256"])
+                        content = g.node("entity", _content_id("file", digest), **{"prov:type": "gz:FileContent"})
                         g.rel("specializationOf", **{"prov:specificEntity": fent, "prov:generalEntity": content})
-                        if red:
-                            await _redact_file(g, rec, content)
+                        if outcome[0] == "withheld":
+                            g.node("entity", content, **{"gz:withheld": True})
+                        elif outcome[0] == "redacted":
+                            _transformed(g, content, digest, outcome[1], "file", "gz:FileContent")
                     files_of[(tkey, rec.get("name"))] = fent
                 # what it consumed - resolved after every task's result is known
                 deps = [key_of.get(d, d) for d in node.get("dependencies") or []]
@@ -308,7 +324,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
             task, name, sha = json.loads(ref)
             fent = files_of.get((task, name))
             if fent is None and sha:                          # read from outside this run: by content
-                fent = g.node("entity", _content_id("file", names.digest(sha)), **{"prov:type": "gz:FileContent"})
+                fent = g.node("entity", _content_id("file", names.hidden(sha)), **{"prov:type": "gz:FileContent"})
             if fent:
                 g.rel("used", **{"prov:activity": act, "prov:entity": fent})
     for kind, res, act in pending_used:
@@ -332,13 +348,12 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
         env = obj.get("envelope") or {}
         g.node("entity", f"{run}.seal-{env.get('version')}", **{
             "prov:type": "gz:EvidenceSeal", "gz:seal": obj.get("seal"), "gz:evidenceRoot": env.get("evidence_root"),
-            "gz:graphHead": env.get("graph_head"), "gz:sealedAt": env.get("sealed_at"),
+            "gz:graphHead": names.hidden(env.get("graph_head")), "gz:sealedAt": env.get("sealed_at"),
             "gz:retrospective": env.get("retrospective", False), "gz:sealSchema": env.get("seal_schema"),
             "gz:canonicalization": env.get("canonicalization"), "gz:merkle": env.get("merkle")})
     facts = {"profile": profile, "keyed": names.keyed}
     export_entity = g.node("entity", f"{run}.export", **{"prov:type": "gz:Export", "gz:exportProfile": profile,
-                                                         "gz:keyedDigests": names.keyed,
-                                                         "gz:historyVerified": None})
+                                                         "gz:keyedDigests": names.keyed})
     if red:                                  # the rules by their digest only - they can name what they hide
         g.node("activity", g.redaction, **{
             "prov:type": "gz:Redaction", "gz:exportProfile": profile, "gz:rulesDigest": red.rules.digest,
@@ -351,17 +366,14 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
     return g, facts
 
 
-async def _redact_file(g: Graph, rec: Dict[str, Any], content_entity: str) -> None:
-    """A file under `redacted`: kept, redacted (a new content, derived from the
-    recorded one by the redaction) or withheld (only its recorded digest)."""
+async def _redact_file(g: Graph, names: _Names, rec: Dict[str, Any]) -> Tuple[str, Optional[str]]:
+    """A file under `redacted`: (`kept` | `redacted` | `withheld`, the
+    exported content's digest). Redacted or withheld, its recorded digest is
+    keyed (names.hidden)."""
     from . import files as run_files
     data = await run_files.read(rec["sha256"])
     out, outcome = g.redactor.file(rec.get("name") or "", data, rec["sha256"])
-    if outcome == "withheld":
-        g.node("entity", content_entity, **{"gz:withheld": True})
-    elif outcome == "redacted":
-        _transformed(g, content_entity, rec["sha256"], "sha256:" + hashlib.sha256(out).hexdigest(), "file",
-                     "gz:FileContent")
+    return outcome, ("sha256:" + hashlib.sha256(out).hexdigest() if outcome == "redacted" else None)
 
 
 def _transformed(g: Graph, recorded: str, recorded_digest: str, exported_digest: str, prefix: str,
@@ -382,16 +394,16 @@ def _content(g: Graph, names: _Names, entity: str, raw: Any, full: bool) -> None
     (two runs with the same value: one content, two results)."""
     value = _json(raw)
     digest = evidence.value_digest(value)
-    content = g.node("entity", _content_id("value", names.digest(digest)), **{"prov:type": "gz:Value"})
-    g.rel("specializationOf", **{"prov:specificEntity": entity, "prov:generalEntity": content})
     red = getattr(g, "redactor", None)
-    if red and not is_ref(value):
-        exported, changed = red.value(value)
-        if changed:                        # the recorded content stays the result's; the export says what it shows
-            text = json.dumps(exported, ensure_ascii=False, sort_keys=True, default=str)
-            _transformed(g, content, digest, evidence.value_digest(exported), "value", "gz:Value",
-                         **({"gz:valueJson": text} if len(text) <= VALUE_INLINE else {}))
-            return
+    exported, changed = red.value(value) if (red and not is_ref(value)) else (value, False)
+    shown = names.hidden(digest) if changed else names.digest(digest)    # a redacted value: keyed
+    content = g.node("entity", _content_id("value", shown), **{"prov:type": "gz:Value"})
+    g.rel("specializationOf", **{"prov:specificEntity": entity, "prov:generalEntity": content})
+    if changed:                            # the recorded content stays the result's; the export says what it shows
+        text = json.dumps(exported, ensure_ascii=False, sort_keys=True, default=str)
+        _transformed(g, content, shown, evidence.value_digest(exported), "value", "gz:Value",
+                     **({"gz:valueJson": text} if len(text) <= VALUE_INLINE else {}))
+        return
     if full and not is_ref(value):
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
         if len(text) <= VALUE_INLINE:

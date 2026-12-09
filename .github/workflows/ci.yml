@@ -2,6 +2,8 @@
 # dependencies (not the checkout - a broken fresh install shows), against a
 # running `gleitzeit serve` and Redis. Tests needing Docker, Ollama, Claude or
 # S3 skip themselves. Then the crash tests (they SIGKILL workers of this serve).
+# On 3.12 the PROV validator (tools/prov-validator) is built and required: the
+# formal PROV-CONSTRAINTS tests must run there, not skip.
 name: CI
 
 on:
@@ -49,6 +51,10 @@ jobs:
           "$RUNNER_TEMP/gz/bin/pip" install "$(ls dist/*.whl)[test]"
           "$RUNNER_TEMP/gz/bin/gleitzeit" --help > /dev/null
 
+      - name: Build the PROV validator
+        if: matrix.python == '3.12'
+        run: docker build -q -t gleitzeit-prov-validator tools/prov-validator
+
       - name: Start gleitzeit serve
         run: |
           "$RUNNER_TEMP/gz/bin/gleitzeit" serve > "$RUNNER_TEMP/serve.log" 2>&1 &
@@ -60,6 +66,8 @@ jobs:
           sleep 5                               # the workers register and read
 
       - name: Tests
+        env:
+          GLEITZEIT_REQUIRE_PROV_VALIDATOR: ${{ matrix.python == '3.12' && '1' || '' }}
         run: '"$RUNNER_TEMP/gz/bin/python" -m pytest -o pythonpath= -n 8'
 
       - name: Crash tests

@@ -111,7 +111,17 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
         return red.value(v)[0] if red else v
     manifest, identity = await snapshot(redis, workflow_id)
     live = redis if identity["source"] == "redis" else None
-    report = val(await build_report(manifest, reader=live or ManifestRedis(manifest), archive=get_archive()))
+    report = await build_report(manifest, reader=live or ManifestRedis(manifest), archive=get_archive())
+    if red:                    # digests of what the export does not show in the clear: keyed (names.hidden)
+        from . import files as run_files
+        for f in report.get("files") or []:
+            if f.get("sha256"):
+                _, how = red.file(f.get("name") or "", await run_files.read(f["sha256"]), f["sha256"])
+                if how != "kept":
+                    f["sha256"] = names.hidden(f["sha256"])
+        if (report.get("describes") or {}).get("head"):
+            report["describes"]["head"] = names.hidden(report["describes"]["head"])
+    report = val(report)
     state = manifest.get("state") or {}
     definition = manifest.get("definition") or {}
     tasks = definition.get("tasks") or []
@@ -219,7 +229,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                               "sha256": hashlib.sha256(content).hexdigest()}
                     if outcome == "redacted":     # not the recorded file - said so, with its recorded digest
                         entity["description"] = (f"Redacted for export (rules {rules.digest}); the recorded "
-                                                 f"file: {rec['sha256']}")
+                                                 f"file, keyed: {names.hidden(rec['sha256'])}")
                     data.append(entity)
                     written.append(_ref(path))
                 if written:

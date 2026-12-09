@@ -4,7 +4,12 @@ validator in the local container (tools/prov-validator). The e2e tests skip
 when the image is not built:
 
     docker build -t gleitzeit-prov-validator tools/prov-validator
+
+In CI (and the release check) GLEITZEIT_REQUIRE_PROV_VALIDATOR=1 makes a
+missing validator a failure, not a skip - the formal check must have run.
 """
+
+import os
 
 import asyncio
 
@@ -33,8 +38,15 @@ INVALID = b"""document
 endDocument
 """
 
-needs_validator = pytest.mark.skipif(provvalidate.available() is not None,
+REQUIRED = os.environ.get("GLEITZEIT_REQUIRE_PROV_VALIDATOR") == "1"
+needs_validator = pytest.mark.skipif(provvalidate.available() is not None and not REQUIRED,
                                      reason="the prov validator image is not built")
+
+
+def test_the_validator_is_there_when_required():
+    if not REQUIRED:
+        pytest.skip("GLEITZEIT_REQUIRE_PROV_VALIDATOR is not set")
+    assert provvalidate.available() is None, provvalidate.available()
 
 
 def test_without_the_image_it_says_unavailable_never_valid(monkeypatch):

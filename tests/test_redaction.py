@@ -3,6 +3,8 @@
 nothing redacted pretends to be the original."""
 
 import asyncio
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -81,7 +83,7 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
             await finish(c, wf)
             crate = await c.export_run(wf, format="ro-crate", profile="redacted", redaction=RULES,
                                        license="https://spdx.org/licenses/CC-BY-4.0")
-            prov_n = await c.export_run(wf, format="prov-json", profile="redacted", redaction=RULES)
+            prov_n = await c.export_run(wf, format="prov-json", profile="redacted", redaction=RULES, key=KEY)
             refused = []
             for body in ({"profile": "redacted"}, {"profile": "redacted", "redaction": {"bogus": 1}},
                          {"profile": "full", "redaction": RULES}):
@@ -106,7 +108,8 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
 
     # the changed value: recorded and exported digest, derived from the recorded content, made by the redaction
     record = {"mrn": MRN, "summary": f"Herr {NAME}, geb. {BIRTH}", "notes": "n", "k": 7}
-    recorded = evidence.value_digest(record)
+    plain = evidence.value_digest(record)
+    recorded = "hmac-sha256:" + hmac.new(KEY, plain.encode(), hashlib.sha256).hexdigest()   # keyed: not guessable
     exported = [(i, a) for i, a in doc["entity"].items() if (a.get("gz:recordedDigest") == recorded)]
     assert len(exported) == 1
     eid, attrs = exported[0]
@@ -120,14 +123,25 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
     assert doc["activity"][redaction]["gz:rulesDigest"] == Rules(RULES).digest
     assert any(a["prov:generalEntity"] == recorded_id for a in doc["specializationOf"].values())  # the truth
     assert "gz:valueJson" not in doc["entity"][recorded_id]
-    plain = export._content_id("value", evidence.value_digest(42))
-    assert doc["entity"][plain]["gz:valueJson"] == "42"      # untouched values as in full
+    untouched = export._content_id("value", evidence.value_digest(42))
+    assert doc["entity"][untouched]["gz:valueJson"] == "42"  # untouched values as in full, plain digest
+
+    # no plain digest of anything the export does not show in the clear: the value, the letter, the
+    # definition (its commit addresses), the inputs - a record number from a small range could be guessed
+    letter_sha = "sha256:" + hashlib.sha256(f"Dear {NAME}".encode()).hexdigest()
+    for exported_doc in (doc, doc_api):
+        text = export.dumps(exported_doc).decode()
+        assert plain.split(":")[1] not in text and letter_sha.split(":")[1] not in text
+        for attrs in list(exported_doc["entity"].values()) + list(exported_doc["activity"].values()):
+            for name in ("gz:commit", "gz:inputFingerprint", "gz:graphHead"):
+                assert name not in attrs or attrs[name].startswith("hmac-sha256:"), (name, attrs[name])
 
     # the crate: no secret in any file; the letter and the JSON redacted, the binary and the .secret withheld
     folder, result = _validate_crate(crate, tmp_path, "redacted")
     assert result["passed"], [i["message"] for i in result["issues"]]
     every = {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
     for path, data in every.items():
+        assert letter_sha.split(":")[1].encode() not in data, path
         for secret in (NAME, BIRTH, MRN):
             assert secret.encode() not in data, (secret, path)
     names = sorted(os.path.basename(p) for p in every if p.startswith("files/"))
@@ -139,5 +153,5 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
     doc_crate = json.loads(every["provenance.json"])
     assert sum(1 for a in doc_crate["entity"].values() if a.get("gz:withheld")) == 2
 
-    if provvalidate.available() is None and __import__("importlib").util.find_spec("prov"):
+    if provvalidate.available() is None or os.environ.get("GLEITZEIT_REQUIRE_PROV_VALIDATOR") == "1":
         assert provvalidate.validate(export.dumps(doc), "prov-json")["outcome"] == "valid"
