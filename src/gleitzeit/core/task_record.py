@@ -43,7 +43,7 @@ def attempts_key(task_id: str, workflow_id: str) -> str:
 
 @_best_effort
 async def start_attempt(redis, workflow_id: str, task_id: str,
-                        worker_id: str, execution_id: str) -> int:
+                        worker_id: str, execution_id: str, input_fingerprint: Optional[str] = None) -> int:
     """Record the start of an attempt. Returns the attempt number.
 
     An earlier attempt still "running" was interrupted - its worker stopped or
@@ -59,14 +59,34 @@ async def start_attempt(redis, workflow_id: str, task_id: str,
                          error="interrupted - the task was taken up again (its worker stopped or restarted)")
             await redis.lset(key, -1, json.dumps(entry))
     attempt = await redis.hincrby(task_key, b"attempts", 1)
-    await redis.rpush(key, json.dumps({
+    entry = {
         "attempt": attempt,
         "execution_id": execution_id,
         "worker_id": worker_id,
         "started_at": datetime.utcnow().isoformat(),
         "status": "running",
-    }))
+    }
+    if input_fingerprint:
+        # what the handler is given, hashed when the attempt starts (core/fingerprint.py) -
+        # the evidence seal compares it with the input reconstructed from the records
+        entry["input_fingerprint"] = input_fingerprint
+    await redis.rpush(key, json.dumps(entry))
     return attempt
+
+
+@_best_effort
+async def note_attempt(redis, workflow_id: str, task_id: str, **fields) -> None:
+    """Add fields to the running attempt's record (the input fingerprint once
+    the files the task reads are known)."""
+    key = attempts_key(task_id, workflow_id).encode()
+    last = await redis.lindex(key, -1)
+    if last is None:
+        return
+    entry = json.loads(last)
+    if entry.get("status") != "running":
+        return
+    entry.update(fields)
+    await redis.lset(key, -1, json.dumps(entry))
 
 
 @_best_effort

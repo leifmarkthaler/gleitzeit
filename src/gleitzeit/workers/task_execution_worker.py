@@ -10,7 +10,7 @@ import os
 import json
 import logging
 import time
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
@@ -22,7 +22,7 @@ from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core import json_answer
 from ..core import files as run_files
-from ..core.task_record import finish_attempt, start_attempt
+from ..core.task_record import finish_attempt, get_attempts, note_attempt, start_attempt
 from ..core.timers import schedule_timer
 from ..core.workflow_state import is_workflow_finished
 # Retry is now handled by RetryWorker - no local retry imports needed
@@ -57,6 +57,9 @@ class TaskExecutionWorker(BaseWorker):
 
     def __init__(self, config: WorkerConfig):
         super().__init__(config)
+        # execution id -> (the parameters as given, protocol): the attempt's input
+        # fingerprint once its files are known (docs/design/evidence.md)
+        self._attempt_inputs: Dict[str, Tuple[Dict[str, Any], str]] = {}
 
         # Get enabled task types from config
         # Use the proper dataclass attribute
@@ -364,6 +367,11 @@ class TaskExecutionWorker(BaseWorker):
             # Get handler
             handler = self.handlers[task.protocol]
 
+            # The input as the handler is given it, hashed before anything is
+            # added or loaded (blob references stay references, by digest) - the
+            # attempt's recorded input fingerprint (docs/design/evidence.md)
+            from ..core import fingerprint as input_fingerprint
+            evidence_params = json.loads(json.dumps(task.params or {}, default=str))
             # Handlers see real values: replace blob references (large upstream
             # results) in the parameters with their content
             if contains_ref(task.params):
@@ -389,9 +397,12 @@ class TaskExecutionWorker(BaseWorker):
                 }
             )
 
-            # Record the attempt (its input can be reconstructed: core/task_record.py)
-            await start_attempt(self.redis, workflow_id, task_id,
-                                self.config.worker_id, execution_id)
+            # Record the attempt (its input can be reconstructed: core/task_record.py),
+            # with the fingerprint of the parameters - the files it reads are added
+            # once they are resolved (_execute_with_outputs)
+            self._attempt_inputs[execution_id] = (evidence_params, task.protocol)
+            await start_attempt(self.redis, workflow_id, task_id, self.config.worker_id, execution_id,
+                                input_fingerprint=input_fingerprint.fingerprint(evidence_params, task.protocol))
 
             # Emit task started event
             await self.event_store.store_event(
@@ -554,6 +565,11 @@ class TaskExecutionWorker(BaseWorker):
                                       b"input_files", json.dumps(
                                           [{k: r.get(k) for k in ("task", "name", "sha256", "size", "mime")}
                                            for r in inputs]).encode())
+                params_then = self._attempt_inputs.get(execution_id)
+                if params_then:                      # the attempt's input: parameters and files read
+                    from ..core import fingerprint as input_fingerprint
+                    await note_attempt(self.redis, workflow_id, task_id, input_fingerprint=input_fingerprint.fingerprint(
+                        params_then[0], params_then[1], input_fingerprint.files_read(inputs)))
             result = await self._execute_checked(handler, task, task_id, workflow_id, execution_id)
             if out_dir and result is not None and result.status == TaskStatus.COMPLETED:
                 try:
@@ -567,6 +583,15 @@ class TaskExecutionWorker(BaseWorker):
         finally:
             run_files.remove(out_dir)
             run_files.remove(in_dir)
+            self._attempt_inputs.pop(execution_id, None)
+
+    async def _attempt_fingerprint(self, workflow_id: str, task_id: str) -> Optional[str]:
+        """The input fingerprint the task's latest attempt recorded - a JSON
+        retry asks again with the same input (its instructions are Gleitzeit's)."""
+        for entry in reversed(await get_attempts(self.redis, workflow_id, task_id)):
+            if entry.get("input_fingerprint"):
+                return entry["input_fingerprint"]
+        return None
 
     async def _execute_checked(self, handler, task, task_id: str, workflow_id: str, execution_id: str):
         """Run the handler - and, for a task with `extract: json`, find the JSON
@@ -597,8 +622,9 @@ class TaskExecutionWorker(BaseWorker):
                     await self.log_worker_warning(
                         "invalid_json", f"Task {task_id}: {e} - asking again ({attempt + 1} of {retries})",
                         workflow_id=workflow_id, task_id=task_id)
-                    await start_attempt(self.redis, workflow_id, task_id,
-                                        self.config.worker_id, execution_id)
+                    # the same input (the task's): the retry instructions are Gleitzeit's own
+                    await start_attempt(self.redis, workflow_id, task_id, self.config.worker_id, execution_id,
+                                        input_fingerprint=await self._attempt_fingerprint(workflow_id, task_id))
                     params = json_answer.retry_params(base, str(e))
                     continue
                 error = (f"[TASK_RESULT_INVALID] no valid JSON after {attempt + 1} "
