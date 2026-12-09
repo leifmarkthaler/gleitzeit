@@ -55,6 +55,8 @@ def run_user_code(code: str, inputs: dict) -> dict:
 
 
 def main(workdir: str) -> int:
+    from .task_guard import watch
+    watch()                       # die with the worker (handlers/task_guard.py)
     work = Path(workdir)
     code = (work / CODE_FILE).read_text()
     inputs_path = work / INPUTS_FILE

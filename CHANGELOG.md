@@ -12,6 +12,14 @@
   The registry's keys are removed once at the next start. Environment
   variables `GLEITZEIT_INSTANCE_NAME`, `GLEITZEIT_INSTANCE_ROLE` and the
   location labels (`GLEITZEIT_DATACENTER` ...) no longer do anything.
+- **Fixed: a task's process could outlive its worker.** A worker killed hard
+  (SIGKILL, a crash, `stop` after its grace period) left its running Python or
+  shell task going - for days, with no timeout left; and since another worker
+  takes the task over, it ran twice at once. Every task process is now tied to
+  its worker by a pipe (a lifeline): when the worker dies the operating system
+  closes it, and the task's process group is killed at once - no timer, no
+  polling. Python tasks watch it themselves; shell tasks and container mode
+  through a small guard process (container mode stops the container first).
 - **Fixed:** `serve` crashed on start if the old registry could not be
   initialised (the sharding check used its connection); the reconciliation
   workers share the shards by their own worker ids.

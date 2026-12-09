@@ -30,6 +30,7 @@ import shutil
 import signal
 from typing import Any, Dict, List, Optional
 
+from . import task_guard
 from .base import BaseHandler
 from .python import _PASSTHROUGH_ENV
 from .registry import HandlerRegistry
@@ -121,12 +122,11 @@ class ShellHandler(BaseHandler):
         timeout = task.timeout or params.get('timeout') or self.default_timeout
 
         try:
-            process = await asyncio.create_subprocess_exec(
-                *argv, cwd=cwd, env=env,
+            process = await task_guard.start(               # under the guard: dies with this worker
+                argv, cwd=cwd, env=env,
                 stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,          # own process group: a timeout kills everything
-            )
+            )                                    # own process group: a timeout kills everything
         except (FileNotFoundError, NotADirectoryError, PermissionError) as e:
             raise GleitzeitError(f"Cannot start {argv[0]}: {e}", code=ErrorCode.CONFIGURATION_ERROR)
 
@@ -143,6 +143,9 @@ class ShellHandler(BaseHandler):
         stdout = out[-_MAX_OUTPUT:].decode('utf-8', errors='replace').rstrip('\n')
         stderr = err[-_MAX_OUTPUT:].decode('utf-8', errors='replace').rstrip('\n')
         code = process.returncode
+        reason = task_guard.cannot_start(stderr) if code == 127 else None
+        if reason is not None:                       # as before the guard: not the command's failure
+            raise GleitzeitError(f"Cannot start {argv[0]}: {reason}", code=ErrorCode.CONFIGURATION_ERROR)
         if code not in (params.get('ok_exit_codes') or [0]):
             detail = (stderr or stdout).strip()[-1000:]
             raise GleitzeitError(f"{os.path.basename(argv[0])} exited with code {code}: {detail}",

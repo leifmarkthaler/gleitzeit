@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import logging
 
+from . import task_guard
 from .base import BaseHandler
 from .registry import HandlerRegistry
 from ..core import files as run_files
@@ -216,13 +217,15 @@ class PythonHandler(BaseHandler):
                 if in_dir:
                     proc_env[run_files.INPUT_ENV] = in_dir
 
+            # under the guard: the task process dies with this worker (handlers/task_guard.py);
+            # a container is stopped first - a killed `docker run` leaves it running
+            then = getattr(cleanup, "orphan_command", None)
             try:
-                process = await asyncio.create_subprocess_exec(
-                    *argv,
+                process = await task_guard.start(     # own process group: a timeout kills everything
+                    argv, then, watches_itself=self.mode != 'container',   # the runner watches itself
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                     env=proc_env,
-                    start_new_session=True,  # own process group: a timeout kills everything
                 )
             except FileNotFoundError as e:
                 raise self._error(task, f"Cannot start {argv[0]}: {e}")
@@ -301,6 +304,7 @@ class PythonHandler(BaseHandler):
                 docker, "kill", name,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
             await proc.wait()
+        cleanup.orphan_command = [docker, "kill", name]   # the guard's, if this worker dies
 
         # The docker CLI itself needs the real environment (DOCKER_HOST etc.)
         return argv, dict(os.environ), cleanup
