@@ -648,6 +648,45 @@ def _task_diff_text(t: dict) -> str:
     return "\n".join(lines)
 
 
+@cli.command('export')
+@click.argument('workflow_id')
+@click.option('--format', 'fmt', type=click.Choice(['prov-json', 'prov-n', 'prov-jsonld', 'prov-o']),
+              default='prov-json', show_default=True, help='The W3C PROV format')
+@click.option('--profile', type=click.Choice(['metadata', 'full']), default='metadata', show_default=True,
+              help='metadata: the structure - names as pseudonyms, digests keyed, no values or texts; '
+                   'full: everything recorded')
+@click.option('--key-file', type=click.Path(exists=True, dir_okay=False),
+              help='A key of your own (its bytes, at least 16): exports under one key are comparable '
+                   '(default: a fresh key per export)')
+@click.option('--out', '-o', 'out', type=click.Path(dir_okay=False), help='Write to this file (default: stdout)')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def export_cmd(workflow_id, fmt, profile, key_file, out, api_url):
+    """A run as W3C PROV - reconstructed from its records, live or archived
+    (docs/features/export.md).
+
+    \b
+      gleitzeit export workflow-41c0... > run.prov.json
+      gleitzeit export workflow-41c0... --format prov-n --profile full -o run.provn
+      gleitzeit export workflow-41c0... --key-file experiment.key -o run.json
+    """
+    from ..client import GleitzeitClient
+    key = open(key_file, "rb").read() if key_file else None
+
+    async def act():
+        async with GleitzeitClient(api_url) as client:
+            return await client.export_run(workflow_id, format=fmt, profile=profile, key=key)
+    try:
+        data = asyncio.run(act())
+    except Exception as e:
+        raise click.ClickException(str(getattr(e, "message", "") or e).removeprefix("Client error: "))
+    if out:
+        with open(out, "wb") as f:
+            f.write(data)
+        click.echo(f"📄 {out} ({len(data)} bytes, {fmt}, profile {profile})", err=True)
+    else:
+        click.echo(data.decode("utf-8"), nl=False)
+
+
 @cli.command('report')
 @click.argument('workflow_id')
 @click.option('--json', 'as_json', is_flag=True, help='The report object as JSON (default: Markdown)')

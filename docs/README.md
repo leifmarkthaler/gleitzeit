@@ -47,6 +47,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [features/run_history.md](features/run_history.md) - a run's versioned graph; adding tasks to a running workflow
 - [features/replay.md](features/replay.md) - resume, replay, attempts, lineage
 - [features/evidence.md](features/evidence.md) - the evidence seal: a finished run's records sealed, anchored, verifiable
+- [features/export.md](features/export.md) - a run as W3C PROV: profiles (metadata / full), formats, what the document says
 - [features/diff.md](features/diff.md) - comparing two runs task by task: what differs, why, where it started
 - [features/files.md](features/files.md) - the files a run's tasks produce: an output folder per task, stored by content, the Files tab
 - [features/archive.md](features/archive.md) - finished runs in an object store

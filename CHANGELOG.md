@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A run as W3C PROV** (docs/features/export.md): `gleitzeit export`, `GET
+  /workflows/{id}/export`, `client.export_run` - PROV-JSON (no dependency),
+  PROV-N, PROV-JSON-LD and PROV-O (`gleitzeit[prov]`), reconstructed from the
+  run's records, live or archived. Every attempt, what it used (received, not
+  just declared), results per attempt specialising their content, a replay's
+  reused results as the original's entities, the history, the seals. Profile
+  `metadata` (default): names as keyed pseudonyms, keyed digests, no values or
+  texts; `full`: everything. A fresh key per export, or your own to compare.
 - **The evidence seal** (docs/features/evidence.md): a finished run's records
   - every task's input (as recorded when its attempt ran, and as
   reconstructed), result, error, attempts and files, by digest, and the

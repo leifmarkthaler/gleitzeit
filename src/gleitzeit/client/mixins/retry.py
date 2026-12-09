@@ -39,6 +39,10 @@ class RetryMixin:
     - Circuit breaker pattern (future)
     """
 
+    async def _request_bytes(self, method: str, endpoint: str, json_data: Optional[Dict] = None, **kwargs) -> bytes:
+        """As _request, the response body as bytes (not parsed)."""
+        return await self._request(method, endpoint, json_data=json_data, _raw=True, **kwargs)
+
     async def _request(
         self,
         method: str,
@@ -64,6 +68,7 @@ class RetryMixin:
             aiohttp.ClientResponseError: On other HTTP errors
         """
         await self.ensure_connected()
+        raw = kwargs.pop("_raw", False)          # the body's bytes as they are (exports)
 
         url = f"{self.api_url}{endpoint}"
         last_exception = None
@@ -116,6 +121,8 @@ class RetryMixin:
                         )
 
                     # Success - parse response
+                    if raw:
+                        return await resp.read()
                     if resp.content_type == 'application/json':
                         return await resp.json()
                     return await resp.text()

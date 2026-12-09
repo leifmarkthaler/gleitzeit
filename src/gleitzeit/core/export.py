@@ -412,3 +412,38 @@ async def export_run(redis, workflow_id: str, profile: str = "metadata",
 async def _in_redis(redis, workflow_id: str) -> bool:
     from .sharding import default_sharding
     return bool(await redis.exists(default_sharding.get_workflow_key("state", workflow_id).encode()))
+
+
+# --------------------------------------------------------------------------- formats
+
+FORMATS = {   # name -> (prov package format, its options, media type, file ending)
+    "prov-json": (None, {}, "application/json", "json"),
+    "prov-n": ("provn", {}, "text/provenance-notation", "provn"),
+    "prov-jsonld": ("jsonld", {}, "application/ld+json", "jsonld"),
+    "prov-o": ("rdf", {"rdf_format": "turtle"}, "text/turtle", "ttl"),
+}
+
+
+class FormatUnavailable(RuntimeError):
+    """A format that needs the optional `prov` package (gleitzeit[prov])."""
+
+
+def serialize(doc: Dict[str, Any], fmt: str = "prov-json") -> bytes:
+    """The document in a format: PROV-JSON with no dependency; PROV-N,
+    PROV-JSONLD and PROV-O (Turtle) through the `prov` package."""
+    if fmt not in FORMATS:
+        raise ValueError(f"format must be one of {', '.join(FORMATS)}")
+    target, options, _, _ = FORMATS[fmt]
+    if target is None:
+        return dumps(doc)
+    try:
+        from prov.model import ProvDocument
+        document = ProvDocument.deserialize(content=dumps(doc).decode(), format="json")
+        out = document.serialize(format=target, **options)
+    except ImportError as e:
+        raise FormatUnavailable(f"{fmt} needs the prov package: pip install 'gleitzeit[prov]'") from e
+    except Exception as e:
+        if type(e).__name__ == "DoNotExist":
+            raise FormatUnavailable(f"{fmt} needs the prov package with RDF: pip install 'gleitzeit[prov]'") from e
+        raise
+    return out.encode("utf-8") if isinstance(out, str) else out

@@ -454,6 +454,18 @@ class WorkflowMixin:
         from urllib.parse import quote
         return await self._request("GET", f"/workflows/{a}/diff/{b}/tasks/{quote(key, safe='')}")
 
+    async def export_run(self, workflow_id: str, format: str = "prov-json", profile: str = "metadata",
+                         key: Optional[bytes] = None) -> bytes:
+        """The run as W3C PROV (docs/features/export.md): format prov-json |
+        prov-n | prov-jsonld | prov-o; profile metadata (default) | full.
+        `key`: your own key for pseudonyms and keyed digests (exports under one
+        key are comparable) - sent in the body. Returns the document's bytes."""
+        import base64
+        body = {"format": format, "profile": profile}
+        if key is not None:
+            body["key"] = base64.b64encode(key).decode()
+        return await self._request_bytes("POST", f"/workflows/{workflow_id}/export", json_data=body)
+
     async def get_lineage(self, workflow_id: str) -> Dict[str, Any]:
         """Where a run comes from (replay_of chain) and its replays."""
         return await self._request("GET", f"/workflows/{workflow_id}/lineage")

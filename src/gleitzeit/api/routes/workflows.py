@@ -438,6 +438,55 @@ async def diff_workflow_task(workflow_id: str, other_id: str, key: str, redis: a
         raise HTTPException(status_code=404, detail=str(e))
 
 
+class ExportRequest(BaseModel):
+    format: str = Field("prov-json", description="prov-json | prov-n | prov-jsonld | prov-o")
+    profile: str = Field("metadata", description="metadata (structure, pseudonyms, keyed digests) | full")
+    key: Optional[str] = Field(None, description="Base64 key for pseudonyms and keyed digests - the same key "
+                                                 "makes exports comparable; default: a fresh one per export")
+
+
+async def _export(redis, workflow_id: str, fmt: str, profile: str, key: Optional[bytes]) -> Response:
+    from ...core import export
+    if fmt not in export.FORMATS:
+        raise HTTPException(status_code=422, detail=f"format must be one of {', '.join(export.FORMATS)}")
+    try:
+        doc = await export.export_run(redis, workflow_id, profile, key)
+        body = export.serialize(doc, fmt)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    except export.FormatUnavailable as e:
+        raise HTTPException(status_code=501, detail=str(e))
+    _, _, media, ending = export.FORMATS[fmt]
+    return Response(content=body, media_type=media, headers={
+        "Content-Disposition": f'attachment; filename="{workflow_id}.{profile}.{ending}"'})
+
+
+@router.get("/{workflow_id}/export")
+async def export_workflow(workflow_id: str, format: str = "prov-json", profile: str = "metadata",
+                          redis: aioredis.Redis = Depends(get_redis)):
+    """The run as W3C PROV (docs/features/export.md) - reconstructed from its
+    records, live or archived. `profile=metadata` (default): the structure,
+    names as pseudonyms, digests keyed with a fresh key; `full`: everything
+    recorded. A key of your own (to compare exports): POST."""
+    return await _export(redis, workflow_id, format, profile, None)
+
+
+@router.post("/{workflow_id}/export")
+async def export_workflow_with_key(workflow_id: str, request: ExportRequest,
+                                   redis: aioredis.Redis = Depends(get_redis)):
+    """As GET, with a key of your own in the body - never in a URL."""
+    import base64
+    try:
+        key = base64.b64decode(request.key, validate=True) if request.key else None
+    except Exception:
+        raise HTTPException(status_code=422, detail="key must be base64")
+    if key is not None and len(key) < 16:
+        raise HTTPException(status_code=422, detail="key: at least 16 bytes")
+    return await _export(redis, workflow_id, request.format, request.profile, key)
+
+
 @router.get("/{workflow_id}/lineage")
 async def workflow_lineage(workflow_id: str, redis: aioredis.Redis = Depends(get_redis)):
     """Where a run comes from (replay_of chain, oldest first) and its replays."""

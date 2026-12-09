@@ -301,6 +301,19 @@ command: one `serve` - or one container running it - starts all workers.)
 errors, tasks, history, the definition); `--json` the report object. Live or
 archived runs. [features/reports.md](features/reports.md)
 
+### export
+
+`gleitzeit export <run>` writes the run as W3C PROV - reconstructed from its
+records, live or archived. See [features/export.md](features/export.md).
+
+| Option | |
+|---|---|
+| `--format prov-json\|prov-n\|prov-jsonld\|prov-o` | the format (default `prov-json`) |
+| `--profile metadata\|full` | what leaves: `metadata` (default) the structure with pseudonyms and keyed digests; `full` everything |
+| `--key-file FILE` | a key of your own - exports under it are comparable |
+| `-o, --out FILE` | write to a file (default: stdout) |
+| `--api-url URL` | the API |
+
 ### diff
 
 `gleitzeit diff <a> <b>` compares two runs task by task (live or archived);

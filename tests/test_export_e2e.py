@@ -152,3 +152,41 @@ def test_files_written_and_read_and_the_round_trip():
     assert files[0] in used                                     # the reading task used the file
     back = prov_model.ProvDocument.deserialize(content=export.dumps(doc).decode(), format="json")
     assert len(list(back.get_records())) == sum(len(v) for k, v in doc.items() if k != "prefix")
+
+
+def test_the_api_the_client_and_the_command_line(tmp_path):
+    import base64
+    import httpx
+    from click.testing import CliRunner
+    from gleitzeit.cli.main import cli
+    from gleitzeit.core.api_token import find_token
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = await _run(c)
+            same = [await c.export_run(wf, key=KEY) for _ in range(2)]
+            fresh = [await c.export_run(wf) for _ in range(2)]
+            full_n = await c.export_run(wf, format="prov-n", profile="full")
+        return wf, same, fresh, full_n
+    wf, same, fresh, full_n = asyncio.run(go())
+    assert same[0] == same[1] and fresh[0] != fresh[1]          # one key: comparable; fresh keys: not
+    assert full_n.decode().startswith("document") and SECRET_NAME in full_n.decode()
+
+    token, _ = find_token()
+    headers = {"X-API-Key": token}
+    for fmt, media in (("prov-json", "application/json"), ("prov-n", "text/provenance-notation"),
+                       ("prov-jsonld", "application/ld+json"), ("prov-o", "text/turtle")):
+        r = httpx.get(f"{API_URL}/workflows/{wf}/export", params={"format": fmt}, headers=headers, timeout=60)
+        assert r.status_code == 200 and r.headers["content-type"].startswith(media), (fmt, r.text[:200])
+        assert SECRET_NAME not in r.text and "attachment" in r.headers["content-disposition"]
+    assert httpx.get(f"{API_URL}/workflows/{wf}/export", params={"format": "pdf"}, headers=headers).status_code == 422
+    assert httpx.get(f"{API_URL}/workflows/workflow-nope/export", headers=headers).status_code == 404
+    short = base64.b64encode(b"short").decode()
+    assert httpx.post(f"{API_URL}/workflows/{wf}/export", json={"key": short}, headers=headers).status_code == 422
+
+    keyfile = tmp_path / "experiment.key"
+    keyfile.write_bytes(KEY)
+    out = tmp_path / "run.json"
+    result = CliRunner().invoke(cli, ["export", wf, "--key-file", str(keyfile), "-o", str(out), "--api-url", API_URL])
+    assert result.exit_code == 0, result.output
+    assert out.read_bytes() == same[0]
