@@ -478,6 +478,119 @@ def workflow_list(limit, status_filter, api_url):
 
 
 # `gleitzeit serve` (native supervisor; Docker runs the same command in a container)
+CLASS_LABEL = {"only_in_a": "only in A", "only_in_b": "only in B", "local_modification": "definition changed",
+               "external_input_change": "a file it read changed", "propagated": "upstream changed",
+               "unexplained": "same recorded input, different output", "status_only": "status only",
+               "files_only": "written files only", "incomplete": "not finished - unknown"}
+
+
+def _diff_text(d: dict) -> str:
+    """The comparison as text: roots first, then the other differences."""
+    a, b = d["a"], d["b"]
+    state = "complete" if d["comparison_complete"] else "incomplete"
+    lines = [f"A {a['workflow_id']} ({a['status']}, {a['source']})",
+             f"B {b['workflow_id']} ({b['status']}, {b['source']})",
+             f"scope {d['scope']} - {state} - {d['outcome']}"]
+    run = d["run"]
+    lines.append("run: " + ", ".join(f"{x} {'differs' if run[x]['differs'] else 'same' if run[x]['differs'] is False else 'unknown'}"
+                                     for x in ("status", "result", "checks")))
+    tasks = {t["key"]: t for t in d["tasks"]}
+
+    def line(t):
+        why = CLASS_LABEL.get(t["classification"], t["classification"])
+        if t.get("definition_changes"):
+            why += f" ({', '.join(t['definition_changes'])})"
+        elif t.get("changed_upstream"):
+            why += f": {', '.join(t['changed_upstream'])}"
+        mark = " (ignored)" if t["key"] in d["summary"]["ignored"] else ""
+        return f"  {t['key']:<24} {why}{mark}"
+    roots = [tasks[k] for k in d["roots"] if k in tasks]
+    if roots:
+        lines += ["", "Root divergences:"] + [line(t) for t in roots]
+    rest = [t for t in d["tasks"] if t["key"] not in d["roots"] and t["classification"] != "same"]
+    if rest:
+        lines += ["", "Other differences:"] + [line(t) for t in rest]
+    counts = d["summary"]["counts"]
+    lines += ["", f"{d['summary']['tasks']} tasks: " + ", ".join(f"{n} {c}" for c, n in counts.items())
+              + (f"; {d['summary']['reused']} reused" if d["summary"]["reused"] else "")]
+    return "\n".join(lines)
+
+
+@cli.command('diff')
+@click.argument('run_a')
+@click.argument('run_b', required=False)
+@click.option('--scope', type=click.Choice(['result', 'checks', 'outputs', 'all']), default='outputs',
+              show_default=True, help='Which differences count for the outcome and the exit code')
+@click.option('--ignore', 'ignore', multiple=True,
+              help="Leave tasks out by name (repeatable; * and ? are wildcards, brackets literal: 'fetch[*]')")
+@click.option('--all', 'show_all', is_flag=True, help='List every task, not only those that differ')
+@click.option('--task', 'task_key', help='Show the values of one task in both runs and how they differ')
+@click.option('--json', 'as_json', is_flag=True, help='The comparison as JSON')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def diff(run_a, run_b, scope, ignore, show_all, task_key, as_json, api_url):
+    """Compare two runs task by task - live or archived. With one run: it
+    against the run it replays. Exit code: 0 the same (in --scope), 1
+    different, 2 inconclusive or an error.
+
+    \b
+      gleitzeit diff workflow-41c0 workflow-9f2a
+      gleitzeit diff workflow-9f2a                  # a replay against its original
+      gleitzeit diff A B --scope result --ignore 'fetch[*]'
+      gleitzeit diff A B --task summarize
+    """
+    import json as _json
+    from ..client import GleitzeitClient
+
+    async def act():
+        async with GleitzeitClient(api_url) as client:
+            a, b = run_a, run_b
+            if b is None:
+                ancestors = (await client.get_lineage(run_a)).get("ancestors") or []
+                if not ancestors:
+                    raise click.UsageError(f"{run_a} is not a replay - name the run to compare it with")
+                a, b = ancestors[-1]["workflow_id"], run_a
+            if task_key:
+                return await client.diff_task(a, b, task_key), None
+            d = await client.diff_runs(a, b, scope=scope, ignore=list(ignore), only_changed=not show_all)
+            return d, d["exit_code"]
+    try:
+        result, code = asyncio.run(act())
+    except click.UsageError:
+        raise
+    except Exception as e:
+        click.echo(f"❌ {str(getattr(e, 'message', '') or e).removeprefix('Client error: ')}", err=True)
+        raise SystemExit(2)
+    if as_json or task_key:
+        if task_key and not as_json:
+            click.echo(_task_diff_text(result))
+        else:
+            click.echo(_json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        click.echo(_diff_text(result))
+    raise SystemExit(code or 0)
+
+
+def _task_diff_text(t: dict) -> str:
+    lines = [f"Task {t['key']}"]
+    for side in ("a", "b"):
+        v = t.get(side) or {}
+        out = v.get("output") or {}
+        lines.append(f"  {side.upper()}: {v.get('status', v.get('state'))}, output {out.get('state')}"
+                     + (f" {out['digest'][:19]}" if out.get("digest") else "")
+                     + (f", error: {v['error']}" if v.get("error") else ""))
+    d = t.get("diff")
+    if d and d["kind"] == "text":
+        lines += ["", d["diff"] or "(same text)"] + (["... (cut)"] if d["truncated"] else [])
+    elif d:
+        for p in d["paths"]:
+            lines.append(f"  {p['change']:<8} {p['path']}: "
+                         + (f"{p.get('a')!r} -> {p.get('b')!r}" if p["change"] == "changed"
+                            else repr(p.get('b') if p["change"] == "added" else p.get('a')))[:200])
+        if not d["paths"]:
+            lines.append("  (same value)")
+    return "\n".join(lines)
+
+
 @cli.command('report')
 @click.argument('workflow_id')
 @click.option('--json', 'as_json', is_flag=True, help='The report object as JSON (default: Markdown)')

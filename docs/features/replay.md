@@ -12,6 +12,7 @@ history stays intact for auditing.
 | Debug one task with exactly the input it got | **Task replay**: `POST /tasks/{id}/replay` |
 | What did a task receive, how often did it run, what failed? | **Attempts**: `GET /tasks/{id}/attempts` |
 | Where does a run come from, what was replayed? | **Lineage**: `GET /workflows/{id}/lineage` |
+| What came out differently, and where did it start? | **Diff**: `gleitzeit diff <replay>` - [diff.md](diff.md) |
 
 ## Recording
 

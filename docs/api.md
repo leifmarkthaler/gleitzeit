@@ -52,6 +52,8 @@ answer then has `"archived": true`.
 | `GET /workflows/{id}/history` | The run's versions (v0 and each commit). `?verify=true` adds `verified`, `problems`, `backup`. |
 | `GET /workflows/{id}/graph` | The graph at a version (`?version=N`, default the latest): tasks with `depends_on`, `join`, `map`, `scope`, `origin`, `version`. |
 | `GET /workflows/{id}/events` | The run's events, newest first. Query: `limit` (default 100), `event_types` (comma-separated; `task:completed` and `task_completed` both match). See [features/events.md](features/events.md). |
+| `GET /workflows/{a}/diff/{b}` | Compare two runs task by task (`scope`, `ignore`, `only`) - [features/diff.md](features/diff.md). |
+| `GET /workflows/{a}/diff/{b}/tasks/{name}` | One task's values in both runs and how they differ. |
 | `GET /workflows/{id}/lineage` | Where the run comes from (`ancestors`), its `replays`, and `changes` of a replay. |
 | `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body: `from_task`, `workflow` (a corrected definition), both optional. Answers the new `workflow_id`, `rerun`, `reused`. See [features/replay.md](features/replay.md). |
 | `POST /workflows/{id}/retry` | Resume a failed run in place: its failed tasks run again, then the tasks they blocked. Answers `retried_tasks`. |

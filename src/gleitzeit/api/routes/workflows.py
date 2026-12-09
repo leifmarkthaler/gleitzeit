@@ -351,6 +351,40 @@ async def replay_workflow(
             "changed": p["changed"], "added": p["added"], "removed": p["removed"]}
 
 
+@router.get("/{workflow_id}/diff/{other_id}")
+async def diff_workflows(workflow_id: str, other_id: str, scope: str = "outputs",
+                         ignore: Optional[List[str]] = Query(None), only: str = "changed",
+                         redis: aioredis.Redis = Depends(get_redis)):
+    """Compare run A (`workflow_id`) with run B (`other_id`), live or archived,
+    task by task (docs/design/diff.md): per task what differs (definition,
+    input fingerprint, output, files read and written, status) and why, the
+    root divergences, and an outcome for `scope` (result | checks | outputs |
+    all): same / different / inconclusive, with the CLI's exit code. `ignore`:
+    task keys to leave out (glob; brackets literal - fetch[*]); `only`:
+    changed (default) or all tasks."""
+    from ...core.diff import diff_runs
+    if only not in ("changed", "all"):
+        raise HTTPException(status_code=422, detail="only must be 'changed' or 'all'")
+    try:
+        return await diff_runs(redis, workflow_id, other_id, scope=scope, ignore=ignore or [],
+                               only_changed=only == "changed")
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+@router.get("/{workflow_id}/diff/{other_id}/tasks/{key:path}")
+async def diff_workflow_task(workflow_id: str, other_id: str, key: str, redis: aioredis.Redis = Depends(get_redis)):
+    """The values of one task (by its name, e.g. fetch[3]) in both runs and how
+    they differ: JSON as paths, text as a line diff; bounded in size."""
+    from ...core.diff import task_values
+    try:
+        return await task_values(redis, workflow_id, other_id, key)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 @router.get("/{workflow_id}/lineage")
 async def workflow_lineage(workflow_id: str, redis: aioredis.Redis = Depends(get_redis)):
     """Where a run comes from (replay_of chain, oldest first) and its replays."""

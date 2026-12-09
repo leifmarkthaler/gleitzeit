@@ -142,7 +142,7 @@ What counts for "the runs differ" is chosen, not guessed:
 | Scope | Differences that count |
 |---|---|
 | `result` | the run's `result:` value and the run status |
-| `checks` | the run's checks (their outcome) |
+| `checks` | the run's checks: their outcome - problems and warnings (info notes such as "a replay" are shown, not compared) |
 | `outputs` (default) | per task: output, status (with error), written files; tasks only in one run |
 | `all` | also definition, input fingerprint, read files |
 

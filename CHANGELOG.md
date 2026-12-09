@@ -12,6 +12,15 @@
   Redis for a week. The ArchiveWorker uses the same function
   (`core.archive.archive_now`).
 
+- **Comparing two runs** (docs/features/diff.md): `gleitzeit diff`, `GET
+  /workflows/{a}/diff/{b}`, `client.diff_runs`. Any two runs, live or
+  archived, task by task, runtime tasks included: per task what differs
+  (definition, input fingerprint, output, files, status), why
+  (`local_modification`, `propagated`, `unexplained`, ...), the root
+  divergences, and an outcome per scope with `diff`'s exit codes (0 / 1 / 2 -
+  inconclusive, never "same" from incomplete evidence). One task's values as
+  JSON paths or a line diff. Design reviewed twice (docs/design/diff.md).
+
 ### Changed
 
 - **What archived runs keep in Redis is bounded** (docs/features/archive.md):

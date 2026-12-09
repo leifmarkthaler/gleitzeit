@@ -285,6 +285,23 @@ command: one `serve` - or one container running it - starts all workers.)
 errors, tasks, history, the definition); `--json` the report object. Live or
 archived runs. [features/reports.md](features/reports.md)
 
+### diff
+
+`gleitzeit diff <a> <b>` compares two runs task by task (live or archived);
+`gleitzeit diff <replay>` compares a replay with its original. Root
+divergences first, then the other differences with their reason. Exit code 0
+same, 1 different, 2 inconclusive or an error. See
+[features/diff.md](features/diff.md).
+
+| Option | |
+|---|---|
+| `--scope result\|checks\|outputs\|all` | what counts (default `outputs`) |
+| `--ignore PATTERN` | leave tasks out by name (repeatable; brackets literal: `fetch[*]`) |
+| `--all` | list every task, not only those that differ |
+| `--task NAME` | the values of one task in both runs |
+| `--json` | the comparison as JSON |
+| `--api-url URL` | the API |
+
 ### process
 
 Process views from the process registry: `process ps` (`--json`, `--watch`,

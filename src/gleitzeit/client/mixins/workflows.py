@@ -429,6 +429,20 @@ class WorkflowMixin:
             body["workflow"] = workflow
         return await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
 
+    async def diff_runs(self, a: str, b: str, scope: str = "outputs", ignore: Optional[List[str]] = None,
+                        only_changed: bool = True) -> Dict[str, Any]:
+        """Compare run `a` with run `b` task by task (docs/design/diff.md):
+        `outcome` same / different / inconclusive for `scope` (result, checks,
+        outputs, all), `roots`, `tasks` with their classification."""
+        params = [("scope", scope), ("only", "changed" if only_changed else "all")]
+        params += [("ignore", p) for p in ignore or []]
+        return await self._request("GET", f"/workflows/{a}/diff/{b}", params=params)
+
+    async def diff_task(self, a: str, b: str, key: str) -> Dict[str, Any]:
+        """The values of one task (by name) in both runs and how they differ."""
+        from urllib.parse import quote
+        return await self._request("GET", f"/workflows/{a}/diff/{b}/tasks/{quote(key, safe='')}")
+
     async def get_lineage(self, workflow_id: str) -> Dict[str, Any]:
         """Where a run comes from (replay_of chain) and its replays."""
         return await self._request("GET", f"/workflows/{workflow_id}/lineage")
