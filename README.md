@@ -254,7 +254,7 @@ the task that wrote and the task that read each one:
 | Task types: `python`, `shell`, `http`, `ollama`, `openai`, `vllm`, `validation`, `json`, `kev`, `pubmed`, `openalex`, `arxiv`, `crossref`, `academic` | [docs/handlers/](docs/README.md#handlers) |
 | Run history, replay, files, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
 | Command line | [docs/cli.md](docs/cli.md) |
-| Everything | [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md) |
+| Everything | [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md) · [ROADMAP.md](ROADMAP.md) |
 
 ## Security
 

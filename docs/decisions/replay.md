@@ -16,7 +16,7 @@ Two gaps in today's replay:
    every validation task (routers, `gz.when`, gates) as a rerun root and the
    rerun spreads statically downstream, even when the validation decides as
    before - a replay of example 16 with only its report changed asked the
-   model to pick again (TODO.md). The same holds below any changed task whose
+   model to pick again. The same holds below any changed task whose
    output came out the same.
 
 The aim: **a replay runs again only what receives a different input** - one

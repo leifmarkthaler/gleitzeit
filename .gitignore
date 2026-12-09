@@ -96,3 +96,5 @@ playground/
 
 # Design working space (drafts, reviews) - shipped design records are in docs/decisions/
 docs/design/
+# our working list - the public plan is ROADMAP.md
+TODO.md
