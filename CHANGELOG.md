@@ -27,7 +27,10 @@
   `core/sharding_cluster.py`, `api/run_server.py`); the unreachable
   multi-node branch of the Redis client and `REDIS_CLUSTER_NODES`. Gleitzeit
   runs on one Redis node; Redis Cluster support is planned for a later
-  release.
+  release. Also two older timer and signal implementations nothing used
+  (`gleitzeit.timers.StatelessTimerManager`, `gleitzeit.signals.StatelessSignalManager`,
+  ~1,100 lines) - timers and signals are `core/timers.py`, `core/signals.py` and
+  their workers.
 - **One registry of running processes.** The Redis monitor and the Loki
   exporter kept entries in a separate service registry; they are in the
   worker registry now, as every worker (`gleitzeit ps`, `worker list` and
