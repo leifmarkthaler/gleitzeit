@@ -190,3 +190,51 @@ def test_a_plain_replay_runs_map_items_unless_reuse_items():
     assert not any(out[False][1][f"square[{i}]"].get("reused_from") for i in range(2))      # forced: run
     assert out[True][0]["reuse_items"] and all(out[True][1][f"square[{i}]"].get("reused_from") for i in range(2))
     assert not out[True][1]["square"].get("reused_from")                                     # the map itself ran
+
+
+def test_a_replay_of_a_replay_points_to_the_run_that_produced_the_result():
+    """A -> B (report changed: pick reused from A) -> C, a replay of B: C's
+    pick names A as where it was produced, B as where it was taken from."""
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            a = (await c.submit_workflow(gated())).workflow_id
+            assert (await finish(c, a))[0] == "completed"
+            b = (await c.replay_workflow(a, workflow=gated(report_code="result = 'b'")))["workflow_id"]
+            assert (await finish(c, b))[0] == "completed"
+            cc = (await c.replay_workflow(b, workflow=gated(report_code="result = 'c'")))["workflow_id"]
+            assert (await finish(c, cc))[0] == "completed"
+            return a, b, await records(a), await records(b), await records(cc)
+    a, b, ra, rb, rc = asyncio.run(go())
+    assert rb["pick"]["reused_from"].startswith(f"{a}/") and "reused_via" not in rb["pick"]
+    assert rc["pick"]["reused_from"] == rb["pick"]["reused_from"]            # produced in A
+    assert rc["pick"]["reused_via"].startswith(f"{b}/")                       # taken from B
+    assert rc["load"]["reused_from"].startswith(f"{a}/") and rc["load"]["reused_via"].startswith(f"{b}/")
+
+
+def test_the_original_archived_while_its_replay_runs():
+    """The original moves to the archive while the replay is still running:
+    the tasks checked afterwards are reused from its manifest - the same
+    decisions as from Redis."""
+    def slow_def(load_code="result = {'n': 5, 'url': 'u'}"):
+        d = gated(load_code=load_code)
+        d["tasks"].insert(1, py("wait", "import time; time.sleep(4); result = 1", deps=["load"], replay="always"))
+        d["tasks"][3]["depends_on"] = ["gate", "load", "wait"]               # pick after the wait
+        return d
+
+    async def go():
+        from gleitzeit.core.archive import archive_now, get_archive
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow(slow_def())).workflow_id
+            assert (await finish(c, wf))[0] == "completed"
+            replay = await c.replay_workflow(wf, workflow=slow_def("result = {'n': 5, 'url': 'u'}  # same"))
+            await asyncio.sleep(1)                                            # wait is running now
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                assert (await archive_now(r, get_archive(), [wf]))["archived"] == [wf]
+            finally:
+                await r.aclose()
+            status, _ = await finish(c, replay["workflow_id"])
+            return status, await records(replay["workflow_id"])
+    status, rec = asyncio.run(go())
+    assert status == "completed"
+    assert rec["pick"]["replay_decision"] == "checked-reused" and rec["report"]["replay_decision"] == "checked-reused"

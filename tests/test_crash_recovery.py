@@ -207,3 +207,44 @@ async def test_a_wait_rides_out_the_api_going_away():
         after = await c.get_task_result(tasks["after"]["task_id"], wf)
     assert gone, "the API answered right after its worker was killed - nothing was tested"
     assert status.status == "completed" and after == "survived"
+
+
+async def test_a_dependency_worker_killed_while_a_replay_reuses_items(tmp_path):
+    """A replay compares 60 map items with the original's by input and reuses
+    them (each reuse is one Lua script); the dependency worker is killed while
+    it does: every item is reused exactly once, none runs again, the counters
+    agree."""
+    marker = tmp_path / "ran"
+    items = list(range(60))
+
+    def definition(load_code):
+        return {"name": "crash-replay-reuse", "tasks": [
+            py("load", load_code),
+            {"name": "fan", "type": "python", "depends_on": ["load"], "map": "${load}", "max_items": 100,
+             "params": {"code": f"import pathlib\nwith open({str(marker)!r}, 'a') as f: f.write('x')\n"
+                                "result = inputs['item'] * 2",
+                        "inputs": {"item": "${item}"}}},
+            py("total", "result = sum(inputs['fan'])", deps=["fan"])]}
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(definition(f"result = {items}"))).workflow_id
+        assert (await finish(c, wf, timeout=150))[0] == "completed"
+        assert len(marker.read_text()) == len(items)
+        # load's code changes, its output not: the map runs again, its items are checked
+        replay = await c.replay_workflow(wf, workflow=definition(f"result = {items}  # same"))
+        killed = 0
+        for delay in (0.3, 1.0, 1.0):
+            await asyncio.sleep(delay)
+            if getattr(await c.get_workflow_status(replay["workflow_id"]), "status", None) not in ("running", "pending", None):
+                break
+            workers = kill("dependency")
+            killed += 1
+            await back("dependency", workers)
+        assert killed, "the replay finished before a worker was killed - nothing was tested"
+        status, tasks = await finish(c, replay["workflow_id"], timeout=150)
+        state = await c.get_workflow_status(replay["workflow_id"])
+    instances = [n for n in tasks if n.startswith("fan[")]
+    assert status == "completed", {n: t.get("status") for n, t in tasks.items() if t.get("status") != "completed"}
+    assert len(instances) == len(items)                                   # expanded once
+    assert len(marker.read_text()) == len(items)                          # no item ran again
+    assert tasks["total"]["result"] == sum(i * 2 for i in items)
+    assert getattr(state, "completed_tasks", len(tasks)) == getattr(state, "total_tasks", len(tasks))

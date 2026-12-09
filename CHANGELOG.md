@@ -60,7 +60,9 @@
   instead - it used to complete with a reference to a missing value. The
   replay's answer lists `check` beside `rerun` and `reused`. Archived
   originals are compared too (from their manifest) - map and loop instances
-  of an archived original used to run again.
+  of an archived original used to run again. In a replay of a replay
+  `reused_from` names the run that produced a result (`reused_via` the run it
+  was taken from) - it named the run it was taken from.
 - **A validation's result no longer contains `evaluated_at`** - the time is
   in the task's state; with it two evaluations deciding the same way had
   different results, and everything after a validation counted as changed.

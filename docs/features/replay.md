@@ -99,7 +99,9 @@ reads, by content (`core/fingerprint.py`; the same as
 
 Every task of a replay says why: `replay_decision` - `reused`,
 `checked-reused`, or `checked-ran: input differs at inputs.load` (the first
-difference), and `reused_from: <workflow>/<task>` when it took a result.
+difference), and `reused_from: <workflow>/<task>` when it took a result -
+the run that **produced** it, also in a replay of a replay; `reused_via`
+names the run it was taken from when that is another one.
 
 **`replay: always`** on a task: it runs in every replay - for a step whose
 output depends on something outside its recorded input (live data, the

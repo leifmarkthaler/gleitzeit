@@ -342,12 +342,14 @@ async def replay_workflow(
     if errors:
         raise HTTPException(status_code=400, detail={"message": "Invalid workflow", "errors": errors})
 
-    completed, archived_results = set(), {}
+    completed, archived_results, archived_origins = set(), {}, {}
     if manifest:
         for t in manifest["tasks"]:
             if t["state"].get("status") == "completed":
                 completed.add(t["key"])
                 archived_results[t["key"]] = t["state"].get("result")
+                if t["state"].get("reused_from"):                 # it was reused there too: who produced it
+                    archived_origins[t["key"]] = t["state"]["reused_from"]
     else:
         for t in original.get("tasks", []):
             if await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status") == b"completed":
@@ -383,6 +385,7 @@ async def replay_workflow(
         b"reuse_items": b"1" if request.reuse_items else b"0",
         # an archived original: the reused results travel with the plan
         b"reuse_results": json.dumps({k: archived_results[k] for k in p["reuse"] if k in archived_results}).encode(),
+        b"reuse_origins": json.dumps({k: archived_origins[k] for k in p["reuse"] if k in archived_origins}).encode(),
     })
     if manifest:   # the archived manifest is immutable: lineage marker in the archive
         await get_archive().add_replay(workflow_id, new_id)

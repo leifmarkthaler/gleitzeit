@@ -141,6 +141,18 @@ return 1
 from ..core.fingerprint import READS_INPUTS, same_input as _same_input  # noqa: E402
 
 
+def _provenance(original: str, source_id: str, source_origin) -> Dict[bytes, bytes]:
+    """Where a reused result comes from: `reused_from` - the run and task that
+    produced it (followed through replays of replays: the original may have
+    reused it itself) - and `reused_via` - the run it was taken from, when
+    that is another one (docs/decisions/replay.md)."""
+    via = f"{original}/{source_id}"
+    origin = source_origin.decode() if isinstance(source_origin, bytes) else source_origin
+    if origin and origin != via:
+        return {b"reused_from": origin.encode(), b"reused_via": via.encode()}
+    return {b"reused_from": via.encode()}
+
+
 class DependencyWorker(BaseWorker):
     """
     Worker that resolves task dependencies after completions.
@@ -443,6 +455,7 @@ class DependencyWorker(BaseWorker):
         check = set(json.loads(replay_plan.get(b"check", b"[]")))
         # results carried by the plan (the original run is in the archive)
         carried = json.loads(replay_plan.get(b"reuse_results", b"{}"))
+        carried_origins = json.loads(replay_plan.get(b"reuse_origins", b"{}"))
         tasks = workflow_data.get('tasks', [])
         by_key = {t.get('key', t['id']): t['id'] for t in tasks}
         key_of = {t['id']: t.get('key', t['id']) for t in tasks}
@@ -458,10 +471,12 @@ class DependencyWorker(BaseWorker):
             task_id = by_key.get(key)
             if not task_id:
                 continue
-            result, source_files, source_inputs = await self.redis.hmget(
-                default_sharding.get_task_key(source_task_id, original).encode(), b"result", b"files", b"input_files")
+            result, source_files, source_inputs, source_origin = await self.redis.hmget(
+                default_sharding.get_task_key(source_task_id, original).encode(),
+                b"result", b"files", b"input_files", b"reused_from")
             if result is None and key in carried:
                 result = json.dumps(carried[key]).encode()
+                source_origin = carried_origins.get(key, "").encode() or None
             if result is None:
                 without[key] = "the original's result is gone"
                 continue
@@ -473,7 +488,7 @@ class DependencyWorker(BaseWorker):
             if why:
                 without[key] = why
                 continue
-            found[key] = (task_id, source_task_id, result, value, source_files, source_inputs)
+            found[key] = (task_id, source_task_id, result, value, source_files, source_inputs, source_origin)
         if without:
             # they and what reuses below them are decided by input instead (and run: no evidence)
             moved, stack = set(), list(without)
@@ -492,7 +507,7 @@ class DependencyWorker(BaseWorker):
 
         reused = set()
         now = datetime.utcnow().isoformat().encode()
-        for key, (task_id, source_task_id, result, value, source_files, source_inputs) in found.items():
+        for key, (task_id, source_task_id, result, value, source_files, source_inputs, source_origin) in found.items():
             # large results: copy the blobs into this run (it must not depend on
             # the original staying in Redis)
             if value is not None and contains_ref(value):
@@ -501,7 +516,7 @@ class DependencyWorker(BaseWorker):
                 b"status": b"completed",
                 b"result": result,
                 b"completed_at": now,
-                b"reused_from": f"{original}/{source_task_id}".encode(),
+                **_provenance(original, source_task_id, source_origin),
                 b"replay_decision": b"reused",
                 b"workflow_id": workflow_id.encode(),
                 # its files too - records by hash, the contents are shared (core/files.py)
@@ -1429,8 +1444,8 @@ class DependencyWorker(BaseWorker):
         if not source_id:
             return "not in the original"
         source_key = default_sharding.get_task_key(source_id, original).encode()
-        status, result, source_files, source_inputs = await reader.hmget(
-            source_key, [b"status", b"result", b"files", b"input_files"])
+        status, result, source_files, source_inputs, source_origin = await reader.hmget(
+            source_key, [b"status", b"result", b"files", b"input_files", b"reused_from"])
         if status != b"completed" or result is None:
             return "the original did not complete"
         source_task = source.task(source_id) or {}
@@ -1472,7 +1487,7 @@ class DependencyWorker(BaseWorker):
         # claimed, counted, completed and announced in one Lua script (a crash in
         # between left it claimed and never completed)
         fields = {b"status": b"completed", b"result": result, b"completed_at": now,
-                  b"workflow_id": workflow_id.encode(), b"reused_from": f"{original}/{source_id}".encode(),
+                  b"workflow_id": workflow_id.encode(), **_provenance(original, source_id, source_origin),
                   **({b"files": source_files} if source_files else {}),           # its files: records by hash
                   **({b"input_files": source_inputs} if source_inputs else {})}
         message = {b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
