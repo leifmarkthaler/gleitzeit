@@ -624,7 +624,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             task['optional'] = raw_task['optional']
         if raw_task.get('cancel_remaining') is not None:
             task['cancel_remaining'] = raw_task['cancel_remaining']
-        if raw_task.get('replay') is not None:            # replay: always (docs/design/replay.md)
+        if raw_task.get('replay') is not None:            # replay: always (docs/decisions/replay.md)
             task['replay'] = raw_task['replay']
         # map (core/mapping.py): the task is the collector and template of one task per item
         for field in ('map', 'max_items'):
@@ -900,7 +900,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         """(errors, warnings) for loop tasks and maps with a body (core/loops.py,
         core/mapping.py): their own rules, then their first instance (iteration
         1 / item 0) validated as the graph it will be - and the maps / loops in
-        it the same way (nesting, docs/design 2d)."""
+        it the same way (nesting, docs/decisions/control-flow.md, 2d)."""
         errors, warnings = [], []
         # body names become instance names (critique#2, research[0]): unique
         # across the run, at every depth

@@ -119,4 +119,4 @@ v = await client.diff_task(a, b, "summarize")
 ```
 
 On the server: `gleitzeit.core.diff.diff_runs(redis, a, b)`. Design and its
-reviews: [design/diff.md](../design/diff.md).
+reviews: [decisions/diff.md](../decisions/diff.md).

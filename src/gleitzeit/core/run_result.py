@@ -1,5 +1,5 @@
 """
-A run's result (docs/design/reports.md, 1): what the definition's `result:`
+A run's result (docs/decisions/reports.md, 1): what the definition's `result:`
 names - a reference (`${task}`, `${task.field}`) or a mapping of named
 references - or, without `result:`, the outputs of the leaves (the tasks
 nothing depends on).

@@ -100,7 +100,7 @@ def plan(original: Dict[str, Any], new: Dict[str, Any], completed: Set[str],
          from_task: Optional[str] = None) -> Dict[str, Any]:
     """Which tasks of `new` (loaded form) run, which reuse `original`'s results
     and which are decided by their input when they are ready
-    (docs/design/replay.md, section 3).
+    (docs/decisions/replay.md, section 3).
 
     completed: keys of the tasks that completed in the original run.
     Returns {"rerun": [keys], "reuse": {key: original task id}, "check": [keys],

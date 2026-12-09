@@ -1,9 +1,6 @@
 # Design: comparing two runs (diff)
 
-Status: **approved, frozen** (2026-12-09) after two design reviews (ChatGPT:
-fingerprint semantics, observed changes kept apart from explanations,
-completeness, scopes instead of "ignore nondeterministic"; then snapshot
-consistency, determinism and symmetry as acceptance tests). Being built on 0.5.4.
+Status: **built** (0.5.4). User documentation: [features/diff.md](../features/diff.md).
 
 ## Why
 

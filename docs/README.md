@@ -72,6 +72,8 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 ## Internals
 
 - [ARCHITECTURE_OVERVIEW.md](ARCHITECTURE_OVERVIEW.md) - how it works inside: processes, streams, the life of a run
-- [design/control-flow.md](design/control-flow.md) - design record: join rules, the versioned run graph, map, loops
-- [design/reports.md](design/reports.md) - design record: run reports (built in 0.3.3)
+- [decisions/control-flow.md](decisions/control-flow.md) - design record: join rules, the versioned run graph, map, loops
+- [decisions/reports.md](decisions/reports.md) - design record: run reports (built in 0.3.3)
+- [decisions/diff.md](decisions/diff.md) - design record: comparing two runs (built in 0.5.4)
+- [decisions/replay.md](decisions/replay.md) - design record: replay from a version, reuse decided by input (built in 0.5.4)
 - [../CHANGELOG.md](../CHANGELOG.md) - what changed in each release

@@ -889,7 +889,7 @@ class DependencyWorker(BaseWorker):
         """A task inside an item of a map with a body - at any depth: also in a
         loop or map nested in the item (its `scope`) - whose map tolerates
         failed items (its join rule): a failure or cancel there, and what it
-        blocks or cancels, belongs to the item (docs/design 2d)."""
+        blocks or cancels, belongs to the item (docs/decisions/control-flow.md, 2d)."""
         task = graph.task(task_id) or {}
         for level in task.get("scope") or []:
             if level.get("kind") != "map":

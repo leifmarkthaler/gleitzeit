@@ -149,4 +149,4 @@ failed) whatever their own join rule.
 `gz.first`, `gz.quorum` and `gz.all` are built on join rules. See
 [PYTHON_API.md](../PYTHON_API.md).
 
-Design: [docs/design/control-flow.md](../design/control-flow.md).
+Design: [docs/decisions/control-flow.md](../decisions/control-flow.md).

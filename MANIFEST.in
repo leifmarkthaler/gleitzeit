@@ -13,6 +13,8 @@ recursive-include src/gleitzeit/deploy Dockerfile *.yml *.md
 
 # Include documentation
 recursive-include docs *.md *.rst
+# the design working space (drafts) is not shipped - docs/decisions/ is
+prune docs/design
 
 # Exclude development files
 global-exclude *.pyc

@@ -285,7 +285,7 @@ async def _definition_at(redis, workflow_id: str, original: Dict[str, Any], mani
                          version) -> Tuple[Dict[str, Any], int, str]:
     """The original's definition (loaded form) at `version`: v0 plus the tasks
     added (cause "added") in versions 1..N - expansions are recomputed by the
-    replay, not taken over (docs/design/replay.md, section 2). Returns
+    replay, not taken over (docs/decisions/replay.md, section 2). Returns
     (definition, version, its commit address). ValueError: no such version,
     or an added task depends on something the definition at N does not have
     (a map item, a task of a later version) - refused, never left out."""
@@ -406,7 +406,7 @@ async def diff_workflows(workflow_id: str, other_id: str, scope: str = "outputs"
                          ignore: Optional[List[str]] = Query(None), only: str = "changed",
                          redis: aioredis.Redis = Depends(get_redis)):
     """Compare run A (`workflow_id`) with run B (`other_id`), live or archived,
-    task by task (docs/design/diff.md): per task what differs (definition,
+    task by task (docs/decisions/diff.md): per task what differs (definition,
     input fingerprint, output, files read and written, status) and why, the
     root divergences, and an outcome for `scope` (result | checks | outputs |
     all): same / different / inconclusive, with the CLI's exit code. `ignore`:
@@ -883,7 +883,7 @@ async def get_workflow_report(
     format: str = "json",
     redis: aioredis.Redis = Depends(get_redis)
 ):
-    """The run's report (docs/design/reports.md): what was submitted, the result,
+    """The run's report (docs/decisions/reports.md): what was submitted, the result,
     the outcome, every task, the history - computed from the run (live or
     archived). `format=markdown` gives it as Markdown."""
     from ...core.report import build_report, markdown

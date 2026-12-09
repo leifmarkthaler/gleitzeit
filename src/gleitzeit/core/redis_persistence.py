@@ -2,7 +2,7 @@
 
 All live state - runs, tasks, results, attempts (and later the run graph's
 commits) - is in Redis; its persistence is Gleitzeit's durability guarantee.
-`gleitzeit serve` reports it at start (docs/design/control-flow.md,
+`gleitzeit serve` reports it at start (docs/decisions/control-flow.md,
 "Persistence").
 """
 

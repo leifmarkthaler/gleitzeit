@@ -42,7 +42,7 @@ it catches statements without support, not every misreading (in a test, a
 small model turned "these exceptions fail at once" into "these are retried"
 and the check passed it) - a person can follow the citations in the history.
 The answer is reported with both checks; acting on them (revise, reject) is
-corrective RAG - see docs/design/search.md.
+corrective RAG - planned (search as a task).
 
 "Agentic" in the narrow sense - the model decides when and what to search -
 is gz.agent with search as a tool; here the steps are fixed.
@@ -56,7 +56,7 @@ The search compares the question with every passage - fine for thousands of
 passages. For millions, replace `search` alone with a vector index (usearch,
 FAISS, a vector database) and a search engine for the words. The index is a
 local file: the workers that read it must be on this machine (shared
-storage, e.g. S3, is planned with search as a task - docs/design/search.md).
+storage, e.g. S3, is planned with search as a task).
 
 The index file is mutable: `index` again replaces it, and a replayed search
 reads the new one. Each ask records the SHA-256 of the index it read, so the

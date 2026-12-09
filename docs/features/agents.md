@@ -75,4 +75,4 @@ curl -H "X-API-Key: $(gleitzeit token)" http://localhost:8000/tasks/<task id>/ag
 
 Live and archived runs alike. Every execution in full, the files an agent saw
 and wrote, and a tamper-evident record of what was executed are a design
-draft: [docs/design/audit.md](../design/audit.md).
+draft (not published yet).

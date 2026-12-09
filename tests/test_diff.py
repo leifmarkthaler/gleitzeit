@@ -1,4 +1,4 @@
-"""Comparing two runs (core/diff.py, docs/design/diff.md) - the design's
+"""Comparing two runs (core/diff.py, docs/decisions/diff.md) - the design's
 acceptance tests on constructed manifests (no server). The live/archive
 parity and real replays: tests/test_diff_e2e.py."""
 

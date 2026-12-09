@@ -1,5 +1,5 @@
 """
-A task's recorded input and its fingerprint (docs/design/replay.md, section 1).
+A task's recorded input and its fingerprint (docs/decisions/replay.md, section 1).
 
 One definition of "the same input" for the diff (core/diff.py), the replay's
 reuse by check, and the reuse of map / loop instances

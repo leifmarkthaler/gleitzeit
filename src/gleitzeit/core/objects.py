@@ -3,7 +3,7 @@
 Canonical JSON: sorted keys, no whitespace, UTF-8 (non-ASCII kept as is).
 The same value always has the same address, on every machine - the run graph's
 definitions, nodes and commits are stored and verified by it
-(docs/design/control-flow.md, "Organisation"). Fixed once: changing it would
+(docs/decisions/control-flow.md, "Organisation"). Fixed once: changing it would
 change every address.
 """
 

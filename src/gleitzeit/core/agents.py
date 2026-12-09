@@ -1,7 +1,7 @@
 """The agents in a run - derived from what the run recorded, read-only (the run
 page's Agents tab, GET /workflows/{id}/agents). Nothing here is stored or
 changes how a run runs; the deeper audit record (every execution, files,
-an evidence chain) is a design draft (docs/design/audit.md).
+an evidence chain) is a design draft (not published yet).
 
 What counts as an agent - rules, configurable in gleitzeit.yaml (`agents:`),
 these the defaults:

@@ -1,5 +1,5 @@
 """
-Comparing two runs (docs/design/diff.md).
+Comparing two runs (docs/decisions/diff.md).
 
 Two runs - live or archived - are read as manifests and compared task by
 task: per task independent observations (definition, input fingerprint,

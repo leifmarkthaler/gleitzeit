@@ -1,11 +1,6 @@
 # Design: replay from a version, and reuse decided by input
 
-Status: **approved, frozen** (2026-12-09) after two design reviews (ChatGPT:
-one fingerprint for diff and replay, version replay replays a recorded
-structure, files, side effects, control flow before reuse; then: static reuse
-needs its evidence too, planned vs possible execution, the last acceptance
-test). Being built on 0.5.4.
-Today's behaviour: [features/replay.md](../features/replay.md). Related:
+Status: **built** (0.5.4). User documentation: [features/replay.md](../features/replay.md). Related:
 [diff.md](diff.md), [control-flow.md](control-flow.md) ("Replay is a branch",
 "execution key").
 
@@ -196,7 +191,7 @@ loop instances ("only runs in Redis are compared").
 - Replaying chains of linked runs (TODO).
 - Managing side effects (declaring, compensating) - documented, not solved.
 
-## 7. Decisions (after the review)
+## 7. Decisions
 
 1. Default version: **v0**; the version is always shown.
 2. **The general rule** (*check* below changed, new, validation and

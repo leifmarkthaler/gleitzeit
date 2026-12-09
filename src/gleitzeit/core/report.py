@@ -1,5 +1,5 @@
 """
-A run's report (docs/design/reports.md): one structured summary of a run -
+A run's report (docs/decisions/reports.md): one structured summary of a run -
 what was submitted, what came out, how it went, its history - computed from
 the run's manifest (core/archive.build_manifest for a live run, the stored one
 for an archived run), so both go through the same code.

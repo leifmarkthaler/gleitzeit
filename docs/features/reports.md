@@ -118,4 +118,4 @@ what was refused stays on record (a workflow an agent wrote, for instance).
 from, the outcome in one line, a link to the Markdown report) and the
 **Definition** as submitted - for a refused run opened, with the reason.
 
-Design: [docs/design/reports.md](../design/reports.md).
+Design: [docs/decisions/reports.md](../decisions/reports.md).

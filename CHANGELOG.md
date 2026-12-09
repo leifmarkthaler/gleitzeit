@@ -21,7 +21,7 @@
   inconclusive, never "same" from incomplete evidence). One task's values as
   JSON paths or a line diff. In the UI the run page's Compare tab (a replay
   against its original at once); a replay's report has a short section
-  *Against the original*. Design reviewed twice (docs/design/diff.md). The
+  *Against the original*. Design reviewed twice (docs/decisions/diff.md). The
   input fingerprint is the one the replay uses (`core/fingerprint.py`): the
   parameters as the handler received them and the files read - a changed
   field a task does not read leaves its input the same.
@@ -47,7 +47,7 @@
 ### Changed
 
 - **A replay runs again only what receives a different input**
-  (docs/features/replay.md, design docs/design/replay.md - reviewed twice).
+  (docs/features/replay.md, design docs/decisions/replay.md - reviewed twice).
   Below a changed task or a validation the tasks used to run again
   unconditionally - a replay with only its report changed asked the model
   again after a router that decided as before. Now they are *checked* when
@@ -961,8 +961,8 @@ Examples and fixes: audit and replay end to end, a debate, a supervisor with
 specialist agents and RAG with embeddings and citations (examples/
 11-14, all with a local model); batch embeddings (`gz.embed`). Fixed: text
 such as `${...}` inside data - a document, a model's answer - was resolved as
-a reference; the voting example was not a vote. docs/design/search.md is a
-proposal for 0.4.0 (search as a task), not part of this release.
+a reference; the voting example was not a vote. A design proposal for 0.4.0
+(search as a task) is not part of this release.
 
 **Upgrading:** what a reference puts in - a result, a map item, a loop's
 `${previous}` - is now always passed on as text: `${...}` inside it is no

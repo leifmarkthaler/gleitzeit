@@ -1,4 +1,4 @@
-"""A run's graph as an append-only history of commits (docs/design/control-flow.md).
+"""A run's graph as an append-only history of commits (docs/decisions/control-flow.md).
 
 - **v0** is the definition as submitted: a commit with the definition object
   and one node object per task.

@@ -1,4 +1,4 @@
-"""Loops with a limit (docs/design/control-flow.md, 2b; docs/patterns/loop.md).
+"""Loops with a limit (docs/decisions/control-flow.md, 2b; docs/patterns/loop.md).
 
 ```yaml
 - name: improve

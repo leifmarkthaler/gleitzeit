@@ -4,7 +4,7 @@ Which tasks, what each depends on, and the names the author gave them. Every
 reader goes through this module instead of the stored definition, the
 dependency-graph hash or the task index directly - so that the graph can grow
 while a run runs (map, loops, tasks added by agents or people: commits on top
-of the definition, docs/design/control-flow.md) by changing this module only.
+of the definition, docs/decisions/control-flow.md) by changing this module only.
 
 A run's graph is its definition (v0) plus the tasks committed on top of it
 while it runs (core/commits.py) - its HEAD.

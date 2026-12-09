@@ -1,4 +1,4 @@
-"""Join rules: when a task with dependencies may run (docs/design/control-flow.md).
+"""Join rules: when a task with dependencies may run (docs/decisions/control-flow.md).
 
     join: all_succeeded        (default) every dependency completed
     join: all_done             every dependency finished, however

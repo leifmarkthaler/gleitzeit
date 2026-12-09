@@ -1,4 +1,4 @@
-"""Reuse decided by input in replays (docs/design/replay.md, section 3) -
+"""Reuse decided by input in replays (docs/decisions/replay.md, section 3) -
 against a running `gleitzeit serve`: what follows a validation that decides as
 before is reused, a changed decision skips it, a changed input runs it; a
 field a task does not read; from_task forces; replay: always; a missing blob

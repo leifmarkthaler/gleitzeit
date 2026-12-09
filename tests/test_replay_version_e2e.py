@@ -1,5 +1,5 @@
 """Replay from a version of the run's history and adding a task that is
-already there (docs/design/replay.md, section 2) - against a running
+already there (docs/decisions/replay.md, section 2) - against a running
 `gleitzeit serve`."""
 
 import asyncio

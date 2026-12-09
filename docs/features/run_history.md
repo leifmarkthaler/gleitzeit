@@ -144,4 +144,4 @@ A finished run is replayed from any of its versions: [replay.md](replay.md).
   not available yet; use the client.
 
 
-Design: [docs/design/control-flow.md](../design/control-flow.md).
+Design: [docs/decisions/control-flow.md](../decisions/control-flow.md).

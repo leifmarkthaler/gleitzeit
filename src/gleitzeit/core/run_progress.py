@@ -133,7 +133,7 @@ ABSORBED = "tasks:absorbed"     # failed/cancelled tasks whose outcome a join ru
 async def absorbed(redis, workflow_id: str) -> Tuple[int, int, int]:
     """(failed, cancelled, blocked) tasks whose outcome join rules absorbed -
     the DependencyWorker records them in the run's tasks:absorbed set (blocked
-    ones: inside a map item the map tolerates, docs/design 2d)."""
+    ones: inside a map item the map tolerates, docs/decisions/control-flow.md, 2d)."""
     key = lambda name: default_sharding.get_workflow_key(name, workflow_id).encode()
     members = set(await redis.smembers(key(ABSORBED)))
     if not members:

@@ -1,5 +1,5 @@
 """Rewriting a body's parameters for one map item or loop iteration - the one
-function both use (docs/design/control-flow.md, 2a, 2b, 2d).
+function both use (docs/decisions/control-flow.md, 2a, 2b, 2d).
 
 A body's parameters are written once; each instance gets its own copy:
 
@@ -127,7 +127,7 @@ def _without(mapping: Dict[str, Any], names: Iterable[str]) -> Dict[str, Any]:
 def instance(task: Dict[str, Any], *, ids: Dict[str, str], suffix: str, values: Optional[Dict[str, Any]] = None,
              fields: Iterable[str] = (), references: Optional[Dict[str, str]] = None,
              renamed: frozenset = frozenset(), raw: Iterable[str] = ()) -> Dict[str, Any]:
-    """A body task rewritten for one map item / loop iteration (docs/design
+    """A body task rewritten for one map item / loop iteration (docs/decisions/control-flow.md,
     2d): its parameters (as `rewrite`), its dependencies (the level's own tasks
     -> this instance's ids, `ids`), and - for a map or loop nested in the body -
     its spec: the item list / `start` in this level's scope, its body's names

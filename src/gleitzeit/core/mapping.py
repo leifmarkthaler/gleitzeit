@@ -1,4 +1,4 @@
-"""Map: one task per item of a list (docs/design/control-flow.md, 2a).
+"""Map: one task per item of a list (docs/decisions/control-flow.md, 2a).
 
 ```yaml
 - name: summarise

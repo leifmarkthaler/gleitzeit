@@ -4,7 +4,7 @@ How Gleitzeit works inside: its processes, the Redis streams that connect them,
 the life of a run and where state lives. Read this to understand or change the
 engine. For using it, start with [getting started](getting-started.md); the
 reasoning behind join rules, the run graph, map and loops is in the design
-record [design/control-flow.md](design/control-flow.md).
+record [decisions/control-flow.md](decisions/control-flow.md).
 
 ## The short version
 

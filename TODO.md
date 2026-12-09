@@ -170,7 +170,7 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   (`gleitzeit export <run> --files 'summary/*'`). To decide: zip or folder,
   results as JSON files or one manifest, files of a replay's reused tasks
   included or referenced.
-- **Workflows that are easy to write** (draft: docs/design/authoring.md) -
+- **Workflows that are easy to write** (a design draft) -
   model calls as prompt functions with `returns="json"` (no glue tasks, no
   `name=` everywhere, one line to switch the model), conditions as lambdas
   checked at build time, loops that carry a plain value. Step 2 of the
@@ -188,7 +188,7 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   an agent can be allowed to add tasks to its runs but not to others'. The UI
   shows and filters by namespace and user. Touches the API auth, the run
   index (per namespace), the archive layout, the audit design
-  (docs/design/audit.md - who did what) and labels (which today stand in for
+  (the audit design draft - who did what) and labels (which today stand in for
   some of this).
 - **Refine the Agents tab so it generalises to agent work at large**
   (docs/features/agents.md, core/agents.py). Today it is derived from rules
@@ -202,7 +202,7 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   map of agents, a planner and what it planned). Builds on the audit design
   below.
 - **What a run did - executions, files, agents** (draft:
-  docs/design/audit.md). Every attempt's execution record (shell first: the
+  the audit design draft). Every attempt's execution record (shell first: the
   command as executed, cwd, env names, exit code, full output - also of
   retried attempts), a tamper-evident evidence chain beside the graph's,
   file records (inputs and outputs, content-addressed, contents opt-in,
@@ -232,5 +232,5 @@ Open work, roughly in order. Done items move to CHANGELOG.md.
   --refused`, by author / agent / model), exporting them as a data set
   (definition, validation errors, and the corrected version when the agent
   tried again - linked), so prompts and generators can be refined.
-- The optional per-workflow report template (docs/design/reports.md,
+- The optional per-workflow report template (docs/decisions/reports.md,
   section 5) - when a real report needs more than the built-in one.

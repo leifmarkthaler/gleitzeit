@@ -1,4 +1,4 @@
-"""A run's result (`result:`) and its report (docs/design/reports.md): the
+"""A run's result (`result:`) and its report (docs/decisions/reports.md): the
 result from the definition or the leaves, the report computed from the run -
 live and archived - and as Markdown."""
 

@@ -258,7 +258,7 @@ class WorkflowMixin:
         return response if verify else response.get("versions", [])
 
     async def get_workflow_report(self, workflow_id: str, format: str = "json"):
-        """The run's report (docs/design/reports.md): the result, the outcome, every
+        """The run's report (docs/decisions/reports.md): the result, the outcome, every
         task, the history - a dict; format="markdown" gives the Markdown text."""
         return await self._request("GET", f"/workflows/{workflow_id}/report", params={"format": format})
 
@@ -442,7 +442,7 @@ class WorkflowMixin:
 
     async def diff_runs(self, a: str, b: str, scope: str = "outputs", ignore: Optional[List[str]] = None,
                         only_changed: bool = True) -> Dict[str, Any]:
-        """Compare run `a` with run `b` task by task (docs/design/diff.md):
+        """Compare run `a` with run `b` task by task (docs/decisions/diff.md):
         `outcome` same / different / inconclusive for `scope` (result, checks,
         outputs, all), `roots`, `tasks` with their classification."""
         params = [("scope", scope), ("only", "changed" if only_changed else "all")]

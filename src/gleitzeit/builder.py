@@ -639,7 +639,7 @@ def _map_body(outer: _Graph, recorder: _Graph, returned: Ref, fn, where: str, na
               options: Dict[str, Any], depends_on) -> Ref:
     """gz.map over a function adding several tasks (or a loop / map): a map
     with a body - `map:` + `tasks:`; the returned task is each element's
-    result (docs/patterns/map.md, docs/design/control-flow.md 2d)."""
+    result (docs/patterns/map.md, docs/decisions/control-flow.md 2d)."""
     tasks = recorder.tasks
     local = {t["name"] for t in tasks}
     for t in tasks:
@@ -1270,7 +1270,7 @@ class Run:
 
     @property
     def report(self) -> Dict[str, Any]:
-        """The run's report from the server (docs/design/reports.md): the result,
+        """The run's report from the server (docs/decisions/reports.md): the result,
         the outcome, every task, the history. `run.report_markdown()` as text."""
         return _sync(self.report_async())
 

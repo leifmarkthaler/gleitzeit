@@ -93,3 +93,6 @@ testlogging/
 
 # test applications - local only
 playground/
+
+# Design working space (drafts, reviews) - shipped design records are in docs/decisions/
+docs/design/

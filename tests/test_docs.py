@@ -86,8 +86,9 @@ def test_no_emojis(path):
     assert not found, found
 
 
-# design records may show proposed (not built) fields
-NOT_DESIGN = [p for p in DOCS if os.sep + "design" + os.sep not in p]
+# design records (docs/decisions/) and drafts (docs/design/, not in git) may
+# show proposed (not built) fields
+NOT_DESIGN = [p for p in DOCS if not any(os.sep + d + os.sep in p for d in ("design", "decisions"))]
 
 
 @pytest.mark.parametrize("path,flags,code", list(_blocks("yaml", NOT_DESIGN)))
