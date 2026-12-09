@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The Gleitzeit icon** in the browser tab (the UI's pages, `/favicon.ico` -
+  it redirected to the login page -, the API's `/docs` and `/redoc`) and the
+  UI's navigation; the README.
+
 ## 0.5.4 (2026-12-09)
 
 Comparing two runs, a replay that runs again only what receives a different

@@ -130,8 +130,34 @@ app = FastAPI(
     version=__version__,
     description="Workflow orchestration API. Every endpoint except /health needs the API "
                 "token: `X-API-Key: <token>` (print it with `gleitzeit token`).",
-    lifespan=lifespan
+    lifespan=lifespan,
+    docs_url=None, redoc_url=None,             # below - with the Gleitzeit icon in the tab
 )
+
+_ICON = Path(__file__).resolve().parent.parent / "ui" / "static" / "gleitzeit.svg"
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+@app.get("/favicon.svg", include_in_schema=False)
+async def favicon():
+    """The Gleitzeit icon (the tab of the API's docs pages)."""
+    from fastapi.responses import Response
+    return Response(_ICON.read_bytes(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
+@app.get("/docs", include_in_schema=False)
+async def swagger_docs():
+    from fastapi.openapi.docs import get_swagger_ui_html
+    return get_swagger_ui_html(openapi_url=app.openapi_url, title=f"{app.title} - docs",
+                               swagger_favicon_url="/favicon.svg")
+
+
+@app.get("/redoc", include_in_schema=False)
+async def redoc_docs():
+    from fastapi.openapi.docs import get_redoc_html
+    return get_redoc_html(openapi_url=app.openapi_url, title=f"{app.title} - ReDoc",
+                          redoc_favicon_url="/favicon.svg")
 
 # Import and include routers
 from .routes import workflows, tasks, system, health, websocket, metrics, workers, files

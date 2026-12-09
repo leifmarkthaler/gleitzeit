@@ -95,7 +95,7 @@ logger.info(f"UI uses the API token from {_token_source}")
 # token invalidates every UI session
 SESSION_COOKIE = "gleitzeit_session"
 SESSION_VALUE = hmac.new(API_TOKEN.encode(), b"gleitzeit-ui-session", hashlib.sha256).hexdigest()
-PUBLIC_PATHS = ("/login", "/static/")
+PUBLIC_PATHS = ("/login", "/static/", "/favicon.ico")
 
 app = FastAPI(title="Gleitzeit UI")
 
@@ -171,6 +171,13 @@ async def require_login(request: Request, call_next):
     if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request.headers):
         return JSONResponse(status_code=403, content={"detail": "Cross-site request refused"})
     return await call_next(request)
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon():
+    """Browsers ask for /favicon.ico whatever the page says - the Gleitzeit icon
+    (it used to redirect to the login page)."""
+    return RedirectResponse(url="/static/gleitzeit.svg", status_code=301)
 
 
 @app.get("/login", response_class=HTMLResponse)
