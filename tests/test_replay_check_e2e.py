@@ -168,3 +168,25 @@ def test_an_archived_original_is_checked_the_same_way():
     assert status == "completed" and tasks["report"]["result"] == 15
     assert rec["pick"]["replay_decision"] == "checked-reused"               # from the archived manifest
     assert all(items[f"square[{i}]"].get("reused_from") for i in range(3)), items
+
+
+def test_a_plain_replay_runs_map_items_unless_reuse_items():
+    definition = {"name": "replay-items", "tasks": [
+        py("load", "result = [1, 2]"),
+        {"name": "square", "type": "python", "depends_on": ["load"], "map": "${load}", "max_items": 5,
+         "params": {"code": "result = inputs['item'] ** 2", "inputs": {"item": "${item}"}}}]}
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow(definition)).workflow_id
+            assert (await finish(c, wf))[0] == "completed"
+            out = {}
+            for reuse in (False, True):
+                r = await c.replay_workflow(wf, reuse_items=reuse)
+                assert (await finish(c, r["workflow_id"]))[0] == "completed"
+                out[reuse] = (r, await records(r["workflow_id"]))
+            return out
+    out = asyncio.run(go())
+    assert not any(out[False][1][f"square[{i}]"].get("reused_from") for i in range(2))      # forced: run
+    assert out[True][0]["reuse_items"] and all(out[True][1][f"square[{i}]"].get("reused_from") for i in range(2))
+    assert not out[True][1]["square"].get("reused_from")                                     # the map itself ran

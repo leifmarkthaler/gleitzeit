@@ -409,7 +409,7 @@ class WorkflowMixin:
 
     async def replay_workflow(self, workflow_id: str, from_task: Optional[str] = None,
                               workflow: Optional[Dict[str, Any]] = None,
-                              version: Optional[Any] = None) -> Dict[str, Any]:
+                              version: Optional[Any] = None, reuse_items: bool = False) -> Dict[str, Any]:
         """
         Replay a finished workflow as a new run linked to it (the original is not
         changed). Tasks that need not run again reuse the original's results.
@@ -421,6 +421,9 @@ class WorkflowMixin:
             workflow: A corrected definition (default: the original one)
             version: Start from this version of the run's history - v0 (default)
                 plus the tasks added up to it; "head": all added tasks
+            reuse_items: map / loop items of forced tasks (a plain replay, below
+                from_task) are reused when their recorded input is the same
+                instead of run (default: they run)
 
         Returns:
             {"workflow_id": <new run>, "rerun": [...] (scheduled), "check": [...] (may run,
@@ -429,6 +432,8 @@ class WorkflowMixin:
         body: Dict[str, Any] = {}
         if version is not None:
             body["version"] = version
+        if reuse_items:
+            body["reuse_items"] = True
         if from_task:
             body["from_task"] = from_task
         if workflow is not None:

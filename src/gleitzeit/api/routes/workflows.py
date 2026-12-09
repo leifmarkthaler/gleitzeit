@@ -277,6 +277,8 @@ class ReplayRequest(BaseModel):
                                                                 "default: the original one")
     version: Optional[Union[int, str]] = Field(None, description="Start from this version of the run's history: "
                                                "v0 (default) plus the tasks added up to it; 'head': all")
+    reuse_items: bool = Field(False, description="Map / loop items of forced tasks (a plain replay, below "
+                                                  "from_task) are checked by their recorded input instead of run")
 
 
 async def _definition_at(redis, workflow_id: str, original: Dict[str, Any], manifest: Optional[Dict[str, Any]],
@@ -377,7 +379,8 @@ async def replay_workflow(
         b"reuse": json.dumps(p["reuse"]).encode(),
         b"rerun": json.dumps(p["rerun"]).encode(),
         b"check": json.dumps(p["check"]).encode(),
-        b"forced": json.dumps(p["forced"]).encode(),
+        b"forced": json.dumps([] if request.reuse_items else p["forced"]).encode(),
+        b"reuse_items": b"1" if request.reuse_items else b"0",
         # an archived original: the reused results travel with the plan
         b"reuse_results": json.dumps({k: archived_results[k] for k in p["reuse"] if k in archived_results}).encode(),
     })
@@ -394,7 +397,7 @@ async def replay_workflow(
     # reuse (runs if its evidence is gone); check: may run, by its recorded input
     return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
             "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"],
-            "version": from_version, "definition_changed": changed,
+            "version": from_version, "reuse_items": request.reuse_items, "definition_changed": changed,
             "changed": p["changed"], "added": p["added"], "removed": p["removed"]}
 
 

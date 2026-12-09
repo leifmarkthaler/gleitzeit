@@ -54,7 +54,7 @@
   ready: reused if the original completed them with the same definition and
   the same recorded input (the diff's fingerprint), else run. `from_task`
   still forces everything after it; a plain replay runs everything (map items
-  too). New task field `replay: always`. Each replay task records
+  too - `reuse_items` / `--reuse-items` checks them by input instead). New task field `replay: always`. Each replay task records
   `replay_decision` (reused / checked-reused / checked-ran with the first
   differing input). A planned reuse whose result or blob or file is gone runs
   instead - it used to complete with a reference to a missing value. The

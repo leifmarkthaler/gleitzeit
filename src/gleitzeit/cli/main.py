@@ -417,9 +417,11 @@ def _state_text(state: dict, key: str) -> str:
 @click.option('--from-task', help='Run this task and everything after it again (forced)')
 @click.option('--version', 'version', help="Start from this version of the run's history (a number, or head)")
 @click.option('--workflow', 'workflow_file', type=click.Path(exists=True), help='A corrected definition (YAML or JSON)')
+@click.option('--reuse-items', is_flag=True,
+              help='Map / loop items of forced tasks are reused when their input is the same (default: they run)')
 @click.option('--wait', is_flag=True, help='Wait until the replay finishes')
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
-def workflow_replay(workflow_id, from_task, version, workflow_file, wait, api_url):
+def workflow_replay(workflow_id, from_task, version, workflow_file, reuse_items, wait, api_url):
     """Replay a finished run as a new run linked to it. Only what receives a
     different input runs again (docs/features/replay.md); the original is not
     changed. Prints what is scheduled to run, what may run (decided by its
@@ -442,7 +444,8 @@ def workflow_replay(workflow_id, from_task, version, workflow_file, wait, api_ur
 
     async def act():
         async with GleitzeitClient(api_url) as client:
-            r = await client.replay_workflow(workflow_id, from_task=from_task, workflow=definition, version=version)
+            r = await client.replay_workflow(workflow_id, from_task=from_task, workflow=definition, version=version,
+                                             reuse_items=reuse_items)
             new = r["workflow_id"]
             click.echo(f"🔁 {new}: replay of {workflow_id} from version {r.get('version', 0)}")
             if r.get("changed") or r.get("added") or r.get("removed"):

@@ -107,7 +107,9 @@ time, a path opened in code); its dependents are checked by input.
 **`from_task`** forces a task and everything after it to run - when the world
 changed and the recorded input cannot show it. A plain replay (no change, no
 `from_task`) runs everything, map items included - e.g. to measure how much
-a model's answers vary.
+a model's answers vary. With `reuse_items=True` (`--reuse-items`) the map and
+loop items of forced tasks are checked by their recorded input instead: the
+maps run again, unchanged items are reused.
 
 **Side effects.** Reusing a result does not repeat what the task did; running
 it again does. A task that sent an email or wrote a database does it again
@@ -118,7 +120,7 @@ workflow.
 `critique#2` - is reused on its own by the same rule: a corrected `parse`
 in a map of `fetch -> parse` runs every `parse[i]` again but no `fetch[i]`.
 Not reused: validation tasks, and instances below `from_task` or in a plain
-replay. An original in the archive is compared the same way - from its
+replay (unless `reuse_items`). An original in the archive is compared the same way - from its
 archived manifest.
 
 With a changed definition, the new run is marked `replay_definition_changed` and

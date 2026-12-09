@@ -190,6 +190,7 @@ input) and what is reused. See [features/replay.md](features/replay.md).
 | `--from-task NAME` | run this task and everything after it again |
 | `--version N\|head` | start from this version of the run's history |
 | `--workflow FILE` | a corrected definition |
+| `--reuse-items` | map / loop items of forced tasks are reused when their input is the same (default: they run) |
 | `--wait` | wait for the replay; exit 1 unless it completes |
 | `--api-url URL` | the API |
 
