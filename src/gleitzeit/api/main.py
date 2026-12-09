@@ -12,7 +12,7 @@ from pathlib import Path
 from contextlib import asynccontextmanager
 from typing import Optional, Dict, Any
 
-from fastapi import FastAPI, Depends
+from fastapi import FastAPI, Depends, Request
 import redis.asyncio as aioredis
 
 from ..core.sharding import default_sharding
@@ -134,15 +134,20 @@ app = FastAPI(
     docs_url=None, redoc_url=None,             # below - with the Gleitzeit icon in the tab
 )
 
-_ICON = Path(__file__).resolve().parent.parent / "ui" / "static" / "gleitzeit.svg"
+_STATIC = Path(__file__).resolve().parent.parent / "ui" / "static"
+_ICONS = {"/favicon.ico": ("favicon.ico", "image/x-icon"), "/favicon.svg": ("gleitzeit.svg", "image/svg+xml"),
+          "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png")}
 
 
 @app.get("/favicon.ico", include_in_schema=False)
 @app.get("/favicon.svg", include_in_schema=False)
-async def favicon():
-    """The Gleitzeit icon (the tab of the API's docs pages)."""
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+async def favicon(request: Request):
+    """The Gleitzeit icon (the tab of the API's docs pages) - ICO and PNG for
+    Safari, which takes no SVG icon."""
     from fastapi.responses import Response
-    return Response(_ICON.read_bytes(), media_type="image/svg+xml",
+    name, media = _ICONS[request.url.path]
+    return Response((_STATIC / name).read_bytes(), media_type=media,
                     headers={"Cache-Control": "public, max-age=86400"})
 
 
@@ -150,14 +155,14 @@ async def favicon():
 async def swagger_docs():
     from fastapi.openapi.docs import get_swagger_ui_html
     return get_swagger_ui_html(openapi_url=app.openapi_url, title=f"{app.title} - docs",
-                               swagger_favicon_url="/favicon.svg")
+                               swagger_favicon_url="/favicon.ico")
 
 
 @app.get("/redoc", include_in_schema=False)
 async def redoc_docs():
     from fastapi.openapi.docs import get_redoc_html
     return get_redoc_html(openapi_url=app.openapi_url, title=f"{app.title} - ReDoc",
-                          redoc_favicon_url="/favicon.svg")
+                          redoc_favicon_url="/favicon.ico")
 
 # Import and include routers
 from .routes import workflows, tasks, system, health, websocket, metrics, workers, files

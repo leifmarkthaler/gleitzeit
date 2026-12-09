@@ -95,7 +95,7 @@ logger.info(f"UI uses the API token from {_token_source}")
 # token invalidates every UI session
 SESSION_COOKIE = "gleitzeit_session"
 SESSION_VALUE = hmac.new(API_TOKEN.encode(), b"gleitzeit-ui-session", hashlib.sha256).hexdigest()
-PUBLIC_PATHS = ("/login", "/static/", "/favicon.ico")
+PUBLIC_PATHS = ("/login", "/static/", "/favicon.ico", "/apple-touch-icon")
 
 app = FastAPI(title="Gleitzeit UI")
 
@@ -174,10 +174,15 @@ async def require_login(request: Request, call_next):
 
 
 @app.get("/favicon.ico", include_in_schema=False)
-async def favicon():
-    """Browsers ask for /favicon.ico whatever the page says - the Gleitzeit icon
-    (it used to redirect to the login page)."""
-    return RedirectResponse(url="/static/gleitzeit.svg", status_code=301)
+@app.get("/apple-touch-icon.png", include_in_schema=False)
+@app.get("/apple-touch-icon-precomposed.png", include_in_schema=False)
+async def favicon(request: Request):
+    """Browsers ask for these whatever the page says - Safari takes no SVG
+    icon, it asks for /favicon.ico and /apple-touch-icon.png (they redirected
+    to the login page)."""
+    from fastapi.responses import FileResponse
+    name = "favicon.ico" if request.url.path.endswith(".ico") else "apple-touch-icon.png"
+    return FileResponse(ui_dir / "static" / name, headers={"Cache-Control": "public, max-age=86400"})
 
 
 @app.get("/login", response_class=HTMLResponse)

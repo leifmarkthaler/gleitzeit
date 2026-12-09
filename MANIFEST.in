@@ -4,7 +4,7 @@ include README.md
 include LICENSE
 
 # Package data (also listed in pyproject.toml)
-recursive-include src/gleitzeit/ui *.html *.css *.js *.svg
+recursive-include src/gleitzeit/ui *.html *.css *.js *.svg *.ico *.png
 recursive-include src/gleitzeit/workers/lua *.lua
 
 # Include config files

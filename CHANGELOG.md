@@ -4,7 +4,8 @@
 
 - **The Gleitzeit icon** in the browser tab (the UI's pages, `/favicon.ico` -
   it redirected to the login page -, the API's `/docs` and `/redoc`) and the
-  UI's navigation; the README.
+  UI's navigation; the README. Also as ICO and PNG (`/favicon.ico`,
+  `/apple-touch-icon.png`): Safari shows no SVG icons.
 
 ## 0.5.4 (2026-12-09)
 
