@@ -154,11 +154,16 @@ async def test_failing_message_is_retried_then_dead_lettered(env):
     await _run_until(worker, done)
 
     # delivered MAX_DELIVERIES times, then moved to the dead letter queue and ACKed
-    assert [m for m, _ in worker.processed] == [msg_id.decode()] * worker.MAX_DELIVERIES
-    assert await _pending(client, stream) == set()
-    dlq = await client.xrevrange(b"dead_letter:tasks", count=50)
+    # (the dead letter stream is shared by the whole suite: search it from this
+    # test's start, not its newest 50 entries - an intermittent failure in the
+    # 0.5.5 release check; the messages say what was seen if it comes again)
+    pending = await _pending(client, stream)
+    dlq = await client.xrange(b"dead_letter:tasks", min=msg_id)
     ours = [(i, f) for i, f in dlq if f.get(b"message_id") == msg_id and f.get(b"original_stream") == stream]
-    assert len(ours) == 1
+    seen = f"processed {worker.processed}, pending {pending}, dead letters {[f.get(b'error') for _, f in ours]}"
+    assert [m for m, _ in worker.processed] == [msg_id.decode()] * worker.MAX_DELIVERIES, seen
+    assert pending == set(), seen
+    assert len(ours) == 1, seen
     assert b"Gave up after 3 deliveries" in ours[0][1][b"error"]
     await client.xdel(b"dead_letter:tasks", ours[0][0])
 
