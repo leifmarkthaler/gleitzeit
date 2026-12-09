@@ -623,6 +623,60 @@ async def runs_due(redis, settings: Dict[str, Any], now: Optional[float] = None,
     return due[:limit]
 
 
+async def finished_runs(redis, after: Optional[float] = None, before: Optional[float] = None,
+                        statuses: Optional[List[str]] = None, limit: Optional[int] = None) -> List[str]:
+    """Finished runs still in Redis, oldest finish first - by finish time
+    (epoch seconds; `after` <= finished <= `before`) and status. From the
+    index {shard:N}:workflows:finished, no keyspace scan."""
+    found = []
+    for shard in range(default_sharding.num_shards):
+        for raw, score in await redis.zrangebyscore(finished_index_key(shard), after if after is not None else "-inf",
+                                                    before if before is not None else "+inf", withscores=True):
+            found.append((score, _text(raw)))
+    found.sort()
+    ids = [wf for _, wf in found]
+    if statuses:
+        wanted = set(statuses) | ({"cancelled"} if "failed" in statuses else set())
+        kept = []
+        for wf in ids:
+            status = _text(await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"status"))
+            if status in wanted:
+                kept.append(wf)
+        ids = kept
+    return ids[:limit] if limit else ids
+
+
+async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: str = "archive") -> Dict[str, Any]:
+    """Archive these runs now, whatever keep_in_redis_days says - as the
+    ArchiveWorker does when their time is over: under the run's lock, only
+    finished runs. Returns {"archived": [ids], "skipped": {id: why},
+    "failed": {id: error}}; a run that fails stays in Redis."""
+    from .statuses import workflow_finished
+    out: Dict[str, Any] = {"archived": [], "skipped": {}, "failed": {}}
+    for wf in workflow_ids:
+        status = _text(await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"status"))
+        if not status:
+            archived = (await archive.get_run(wf) or {}).get("workflow_id") == wf
+            out["skipped"][wf] = "already archived" if archived else "not found"
+            continue
+        if not workflow_finished(status):
+            out["skipped"][wf] = f"not finished ({status})"
+            continue
+        lock = f"{{shard:{default_sharding.get_shard(wf)}}}:archive:lock:{wf}".encode()
+        if not await redis.set(lock, owner.encode(), nx=True, ex=300):
+            out["skipped"][wf] = "being archived by another worker"
+            continue
+        try:
+            await archive_run(redis, archive, wf)
+            out["archived"].append(wf)
+        except Exception as e:
+            logger.error(f"Archiving {wf} failed (it stays in Redis): {e}", exc_info=True)
+            out["failed"][wf] = str(e)
+        finally:
+            await redis.delete(lock)
+    return out
+
+
 GC_PENDING = "gc/pending.json"
 GC_GRACE_SECONDS = 3600          # far longer than archiving a run takes (its lock: 5 minutes)
 

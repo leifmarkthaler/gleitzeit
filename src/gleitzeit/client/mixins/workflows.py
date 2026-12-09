@@ -295,6 +295,25 @@ class WorkflowMixin:
         """Resume a paused workflow (a failed one: retry_workflow)."""
         return await self._request("POST", f"/workflows/{workflow_id}/resume", json_data={"by": by})
 
+    async def archive_workflow(self, workflow_id: str) -> Dict[str, Any]:
+        """Archive one finished run now (instead of after keep_in_redis_days):
+        it moves to the archive and stays readable there."""
+        return await self._request("POST", f"/workflows/{workflow_id}/archive")
+
+    async def archive_workflows(self, workflow_ids: Optional[List[str]] = None, *,
+                                finished_after: Optional[str] = None, finished_before: Optional[str] = None,
+                                older_than_hours: Optional[float] = None, status: Optional[List[str]] = None,
+                                all_finished: bool = False, dry_run: bool = False,
+                                limit: int = 100) -> Dict[str, Any]:
+        """Archive finished runs now - by id, or by finish time (ISO 8601; no
+        zone: UTC) and status. At most `limit` per call; the answer's
+        `remaining` says how many selected runs are left for another call."""
+        body = {"workflow_ids": workflow_ids, "finished_after": finished_after, "finished_before": finished_before,
+                "older_than_hours": older_than_hours, "status": status, "all_finished": all_finished,
+                "dry_run": dry_run, "limit": limit}
+        return await self._request("POST", "/workflows/archive",
+                                   json_data={k: v for k, v in body.items() if v not in (None, [])})
+
     async def cancel_workflows_batch(
         self,
         workflow_ids: List[str],

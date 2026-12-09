@@ -287,6 +287,94 @@ def workflow_resume(workflow_ids, by, api_url):
                                                       if r.get("parked_tasks_sent") else ""))
 
 
+def _local_time(value: Optional[str]) -> Optional[str]:
+    """A time given on the command line (no zone: this machine's local time) as ISO 8601 with its zone."""
+    if not value:
+        return None
+    from datetime import datetime
+    try:
+        t = datetime.fromisoformat(value)
+    except ValueError:
+        raise click.BadParameter(f"not a time: {value!r} (e.g. 2026-12-09T04:30 or 2026-12-09)")
+    return (t if t.tzinfo else t.astimezone()).isoformat()
+
+
+def _hours(value: Optional[str]) -> Optional[float]:
+    """'90m', '12h', '7d' (or plain hours) -> hours."""
+    if not value:
+        return None
+    unit = {"m": 1 / 60, "h": 1, "d": 24}.get(value[-1].lower())
+    try:
+        return float(value[:-1]) * unit if unit else float(value)
+    except ValueError:
+        raise click.BadParameter(f"not a duration: {value!r} (e.g. 90m, 12h, 7d)")
+
+
+@workflow.command('archive')
+@click.argument('workflow_ids', nargs=-1)
+@click.option('--finished-after', help='Runs finished at or after this time (local time, e.g. 2026-12-09T01:55)')
+@click.option('--finished-before', help='Runs finished at or before this time (local time)')
+@click.option('--older-than', help='Runs finished at least this long ago (90m, 12h, 7d)')
+@click.option('--status', 'statuses', multiple=True,
+              help="Only runs with this final status (repeatable; 'failed' includes cancelled)")
+@click.option('--all', 'all_finished', is_flag=True, help='Every finished run')
+@click.option('--dry-run', is_flag=True, help='Only show which runs would be archived')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def workflow_archive(workflow_ids, finished_after, finished_before, older_than, statuses, all_finished, dry_run,
+                     api_url):
+    """Archive finished runs now, instead of after archive.keep_in_redis_days:
+    each is written to the archive, read back, then removed from Redis. They
+    stay readable (API, UI, replay). Running runs are never archived.
+
+    \b
+      gleitzeit workflow archive workflow-1234...
+      gleitzeit workflow archive --finished-after 2026-12-09T01:55 --finished-before 2026-12-09T04:40
+      gleitzeit workflow archive --older-than 2d --dry-run
+    """
+    from ..client import GleitzeitClient
+    selection = dict(finished_after=_local_time(finished_after), finished_before=_local_time(finished_before),
+                     older_than_hours=_hours(older_than), status=list(statuses) or None, all_finished=all_finished)
+    if not workflow_ids and not any(v for v in selection.values()):
+        raise click.UsageError("Name runs, or select them: --finished-after/--finished-before/--older-than/"
+                               "--status, or --all")
+    ids = list(workflow_ids) or None
+
+    async def act():
+        archived, skipped, failed = 0, {}, {}
+        async with GleitzeitClient(api_url) as client:
+            if dry_run:
+                r = await client.archive_workflows(ids, dry_run=True, limit=1000, **selection)
+                for wid in r["workflow_ids"]:
+                    click.echo(wid)
+                more = f" (the first {len(r['workflow_ids'])} shown)" if r["remaining"] else ""
+                click.echo(f"{r['selected']} run(s) would be archived{more}", err=True)
+                return 0
+            chunks = [ids[i:i + 100] for i in range(0, len(ids), 100)] if ids else None
+            while True:
+                r = await client.archive_workflows(chunks.pop(0) if chunks else None, limit=100, **selection)
+                archived += len(r["archived"])
+                skipped.update(r["skipped"])
+                failed.update(r["failed"])
+                left = sum(map(len, chunks)) if ids else r["remaining"]
+                if r["archived"]:
+                    click.echo(f"📦 {archived} archived, {left} left", err=True)
+                if (not chunks) if ids else (not r["remaining"] or not r["archived"]):
+                    break
+        for wid, why in skipped.items():
+            click.echo(f"⏭️  {wid}: {why}", err=True)
+        for wid, error in failed.items():
+            click.echo(f"❌ {wid}: {error} (it stays in Redis)", err=True)
+        click.echo(f"📦 {archived} run(s) archived" + (f", {len(skipped)} skipped" if skipped else "")
+                   + (f", {len(failed)} failed" if failed else ""))
+        return 1 if failed else 0
+    try:
+        code = asyncio.run(act())
+    except Exception as e:
+        raise click.ClickException(str(getattr(e, "message", "") or e).removeprefix("Client error: "))
+    if code:
+        raise SystemExit(code)
+
+
 @cli.group()
 def signal():
     """Send signals to running workflows"""

@@ -34,6 +34,28 @@ Finished runs are found through the index `{shard:N}:workflows:finished`
 (sorted by finish time) - no keyspace scan. Runs from before the index existed
 are added once when the worker starts.
 
+## Archiving now
+
+Runs can also be archived before their `keep_in_redis_days` are over - after a
+large batch of runs, for example, to free Redis at once. The same steps as the
+worker (write, read back, then remove from Redis; under the run's lock); only
+finished runs, a running one is skipped with its reason.
+
+```
+gleitzeit workflow archive workflow-1234 workflow-5678
+gleitzeit workflow archive --finished-after 2026-12-09T01:55 --finished-before 2026-12-09T04:40
+gleitzeit workflow archive --older-than 2d --status completed --dry-run
+gleitzeit workflow archive --all
+```
+
+Times on the command line are local time. Through the API:
+`POST /workflows/{id}/archive` (one run) and `POST /workflows/archive` with
+`workflow_ids`, or `finished_after` / `finished_before` (ISO 8601, no zone:
+UTC) / `older_than_hours` / `status`, or `all_finished`; `dry_run`; at most
+`limit` (100) runs per call - `remaining` says how many are left. In Python:
+`client.archive_workflow(id)`, `client.archive_workflows(...)`; on the server
+`core.archive.archive_now(redis, archive, ids)` and `finished_runs(...)`.
+
 ## Layout (like git objects)
 
 ```

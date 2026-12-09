@@ -59,3 +59,30 @@ def test_cancel_several_runs():
     assert asyncio.run(_final(first)) == asyncio.run(_final(second)) == "cancelled"
     missing = invoke("cancel", "workflow-does-not-exist")
     assert missing.exit_code == 1 and "not found" in missing.output.lower()
+
+
+def test_archive_from_the_command_line():
+    """`gleitzeit workflow archive`: a finished run moves to the archive now and
+    stays readable; a running one is refused; a selection by finish time."""
+    first, second = asyncio.run(_submit()), asyncio.run(_submit())
+    assert asyncio.run(_final(first)) == asyncio.run(_final(second)) == "completed"
+    live = asyncio.run(_submit(started=True))
+
+    result = invoke("archive", first, live)
+    assert result.exit_code == 0, result.output
+    assert "1 run(s) archived, 1 skipped" in result.output and "not finished (running)" in result.output
+
+    async def read(wf):
+        async with GleitzeitClient(API_URL) as c:
+            return await c._request("GET", f"/workflows/{wf}")
+    assert asyncio.run(read(first))["workflow_id"] == first               # from the archive now
+
+    from datetime import datetime, timedelta
+    after = (datetime.now() - timedelta(minutes=2)).isoformat(timespec="seconds")
+    dry = invoke("archive", "--finished-after", after, "--dry-run")
+    assert dry.exit_code == 0 and second in dry.output and first not in dry.output
+    assert invoke("archive").exit_code == 2                              # nothing selected: a usage error
+    again = invoke("archive", second)
+    assert again.exit_code == 0 and "1 run(s) archived" in again.output
+    assert "already archived" in invoke("archive", second).output
+    assert asyncio.run(_final(live)) == "completed"

@@ -283,3 +283,31 @@ async def test_store_stats_count_and_size(tmp_path):
     assert await store.stats("blobs/") == {"count": 2, "bytes": 15, "capped": False}
     assert await store.stats("nothing/") == {"count": 0, "bytes": 0, "capped": False}
     assert (await store.stats("blobs/", cap=1))["capped"] is True
+
+
+async def test_finished_runs_by_time_and_status(r):
+    now = time.time()
+    await make_run(r, "workflow-old", finished_at=now - 3600)
+    await make_run(r, "workflow-new", finished_at=now - 60)
+    await make_run(r, "workflow-bad", status="cancelled", finished_at=now - 30)
+    assert await A.finished_runs(r) == ["workflow-old", "workflow-new", "workflow-bad"]     # oldest first
+    assert await A.finished_runs(r, after=now - 120) == ["workflow-new", "workflow-bad"]
+    assert await A.finished_runs(r, before=now - 120) == ["workflow-old"]
+    assert await A.finished_runs(r, statuses=["failed"]) == ["workflow-bad"]               # cancelled with failed
+    assert await A.finished_runs(r, limit=1) == ["workflow-old"]
+
+
+async def test_archive_now_takes_finished_runs_only(r, archive):
+    done, _, _ = await make_run(r, "workflow-done")
+    await r.hset(sh.get_workflow_key("state", "workflow-live"), "status", "running")
+    taken, _, _ = await make_run(r, "workflow-taken")
+    await r.set(f"{{shard:{sh.get_shard(taken)}}}:archive:lock:{taken}", "worker")        # another worker has it
+
+    out = await A.archive_now(r, archive, [done, "workflow-live", "workflow-gone", taken])
+    assert out["archived"] == [done] and out["failed"] == {}
+    assert out["skipped"] == {"workflow-live": "not finished (running)", "workflow-gone": "not found",
+                              taken: "being archived by another worker"}
+    assert not await r.exists(sh.get_workflow_key("state", done))
+    assert (await archive.get_run(done))["workflow_id"] == done
+    assert await r.exists(sh.get_workflow_key("state", taken))                            # untouched
+    assert (await A.archive_now(r, archive, [done]))["skipped"] == {done: "already archived"}

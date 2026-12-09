@@ -961,6 +961,78 @@ async def resume_workflow(workflow_id: str, request: Optional[PauseRequest] = No
             "message": "Resumed"}
 
 
+class ArchiveRequest(BaseModel):
+    workflow_ids: Optional[List[str]] = Field(None, description="These runs (each must be finished)")
+    finished_after: Optional[datetime] = Field(None, description="Runs finished at or after (ISO 8601; no zone: UTC)")
+    finished_before: Optional[datetime] = Field(None, description="Runs finished at or before (ISO 8601; no zone: UTC)")
+    older_than_hours: Optional[float] = Field(None, ge=0, description="Runs finished at least this long ago")
+    status: Optional[List[str]] = Field(None, description="Only runs with these final statuses ('failed' includes cancelled)")
+    all_finished: bool = Field(False, description="Every finished run (needed when nothing else selects)")
+    dry_run: bool = Field(False, description="Only say which runs would be archived")
+    limit: int = Field(100, ge=1, le=1000, description="At most this many in this call - call again for the rest")
+
+
+def _epoch(value: Optional[datetime]) -> Optional[float]:
+    if value is None:
+        return None
+    from datetime import timezone
+    return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _archive_or_503():
+    archive = get_archive()
+    if archive is None:
+        raise HTTPException(status_code=503, detail="The archive is disabled (archive.enabled in gleitzeit.yaml)")
+    return archive
+
+
+@router.post("/archive")
+async def archive_workflows(request: ArchiveRequest, redis: aioredis.Redis = Depends(get_redis)):
+    """Archive finished runs now instead of after archive.keep_in_redis_days:
+    each is written to the archive, read back, then removed from Redis - as the
+    ArchiveWorker does (core/archive.archive_now). Select by ids, or by finish
+    time / status (or all_finished). At most `limit` per call; `remaining`
+    says how many selected runs are left for the next call."""
+    from ...core.archive import archive_now, finished_runs
+    selectors = (request.finished_after, request.finished_before, request.older_than_hours, request.status)
+    if not request.workflow_ids and not request.all_finished and all(v is None for v in selectors):
+        raise HTTPException(status_code=422, detail="Select runs: workflow_ids, finished_after / finished_before / "
+                                                    "older_than_hours / status, or all_finished")
+    archive = None if request.dry_run else _archive_or_503()
+    if request.workflow_ids:
+        selected = list(dict.fromkeys(request.workflow_ids))
+    else:
+        before = _epoch(request.finished_before)
+        if request.older_than_hours is not None:
+            cutoff = time.time() - request.older_than_hours * 3600
+            before = cutoff if before is None else min(before, cutoff)
+        selected = await finished_runs(redis, after=_epoch(request.finished_after), before=before,
+                                       statuses=request.status)
+    batch = selected[:request.limit]
+    if request.dry_run:
+        return {"dry_run": True, "selected": len(selected), "workflow_ids": batch,
+                "remaining": len(selected) - len(batch)}
+    result = await archive_now(redis, archive, batch, owner="api")
+    return {"dry_run": False, "selected": len(selected), **result, "remaining": len(selected) - len(batch)}
+
+
+@router.post("/{workflow_id}/archive")
+async def archive_workflow(workflow_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """Archive one finished run now (see POST /workflows/archive)."""
+    from ...core.archive import archive_now
+    result = await archive_now(redis, _archive_or_503(), [workflow_id], owner="api")
+    if workflow_id in result["archived"]:
+        return {"workflow_id": workflow_id, "status": "archived", "message": "Archived and removed from Redis"}
+    why = result["skipped"].get(workflow_id)
+    if why == "already archived":
+        return {"workflow_id": workflow_id, "status": "archived", "message": "Already archived"}
+    if why == "not found":
+        raise HTTPException(status_code=404, detail="Workflow not found")
+    if why:
+        raise HTTPException(status_code=409, detail=f"Not archived: {why}")
+    raise HTTPException(status_code=500, detail=f"Archiving failed (the run stays in Redis): {result['failed'].get(workflow_id)}")
+
+
 @router.delete("/{workflow_id}")
 async def delete_workflow(
     workflow_id: str,

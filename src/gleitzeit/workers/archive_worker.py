@@ -24,7 +24,7 @@ from typing import Dict, List
 
 from .base import BaseWorker, WorkerConfig
 from ..core import commits
-from ..core.archive import (archive_run, archive_settings, backup_commit, collect_garbage, get_archive,
+from ..core.archive import (archive_now, archive_settings, backup_commit, collect_garbage, get_archive,
                             index_finished_runs, runs_due)
 from ..core.run_index import backfill_archived, backfill_live
 from ..core.sharding import default_sharding
@@ -167,17 +167,8 @@ class ArchiveWorker(BaseWorker):
         now = now or time.time()
         archived = 0
         if archive is not None:
-            for workflow_id in await runs_due(self.redis, self.settings, now):
-                lock = f"{{shard:{default_sharding.get_shard(workflow_id)}}}:archive:lock:{workflow_id}".encode()
-                if not await self.redis.set(lock, self.config.worker_id.encode(), nx=True, ex=300):
-                    continue
-                try:
-                    await archive_run(self.redis, archive, workflow_id)
-                    archived += 1
-                except Exception as e:
-                    logger.error(f"Archiving {workflow_id} failed (it stays in Redis): {e}", exc_info=True)
-                finally:
-                    await self.redis.delete(lock)
+            due = await runs_due(self.redis, self.settings, now)
+            archived = len((await archive_now(self.redis, archive, due, owner=self.config.worker_id))["archived"])
 
         trimmed = 0
         cutoff_ms = int((now - self.stream_days * 86400) * 1000)

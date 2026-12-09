@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Archive runs now** (docs/features/archive.md): `gleitzeit workflow archive`
+  (by id, finish time, status or `--all`; `--dry-run`), `POST
+  /workflows/{id}/archive`, `POST /workflows/archive`, the client's
+  `archive_workflow` / `archive_workflows`. Until now finished runs left Redis
+  only after `keep_in_redis_days` (7): a batch of 2,100 runs kept 3.9 GB in
+  Redis for a week. The ArchiveWorker uses the same function
+  (`core.archive.archive_now`).
+
 ## 0.5.3 (2026-12-09)
 
 ### Changed
