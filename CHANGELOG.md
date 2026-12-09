@@ -12,6 +12,10 @@
   texts; `full`: everything. A fresh key per export, or your own to compare.
   Also as a **Workflow Run RO-Crate** (`--format ro-crate`, Provenance Run
   Crate 0.6) for research repositories - checked with roc-validator.
+  **Formal validation** on request (`--validate`, `gleitzeit prov validate`):
+  PROV-CONSTRAINTS with ProvToolbox's validator in a local container
+  (`tools/prov-validator`, no Java on the machine, no network) - valid,
+  invalid, unavailable or error, never mixed up.
 - **The evidence seal** (docs/features/evidence.md): a finished run's records
   - every task's input (as recorded when its attempt ran, and as
   reconstructed), result, error, attempts and files, by digest, and the

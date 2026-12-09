@@ -661,8 +661,10 @@ def _task_diff_text(t: dict) -> str:
               help='A key of your own (its bytes, at least 16): exports under one key are comparable '
                    '(default: a fresh key per export)')
 @click.option('--out', '-o', 'out', type=click.Path(dir_okay=False), help='Write to this file (default: stdout)')
+@click.option('--validate', 'do_validate', is_flag=True,
+              help='Also check it formally (PROV-CONSTRAINTS) with the local validator container')
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
-def export_cmd(workflow_id, fmt, profile, key_file, license_, out, api_url):
+def export_cmd(workflow_id, fmt, profile, key_file, license_, out, do_validate, api_url):
     """A run as W3C PROV - reconstructed from its records, live or archived
     (docs/features/export.md).
 
@@ -672,6 +674,8 @@ def export_cmd(workflow_id, fmt, profile, key_file, license_, out, api_url):
       gleitzeit export workflow-41c0... --key-file experiment.key -o run.json
       gleitzeit export workflow-41c0... --format ro-crate --license https://spdx.org/licenses/CC-BY-4.0
     """
+    if do_validate and fmt not in ("prov-json", "prov-n", "ro-crate"):
+        raise click.UsageError("--validate checks prov-json, prov-n or the PROV document of an ro-crate")
     from ..client import GleitzeitClient
     key = open(key_file, "rb").read() if key_file else None
 
@@ -684,12 +688,57 @@ def export_cmd(workflow_id, fmt, profile, key_file, license_, out, api_url):
         raise click.ClickException(str(getattr(e, "message", "") or e).removeprefix("Client error: "))
     if fmt == "ro-crate" and not out:
         out = f"{workflow_id}.{profile}.crate.zip"           # a zip does not go to a terminal
+    code = 0
+    if do_validate:                                          # the exported document - after its profile
+        if fmt == "ro-crate":
+            import io
+            import zipfile
+            document, doc_fmt = zipfile.ZipFile(io.BytesIO(data)).read("provenance.json"), "prov-json"
+        else:
+            document, doc_fmt = data, fmt
+        code = _report_validation(document, doc_fmt)
     if out:
         with open(out, "wb") as f:
             f.write(data)
         click.echo(f"📄 {out} ({len(data)} bytes, {fmt}, profile {profile})", err=True)
     else:
         click.echo(data.decode("utf-8"), nl=False)
+    if code:
+        raise SystemExit(code)
+
+
+def _report_validation(document: bytes, fmt: str) -> int:
+    """Validate, say the outcome on stderr; the exit code: 0 valid, 1 invalid, 2 not checked."""
+    from ..core.provvalidate import validate
+    result = validate(document, fmt)
+    outcome = result["outcome"]
+    if outcome == "valid":
+        click.echo(f"✅ valid PROV ({result.get('validator')}) - {result.get('note')}", err=True)
+        return 0
+    if outcome == "invalid":
+        click.echo(f"❌ not valid PROV: {'; '.join(result.get('problems') or [])} ({result.get('validator')})", err=True)
+        return 1
+    if outcome == "unavailable":
+        click.echo(f"⚠️  not validated - {result['reason']}: {result['how']}", err=True)
+        return 2
+    click.echo(f"⚠️  not validated - the validator failed: {result.get('error')}", err=True)
+    return 2
+
+
+@cli.group()
+def prov():
+    """W3C PROV documents (docs/features/export.md)"""
+
+
+@prov.command('validate')
+@click.argument('path', type=click.Path(exists=True, dir_okay=False))
+def prov_validate(path):
+    """Check a PROV document formally (PROV-CONSTRAINTS) with the local
+    validator container - PROV-JSON (.json) or PROV-N (.provn). Exit code: 0
+    valid, 1 invalid, 2 not checked (no validator, or it failed)."""
+    fmt = "prov-n" if path.endswith(".provn") else "prov-json"
+    with open(path, "rb") as f:
+        raise SystemExit(_report_validation(f.read(), fmt))
 
 
 @cli.command('report')

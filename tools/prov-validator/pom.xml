@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A local PROV-CONSTRAINTS validator for Gleitzeit's tests (docs/design/export.md, section 9):
+     ProvToolbox's validation library (MIT) behind a small command line. Built into a container
+     image only - never a dependency of Gleitzeit. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>dev.gleitzeit</groupId>
+  <artifactId>prov-validator</artifactId>
+  <version>1.0</version>
+  <properties>
+    <maven.compiler.release>21</maven.compiler.release>
+    <provtoolbox.version>2.5.0</provtoolbox.version>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>org.openprovenance.prov</groupId>
+      <artifactId>prov-validation</artifactId>
+      <version>${provtoolbox.version}</version>
+    </dependency>
+    <dependency>
+      <groupId>org.openprovenance.prov</groupId>
+      <artifactId>prov-model-scala</artifactId>
+      <version>${provtoolbox.version}</version>
+    </dependency>
+    <dependency>   <!-- the mutable model the validator works on (as in its own tests) -->
+      <groupId>org.openprovenance.prov</groupId>
+      <artifactId>prov-scala-misc</artifactId>
+      <version>${provtoolbox.version}</version>
+    </dependency>
+  </dependencies>
+</project>

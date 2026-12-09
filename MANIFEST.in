@@ -11,6 +11,9 @@ recursive-include src/gleitzeit/workers/lua *.lua
 recursive-include src/gleitzeit/config *.yaml *.yml *.default
 recursive-include src/gleitzeit/deploy Dockerfile *.yml *.md
 
+# the local PROV validator's sources (docs/features/export.md)
+recursive-include tools/prov-validator Dockerfile pom.xml *.java
+
 # Include documentation
 recursive-include docs *.md *.rst
 # the design working space (drafts) is not shipped - docs/decisions/ is

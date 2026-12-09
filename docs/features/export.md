@@ -92,4 +92,36 @@ definition declared.
 The same run, profile and key give the same bytes - live or archived.
 Gleitzeit's own terms are in the namespace `https://w3id.org/gleitzeit/ns#`.
 
-Coming: a `redacted` profile, and formal validation with ProvToolbox.
+## Formal validation (PROV-CONSTRAINTS)
+
+Only when asked - an ordinary export never starts Java:
+
+```
+gleitzeit export workflow-41c0... --validate -o run.json   # export, then check
+gleitzeit prov validate run.provn                         # check a document
+```
+
+The check is ProvToolbox's validator (MIT, by the authors of PROV) in a
+local container - no Java on the machine, no network (`--network none`),
+nothing sent anywhere. Build the image once, from a source checkout:
+
+```
+docker build -t gleitzeit-prov-validator tools/prov-validator
+```
+
+Four outcomes, never mixed up - and the exit code says which:
+
+| outcome | exit | |
+|---|---|---|
+| `valid` | 0 | consistent PROV: event ordering, uniqueness, impossibility and type constraints hold |
+| `invalid` | 1 | with the validator's findings |
+| `unavailable` | 2 | no Docker or no image - said, with how to get it; never a weaker check instead |
+| `error` | 2 | the validator failed or timed out |
+
+What is checked is the exported document - after its profile. For an
+RO-Crate, its `provenance.json`. Valid PROV means a consistent document -
+not that it is authentic (that is the [seal](evidence.md)), private or
+reproducible. Gleitzeit's own tests check every kind of run - replays,
+retries, map items, files - this way.
+
+Coming: a `redacted` profile.
