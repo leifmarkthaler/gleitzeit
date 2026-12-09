@@ -248,7 +248,15 @@ async def test_broadcast_between_workflows():
         consumer = (await c.submit_workflow({"name": "consumer", "tasks": [
             sig("wait_data", "signal/wait", signal_name="e2e-data", timeout=30),
             sig("ack", "signal/broadcast", ["wait_data"], signal_name="e2e-ack")]})).workflow_id
-        await asyncio.sleep(2)  # the consumer must be waiting before the broadcast
+        # the consumer must be waiting before the broadcast (it reaches the runs
+        # waiting when it is sent) - a fixed 2 s was too short on a loaded machine
+        for _ in range(120):
+            waiting = {(t if isinstance(t, dict) else t.__dict__).get("name"):
+                       (t if isinstance(t, dict) else t.__dict__).get("status")
+                       for t in await c.get_workflow_tasks(consumer)}
+            if waiting.get("wait_data") == "waiting":
+                break
+            await asyncio.sleep(0.25)
         producer = (await c.submit_workflow({"name": "producer", "tasks": [
             sig("send", "signal/broadcast", signal_name="e2e-data", payload={"n": 7}),
             sig("wait_ack", "signal/wait", ["send"], signal_name="e2e-ack", timeout=30)]})).workflow_id
