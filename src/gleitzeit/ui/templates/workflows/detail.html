@@ -470,8 +470,13 @@ async function loadReportTab() {
     if (!response.ok) { panel.innerHTML = '<p class="rd-muted">No report.</p>'; return; }
     const codeBlocks = [];
     const html = markdownToHtml(await response.text(), codeBlocks);
+    const exp = q => `/api/workflows/${encodeURIComponent(RUN_ID)}/export?${q}`;
     panel.innerHTML = `<p class="rd-muted">The run's report - the same text as <code>gleitzeit report</code>.
                        <a href="${url}" target="_blank">Open as Markdown</a></p>
+                       <p class="rd-muted rd-export">Export (<a href="https://www.w3.org/TR/prov-overview/" target="_blank" rel="noopener">W3C PROV</a>,
+                       names as pseudonyms, no values): <a href="${exp('format=prov-json')}" download>PROV-JSON</a> ·
+                       <a href="${exp('format=ro-crate')}" download>RO-Crate</a> ·
+                       with everything recorded: <a href="${exp('format=ro-crate&profile=full')}" download>RO-Crate (full)</a></p>
                        <div class="rd-markdown">${html}</div>`;
     panel.querySelectorAll('.rd-md-code').forEach(el => {
         const text = codeBlocks[+el.dataset.block];

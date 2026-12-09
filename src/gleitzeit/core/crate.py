@@ -175,6 +175,8 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     else:
         run_result_entity = None
     controls, attempt_actions, data = [], [], []
+    file_entities: Dict[Any, str] = {}            # (task, file name) -> its path in the crate (full)
+    reads: List[Any] = []                         # (attempt action, task state): what it read, linked below
     for t in tasks:
         entry = entries.get(t["id"]) or {}
         st = entry.get("state") or {}
@@ -188,6 +190,23 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                       "actionStatus": _status(a.get("status"))}
             if a.get("status") == "failed" and a.get("error"):
                 action["error"] = a["error"] if full else export._error_kind(a["error"])
+            if a.get("status") == "completed" and full:            # the files it wrote, in the crate
+                from . import files as run_files
+                written = []
+                for rec in sorted(run_files.records_of(st), key=lambda r: r.get("name") or ""):
+                    content = await run_files.read(rec["sha256"]) if rec.get("sha256") else None
+                    if content is None:
+                        continue
+                    path = f"files/{t['id']}/{rec['name']}"
+                    files[path] = content
+                    file_entities[(t.get("key") or t["id"], rec["name"])] = path
+                    data.append({"@id": path, "@type": "File", "name": rec["name"], "contentSize": str(len(content)),
+                                 "encodingFormat": rec.get("mime") or "application/octet-stream",
+                                 "sha256": rec["sha256"].removeprefix("sha256:")})
+                    written.append(_ref(path))
+                if written:
+                    action["result"] = written
+                reads.append((action, st))
             if a.get("status") == "completed" and "result" in st:
                 rid = f"#result-{t['id']}"
                 value = export._json(st.get("result"))
@@ -196,7 +215,8 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                       "value": (json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
                                 if full else names.digest(evidence.value_digest(value)))}
                 data.append(pv)
-                action["result"] = _ref(rid)
+                action["result"] = _one(([action["result"]] if isinstance(action.get("result"), dict)
+                                         else action.get("result") or []) + [_ref(rid)])
             acts.append(action)
         attempt_actions += acts
         if acts:
@@ -207,6 +227,12 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
             if st.get("status") == "failed" and st.get("error"):
                 control["error"] = st["error"] if full else export._error_kind(st["error"])
             controls.append(control)
+    for action, st in reads:                      # the files an attempt read: objects of its action
+        objects = [_ref(file_entities[(r.get("task"), r.get("name"))])
+                   for r in export._json(st.get("input_files")) or []
+                   if (r.get("task"), r.get("name")) in file_entities]
+        if objects:
+            action["object"] = _one(objects)
     graph.append({"@id": "#organize", "@type": "OrganizeAction", "name": f"Gleitzeit ran {workflow_id}",
                   "instrument": _ref("urn:gleitzeit:engine"), "object": _one([_ref(c["@id"]) for c in controls]),
                   "result": _ref("#run"), "startTime": _iso(state.get("started_at")), "endTime": _iso(run_end),

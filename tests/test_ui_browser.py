@@ -123,3 +123,31 @@ def test_replay_from_a_version_in_the_history_tab(page):
     page.locator("#rd-meta >> text=from version 1").wait_for(timeout=20000)
     assert wf not in page.url
     assert page.errors == [], page.errors
+
+
+def test_the_report_tab_offers_the_exports(page):
+    import asyncio
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_export_e2e import _run
+    from gleitzeit.client import GleitzeitClient
+    from conftest import API_URL
+
+    async def make():
+        async with GleitzeitClient(API_URL) as c:
+            return await _run(c)
+    with ThreadPoolExecutor(1) as pool:
+        wf = pool.submit(asyncio.run, make()).result()
+    page.errors.clear()
+    page.goto(f"{UI_URL}/workflows/{wf}#report")
+    page.wait_for_load_state("load")
+    links = page.locator("#rd-report .rd-export a[download]")
+    links.first.wait_for(timeout=20000)
+    hrefs = [links.nth(i).get_attribute("href") for i in range(links.count())]
+    assert len(hrefs) == 3 and any("ro-crate" in h for h in hrefs)
+    crate = page.request.get(UI_URL + next(h for h in hrefs if h.endswith("format=ro-crate")))
+    assert crate.ok and crate.body()[:2] == b"PK"                     # a zip
+    assert "attachment" in crate.headers.get("content-disposition", "")
+    assert page.errors == [], page.errors

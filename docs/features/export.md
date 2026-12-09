@@ -13,7 +13,8 @@ gleitzeit export workflow-41c0... --key-file experiment.key -o run.json
 gleitzeit export workflow-41c0... --format ro-crate --license https://spdx.org/licenses/CC-BY-4.0
 ```
 
-`GET /workflows/{id}/export?format=...&profile=...` - with a key of your own:
+In the web UI: the run's **Report** tab has download links (PROV-JSON and RO-Crate in the default
+profile, the RO-Crate with everything). `GET /workflows/{id}/export?format=...&profile=...` - with a key of your own:
 `POST /workflows/{id}/export` (`{"format", "profile", "key": <base64>}`; a key
 never goes into a URL). In Python: `await client.export_run(id, format=..., profile=..., key=...)`.
 
@@ -36,7 +37,8 @@ Nextflow, Snakemake and other workflow systems publish runs. A zip with
 `ro-crate-metadata.json`, the PROV document, the report (Markdown and JSON),
 the workflow definition and a `README.md` - all under the same profile and
 key: in `metadata` the definition file holds only the structure and the
-report no texts or values.
+report no texts or values; in `full` also the files the run wrote
+(`files/<task id>/<name>`), linked from the attempts that wrote and read them.
 
 The definition is the `ComputationalWorkflow` (its tasks `HowToStep`s, the
 handlers the tools), every attempt a `CreateAction`, every task's execution a

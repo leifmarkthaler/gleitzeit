@@ -736,6 +736,20 @@ async def api_diff_task(workflow_id: str, other_id: str, key: str):
     return await _forward_get(f"/workflows/{workflow_id}/diff/{other_id}/tasks/{quote(key, safe='')}")
 
 
+@app.get("/api/workflows/{workflow_id}/export")
+async def api_export(workflow_id: str, request: Request):
+    """The run as W3C PROV or an RO-Crate (format, profile) - the bytes as the
+    API sends them, as a download"""
+    try:
+        response = await client.get(f"/workflows/{workflow_id}/export",
+                                    params=list(request.query_params.multi_items()))
+        headers = {k: v for k, v in response.headers.items() if k.lower() == "content-disposition"}
+        return Response(content=response.content, status_code=response.status_code,
+                        media_type=response.headers.get("content-type"), headers=headers)
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"detail": f"API not reachable: {e}"})
+
+
 @app.get("/api/workflows/{workflow_id}/lineage")
 async def api_workflow_lineage(workflow_id: str):
     return await _forward_get(f"/workflows/{workflow_id}/lineage")

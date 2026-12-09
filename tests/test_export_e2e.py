@@ -230,8 +230,8 @@ def test_a_run_as_a_provenance_run_crate(tmp_path):
     for name, data in (("metadata", meta), ("full", full)):
         folder, result = _validate_crate(data, tmp_path, name)
         assert result["passed"], [i["message"] for i in result["issues"]]
-        assert sorted(p.name for p in folder.iterdir()) == ["README.md", "provenance.json", "report.json",
-                                                             "report.md", "ro-crate-metadata.json", "workflow.json"]
+        expected = ["README.md", "provenance.json", "report.json", "report.md", "ro-crate-metadata.json", "workflow.json"]
+        assert sorted(p.name for p in folder.iterdir()) == sorted(expected + (["files"] if name == "full" else []))
     meta_text = "".join((tmp_path / "metadata" / f).read_text() for f in os.listdir(tmp_path / "metadata"))
     for secret in (SECRET_NAME, SECRET_VALUE, "report_mueller", "Leifs-Air", "export-check"):
         assert secret not in meta_text, secret                     # nowhere in the crate - report included
@@ -239,3 +239,9 @@ def test_a_run_as_a_provenance_run_crate(tmp_path):
     root = next(e for e in crate["@graph"] if e["@id"] == "./")
     assert root["license"] == {"@id": "https://spdx.org/licenses/CC-BY-4.0"}
     assert {"@id": "https://w3id.org/ro/wfrun/provenance/0.6"} in root["conformsTo"]
+    # full: the file the run wrote is in the crate - the attempt that read it names it
+    [written] = list((tmp_path / "full" / "files").rglob("report_mueller.txt"))
+    path = str(written.relative_to(tmp_path / "full"))
+    entities = {e["@id"]: e for e in crate["@graph"]}
+    assert entities[path]["@type"] == "File" and {"@id": path} in [
+        e.get("object") for e in crate["@graph"] if e.get("@type") == "CreateAction"]
