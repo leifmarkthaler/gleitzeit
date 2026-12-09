@@ -161,7 +161,11 @@ Use it after a temporary problem. In Python: `client.retry_workflow(workflow_id)
 `client.retry_task(task_id)`. **Replay** never touches the original - use it
 after changing code, to debug, or to reproduce.
 
-There is no replay command in the CLI; use the API, the client or the web UI.
+From the command line: `gleitzeit workflow replay <id> [--from-task T]
+[--version N|head] [--workflow fixed.yaml] [--wait]` - it prints the version
+and what is scheduled to run, what may run and what is reused. In the web UI:
+Replay on a finished run's page, Replay from here on each version in its
+History tab.
 
 ## Storage
 

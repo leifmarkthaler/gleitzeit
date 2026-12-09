@@ -178,6 +178,21 @@ gleitzeit workflow resume workflow-6f0c...
 | `--by NAME` | who (recorded; default `$USER`) |
 | `--api-url URL` | the API |
 
+### workflow replay
+
+`gleitzeit workflow replay <id>` replays a finished run as a new run linked to
+it - only what receives a different input runs again. Prints the version it
+starts from, what is scheduled to run, what may run (decided by its recorded
+input) and what is reused. See [features/replay.md](features/replay.md).
+
+| Option | |
+|---|---|
+| `--from-task NAME` | run this task and everything after it again |
+| `--version N\|head` | start from this version of the run's history |
+| `--workflow FILE` | a corrected definition |
+| `--wait` | wait for the replay; exit 1 unless it completes |
+| `--api-url URL` | the API |
+
 ### workflow submit
 
 Submits one file - the same as `gleitzeit submit`, with `--format`, `--wait`

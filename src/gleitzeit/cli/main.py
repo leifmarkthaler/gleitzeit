@@ -412,6 +412,60 @@ def _state_text(state: dict, key: str) -> str:
     return "" if v is None else str(v)
 
 
+@workflow.command('replay')
+@click.argument('workflow_id')
+@click.option('--from-task', help='Run this task and everything after it again (forced)')
+@click.option('--version', 'version', help="Start from this version of the run's history (a number, or head)")
+@click.option('--workflow', 'workflow_file', type=click.Path(exists=True), help='A corrected definition (YAML or JSON)')
+@click.option('--wait', is_flag=True, help='Wait until the replay finishes')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+def workflow_replay(workflow_id, from_task, version, workflow_file, wait, api_url):
+    """Replay a finished run as a new run linked to it. Only what receives a
+    different input runs again (docs/features/replay.md); the original is not
+    changed. Prints what is scheduled to run, what may run (decided by its
+    recorded input) and what is reused - read the first two before replaying
+    a workflow with side effects.
+
+    \b
+      gleitzeit workflow replay workflow-41c0...
+      gleitzeit workflow replay workflow-41c0... --workflow fixed.yaml
+      gleitzeit workflow replay workflow-41c0... --from-task fetch --wait
+      gleitzeit workflow replay workflow-41c0... --version head
+    """
+    from ..client import GleitzeitClient
+    if version is not None and version != "head":
+        try:
+            version = int(version)
+        except ValueError:
+            raise click.BadParameter("a number, or head", param_hint="--version")
+    definition = _load_workflow_file(workflow_file) if workflow_file else None
+
+    async def act():
+        async with GleitzeitClient(api_url) as client:
+            r = await client.replay_workflow(workflow_id, from_task=from_task, workflow=definition, version=version)
+            new = r["workflow_id"]
+            click.echo(f"🔁 {new}: replay of {workflow_id} from version {r.get('version', 0)}")
+            if r.get("changed") or r.get("added") or r.get("removed"):
+                click.echo("   definition: " + "; ".join(f"{k} {', '.join(r[k])}" for k in ("changed", "added", "removed")
+                                                          if r.get(k)))
+            click.echo(f"   scheduled to run ({len(r['rerun'])}): {', '.join(r['rerun']) or '-'}")
+            click.echo(f"   may run, by recorded input ({len(r.get('check', []))}): {', '.join(r.get('check', [])) or '-'}")
+            click.echo(f"   reused ({len(r['reused'])}): {', '.join(r['reused']) or '-'}")
+            if wait:
+                status = await client.wait_for_workflow(new)
+                final = getattr(status, "status", status)
+                click.echo(f"   finished: {final}  (compare: gleitzeit diff {new})")
+                return final
+            return None
+    try:
+        final = asyncio.run(act())
+    except Exception as e:
+        raise click.ClickException(str(getattr(e, "message", "") or e).removeprefix("Client error: "))
+    from ..core.statuses import WORKFLOW_SUCCEEDED
+    if final is not None and final not in WORKFLOW_SUCCEEDED:
+        raise SystemExit(1)
+
+
 @workflow.command('status')
 @click.argument('workflow_id')
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)

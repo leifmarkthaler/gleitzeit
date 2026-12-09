@@ -108,7 +108,8 @@ function renderHeader(r) {
     if (run.submitted_at) parts.push(`submitted ${when(run.submitted_at)}`);
     if (run.duration_s !== null && run.duration_s !== undefined) parts.push(seconds(run.duration_s));
     if ((run.labels || []).length) parts.push(run.labels.map(l => `<span class="rd-chip">${esc(l)}</span>`).join(' '));
-    if (run.replay_of) parts.push(`replay of <a href="/workflows/${esc(encodeURIComponent(run.replay_of))}">${esc(run.replay_of.slice(0, 17))}…</a>`);
+    if (run.replay_of) parts.push(`replay of <a href="/workflows/${esc(encodeURIComponent(run.replay_of))}">${esc(run.replay_of.slice(0, 17))}…</a>`
+        + (run.replay_from_version ? ` from version ${esc(run.replay_from_version)}` : ''));
     document.getElementById('rd-meta').innerHTML = parts.join(' · ');
 
     const chips = [];
@@ -373,9 +374,14 @@ async function loadHistory() {
         if (c.kind === 'loop') return `loop ${esc(c.task)}: iteration ${esc(c.iteration)}`;
         return esc(c.kind || '?');
     };
+    const finished = FINAL.includes(((REPORT || {}).run || {}).status);
+    // a replay from a version: v0 plus the tasks added up to it (docs/features/replay.md)
+    const replayable = v => finished && (v.version === 0 || (v.cause || {}).kind === 'added');
     const rows = (data.versions || []).map(v => `<tr><td>v${esc(v.version)}</td><td>${cause(v.cause)}</td>
         <td>${esc((v.tasks || []).join(', '))}</td><td>${when(v.time)}</td>
-        <td><code title="${esc(v.commit)}">${esc((v.commit || '').slice(7, 19))}</code></td></tr>`).join('');
+        <td><code title="${esc(v.commit)}">${esc((v.commit || '').slice(7, 19))}</code></td>
+        <td>${replayable(v) ? `<button class="btn btn-secondary btn-sm rd-replay-from" data-version="${esc(v.version)}"
+            title="A new run from this version: the definition as submitted plus the tasks added up to it">Replay from here</button>` : ''}</td></tr>`).join('');
     const backup = (data.backup || {}).state;
     const check = data.verified ? `✓ Verified - every version re-hashed${backup ? `; backup: ${esc(backup.replace(/_/g, ' '))}` : ''}`
                                 : `⚠ Not verified: ${esc((data.problems || []).join('; '))}`;
@@ -385,7 +391,11 @@ async function loadHistory() {
         `<a href="/workflows/${esc(encodeURIComponent(id))}">${esc(id.slice(0, 17))}…</a>
          (<a href="#compare" onclick="compareWith(RUN_ID, ${esc(JSON.stringify(id))}); return false;">compare</a>)`).join(', ')}</p>`;
     panel.innerHTML = `<p class="rd-muted">${check}</p><table class="rd-table"><thead><tr><th>Version</th><th>Cause</th>
-        <th>Tasks</th><th>Time</th><th>Commit</th></tr></thead><tbody>${rows}</tbody></table>${lineage}`;
+        <th>Tasks</th><th>Time</th><th>Commit</th><th></th></tr></thead><tbody>${rows}</tbody></table>${lineage}`;
+    panel.querySelectorAll('.rd-replay-from').forEach(b => b.addEventListener('click', async () => {
+        try { const r = await post('/replay', {version: Number(b.dataset.version)}); go(`/workflows/${encodeURIComponent(r.workflow_id)}`); }
+        catch (e) { alert(`Replay failed: ${e.message}`); }
+    }));
 }
 
 async function loadLogs() {

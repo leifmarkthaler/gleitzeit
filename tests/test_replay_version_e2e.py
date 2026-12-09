@@ -91,3 +91,15 @@ def test_adding_a_task_that_is_there_already():
     assert again["version"] == first["version"]                               # nothing committed
     assert sorted(len(r["tasks"]) for r in both) == [0, 1]                    # concurrent: exactly one
     assert names.count("b") == 1 and names.count("c") == 1 and len(history) == 3
+
+
+def test_the_replay_command():
+    from click.testing import CliRunner
+    from gleitzeit.cli.main import cli
+    wf = asyncio.run(grown())
+    out = CliRunner().invoke(cli, ["workflow", "replay", wf, "--version", "head", "--wait", "--api-url", API_URL])
+    assert out.exit_code == 0, out.output
+    assert "from version 2" in out.output and "scheduled to run" in out.output and "may run" in out.output
+    assert "finished: completed" in out.output
+    bad = CliRunner().invoke(cli, ["workflow", "replay", wf, "--version", "x", "--api-url", API_URL])
+    assert bad.exit_code == 2 and "a number, or head" in bad.output

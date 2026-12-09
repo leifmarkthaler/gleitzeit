@@ -30,7 +30,10 @@
   `"head"` - v0 plus the tasks added while the run ran, up to N. It replays
   the recorded structure; map items and loop iterations are computed again.
   An added task on a map item or a later version refuses the replay (422).
-  The version is in the replay's state and report.
+  The version is in the replay's state and report. `gleitzeit workflow
+  replay` (new - there was no replay command) prints what is scheduled to
+  run, what may run and what is reused; the UI's History tab has Replay from
+  here per version.
 - **Adding a task that is there already** with the same definition changes
   nothing (`already`); another definition under that name: 409.
 

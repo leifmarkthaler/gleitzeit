@@ -101,3 +101,25 @@ def test_compare_shows_a_replay_against_its_original(page):
     panel.locator("text=No task differs").wait_for(timeout=20000)
     assert "same" in panel.inner_text()
     assert page.errors == [], page.errors
+
+
+def test_replay_from_a_version_in_the_history_tab(page):
+    import asyncio
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_replay_version_e2e import grown
+    with ThreadPoolExecutor(1) as pool:
+        wf = pool.submit(asyncio.run, grown()).result()
+    page.errors.clear()
+    page.goto(f"{UI_URL}/workflows/{wf}#history")
+    page.wait_for_load_state("load")
+    buttons = page.locator("#rd-history .rd-replay-from")
+    buttons.first.wait_for(timeout=20000)
+    assert buttons.count() == 3                                  # v0 and the two additions
+    buttons.nth(1).click()                                       # v1
+    page.wait_for_url("**/workflows/workflow-*", timeout=20000)
+    page.locator("#rd-meta >> text=from version 1").wait_for(timeout=20000)
+    assert wf not in page.url
+    assert page.errors == [], page.errors
