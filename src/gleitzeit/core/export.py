@@ -16,7 +16,9 @@ Identifiers:
 - Gleitzeit's terms under https://w3id.org/gleitzeit/ns# (`gz:`).
 
 Profiles: `metadata` (default - structure, pseudonyms for names, keyed
-digests, no values or texts) and `full` (everything recorded). Content
+digests, no values or texts), `full` (everything recorded) and `redacted`
+(`full` under rules - core/redaction.py: a changed value or file keeps its
+recorded digest, and a redaction activity generated what is exported). Content
 identity is not provenance identity: a result is an entity of the attempt
 that produced it and *specialises* its content; a replay's reused result is
 the original's entity itself.
@@ -37,7 +39,7 @@ GZ = "https://w3id.org/gleitzeit/ns#"
 PREFIXES = {"gz": GZ, "run": "urn:gleitzeit:run:", "value": "urn:gleitzeit:value:",
             "file": "urn:gleitzeit:file:", "agent": "urn:gleitzeit:agent:",
             "xsd": "http://www.w3.org/2001/XMLSchema#"}
-PROFILES = ("metadata", "full")
+PROFILES = ("metadata", "full", "redacted")
 VALUE_INLINE = 4096          # full profile: a value this small travels as gz:valueJson
 
 _REF = re.compile(r"\$\{\s*([A-Za-z0-9_\-]+)")
@@ -51,6 +53,8 @@ class Graph:
         self.activity: Dict[str, Dict[str, Any]] = {}
         self.agent: Dict[str, Dict[str, Any]] = {}
         self.relations: List[Tuple[str, Dict[str, Any]]] = []
+        self.redaction: Optional[str] = None     # `redacted`: the redaction activity
+        self.redactor = None
 
     def node(self, kind: str, ident: str, **attrs):
         table = getattr(self, kind)
@@ -66,9 +70,13 @@ class _Names:
     pseudonyms (`metadata`) - map items keep their position and loop rounds
     their number (`p3f1x2[2]`, `p8a0b1c#3`), so the shape stays readable."""
 
-    def __init__(self, profile: str, key: bytes):
+    def __init__(self, profile: str, key: bytes, redactor=None):
         self.keyed = profile == "metadata"
         self.key = key
+        self.redactor = redactor                  # `redacted`: names through the rules' patterns
+
+    def _r(self, text):
+        return self.redactor.text(text) if self.redactor else text
 
     def _p(self, kind: str, text: str) -> str:
         mac = hmac.new(self.key, f"{kind}:{text}".encode(), hashlib.sha256).digest()
@@ -76,19 +84,19 @@ class _Names:
 
     def task(self, key: str) -> str:
         if not self.keyed:
-            return key
+            return self._r(key)
         parts = re.split(r"(\[\d+\]|#\d+|\.)", key)
         return "".join(p if (not p or p == "." or p[0] in "[#") else self._p("task", p) for p in parts)
 
     def file(self, name: Optional[str]) -> Optional[str]:
         if name is None or not self.keyed:
-            return name
+            return self._r(name)
         dot = name.rfind(".")
         ext = name[dot:] if 0 < dot > len(name) - 8 else ""         # keep the type's extension
         return self._p("file", name) + ext
 
     def other(self, kind: str, text: Optional[str]) -> Optional[str]:
-        return text if (text is None or not self.keyed) else self._p(kind, text)
+        return self._r(text) if (text is None or not self.keyed) else self._p(kind, text)
 
     def digest(self, d: Optional[str]) -> Optional[str]:
         """A content digest - keyed (HMAC) in `metadata`: equal values stay
@@ -135,21 +143,28 @@ def _used_keys(node: Dict[str, Any], dep_keys: List[str]) -> Tuple[List[str], Li
 
 
 async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: Optional[bytes] = None,
-                     reader=None, archive=None, originals=None) -> Tuple[Graph, Dict[str, Any]]:
+                     reader=None, archive=None, originals=None, rules=None) -> Tuple[Graph, Dict[str, Any]]:
     """The neutral graph of a run and facts about the export (profile, keyed).
     `originals`: run id -> manifest of runs a replay reused results from (to
-    name the attempt that produced them; missing - marked unknown)."""
+    name the attempt that produced them; missing - marked unknown). `rules`:
+    the `redacted` profile's (core/redaction.Rules) - required for it."""
     from . import run_graph
     from .archive import ManifestRedis
     from .files import records_of
     if profile not in PROFILES:
         raise ValueError(f"profile must be one of {', '.join(PROFILES)}")
-    names = _Names(profile, key or secrets.token_bytes(32))
-    full = profile == "full"
+    if (profile == "redacted") != (rules is not None):
+        raise ValueError("the redacted profile needs redaction rules - and only it takes them")
+    from .redaction import Redactor
+    red = Redactor(rules) if rules is not None else None
+    names = _Names(profile, key or secrets.token_bytes(32), red)
+    full = profile in ("full", "redacted")
     wf = manifest["workflow_id"]
     state = manifest.get("state") or {}
     g = Graph()
     run = f"run:{_local(wf)}"
+    g.redaction = f"{run}.redaction" if red else None     # the activity that generated what was changed
+    g.redactor = red
     view = ManifestRedis(manifest, blobs=reader)
     graph = await run_graph.load(view, wf)
     nodes = {t["id"]: t for t in (graph.tasks if graph else (manifest.get("definition") or {}).get("tasks") or [])}
@@ -241,7 +256,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                 "gz:protocol": node.get("protocol"), "gz:status": a.get("status"),
                 "prov:startTime": a.get("started_at"), "prov:endTime": a.get("finished_at"),
                 "gz:inputFingerprint": names.digest(a.get("input_fingerprint")),
-                "gz:error": (a.get("error") if full else _error_kind(a.get("error"))),
+                "gz:error": (names._r(a.get("error")) if full else _error_kind(a.get("error"))),
                 "gz:template": names.task(key_of.get(node.get("template"), "")) if node.get("template") else None,
                 "gz:addedBy": names.other("author", node.get("origin")) if node.get("origin") == "added" else None})
             g.rel("wasInformedBy", **{"prov:informed": act, "prov:informant": run})
@@ -269,6 +284,8 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                         content = g.node("entity", _content_id("file", names.digest(rec["sha256"])),
                                          **{"prov:type": "gz:FileContent"})
                         g.rel("specializationOf", **{"prov:specificEntity": fent, "prov:generalEntity": content})
+                        if red:
+                            await _redact_file(g, rec, content)
                     files_of[(tkey, rec.get("name"))] = fent
                 # what it consumed - resolved after every task's result is known
                 deps = [key_of.get(d, d) for d in node.get("dependencies") or []]
@@ -319,10 +336,45 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
             "gz:retrospective": env.get("retrospective", False), "gz:sealSchema": env.get("seal_schema"),
             "gz:canonicalization": env.get("canonicalization"), "gz:merkle": env.get("merkle")})
     facts = {"profile": profile, "keyed": names.keyed}
-    g.node("entity", f"{run}.export", **{"prov:type": "gz:Export", "gz:exportProfile": profile,
-                                          "gz:keyedDigests": names.keyed,
-                                          "gz:historyVerified": None})
+    export_entity = g.node("entity", f"{run}.export", **{"prov:type": "gz:Export", "gz:exportProfile": profile,
+                                                         "gz:keyedDigests": names.keyed,
+                                                         "gz:historyVerified": None})
+    if red:                                  # the rules by their digest only - they can name what they hide
+        g.node("activity", g.redaction, **{
+            "prov:type": "gz:Redaction", "gz:exportProfile": profile, "gz:rulesDigest": red.rules.digest,
+            "gz:valuesTransformed": red.changed["values"], "gz:textsTransformed": red.changed["texts"],
+            "gz:filesTransformed": red.changed["files_redacted"], "gz:filesWithheld": red.changed["files_withheld"]})
+        g.rel("wasAssociatedWith", **{"prov:activity": g.redaction, "prov:agent": engine})
+        g.rel("wasGeneratedBy", **{"prov:entity": export_entity, "prov:activity": g.redaction})
+        g.node("entity", export_entity, **{"gz:rulesDigest": red.rules.digest})
+        facts["redaction"] = dict(red.changed, rules=red.rules.digest)
     return g, facts
+
+
+async def _redact_file(g: Graph, rec: Dict[str, Any], content_entity: str) -> None:
+    """A file under `redacted`: kept, redacted (a new content, derived from the
+    recorded one by the redaction) or withheld (only its recorded digest)."""
+    from . import files as run_files
+    data = await run_files.read(rec["sha256"])
+    out, outcome = g.redactor.file(rec.get("name") or "", data, rec["sha256"])
+    if outcome == "withheld":
+        g.node("entity", content_entity, **{"gz:withheld": True})
+    elif outcome == "redacted":
+        _transformed(g, content_entity, rec["sha256"], "sha256:" + hashlib.sha256(out).hexdigest(), "file",
+                     "gz:FileContent")
+
+
+def _transformed(g: Graph, recorded: str, recorded_digest: str, exported_digest: str, prefix: str,
+                 prov_type: str, **attrs) -> str:
+    """What the redaction made of a recorded value or file: its own entity,
+    derived from the recorded one, generated by the redaction - both digests."""
+    exported = g.node("entity", _content_id(prefix, exported_digest) + ".exported", **{
+        "prov:type": prov_type, "gz:transformed": True, "gz:recordedDigest": recorded_digest,
+        "gz:exportedDigest": exported_digest, **attrs})
+    g.rel("wasDerivedFrom", **{"prov:generatedEntity": exported, "prov:usedEntity": recorded})
+    g.rel("wasGeneratedBy", **{"prov:entity": exported, "prov:activity": g.redaction})
+    g.rel("used", **{"prov:activity": g.redaction, "prov:entity": recorded})
+    return exported
 
 
 def _content(g: Graph, names: _Names, entity: str, raw: Any, full: bool) -> None:
@@ -332,6 +384,14 @@ def _content(g: Graph, names: _Names, entity: str, raw: Any, full: bool) -> None
     digest = evidence.value_digest(value)
     content = g.node("entity", _content_id("value", names.digest(digest)), **{"prov:type": "gz:Value"})
     g.rel("specializationOf", **{"prov:specificEntity": entity, "prov:generalEntity": content})
+    red = getattr(g, "redactor", None)
+    if red and not is_ref(value):
+        exported, changed = red.value(value)
+        if changed:                        # the recorded content stays the result's; the export says what it shows
+            text = json.dumps(exported, ensure_ascii=False, sort_keys=True, default=str)
+            _transformed(g, content, digest, evidence.value_digest(exported), "value", "gz:Value",
+                         **({"gz:valueJson": text} if len(text) <= VALUE_INLINE else {}))
+            return
     if full and not is_ref(value):
         text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
         if len(text) <= VALUE_INLINE:
@@ -388,7 +448,7 @@ def dumps(doc: Dict[str, Any]) -> bytes:
 
 
 async def export_run(redis, workflow_id: str, profile: str = "metadata",
-                     key: Optional[bytes] = None) -> Dict[str, Any]:
+                     key: Optional[bytes] = None, rules=None) -> Dict[str, Any]:
     """A run (in Redis or the archive) as a PROV-JSON document. The runs a
     replay took results from are read too, to name the attempts that produced
     them (missing: marked unknown). LookupError if the run is unknown."""
@@ -405,7 +465,7 @@ async def export_run(redis, workflow_id: str, profile: str = "metadata",
                                      if await _in_redis(redis, origin) else await archived_run(origin)) or {}
             except Exception:
                 originals[origin] = {}
-    g, _ = await prov_graph(manifest, profile, key, reader=live, originals=originals)
+    g, _ = await prov_graph(manifest, profile, key, reader=live, originals=originals, rules=rules)
     return to_prov_json(g)
 
 

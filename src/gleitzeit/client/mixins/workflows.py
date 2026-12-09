@@ -455,10 +455,12 @@ class WorkflowMixin:
         return await self._request("GET", f"/workflows/{a}/diff/{b}/tasks/{quote(key, safe='')}")
 
     async def export_run(self, workflow_id: str, format: str = "prov-json", profile: str = "metadata",
-                         key: Optional[bytes] = None, license: Optional[str] = None) -> bytes:
+                         key: Optional[bytes] = None, license: Optional[str] = None,
+                         redaction: Optional[Dict[str, Any]] = None) -> bytes:
         """The run as W3C PROV (docs/features/export.md): format prov-json |
         prov-n | prov-jsonld | prov-o, or ro-crate (a Workflow Run RO-Crate, a
-        zip); profile metadata (default) | full.
+        zip); profile metadata (default) | full | redacted (with
+        `redaction`: the rules - docs/features/export.md).
         `key`: your own key for pseudonyms and keyed digests (exports under one
         key are comparable) - sent in the body. Returns the document's bytes."""
         import base64
@@ -467,6 +469,8 @@ class WorkflowMixin:
             body["license"] = license              # ro-crate: a URL or a text
         if key is not None:
             body["key"] = base64.b64encode(key).decode()
+        if redaction is not None:
+            body["redaction"] = redaction
         return await self._request_bytes("POST", f"/workflows/{workflow_id}/export", json_data=body)
 
     async def get_lineage(self, workflow_id: str) -> Dict[str, Any]:

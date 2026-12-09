@@ -654,9 +654,12 @@ def _task_diff_text(t: dict) -> str:
               default='prov-json', show_default=True,
               help='A W3C PROV format, or ro-crate: a Workflow Run RO-Crate (a zip, for research repositories)')
 @click.option('--license', 'license_', help='ro-crate: its license - a URL (https://spdx.org/licenses/...) or a text')
-@click.option('--profile', type=click.Choice(['metadata', 'full']), default='metadata', show_default=True,
+@click.option('--profile', type=click.Choice(['metadata', 'full', 'redacted']), default='metadata', show_default=True,
               help='metadata: the structure - names as pseudonyms, digests keyed, no values or texts; '
-                   'full: everything recorded')
+                   'full: everything recorded; redacted: full under --redaction rules')
+@click.option('--redaction', 'redaction_file', type=click.Path(exists=True, dir_okay=False),
+              help='The redacted profile\'s rules (YAML or JSON): fields, remove_fields, patterns, '
+                   'withhold_files, keep_binary_files - docs/features/export.md')
 @click.option('--key-file', type=click.Path(exists=True, dir_okay=False),
               help='A key of your own (its bytes, at least 16): exports under one key are comparable '
                    '(default: a fresh key per export)')
@@ -664,7 +667,7 @@ def _task_diff_text(t: dict) -> str:
 @click.option('--validate', 'do_validate', is_flag=True,
               help='Also check it formally (PROV-CONSTRAINTS) with the local validator container')
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
-def export_cmd(workflow_id, fmt, profile, key_file, license_, out, do_validate, api_url):
+def export_cmd(workflow_id, fmt, profile, key_file, license_, out, do_validate, api_url, redaction_file=None):
     """A run as W3C PROV - reconstructed from its records, live or archived
     (docs/features/export.md).
 
@@ -678,10 +681,23 @@ def export_cmd(workflow_id, fmt, profile, key_file, license_, out, do_validate, 
         raise click.UsageError("--validate checks prov-json, prov-n or the PROV document of an ro-crate")
     from ..client import GleitzeitClient
     key = open(key_file, "rb").read() if key_file else None
+    if (profile == "redacted") != bool(redaction_file):
+        raise click.UsageError("--profile redacted and --redaction go together")
+    redaction = None
+    if redaction_file:
+        import yaml
+        from ..core.redaction import Rules
+        with open(redaction_file, encoding="utf-8") as f:
+            redaction = yaml.safe_load(f)
+        try:
+            Rules(redaction)                                  # checked here, before anything is sent
+        except ValueError as e:
+            raise click.UsageError(str(e))
 
     async def act():
         async with GleitzeitClient(api_url) as client:
-            return await client.export_run(workflow_id, format=fmt, profile=profile, key=key, license=license_)
+            return await client.export_run(workflow_id, format=fmt, profile=profile, key=key, license=license_,
+                                           redaction=redaction)
     try:
         data = asyncio.run(act())
     except Exception as e:

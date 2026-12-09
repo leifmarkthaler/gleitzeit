@@ -3,7 +3,8 @@ A run as a Workflow Run RO-Crate - the Provenance Run Crate profile 0.6
 (https://w3id.org/ro/wfrun/provenance/0.6, on RO-Crate 1.3) - for research
 repositories (docs/design/export.md). A zip: ro-crate-metadata.json, the PROV
 document (core/export.py, same profile and key), the report and the
-workflow definition - and, with the `full` profile, the results and files.
+workflow definition - and, with the `full` profile, the results and files;
+with `redacted`, those under the rules (core/redaction.py).
 
 Mapping: the definition is the ComputationalWorkflow (its tasks HowToSteps,
 the handlers the tools); every attempt a CreateAction (instrument: its
@@ -87,7 +88,7 @@ NO_LICENSE = "Not specified - the depositor sets the terms of this crate and the
 
 
 async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: Optional[bytes] = None,
-                      published: Optional[str] = None, license: Optional[str] = None) -> bytes:
+                      published: Optional[str] = None, license: Optional[str] = None, rules=None) -> bytes:
     """The run's crate as a zip. `published`: the export date (default now) -
     the only field that differs between two exports of one run with one key.
     `license`: a URL (e.g. https://spdx.org/licenses/CC-BY-4.0) or a text -
@@ -96,13 +97,21 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     from .archive import ManifestRedis, get_archive
     from .diff import snapshot
     from .report import build_report, markdown
+    from .redaction import Redactor
     key = key or secrets.token_bytes(32)
-    names = export._Names(profile, key)
-    full = profile == "full"
+    doc = await export.export_run(redis, workflow_id, profile, key, rules)   # checks profile and rules
+    red = Redactor(rules) if rules is not None else None
+    names = export._Names(profile, key, red)
+    full = profile in ("full", "redacted")
+
+    def txt(s):                                   # a text as exported
+        return names._r(s)
+
+    def val(v):                                   # a value as exported
+        return red.value(v)[0] if red else v
     manifest, identity = await snapshot(redis, workflow_id)
     live = redis if identity["source"] == "redis" else None
-    doc = await export.export_run(redis, workflow_id, profile, key)
-    report = await build_report(manifest, reader=live or ManifestRedis(manifest), archive=get_archive())
+    report = val(await build_report(manifest, reader=live or ManifestRedis(manifest), archive=get_archive()))
     state = manifest.get("state") or {}
     definition = manifest.get("definition") or {}
     tasks = definition.get("tasks") or []
@@ -115,7 +124,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     # the files of the crate
     files["provenance.json"] = export.dumps(doc)
     if full:
-        files["workflow.json"] = json.dumps(definition, indent=1, sort_keys=True, ensure_ascii=False, default=str).encode()
+        files["workflow.json"] = json.dumps(val(definition), indent=1, sort_keys=True, ensure_ascii=False, default=str).encode()
         files["report.json"] = json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False, default=str).encode()
         files["report.md"] = markdown(report).encode()
     else:
@@ -168,7 +177,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     if outcome.get("available") and "value" in outcome:      # the run's result (result:)
         from . import evidence as _ev
         run_action["result"] = _ref("#run-result")
-        run_value = (json.dumps(outcome["value"], ensure_ascii=False, sort_keys=True, default=str) if full
+        run_value = (json.dumps(val(outcome["value"]), ensure_ascii=False, sort_keys=True, default=str) if full
                      else names.digest(_ev.value_digest(outcome["value"])))
         run_result_entity = {"@id": "#run-result", "@type": "PropertyValue", "name": "the run's result",
                              "value": run_value}
@@ -189,20 +198,29 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                       "startTime": _iso(a.get("started_at")), "endTime": _iso(a.get("finished_at")),
                       "actionStatus": _status(a.get("status"))}
             if a.get("status") == "failed" and a.get("error"):
-                action["error"] = a["error"] if full else export._error_kind(a["error"])
+                action["error"] = txt(a["error"]) if full else export._error_kind(a["error"])
             if a.get("status") == "completed" and full:            # the files it wrote, in the crate
                 from . import files as run_files
                 written = []
                 for rec in sorted(run_files.records_of(st), key=lambda r: r.get("name") or ""):
                     content = await run_files.read(rec["sha256"]) if rec.get("sha256") else None
+                    outcome = "kept"
+                    if red:
+                        content, outcome = red.file(rec["name"], content, rec["sha256"])
                     if content is None:
                         continue
-                    path = f"files/{t['id']}/{rec['name']}"
+                    import hashlib
+                    name = txt(rec["name"])
+                    path = f"files/{t['id']}/{name}"
                     files[path] = content
                     file_entities[(t.get("key") or t["id"], rec["name"])] = path
-                    data.append({"@id": path, "@type": "File", "name": rec["name"], "contentSize": str(len(content)),
-                                 "encodingFormat": rec.get("mime") or "application/octet-stream",
-                                 "sha256": rec["sha256"].removeprefix("sha256:")})
+                    entity = {"@id": path, "@type": "File", "name": name, "contentSize": str(len(content)),
+                              "encodingFormat": rec.get("mime") or "application/octet-stream",
+                              "sha256": hashlib.sha256(content).hexdigest()}
+                    if outcome == "redacted":     # not the recorded file - said so, with its recorded digest
+                        entity["description"] = (f"Redacted for export (rules {rules.digest}); the recorded "
+                                                 f"file: {rec['sha256']}")
+                    data.append(entity)
                     written.append(_ref(path))
                 if written:
                     action["result"] = written
@@ -212,7 +230,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                 value = export._json(st.get("result"))
                 from . import evidence
                 pv = {"@id": rid, "@type": "PropertyValue", "name": "result",
-                      "value": (json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+                      "value": (json.dumps(val(value), ensure_ascii=False, sort_keys=True, default=str)
                                 if full else names.digest(evidence.value_digest(value)))}
                 data.append(pv)
                 action["result"] = _one(([action["result"]] if isinstance(action.get("result"), dict)
@@ -225,7 +243,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                        "instrument": _ref(f"#step-{t['id']}"), "object": _one([_ref(x["@id"]) for x in acts]),
                        "actionStatus": _status(st.get("status"))}
             if st.get("status") == "failed" and st.get("error"):
-                control["error"] = st["error"] if full else export._error_kind(st["error"])
+                control["error"] = txt(st["error"]) if full else export._error_kind(st["error"])
             controls.append(control)
     for action, st in reads:                      # the files an attempt read: objects of its action
         objects = [_ref(file_entities[(r.get("task"), r.get("name"))])
@@ -257,7 +275,9 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                         for iri, n, v in PROFILES.values()]
     root = {"@id": "./", "@type": "Dataset",
             "name": f"Gleitzeit run {workflow_id}",
-            "description": f"A Gleitzeit run (profile {profile}). {CAVEAT}",
+            "description": f"A Gleitzeit run (profile {profile}). {CAVEAT}" + (
+                f" Redacted under rules {rules.digest}: changed values and files carry their recorded "
+                f"digests in provenance.json; withheld files are not in the crate." if rules else ""),
             "datePublished": published,
             # the depositor's decision about their data, not Gleitzeit's - said so unless given
             "license": _ref(license) if license and license.startswith("http") else (license or NO_LICENSE),

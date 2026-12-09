@@ -441,24 +441,32 @@ async def diff_workflow_task(workflow_id: str, other_id: str, key: str, redis: a
 class ExportRequest(BaseModel):
     format: str = Field("prov-json", description="prov-json | prov-n | prov-jsonld | prov-o | ro-crate")
     license: Optional[str] = Field(None, description="ro-crate: the crate's license - a URL or a text")
-    profile: str = Field("metadata", description="metadata (structure, pseudonyms, keyed digests) | full")
+    profile: str = Field("metadata", description="metadata (structure, pseudonyms, keyed digests) | full | "
+                                                 "redacted (full under `redaction` rules)")
+    redaction: Optional[Dict[str, Any]] = Field(None, description="The redacted profile's rules: fields, "
+                                                "remove_fields, patterns, replacement, withhold_files, "
+                                                "keep_binary_files (docs/features/export.md)")
     key: Optional[str] = Field(None, description="Base64 key for pseudonyms and keyed digests - the same key "
                                                  "makes exports comparable; default: a fresh one per export")
 
 
 async def _export(redis, workflow_id: str, fmt: str, profile: str, key: Optional[bytes],
-                  license: Optional[str] = None) -> Response:
+                  license: Optional[str] = None, redaction: Optional[Dict[str, Any]] = None) -> Response:
     from ...core import export
+    from ...core.redaction import Rules
     if fmt not in export.FORMATS and fmt != "ro-crate":
         raise HTTPException(status_code=422,
                             detail=f"format must be one of {', '.join(list(export.FORMATS) + ['ro-crate'])}")
+    if profile == "redacted" and redaction is None:
+        raise HTTPException(status_code=422, detail="the redacted profile needs rules: POST with `redaction`")
     try:
+        rules = Rules(redaction) if redaction is not None else None
         if fmt == "ro-crate":
             from ...core.crate import crate_bytes
-            body = await crate_bytes(redis, workflow_id, profile, key, license=license)
+            body = await crate_bytes(redis, workflow_id, profile, key, license=license, rules=rules)
             return Response(content=body, media_type="application/zip", headers={
                 "Content-Disposition": f'attachment; filename="{workflow_id}.{profile}.crate.zip"'})
-        doc = await export.export_run(redis, workflow_id, profile, key)
+        doc = await export.export_run(redis, workflow_id, profile, key, rules)
         body = export.serialize(doc, fmt)
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -484,7 +492,8 @@ async def export_workflow(workflow_id: str, format: str = "prov-json", profile: 
 @router.post("/{workflow_id}/export")
 async def export_workflow_with_key(workflow_id: str, request: ExportRequest,
                                    redis: aioredis.Redis = Depends(get_redis)):
-    """As GET, with a key of your own in the body - never in a URL."""
+    """As GET, with a key of your own in the body - never in a URL - and the
+    `redacted` profile's rules (`redaction`)."""
     import base64
     try:
         key = base64.b64decode(request.key, validate=True) if request.key else None
@@ -492,7 +501,8 @@ async def export_workflow_with_key(workflow_id: str, request: ExportRequest,
         raise HTTPException(status_code=422, detail="key must be base64")
     if key is not None and len(key) < 16:
         raise HTTPException(status_code=422, detail="key: at least 16 bytes")
-    return await _export(redis, workflow_id, request.format, request.profile, key, request.license)
+    return await _export(redis, workflow_id, request.format, request.profile, key, request.license,
+                         request.redaction)
 
 
 @router.get("/{workflow_id}/lineage")
