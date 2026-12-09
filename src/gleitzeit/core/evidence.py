@@ -1,0 +1,254 @@
+"""
+The evidence seal (docs/design/evidence.md): when a run has finished and
+settled, one record per task and one for the run are hashed (RFC 8785 JCS),
+their Merkle root (RFC 6962) taken, and a seal over the root, the history's
+head and the previous seal committed - in one Lua step that checks the run's
+finish generation, so a run resumed meanwhile is never sealed from mixed
+records.
+
+Records hold digests only - no values: the seal can be shown and exported
+without the run's data.
+"""
+
+import asyncio
+import hashlib
+import json
+import logging
+import platform
+import time
+from datetime import datetime
+from typing import Any, Dict, List, Optional, Tuple
+
+from . import canonical, fingerprint, run_graph, run_result
+from .blobs import is_ref
+from .sharding import default_sharding
+from .statuses import TASK_FINAL, WORKFLOW_FINAL
+
+logger = logging.getLogger(__name__)
+
+SEAL_SCHEMA = 1
+RULES = {"seal_schema": SEAL_SCHEMA, "canonicalization": canonical.CANONICALIZATION,
+         "hash": canonical.HASH, "merkle": canonical.MERKLE}
+
+STATES = ("pending", "sealed", "anchored", "verified", "mismatch")
+SETTLE_SECONDS = 60          # a run that has not settled by then is sealed later (the archive worker)
+
+
+def seals_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key("seals", workflow_id).encode()
+
+
+def _state_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key("state", workflow_id).encode()
+
+
+# --------------------------------------------------------------------------- digests
+
+def value_digest(value: Any) -> str:
+    """A value by its digest: a blob by the digest it is stored under (the deep
+    verification re-hashes its content), anything else its JCS bytes."""
+    if is_ref(value):
+        return value["$blob"]
+    try:
+        return canonical.sha256_hex(canonical.jcs(value))
+    except canonical.NotCanonical:                 # NaN and the like: as JSON writes them
+        return "json-" + canonical.sha256_hex(json.dumps(value, sort_keys=True, default=str).encode())
+
+
+def _text_digest(text: Optional[str]) -> Optional[str]:
+    return canonical.sha256_hex(text.encode("utf-8")) if text else None
+
+
+def _json_field(raw: Any) -> Any:
+    try:
+        return json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+    except ValueError:
+        return raw
+
+
+# --------------------------------------------------------------------------- records
+
+async def task_record(reader, workflow_id: str, node: Dict[str, Any], state: Dict[str, Any],
+                      attempts: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """One task's record (design section 1). A field without a value is absent;
+    an explicit null result stays null."""
+    from .files import records_of
+    status = state.get("status") or "pending"
+    rec: Dict[str, Any] = {"task": node.get("key") or node["id"], "id": node["id"], "status": status}
+    if "result" in state:
+        rec["result"] = value_digest(_json_field(state["result"]) if isinstance(state["result"], (str, bytes))
+                                     else state["result"])
+    if state.get("error"):
+        rec["error"] = _text_digest(str(state["error"]))
+    if status in TASK_FINAL:
+        rec["input"] = await fingerprint.recorded(reader, workflow_id, node, state)
+    recorded = [a.get("input_fingerprint") for a in attempts if a.get("input_fingerprint")]
+    if recorded:
+        rec["input_recorded"] = recorded[-1]                 # what the handler was given
+    written = sorted([r.get("name"), r.get("sha256")] for r in records_of(state))
+    if written:
+        rec["files_written"] = written
+    read = fingerprint.files_read(_json_field(state.get("input_files")) or [])
+    if read:
+        rec["files_read"] = read
+    if attempts:
+        try:
+            rec["attempts"] = canonical.sha256_hex(canonical.jcs(attempts))
+        except canonical.NotCanonical:
+            rec["attempts"] = "json-" + canonical.sha256_hex(json.dumps(attempts, sort_keys=True).encode())
+    for field in ("reused_from", "reused_via", "replay_decision"):
+        if state.get(field):
+            rec[field] = state[field]
+    return rec
+
+
+async def run_record(manifest: Dict[str, Any], reader, archive=None) -> Dict[str, Any]:
+    """The run's own record: final status, result, lineage, checks."""
+    from .report import _value_loader
+    state = manifest.get("state") or {}
+    rec: Dict[str, Any] = {"run": manifest["workflow_id"], "status": state.get("status") or manifest.get("status")}
+    definition = manifest.get("definition") or {}
+    if definition.get("tasks"):
+        by_name = {e["key"]: e.get("state") or {} for e in manifest.get("tasks") or []}
+        try:
+            value = await run_result.evaluate(run_result.spec_of(definition)["spec"], by_name,
+                                              _value_loader(reader, archive))
+            if value.get("available"):
+                rec["result"] = value_digest(value.get("value"))
+        except Exception:
+            pass
+    lineage = {k: state[k] for k in ("replay_of", "replay_from_version") if state.get(k)}
+    if lineage:
+        rec["lineage"] = lineage
+    # computed from the records, not the stored summary: that one is written in
+    # the background just after the run ends - a seal taken first would see
+    # it missing, and its arrival would look like a change
+    from .report import build_report
+    try:
+        rec["checks"] = (await build_report(manifest, reader=reader, archive=archive))["outcome"]["checks"]
+    except Exception:
+        pass
+    for field in ("submitted_at", "completed_at", "failed_at", "cancelled_at"):
+        if state.get(field):
+            rec[field] = state[field]
+    return rec
+
+
+async def records_of(manifest: Dict[str, Any], blobs=None, archive=None) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """(run record, task records sorted by task id) of a run's manifest - live
+    (`blobs`: the Redis it is in) or archived, the same code."""
+    from .archive import ManifestRedis
+    wf = manifest["workflow_id"]
+    reader = ManifestRedis(manifest, blobs=blobs)
+    graph = await run_graph.load(reader, wf)
+    nodes = list(graph.tasks) if graph else list((manifest.get("definition") or {}).get("tasks") or [])
+    entries = {e["task_id"]: e for e in manifest.get("tasks") or []}
+    tasks = []
+    for node in sorted(nodes, key=lambda n: n["id"]):
+        entry = entries.get(node["id"]) or {}
+        tasks.append(await task_record(reader, wf, node, entry.get("state") or {}, entry.get("attempts") or []))
+    return await run_record(manifest, reader, archive), tasks
+
+
+def root_of(run_rec: Dict[str, Any], task_recs: List[Dict[str, Any]]) -> Tuple[str, Dict[str, str]]:
+    """The evidence root (hex) and each leaf's hash by task id ("run" for the
+    run's record) - the leaves name what changed."""
+    data = [canonical.jcs(run_rec)] + [canonical.jcs(r) for r in task_recs]
+    leaves = {"run": canonical.leaf_hash(data[0]).hex()}
+    for rec, d in zip(task_recs, data[1:]):
+        leaves[rec["id"]] = canonical.leaf_hash(d).hex()
+    return canonical.merkle_root(data).hex(), leaves
+
+
+def seal_hash(envelope: Dict[str, Any]) -> str:
+    return canonical.sha256_hex(canonical.jcs(envelope))
+
+
+# --------------------------------------------------------------------------- sealing
+
+# KEYS: the run's state, its seals list. ARGV: finish generation read, the
+# previous seal ('' none), version, seal hash, the seal object (JSON), sealed
+# at, the final statuses (comma separated). 1: sealed; 0: this generation is
+# sealed already; -1: not finished; -2: the generation changed (resumed); -3:
+# another seal came first (previous is not the latest).
+_COMMIT_SEAL = """
+local status = redis.call('HGET', KEYS[1], 'status') or ''
+local final = false
+for s in string.gmatch(ARGV[7], '[^,]+') do if s == status then final = true end end
+if not final then return -1 end
+if (redis.call('HGET', KEYS[1], 'finish_generation') or '0') ~= ARGV[1] then return -2 end
+if (redis.call('HGET', KEYS[1], 'sealed_generation') or '') == ARGV[1] then return 0 end
+if (redis.call('HGET', KEYS[1], 'evidence_seal') or '') ~= ARGV[2] then return -3 end
+redis.call('RPUSH', KEYS[2], ARGV[5])
+redis.call('HSET', KEYS[1], 'evidence_seal', ARGV[4], 'evidence_version', ARGV[3], 'sealed_at', ARGV[6],
+           'sealed_generation', ARGV[1], 'evidence_state', 'sealed')
+return 1
+"""
+
+
+async def _settled(redis, workflow_id: str) -> bool:
+    """Finished, and every task final with no attempt still running - a run that
+    failed fast can have siblings still writing their results."""
+    status = await redis.hget(_state_key(workflow_id), b"status")
+    if not status or status.decode() not in WORKFLOW_FINAL:
+        return False
+    for task_id in await run_graph.task_ids(redis, workflow_id):
+        raw = await redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+        if not raw or raw.decode() not in TASK_FINAL:
+            return False
+    return True
+
+
+async def seal(redis, workflow_id: str, retrospective: bool = False, archive=None) -> Dict[str, Any]:
+    """Seal a finished, settled run. {"outcome": sealed | already | not_settled |
+    resumed | raced, "seal"?, "version"?}."""
+    from .archive import build_manifest
+    if not await _settled(redis, workflow_id):
+        return {"outcome": "not_settled"}
+    generation, previous, version = await redis.hmget(
+        _state_key(workflow_id), [b"finish_generation", b"evidence_seal", b"evidence_version"])
+    generation = (generation or b"0").decode()
+    previous = (previous or b"").decode()
+    version = int(version or 0) + 1
+    manifest = await build_manifest(redis, workflow_id, events=False)
+    run_rec, task_recs = await records_of(manifest, blobs=redis, archive=archive)
+    root, leaves = root_of(run_rec, task_recs)
+    chain = (manifest.get("graph") or {}).get("commits") or []
+    from .. import __version__
+    sealed_at = datetime.utcnow().isoformat()
+    envelope = {**RULES, "run": workflow_id, "version": version, "previous": previous or None,
+                "finish_generation": int(generation), "retrospective": retrospective,
+                "graph_head": chain[-1] if chain else None, "evidence_root": root,
+                "tasks": len(task_recs), "sealed_at": sealed_at}
+    digest = seal_hash(envelope)
+    obj = {"envelope": envelope, "seal": digest, "leaves": leaves,
+           "sealed_by": {"gleitzeit": __version__, "python": platform.python_version()}}
+    outcome = await redis.eval(_COMMIT_SEAL, 2, _state_key(workflow_id), seals_key(workflow_id),
+                               generation, previous, str(version), digest, json.dumps(obj), sealed_at,
+                               ",".join(sorted(WORKFLOW_FINAL)))
+    names = {1: "sealed", 0: "already", -1: "not_settled", -2: "resumed", -3: "raced"}
+    result = {"outcome": names.get(int(outcome), str(outcome))}
+    if int(outcome) == 1:
+        result.update(seal=digest, version=version, root=root)
+        logger.info(f"Sealed {workflow_id}: v{version} {digest[:23]} ({len(task_recs)} tasks)")
+    return result
+
+
+async def seal_when_settled(redis, workflow_id: str, timeout: float = SETTLE_SECONDS) -> Dict[str, Any]:
+    """In the background when a run finishes (archive.mark_finished): wait until
+    it has settled, then seal; still unsettled after `timeout` - it stays
+    `pending`, the archive worker seals it later. Never raises."""
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            result = await seal(redis, workflow_id)
+            if result["outcome"] != "not_settled" or time.monotonic() > deadline:
+                return result
+            await asyncio.sleep(1.0)
+    except Exception as e:
+        logger.error(f"Sealing {workflow_id} failed (it stays pending): {e}", exc_info=True)
+        return {"outcome": "error", "error": str(e)}
+
+
+async def seals(reader, workflow_id: str) -> List[Dict[str, Any]]:
+    return [json.loads(s) for s in await reader.lrange(seals_key(workflow_id), 0, -1)]

@@ -374,12 +374,23 @@ async def mark_finished(redis, workflow_id: str, when: Optional[float] = None) -
     them; nothing in finishing the run waits for it)."""
     shard = default_sharding.get_shard(workflow_id)
     await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when or time.time()})
-    task = asyncio.ensure_future(_record_checks(redis, workflow_id))
-    _BACKGROUND.add(task)
-    task.add_done_callback(_BACKGROUND.discard)
+    # a new finish generation - a sealer of an earlier one (the run was resumed
+    # meanwhile) cannot commit; the seal: once it has settled (core/evidence.py)
+    state = default_sharding.get_workflow_key("state", workflow_id).encode()
+    await redis.hincrby(state, b"finish_generation", 1)
+    await redis.hset(state, b"evidence_state", b"pending")
+    for job in (_record_checks(redis, workflow_id), _seal(redis, workflow_id)):
+        task = asyncio.ensure_future(job)
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
 
 
 _BACKGROUND: set = set()          # running check computations (a reference keeps them alive)
+
+
+async def _seal(redis, workflow_id: str) -> None:
+    from .evidence import seal_when_settled
+    await seal_when_settled(redis, workflow_id)
 
 
 async def _record_checks(redis, workflow_id: str) -> None:
@@ -395,7 +406,9 @@ async def unmark_finished(redis, workflow_id: str) -> None:
     """A finished run became active again (resume)."""
     shard = default_sharding.get_shard(workflow_id)
     await redis.zrem(finished_index_key(shard), workflow_id.encode())
-    await redis.hdel(default_sharding.get_workflow_key("state", workflow_id).encode(), b"checks")
+    state = default_sharding.get_workflow_key("state", workflow_id).encode()
+    await redis.hdel(state, b"checks")
+    await redis.hincrby(state, b"finish_generation", 1)     # a sealer still at work cannot commit
 
 
 async def index_finished_runs(redis) -> int:
@@ -444,7 +457,7 @@ WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "s
                       # map / loop once-guards (dependency_worker._once)
                       "tasks:expanded", "tasks:loop_steps", "tasks:collected",
                       "tasks:expanded:holders", "tasks:loop_steps:holders", "tasks:collected:holders",
-                      "tasks:limited")
+                      "tasks:limited", "seals")
 
 
 async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]] = None) -> List[str]:
@@ -578,6 +591,7 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
         "events": event_list,
         "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays},
         "blobs": digests,
+        "seals": [json.loads(x) for x in await redis.lrange(default_sharding.get_workflow_key("seals", workflow_id).encode(), 0, -1)],
     }
 
 
@@ -794,7 +808,9 @@ class ManifestRedis:
                                     for e in graph.get("added") or []},
         }
         self._lists: Dict[bytes, List[bytes]] = {
-            commits.commits_key(wf): [a.encode() for a in graph.get("commits") or []]}
+            commits.commits_key(wf): [a.encode() for a in graph.get("commits") or []],
+            default_sharding.get_workflow_key("seals", wf).encode():
+                [json.dumps(x).encode() for x in manifest.get("seals") or []]}
         for task in manifest.get("tasks", []):
             state = {}
             for k, v in (task.get("state") or {}).items():
