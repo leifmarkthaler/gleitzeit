@@ -216,13 +216,22 @@ async def test_a_task_waiting_for_an_endpoint_gives_its_worker_slot_back(redis):
         started["other"] = loop.time() - t0
 
     calls = [asyncio.create_task(in_a_worker_slot(worker, model_call(i))) for i in range(3)]
-    await asyncio.sleep(0.15)                  # one call runs, two wait for the endpoint
-    assert worker._waiting == 2
+    await _until(lambda: worker._waiting == 2)  # one call runs, two wait for the endpoint
     await in_a_worker_slot(worker, other_task)
-    assert started["other"] < 0.3              # not after the model calls (1.2 s)
+    assert "other" in started and not all(c.done() for c in calls)   # ran while the model calls wait
     await asyncio.gather(*calls)
     assert worker._waiting == 0 and worker._semaphore._value == 2       # all given back
     assert await redis.zcard(PREFIX + "ollama-local") == 0
+
+
+async def _until(condition, timeout=10.0):
+    """Wait for a state, not a fixed time - fixed sleeps failed under the load of
+    the parallel suite (the 0.5.5 release check)."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not condition():
+        assert loop.time() < deadline, "the expected state did not come"
+        await asyncio.sleep(0.01)
 
 
 @pytest.mark.redis
@@ -233,22 +242,25 @@ async def test_cancelled_while_waiting_outside_its_worker_slot_leaves_the_counts
     await running(redis, task_a)
     await running(redis, task_b)
 
+    holding, release = asyncio.Event(), asyncio.Event()
+
     async def hold():
         async with slots.slot("ollama-local", 1, task_a, timeout=60):
-            await asyncio.sleep(0.5)
+            holding.set()
+            await release.wait()
 
     async def wait():
         async with slots.slot("ollama-local", 1, task_b, timeout=60):
             pass
 
     holder = asyncio.create_task(in_a_worker_slot(worker, hold))
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(holding.wait(), 10)            # a holds the endpoint's one slot
     waiter = asyncio.create_task(in_a_worker_slot(worker, wait))
-    await asyncio.sleep(0.2)
-    assert worker._waiting == 1
+    await _until(lambda: worker._waiting == 1)            # b waits for it, outside its worker slot
     waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiter
+    release.set()
     await holder
     assert worker._waiting == 0 and worker._semaphore._value == 2
 
@@ -261,19 +273,18 @@ async def test_a_restarted_worker_frees_the_endpoint_slots_it_held_before(redis)
     slots, worker, other = Slots(), a_worker(2), a_worker(2)
     other.config.worker_id = "task_execution-1@test"
     slots.attach_redis(redis)
-    held = asyncio.Event()
+    held = []
 
     async def hold():
         task = a_task("held")
         await running(redis, task)
         async with slots.slot("ollama-local", 2, task, timeout=60):
-            held.set()
+            held.append(task)
             await asyncio.sleep(30)                      # the worker dies here
 
     mine = asyncio.create_task(in_a_worker_slot(worker, hold))
     theirs = asyncio.create_task(in_a_worker_slot(other, hold))
-    await held.wait()
-    await asyncio.sleep(0.1)
+    await _until(lambda: len(held) == 2)                  # both hold a slot - not only the first
     assert await redis.zcard(PREFIX + "ollama-local") == 2
     assert await release_stale(redis, "task_execution-0@test") == 1      # only its own
     holders = [h.decode() for h in await redis.zrange(PREFIX + "ollama-local", 0, -1)]

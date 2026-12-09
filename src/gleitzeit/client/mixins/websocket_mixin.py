@@ -631,8 +631,17 @@ class WebSocketMixin:
             subscribe_msg["task_ids"] = task_ids
 
         await websocket.send(json.dumps(subscribe_msg))
-        response = await websocket.recv()
-        return json.loads(response) if isinstance(response, str) else response
+        # events of other runs can arrive before the confirmation - skip them
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 10.0
+        while True:
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                raise TimeoutError("no subscription confirmation within 10 s")
+            raw = await asyncio.wait_for(websocket.recv(), remaining)
+            message = json.loads(raw) if isinstance(raw, (str, bytes)) else raw
+            if isinstance(message, dict) and message.get("type") == "subscription_updated":
+                return message
 
     async def monitor_all_workflows(
         self,

@@ -54,6 +54,9 @@ provenance and research data - W3C PROV and Workflow Run RO-Crate.
   leaving the runs after it unsealed. Such a run is no longer started; a
   stored `null` is read as no definition; one run that cannot be sealed no
   longer holds up the others.
+- **Fixed:** `client.unsubscribe()` returned the next WebSocket message - with
+  other runs active often an event, not the subscription's confirmation; it
+  now waits for the confirmation (10 s at most).
 - **Every entry point tested and documented** (`tests/test_surface.py`): each
   public client method is called by a test and in docs/CLIENT_GUIDE.md, each
   CLI command invoked by a test and in docs/cli.md with its options, each API
