@@ -21,7 +21,7 @@ from ...core.statuses import TASK_FINAL
 from ...core import run_graph
 from ...core.event_store import EventLevel, EventStore
 from ...core.events import EventType
-from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, get_workflow_definition, get_workflow_status,
+from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, SnapshotError, get_workflow_definition, get_workflow_status,
                                    request_resume)
 from ..dependencies import get_redis
 
@@ -981,6 +981,8 @@ async def retry_workflow(
         retried = await request_resume(redis, workflow_id)
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except SnapshotError as e:                 # a sealed run whose evidence could not be kept
+        raise HTTPException(status_code=409, detail=str(e))
     except ResumeError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {

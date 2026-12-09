@@ -175,6 +175,13 @@ class ArchiveWorker(BaseWorker):
         if archive is not None:
             due = await runs_due(self.redis, self.settings, now)
             archived = len((await archive_now(self.redis, archive, due, owner=self.config.worker_id))["archived"])
+        try:                                     # runs finished unsealed (before 0.5.5, not settled in time)
+            from ..core.evidence import seal_backlog
+            late = await seal_backlog(self.redis, archive=archive)
+            if late:
+                logger.info(f"Sealed {late} finished run(s) retrospectively")
+        except Exception as e:
+            logger.warning(f"Sealing earlier runs failed (tried again): {e}")
 
         bounded = await trim_summaries(self.redis, self.settings["keep_task_summaries_days"],
                                        self.settings["keep_run_summaries_days"], now)

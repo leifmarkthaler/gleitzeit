@@ -227,6 +227,10 @@ def seal_object(workflow_id: str, version: int) -> str:
     return f"seals/{workflow_id}/{version}.json"
 
 
+def snapshot_object(workflow_id: str, version: int) -> str:
+    return f"seals/{workflow_id}/{version}/manifest.json"
+
+
 def ref_object(workflow_id: str) -> str:
     """A run's ref: its HEAD commit - an external copy of the chain head."""
     return f"refs/runs/{workflow_id}.json"
@@ -273,6 +277,21 @@ class Archive:
 
     async def get_seal(self, workflow_id: str, version: int) -> Optional[bytes]:
         return await self.store.get(seal_object(workflow_id, version))
+
+    async def put_snapshot(self, workflow_id: str, version: int, manifest: Dict[str, Any]) -> None:
+        """The run as seal `version` sealed it, kept before it is reopened -
+        earlier evidence stays checkable. Written once, read back."""
+        key = snapshot_object(workflow_id, version)
+        if await self.store.exists(key):
+            return
+        data = json.dumps(manifest, default=str).encode()
+        await self.store.put(key, data)
+        if await self.store.get(key) != data:
+            raise RuntimeError(f"snapshot {version} of {workflow_id} does not read back")
+
+    async def get_snapshot(self, workflow_id: str, version: int) -> Optional[Dict[str, Any]]:
+        data = await self.store.get(snapshot_object(workflow_id, version))
+        return json.loads(data) if data else None
 
     async def get_ref(self, workflow_id: str) -> Optional[Dict[str, Any]]:
         data = await self.store.get(ref_object(workflow_id))
@@ -683,6 +702,27 @@ async def finished_runs(redis, after: Optional[float] = None, before: Optional[f
     return ids[:limit] if limit else ids
 
 
+async def _evidence_before_archiving(redis, archive: "Archive", workflow_id: str) -> Optional[str]:
+    """A run leaves Redis only sealed and verified (deep) - never evidence lost
+    to a failed check (docs/design/evidence.md, failure policy). None: go on;
+    else why it stays."""
+    from . import evidence
+    state = default_sharding.get_workflow_key("state", workflow_id).encode()
+    sealed, generation = await redis.hmget(state, [b"sealed_generation", b"finish_generation"])
+    if sealed is None or sealed != (generation or b"0"):
+        result = await evidence.seal(redis, workflow_id, retrospective=True, archive=archive)   # a late seal
+        if result["outcome"] not in ("sealed", "already"):
+            return f"not sealed ({result['outcome']})"
+    manifest = await build_manifest(redis, workflow_id, events=False)
+    check = await evidence.verify(manifest, live=redis, archive=archive, deep=True)
+    await evidence.record_outcome(redis, workflow_id, check)
+    if check.get("verified") is False:
+        logger.error(f"{workflow_id} is not archived: its evidence does not match its seal "
+                     f"(changed: {', '.join(check.get('changed') or [])}; {'; '.join(check.get('problems') or [])})")
+        return "evidence does not match its seal - kept in Redis"
+    return None
+
+
 async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: str = "archive") -> Dict[str, Any]:
     """Archive these runs now, whatever keep_in_redis_days says - as the
     ArchiveWorker does when their time is over: under the run's lock, only
@@ -704,6 +744,10 @@ async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: s
             out["skipped"][wf] = "being archived by another worker"
             continue
         try:
+            why = await _evidence_before_archiving(redis, archive, wf)
+            if why:
+                out["skipped"][wf] = why
+                continue
             await archive_run(redis, archive, wf)
             out["archived"].append(wf)
         except Exception as e:

@@ -418,3 +418,24 @@ async def record_outcome(redis, workflow_id: str, result: Dict[str, Any]) -> Non
     await redis.hset(_state_key(workflow_id), mapping={
         b"evidence_state": b"verified" if result["verified"] else b"mismatch",
         b"evidence_checked_at": datetime.utcnow().isoformat().encode()})
+
+
+async def seal_backlog(redis, limit: int = 50, min_age_s: float = 120, archive=None) -> int:
+    """Seal finished runs in Redis that have no seal for their latest finish -
+    runs from before 0.5.5, runs that had not settled in time. Marked
+    retrospective: unchanged since now, not since they ended. A run finished
+    less than `min_age_s` ago is left to its own sealer. Returns how many."""
+    from .archive import finished_index_key
+    sealed, cutoff = 0, time.time() - min_age_s
+    for shard in range(default_sharding.num_shards):
+        for raw in await redis.zrangebyscore(finished_index_key(shard), "-inf", cutoff):
+            if sealed >= limit:
+                return sealed
+            wf = raw.decode() if isinstance(raw, bytes) else raw
+            done, generation = await redis.hmget(_state_key(wf), [b"sealed_generation", b"finish_generation"])
+            if done is not None and done == (generation or b"0"):
+                continue
+            result = await seal(redis, wf, retrospective=True, archive=archive)
+            if result["outcome"] == "sealed":
+                sealed += 1
+    return sealed

@@ -18,7 +18,7 @@ from ...core.archive import ManifestRedis, archived_run, archived_task, get_arch
 from ...core.run_index import list_tasks
 from ...core.blobs import BlobMissing, materialize
 from ...core.task_record import get_attempts, get_input
-from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, get_workflow_definition,
+from ...core.workflow_state import (TERMINAL_WORKFLOW_STATUSES, ResumeError, SnapshotError, get_workflow_definition,
                                     get_workflow_status, request_resume)
 from ..dependencies import get_redis
 
@@ -448,6 +448,8 @@ async def retry_task(
         retried = await request_resume(redis, workflow_id, [task_id])
     except LookupError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except SnapshotError as e:                 # a sealed run whose evidence could not be kept
+        raise HTTPException(status_code=409, detail=str(e))
     except ResumeError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

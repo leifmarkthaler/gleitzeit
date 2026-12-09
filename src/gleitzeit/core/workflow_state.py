@@ -45,6 +45,24 @@ class ResumeError(ValueError):
     """A failed workflow / task cannot be retried; the message says why."""
 
 
+class SnapshotError(Exception):
+    """A sealed run cannot be reopened: its snapshot could not be stored."""
+
+
+async def _snapshot_before_reopening(redis, workflow_id: str) -> None:
+    from .archive import build_manifest, get_archive
+    version = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"evidence_version")
+    if not version:
+        return                                   # never sealed: nothing to keep
+    archive = get_archive()
+    if archive is None:
+        return                                   # no archive: the earlier seal will say "no snapshot"
+    try:
+        await archive.put_snapshot(workflow_id, int(version), await build_manifest(redis, workflow_id, events=False))
+    except Exception as e:
+        raise SnapshotError(f"The run is sealed and its snapshot could not be stored ({e}) - not reopened") from e
+
+
 async def request_resume(redis, workflow_id: str, task_ids=None) -> list:
     """Ask the DependencyWorker to resume a failed workflow.
 
@@ -71,6 +89,10 @@ async def request_resume(redis, workflow_id: str, task_ids=None) -> list:
         retry = failed
     if not retry:
         raise ResumeError("The workflow has no failed tasks to retry")
+
+    # its sealed evidence first: once reopened, the records change - the
+    # earlier seal stays checkable only against a snapshot (docs/design/evidence.md)
+    await _snapshot_before_reopening(redis, workflow_id)
 
     await redis.xadd(
         default_sharding.get_stream_key("workflow:resume", workflow_id).encode(),

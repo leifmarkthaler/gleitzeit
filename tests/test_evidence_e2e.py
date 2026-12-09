@@ -159,6 +159,10 @@ def test_a_resumed_run_gets_a_second_seal_naming_the_first():
                     await asyncio.sleep(0.25)
                 assert (await finish(c, wf))[0] == "completed"
                 await _wait_sealed(r, wf, 2)
+                checked = await _verify(c, wf)
+                assert checked["verified"] and checked["chain_verified"]
+                # the earlier seal against the snapshot kept before the run was reopened
+                assert checked["earlier"] == [{"version": 1, "verified": True}]
                 return await evidence.seals(r, wf)
             finally:
                 await r.aclose()
@@ -305,3 +309,65 @@ def test_an_archived_run_verifies_the_same_way():
     live, archived, tampered = asyncio.run(go())
     assert live["verified"] and archived["verified"] and archived["anchored"]
     assert not tampered["verified"] and tampered["changed"] == ["(the run)", "b"]
+
+
+def test_a_sealed_run_is_not_reopened_without_its_snapshot(monkeypatch):
+    """Failure policy: the snapshot cannot be stored - the retry is refused and
+    the run stays as it was."""
+    async def go():
+        from gleitzeit.core import archive as A
+        from gleitzeit.core.workflow_state import SnapshotError, request_resume
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow({"name": "evidence-no-snapshot", "tasks": [
+                py("boom", "raise ValueError('no')", retry={"max_attempts": 1})]})).workflow_id
+            assert (await finish(c, wf))[0] == "failed"
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            await _wait_sealed(r, wf)
+
+            class Broken:
+                async def put_snapshot(self, *a, **k):
+                    raise OSError("the store is down")
+            monkeypatch.setattr(A, "get_archive", lambda *a, **k: Broken())
+            with pytest.raises(SnapshotError, match="not reopened"):
+                await request_resume(r, wf)
+            return (await _state(r, wf))["status"]
+        finally:
+            await r.aclose()
+    assert asyncio.run(go()) == "failed"
+
+
+def test_a_run_whose_evidence_does_not_match_is_not_archived():
+    async def go():
+        from gleitzeit.core.archive import archive_now, get_archive
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                wf = await _sealed_run(c, r, [py("a", "result = 1"), py("b", "result = 2", deps=["a"])])
+                await r.hset(await _task_key(r, wf, "a"), "result", "7")
+                done = await archive_now(r, get_archive(), [wf])
+                return wf, done, await _state(r, wf)
+            finally:
+                await r.aclose()
+    wf, done, state = asyncio.run(go())
+    assert done["archived"] == [] and "does not match its seal" in done["skipped"][wf]
+    assert state["evidence_state"] == "mismatch" and state["status"] == "completed"     # still in Redis
+
+
+def test_an_unsealed_finished_run_is_sealed_retrospectively():
+    async def go():
+        from gleitzeit.core import evidence
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                wf = await _sealed_run(c, r, [py("a", "result = 1")])
+                # as a run from before 0.5.5: no seal, no generation
+                await r.delete(sh.get_workflow_key("seals", wf).encode())
+                await r.hdel(sh.get_workflow_key("state", wf).encode(), "evidence_seal", "evidence_version",
+                             "sealed_generation", "finish_generation", "evidence_state", "sealed_at", "anchored_at")
+                count = await evidence.seal_backlog(r, min_age_s=0, limit=10_000)
+                return count, await evidence.seals(r, wf)
+            finally:
+                await r.aclose()
+    count, all_seals = asyncio.run(go())
+    assert count >= 1 and len(all_seals) == 1 and all_seals[0]["envelope"]["retrospective"] is True
