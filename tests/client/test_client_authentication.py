@@ -45,7 +45,7 @@ async def test_api_accepts_the_token_as_header_or_bearer(token):
 
 
 @pytest.mark.parametrize("path", ["/workers/", "/system/config", "/tasks/x", "/health/detailed",
-                                  "/discovery/topology", "/metrics"])
+                                  "/workflows/x/export", "/metrics"])
 async def test_every_area_is_protected(path):
     assert await _status(path) == 401
 

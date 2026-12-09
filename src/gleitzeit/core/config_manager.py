@@ -11,8 +11,6 @@ from typing import Dict, Any, Optional, List
 import yaml
 import importlib.resources as pkg_resources
 
-from .instance import get_current_instance
-from .ports import PortManager
 
 logger = logging.getLogger(__name__)
 
@@ -23,9 +21,8 @@ class ConfigurationManager:
     PRECEDENCE = [
         'cli_args',      # 1. Command line (highest priority)
         'env_vars',      # 2. Environment variables
-        'instance',      # 3. Instance configuration
-        'config_file',   # 4. YAML config file
-        'defaults'       # 5. Hardcoded defaults (lowest priority)
+        'config_file',   # 3. YAML config file
+        'defaults'       # 4. Hardcoded defaults (lowest priority)
     ]
 
     def __init__(self, config_file: str, cli_args: Optional[Dict] = None):
@@ -39,7 +36,6 @@ class ConfigurationManager:
         self.config_file = config_file
         self.cli_args = cli_args or {}
         self.yaml_config = self._load_yaml()
-        self.instance = get_current_instance()
 
     def _load_yaml(self) -> Dict:
         """Load configuration from YAML file"""
@@ -117,16 +113,7 @@ class ConfigurationManager:
         env_value = os.getenv(env_key)
         sources['env_vars'] = env_value
 
-        # 3. Instance configuration
-        if self.instance:
-            if service and key == 'port':
-                sources['instance'] = self.instance.get_service_port(service)
-            else:
-                sources['instance'] = None
-        else:
-            sources['instance'] = None
-
-        # 4. Config file
+        # 3. Config file
         if service:
             # Look in serve.service.key
             config_value = self.yaml_config.get('serve', {}).get(service, {}).get(key)
@@ -136,7 +123,7 @@ class ConfigurationManager:
                           self.yaml_config.get('serve', {}).get(key))
         sources['config_file'] = config_value
 
-        # 5. Defaults
+        # 4. Defaults
         defaults = {
             'api': {
                 'port': 8000,

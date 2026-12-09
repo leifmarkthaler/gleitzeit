@@ -20,7 +20,6 @@ from typing import List, Set, Dict, Optional
 
 import redis.asyncio as aioredis
 
-from gleitzeit.core.instance import get_current_instance
 
 logger = logging.getLogger(__name__)
 
@@ -32,26 +31,21 @@ class ReconciliationShardAssignment:
         self,
         redis: aioredis.Redis,
         total_shards: int = 16,
-        heartbeat_interval: int = 30
+        heartbeat_interval: int = 30,
+        member_id: Optional[str] = None,
     ):
         self.redis = redis
         self.total_shards = total_shards
         self.heartbeat_interval = heartbeat_interval
 
-        # Get current instance ID
-        instance = get_current_instance()
-        if not instance:
-            # Fallback: Generate a unique ID for this worker process
-            # This shouldn't happen in normal operation, but makes the worker resilient
-            import uuid
-            import socket
-            hostname = socket.gethostname()
-            self.instance_id = f"reconciliation-{hostname}-{uuid.uuid4().hex[:8]}"
-            logger.warning(
-                f"Instance identity not initialized, using generated ID: {self.instance_id}"
-            )
+        # This worker's name among the reconciliation workers sharing the shards:
+        # its worker id (unique per process and host); a generated one otherwise
+        if member_id:
+            self.instance_id = member_id
         else:
-            self.instance_id = instance.instance_id
+            import socket
+            import uuid
+            self.instance_id = f"reconciliation-{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
 
         self.assignment_key = "global:reconciliation:shard_assignment"
         self.assigned_shards: List[int] = []

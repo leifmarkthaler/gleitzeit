@@ -13,7 +13,7 @@ Commands that talk to the API (`submit`, `workflow ...`, `signal send`) take
 `--api-url` (default `http://127.0.0.1:8000`, or `GLEITZEIT_API_URL`) and send
 the API token they find the same way the server does - see
 [authentication.md](authentication.md). Commands that talk to Redis directly
-take a Redis URL: `serve`, `stop`, `ps` and `process ...` have their own
+take a Redis URL: `serve`, `stop` and `ps` have their own
 `--redis-url` (or `REDIS_URL`); `worker ...` uses the global option,
 `gleitzeit --redis-url redis://redis-host:6379 worker list` (also `REDIS_URL`;
 default `redis://localhost:6379`).
@@ -359,23 +359,6 @@ same, 1 different, 2 inconclusive or an error. See
 | `--task NAME` | the values of one task in both runs |
 | `--json` | the comparison as JSON |
 | `--api-url URL` | the API |
-
-### process
-
-Process views from the process registry: `process ps` (`--json`, `--watch`,
-`--interval N`, `--instance`, `--machine`, `--all-machines`), `process inspect
-NAME`, `process logs NAME` (`-f`, `-n/--lines`) and `process machines`
-(`--json`). All take `--redis-url` (or `REDIS_URL`). Informational;
-`gleitzeit worker list` and `gleitzeit ps` are the usual views.
-
-**`process ps`, `process inspect` and `process logs` do not show the processes
-`gleitzeit serve` starts** - they read an older per-instance registry that
-`serve` no longer writes. Use `gleitzeit ps` and `gleitzeit logs` (and
-`gleitzeit worker list`). They will be removed.
-
-```bash
-gleitzeit process machines
-```
 
 ### clean
 

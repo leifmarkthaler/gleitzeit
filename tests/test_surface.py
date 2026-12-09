@@ -37,9 +37,6 @@ CLI_NOT_INVOKED = {
     "serve": "starts the whole system - the test suite runs against one (CI starts it)",
     "stop": "stops the server the suite runs against",
     "docker init": "tested as a function (test_docker_init.py), writes into a folder",
-    "process ps": "reads a process registry `serve` no longer writes - removed in 0.5.6 (docs/cli.md)",
-    "process inspect": "as process ps",
-    "process logs": "as process ps",
 }
 CLI_OPTIONS_UNDOCUMENTED = {"--help"}
 

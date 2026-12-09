@@ -145,16 +145,3 @@ only those; `{"action": "ping"}` is answered with `pong`. Messages look like
 | `GET /health/detailed` | yes | Detailed health of Redis, workers and streams. |
 | `GET /health/cluster` | yes | Service instances across deployment modes. |
 | `GET /health/coordination` | yes | Leader election, registry, streams, sharding. |
-
-## Discovery
-
-The machine and instance registry. Informational - nothing in Gleitzeit
-depends on them; they need the token.
-
-| Endpoint | |
-|---|---|
-| `GET /discovery/services/{service_type}` | The instances of a service type (`?nearest_only=true`: the nearest). |
-| `GET /discovery/machines` | The registered machines (`?datacenter=&rack=&zone=`). |
-| `GET /discovery/topology` | Machines and instances by datacenter and rack. |
-| `GET /discovery/health/{service_type}` | The health of a service type's instances. |
-| `GET /discovery/instance/current` | This API's instance - only when it was started with `GLEITZEIT_INSTANCE_NAME` set. |

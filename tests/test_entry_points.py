@@ -215,8 +215,8 @@ def test_token_prints_the_configured_token(monkeypatch):
     assert "GLEITZEIT_API_TOKEN" in out.stderr                                     # where it came from
 
 
-def test_process_machines_lists_this_machine():
-    out = CliRunner().invoke(cli, ["process", "machines", "--json", "--redis-url", REDIS_URL])
-    assert out.exit_code == 0, out.output
-    machines = json.loads(out.output)
-    assert machines and all("hostname" in m for m in machines.values())
+def test_the_old_registry_views_are_gone():
+    """0.5.6: process ps / inspect / logs / machines and /discovery read a
+    registry nothing wrote any more (gleitzeit ps, gleitzeit logs, worker list
+    show the same, correctly)."""
+    assert CliRunner().invoke(cli, ["process", "ps"]).exit_code != 0

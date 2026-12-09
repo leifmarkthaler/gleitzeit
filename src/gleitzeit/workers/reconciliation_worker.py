@@ -123,7 +123,8 @@ class WorkflowReconciliationWorker(BaseWorker):
         self.shard_assignment = ReconciliationShardAssignment(
             redis=self.redis,
             total_shards=16,
-            heartbeat_interval=30
+            heartbeat_interval=30,
+            member_id=self.config.worker_id,
         )
 
         # Get initial shard assignment

@@ -168,8 +168,8 @@ async def test_start_all_uses_the_ports_it_is_given(monkeypatch):
     mgr.config_manager = type('CM', (), {'get_value': lambda self, key: {}})()
     seen = {}
 
-    async def init_smart_manager():
-        mgr.smart_manager = type('SM', (), {'redis': None})()
+    async def check_redis_and_running_workers():
+        mgr.existing_services = {}
 
     async def start_essential_workers(overrides):
         seen.update(overrides)
@@ -178,7 +178,7 @@ async def test_start_all_uses_the_ports_it_is_given(monkeypatch):
     async def validate(_redis):
         return None
 
-    monkeypatch.setattr(mgr, '_init_smart_manager', init_smart_manager)
+    monkeypatch.setattr(mgr, '_check_redis_and_running_workers', check_redis_and_running_workers)
     monkeypatch.setattr(mgr, 'start_essential_workers', start_essential_workers)
     monkeypatch.setattr(apm, 'validate_sharding_config', validate)
     mgr.port_offset = 10        # what serve's --port-offset 10 used to leave here
@@ -289,25 +289,16 @@ async def test_the_wait_between_tries_stops_growing_at_five_minutes():
 
 # --------------------------------------------------------------------------- stop_all
 
-class _Registry:
-    def __init__(self):
-        self.unregistered = []
-
-    async def unregister_service(self, name):
-        self.unregistered.append(name)
-
-
 @pytest.mark.asyncio
-async def test_stop_all_unregisters_started_services():
+async def test_stop_all_stops_the_started_services():
     mgr = _service_manager()
-    mgr.smart_manager = _Registry()
-    await mgr.process_manager.start_process("worker_x-0", [sys.executable, "-c", "import time; time.sleep(60)"])
-    await mgr.process_manager.start_process("worker_y-0", [sys.executable, "-c", "import time; time.sleep(60)"])
+    started = [await mgr.process_manager.start_process(n, [sys.executable, "-c", "import time; time.sleep(60)"])
+               for n in ("worker_x-0", "worker_y-0")]
 
     await mgr.stop_all(timeout=5)
 
-    assert sorted(mgr.smart_manager.unregistered) == ['worker_x-0', 'worker_y-0']
     assert mgr.process_manager.processes == {}
+    assert all(p.process.returncode is not None for p in started)       # stopped, not left running
 
 
 # --------------------------------------------------------------------------- log classification

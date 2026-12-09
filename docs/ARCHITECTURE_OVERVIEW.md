@@ -415,7 +415,7 @@ Archived runs stay readable through the API (history, lineage, replay). See
 
 The APIWorker runs the FastAPI app (api/main.py) with uvicorn. Routers:
 `/workflows`, `/tasks`, `/system`, `/workers`, `/health`, files (`/files`,
-`/workflows/{id}/files`), `/metrics`, discovery, the WebSocket `/ws/events`. Every route except the basic `/health` probes needs the API
+`/workflows/{id}/files`), `/metrics`, the WebSocket `/ws/events`. Every route except the basic `/health` probes needs the API
 token; the WebSocket checks it too. The API writes
 to Redis directly - submit, cancel, add tasks (a commit), signals, resume,
 replay - and reads run state, history, the graph and the archive. WebSocket

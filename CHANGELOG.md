@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Removed: the leftovers of an earlier scalable-infrastructure plan** - a
+  machine / instance registry nothing read (`core/instance.py`, `core/ports.py`,
+  most of `core/process_manager.py`, `core/docker_service_registry.py`): the
+  `/discovery` routes (they listed every `serve` start ever as an instance -
+  hundreds on a machine running one) and `gleitzeit process ps / inspect /
+  logs / machines` (they showed nothing for what `serve` starts). The same
+  views, correct: `gleitzeit ps`, `gleitzeit logs`, `gleitzeit worker list`.
+  The registry's keys are removed once at the next start. Environment
+  variables `GLEITZEIT_INSTANCE_NAME`, `GLEITZEIT_INSTANCE_ROLE` and the
+  location labels (`GLEITZEIT_DATACENTER` ...) no longer do anything.
+- **Fixed:** `serve` crashed on start if the old registry could not be
+  initialised (the sharding check used its connection); the reconciliation
+  workers share the shards by their own worker ids.
+
 ## 0.5.5 (2026-12-09)
 
 A finished run's records sealed; a run exported in the standard formats of

@@ -17,7 +17,6 @@ import redis.asyncio as aioredis
 import yaml
 from .. import __version__
 from .serve_unified import serve_unified
-from .process_commands import add_process_commands
 from .logs_command import logs
 from .stop_command import stop
 from .clean_command import clean
@@ -803,7 +802,6 @@ cli.add_command(ps_new, name='ps')
 cli.add_command(docker)
 
 # Add process monitoring commands
-add_process_commands(cli)
 
 # The new ps command from ps_command.py replaces this old one
 # It provides better mode detection and unified Docker/native support

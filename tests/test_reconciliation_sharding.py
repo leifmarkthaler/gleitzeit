@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import redis.asyncio as aioredis
 
 from gleitzeit.core.reconciliation_sharding import ReconciliationShardAssignment
-from gleitzeit.core.instance import InstanceIdentity
 
 
 @pytest_asyncio.fixture
@@ -32,13 +31,14 @@ async def redis_mock():
 
 
 @pytest.fixture
-def mock_instance():
-    """Mock current instance"""
-    instance = MagicMock(spec=InstanceIdentity)
-    instance.instance_id = 'test-instance-1'
-    instance.machine_id = 'test-machine'
-    with patch('gleitzeit.core.reconciliation_sharding.get_current_instance', return_value=instance):
-        yield instance
+def mock_instance(monkeypatch):
+    """This worker's member id is 'test-instance-1' (in production: its worker id)."""
+    original = ReconciliationShardAssignment.__init__
+
+    def init(self, *args, member_id=None, **kwargs):
+        original(self, *args, member_id=member_id or 'test-instance-1', **kwargs)
+    monkeypatch.setattr(ReconciliationShardAssignment, "__init__", init)
+    yield
 
 
 class TestShardAssignment:
@@ -368,12 +368,13 @@ class TestEdgeCases:
 
     @pytest.mark.asyncio
     async def test_instance_without_identity_uses_generated_id(self, redis_mock):
-        """Without an instance identity a unique fallback id is generated"""
-        with patch('gleitzeit.core.reconciliation_sharding.get_current_instance', return_value=None):
-            a = ReconciliationShardAssignment(redis=redis_mock)
-            b = ReconciliationShardAssignment(redis=redis_mock)
+        """Without a member id (the worker's id) a unique fallback id is generated"""
+        a = ReconciliationShardAssignment(redis=redis_mock)
+        b = ReconciliationShardAssignment(redis=redis_mock)
         assert a.instance_id.startswith("reconciliation-")
         assert a.instance_id != b.instance_id
+        assert ReconciliationShardAssignment(redis=redis_mock, member_id="reconciliation-0@h").instance_id == \
+            "reconciliation-0@h"
 
     @pytest.mark.asyncio
     async def test_custom_shard_count(self, redis_mock, mock_instance):

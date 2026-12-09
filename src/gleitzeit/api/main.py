@@ -16,7 +16,6 @@ from fastapi import FastAPI, Depends, Request
 import redis.asyncio as aioredis
 
 from ..core.sharding import default_sharding
-from ..core.instance import initialize_instance
 from ..core.api_token import ensure_token
 from .token_auth import require_token, set_api_token
 from .. import __version__
@@ -64,13 +63,6 @@ async def lifespan(app: FastAPI):
     app.state.redis = _worker_redis
     logger.info(f"Using Redis connection from worker: {type(app.state.redis)}")
 
-    # Initialize instance from environment variables if set
-    instance_name = os.environ.get('GLEITZEIT_INSTANCE_NAME')
-    instance_role = os.environ.get('GLEITZEIT_INSTANCE_ROLE', 'standalone')
-    if instance_name:
-        initialize_instance(instance_name, instance_role)
-        logger.info(f"Initialized instance: {instance_name} with role {instance_role}")
-
     # Store sharding config
     app.state.sharding = default_sharding
 
@@ -82,39 +74,12 @@ async def lifespan(app: FastAPI):
     app.state.broadcaster = broadcaster
     logger.info("Event broadcaster initialized for WebSocket support")
 
-    # Register Docker service if in Docker environment and service registry is enabled
-    service_type = os.environ.get('SERVICE_TYPE')
-    if service_type:
-        # Check if service registry is enabled in config
-        registry_config = _worker_config.get('service_registry', {})
-        if registry_config.get('enabled', True):  # Default to enabled for backward compatibility
-            try:
-                from ..core.config_manager import ConfigurationManager
-                config_manager = ConfigurationManager(os.environ.get('GLEITZEIT_CONFIG', 'gleitzeit.yaml'), {})
-                service_redis_url = config_manager.get_redis_url()
-
-                from ..core.docker_service_registry import register_service
-                await register_service(service_type, service_redis_url)
-                logger.info(f"Registered {service_type} service in Redis registry")
-            except Exception as e:
-                logger.warning(f"Failed to register Docker service: {e}")
-        else:
-            logger.info("Service registry disabled in configuration")
-
     logger.info("API server initialized successfully")
 
     yield
 
     # Cleanup
     logger.info("Shutting down Gleitzeit API server")
-
-    # Unregister Docker service if in Docker environment
-    # This is legacy code for Docker-based deployments
-    service_type = os.environ.get('SERVICE_TYPE')
-    if service_type:
-        # TODO: This Docker service registry code should be removed or updated
-        # to use the worker's Redis connection directly
-        pass
 
     # Stop event broadcaster
     if hasattr(app.state, 'broadcaster'):
@@ -166,7 +131,6 @@ async def redoc_docs():
 
 # Import and include routers
 from .routes import workflows, tasks, system, health, websocket, metrics, workers, files
-from .discovery import router as discovery_router
 
 # Everything needs the token, except the health probes (/health, /health/ready,
 # /health/live - the detailed ones check it themselves) and the WebSocket, which
@@ -177,7 +141,6 @@ app.include_router(tasks.router, prefix="/tasks", tags=["tasks"], dependencies=_
 app.include_router(system.router, prefix="/system", tags=["system"], dependencies=_auth)
 app.include_router(health.router, prefix="/health", tags=["health"])
 app.include_router(websocket.router, tags=["websocket"])
-app.include_router(discovery_router, tags=["discovery"], dependencies=_auth)
 app.include_router(metrics.router, tags=["metrics"], dependencies=_auth)
 app.include_router(workers.router, prefix="/workers", tags=["workers"], dependencies=_auth)
 app.include_router(files.router, tags=["files"], dependencies=_auth)

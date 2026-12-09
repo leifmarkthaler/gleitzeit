@@ -154,3 +154,35 @@ def test_force_uses_sigkill(monkeypatch):
 
     assert worker.wait(timeout=5) == -signal.SIGKILL
     assert report.ok
+
+
+# --------------------------------------------------------------------------- the old registry (0.5.6)
+
+def test_the_old_instance_registry_is_removed_once_and_nothing_else():
+    import asyncio
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL, TEST_DB
+    from gleitzeit.core.local_services import LEGACY_REMOVED_FLAG, remove_legacy_registry
+
+    async def go():
+        r = aioredis.from_url(f"{REDIS_URL}/{TEST_DB}")
+        try:
+            await r.delete(LEGACY_REMOVED_FLAG)
+            await r.sadd("instance:registry", "gleitzei-1", "gleitzei-2")
+            await r.hset("instance:gleitzei-1:info", "name", "x")
+            await r.hset("machine:m1:info", "hostname", "h")
+            await r.sadd("datacenter:default:machines", "m1")
+            await r.sadd("service:registry:api", "gleitzei-1")             # the old per-type set
+            await r.hset("service:registry:redis-monitor", "pid", "1")     # still used: stays
+            await r.set("{shard:0}:instance:keep-me", "1")                 # a name that only looks alike
+            first = await remove_legacy_registry(r)
+            second = await remove_legacy_registry(r)
+            left = sorted(k.decode() for k in await r.keys("*") if k != LEGACY_REMOVED_FLAG.encode()
+                          and (b"instance" in k or b"registry" in k or b"machine" in k or b"datacenter" in k))
+            await r.delete("service:registry:redis-monitor", "{shard:0}:instance:keep-me", LEGACY_REMOVED_FLAG)
+            return first, second, left
+        finally:
+            await r.aclose()
+    first, second, left = asyncio.run(go())
+    assert first == 5 and second == 0
+    assert left == ["service:registry:redis-monitor", "{shard:0}:instance:keep-me"]

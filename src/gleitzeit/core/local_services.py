@@ -247,3 +247,33 @@ def clean_local_registry(redis_url: str) -> int:
         if pid and not _alive([pid]):
             deleted += client.delete(key)
     return deleted
+
+
+# The old instance/machine registry (removed in 0.5.6 - core/instance.py,
+# core/process_manager.py): its keys, written at every `serve` start and never
+# removed. Exact patterns - nothing else uses these names.
+LEGACY_REGISTRY_PATTERNS = (
+    "instance:registry", "instance:*:info", "instance:*:process:*",
+    "machine:registry", "machine:*:info", "machine:*:instances", "machine:*:ports",
+    "datacenter:*:machines", "rack:*:machines",
+    "port:allocated:*", "port:instance:*", "service:ownership:*",
+)
+LEGACY_REMOVED_FLAG = "gleitzeit:legacy_registry_removed"
+
+
+async def remove_legacy_registry(client) -> int:
+    """Delete the old registry's keys once (a flag marks it done). The
+    `service:registry:*` hashes stay - the Redis monitor and the Loki exporter
+    still keep theirs; only the old registry's sets of that name go."""
+    if await client.exists(LEGACY_REMOVED_FLAG):
+        return 0
+    removed = 0
+    for pattern in LEGACY_REGISTRY_PATTERNS:
+        keys = [k async for k in client.scan_iter(match=pattern, count=1000)]
+        if keys:
+            removed += await client.delete(*keys)
+    async for key in client.scan_iter(match="service:registry:*", count=1000):
+        if (await client.type(key)) in (b"set", "set"):          # the old per-type sets
+            removed += await client.delete(key)
+    await client.set(LEGACY_REMOVED_FLAG, "0.5.6")
+    return removed

@@ -242,13 +242,6 @@ class AsyncProcessManager:
         if 'REDIS_CLUSTER_NODES' not in process_env:
             process_env['REDIS_CLUSTER_NODES'] = 'localhost:6379'
 
-        # Pass instance ID to worker processes
-        from .instance import get_current_instance
-        current_instance = get_current_instance()
-        if current_instance:
-            process_env['GLEITZEIT_INSTANCE_ID'] = current_instance.instance_id
-            logger.debug(f"Passing instance ID to worker: {current_instance.instance_id}")
-
         # Create process with asyncio
         # Only use PIPEs if file logging is enabled, otherwise redirect to DEVNULL
         # to prevent pipe buffer deadlock when no drain tasks are created
@@ -550,8 +543,6 @@ class AsyncServiceManager:
         self.redis_client = None
         self._init_redis()
 
-        # Initialize SmartProcessManager for service registry
-        self.smart_manager = None
         self.existing_services = {}
 
         # process name -> (effective worker config, instance index), used for restarts
@@ -566,71 +557,27 @@ class AsyncServiceManager:
             logger.warning(f"Failed to connect to Redis: {e}")
             self.redis_client = None
 
-    def _is_port_in_use(self, port: int, host: str = '0.0.0.0') -> bool:
-        """Check if a port is already in use"""
-        import socket as sock_module
+    async def _check_redis_and_running_workers(self):
+        """At start: the sharding configuration (shared by every machine), the
+        leftovers of the old instance/machine registry (removed once - 0.5.6),
+        and workers of this host already running."""
+        import redis.asyncio as aioredis
+        from .local_services import remove_legacy_registry
+        client = aioredis.from_url(self.redis_url, decode_responses=False)
         try:
-            with sock_module.socket(sock_module.AF_INET, sock_module.SOCK_STREAM) as s:
-                s.setsockopt(sock_module.SOL_SOCKET, sock_module.SO_REUSEADDR, 1)
-                s.bind((host, port))
-                return False
-        except OSError:
-            return True
-
-    def _get_network_hostname(self, bind_host: str) -> str:
-        """Get network-accessible hostname for service registration"""
-        # If explicitly binding to localhost/127.0.0.1, use that
-        if bind_host in ['127.0.0.1', 'localhost']:
-            return bind_host
-
-        # If binding to 0.0.0.0, determine the best network address
-        if bind_host == '0.0.0.0':
+            await validate_sharding_config(client)
+            logger.info("✅ Sharding configuration validated")
             try:
-                # Try to get the hostname that other machines can use to reach us
-                hostname = socket.gethostname()
-                # Verify it resolves to a real IP
-                socket.gethostbyname(hostname)
-                return hostname
-            except (socket.gaierror, OSError):
-                try:
-                    # Fallback: get local IP by connecting to a remote address
-                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                        s.connect(('8.8.8.8', 80))
-                        local_ip = s.getsockname()[0]
-                        return local_ip
-                except OSError:
-                    # Final fallback
-                    return 'localhost'
-
-        # For any other specific IP, use as-is
-        return bind_host
-
-    async def _init_smart_manager(self):
-        """Initialize SmartProcessManager for service registry"""
-        from .process_manager import SmartProcessManager
-        from .instance import initialize_instance, get_current_instance
-
-        try:
-            # Initialize instance if not already done
-            if not get_current_instance():
-                initialize_instance(
-                    instance_name="gleitzeit-native",
-                    role="standalone",
-                    port_offset=0
-                )
-                logger.info("Initialized instance identity for service registry")
-
-            self.smart_manager = SmartProcessManager(config=self.config, redis_url=self.redis_url)
-            await self.smart_manager.initialize()
-
-            self.existing_services = await self._find_running_local_workers()
-            for name, info in self.existing_services.items():
-                logger.info(f"  - already running: {name} (PID {info.get('pid')})")
-        except Exception as e:
-            import traceback
-            logger.warning(f"Failed to initialize SmartProcessManager: {e}")
-            logger.warning(f"Traceback: {traceback.format_exc()}")
-            self.smart_manager = None
+                removed = await remove_legacy_registry(client)
+                if removed:
+                    logger.info(f"Removed {removed} key(s) of the old instance/machine registry")
+            except Exception as e:                      # housekeeping - never blocks a start
+                logger.warning(f"Could not remove the old instance registry: {e}")
+        finally:
+            await client.aclose()
+        self.existing_services = await self._find_running_local_workers()
+        for name, info in self.existing_services.items():
+            logger.info(f"  - already running: {name} (PID {info.get('pid')})")
 
     async def _find_running_local_workers(self) -> Dict[str, Dict[str, Any]]:
         """Return workers registered in Redis that are live Gleitzeit processes on this host.
@@ -800,15 +747,6 @@ class AsyncServiceManager:
             process_name, command, env=env
         )
 
-        # Register in service registry
-        if result and self.smart_manager:
-            await self.smart_manager.register_service(process_name, {
-                "pid": str(result.pid),
-                "worker_type": worker_type,
-                "worker_id": worker_id,
-                "started_at": datetime.now().isoformat(),
-                "mode": "native"
-            })
 
         return result
 
@@ -849,16 +787,6 @@ class AsyncServiceManager:
             port=None  # Loki exporter doesn't need a port
         )
 
-        # Register in service registry
-        if result and self.smart_manager:
-            await self.smart_manager.register_service("loki_exporter", {
-                "pid": str(result.pid),
-                "worker_type": "loki_exporter",
-                "worker_id": "loki_exporter",
-                "started_at": datetime.now().isoformat(),
-                "mode": "native"
-            })
-
     async def start_redis_monitor(self, monitor_config: dict):
         """Start the Redis monitor worker as a standalone process"""
         redis_url = self.redis_url       # the Redis serve uses (--redis-url / REDIS_URL)
@@ -879,16 +807,6 @@ class AsyncServiceManager:
             command=command,
             port=None  # Redis monitor doesn't need a port
         )
-
-        # Register in service registry
-        if result and self.smart_manager:
-            await self.smart_manager.register_service("redis_monitor", {
-                "pid": str(result.pid),
-                "worker_type": "redis_monitor",
-                "worker_id": "redis_monitor",
-                "started_at": datetime.now().isoformat(),
-                "mode": "native"
-            })
 
     def _apply_overrides(self, worker_config: dict, cli_overrides: dict) -> Optional[dict]:
         """
@@ -1003,13 +921,10 @@ class AsyncServiceManager:
 
         This simplified version treats API, UI, and processing workers uniformly!
         """
-        # Initialize SmartProcessManager for service registry
-        await self._init_smart_manager()
-
-        # Validate sharding configuration consistency across instances
+        # The sharding configuration (consistent across machines), the old
+        # registry's leftovers, workers already running here
         try:
-            await validate_sharding_config(self.smart_manager.redis)
-            logger.info("✅ Sharding configuration validated")
+            await self._check_redis_and_running_workers()
         except ShardingConfigurationError as e:
             logger.error(f"❌ {e}")
             raise SystemExit(1)
@@ -1079,21 +994,8 @@ class AsyncServiceManager:
         return result
 
     async def stop_all(self, timeout: float = 10.0):
-        """Stop all services we started and remove them from the service registry"""
-        # Collect names BEFORE stopping: stop_process removes entries from `processes`.
-        started_services = [
-            name for name, info in self.process_manager.processes.items()
-            if info.process is not None
-        ]
-
+        """Stop all services we started (workers leave the worker registry themselves)."""
         await self.process_manager.stop_all(timeout=timeout)
-
-        if self.smart_manager:
-            for service_name in started_services:
-                try:
-                    await self.smart_manager.unregister_service(service_name)
-                except Exception as e:
-                    logger.warning(f"Failed to unregister {service_name}: {e}")
 
     def kill_all_now(self):
         """Immediately SIGKILL all managed process groups (second Ctrl+C)."""
