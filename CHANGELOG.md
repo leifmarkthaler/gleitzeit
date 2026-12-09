@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.5.6 (2026-12-09)
+
+A cleanup release: what an earlier scalable-infrastructure plan left behind
+is gone, system management has one registry and one heartbeat, and a task's
+process no longer outlives its worker.
 
 - **Removed: the leftovers of an earlier scalable-infrastructure plan** - a
   machine / instance registry nothing read (`core/instance.py`, `core/ports.py`,
