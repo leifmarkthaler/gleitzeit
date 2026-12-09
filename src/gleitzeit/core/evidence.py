@@ -182,8 +182,44 @@ if (redis.call('HGET', KEYS[1], 'evidence_seal') or '') ~= ARGV[2] then return -
 redis.call('RPUSH', KEYS[2], ARGV[5])
 redis.call('HSET', KEYS[1], 'evidence_seal', ARGV[4], 'evidence_version', ARGV[3], 'sealed_at', ARGV[6],
            'sealed_generation', ARGV[1], 'evidence_state', 'sealed')
+if ARGV[9] == '1' then
+  redis.call('XADD', KEYS[3], '*', 'workflow_id', ARGV[8], 'seal_version', ARGV[3])
+end
 return 1
 """
+
+# KEYS: the run's state. ARGV: version. The seal anchored: only if it is still
+# the latest and not checked since (verified / mismatch are later states).
+_MARK_ANCHORED = """
+if redis.call('HGET', KEYS[1], 'evidence_version') == ARGV[1] and
+   redis.call('HGET', KEYS[1], 'evidence_state') == 'sealed' then
+  redis.call('HSET', KEYS[1], 'evidence_state', 'anchored', 'anchored_at', ARGV[2])
+  return 1
+end
+return 0
+"""
+
+
+def seal_bytes(obj: Dict[str, Any]) -> bytes:
+    """A seal object as it is anchored: canonical (JCS) - the same bytes whoever writes it."""
+    return canonical.jcs(obj)
+
+
+async def anchor(redis, archive, workflow_id: str, version: int) -> str:
+    """Write seal `version` to the archive, read it back, mark the run
+    `anchored`. "anchored", "gone" (the run left Redis - archiving anchors its
+    seals) or "stale" (a later seal exists - it gets its own entry)."""
+    raw = await redis.lindex(seals_key(workflow_id), version - 1)
+    if raw is None:
+        return "gone"
+    obj = json.loads(raw)
+    data = seal_bytes(obj)
+    await archive.put_seal(workflow_id, version, data)
+    if await archive.get_seal(workflow_id, version) != data:
+        raise RuntimeError(f"seal {version} of {workflow_id}: the archive's copy does not read back")
+    marked = await redis.eval(_MARK_ANCHORED, 1, _state_key(workflow_id), str(version),
+                              datetime.utcnow().isoformat())
+    return "anchored" if marked else "stale"
 
 
 async def _settled(redis, workflow_id: str) -> bool:
@@ -223,9 +259,12 @@ async def seal(redis, workflow_id: str, retrospective: bool = False, archive=Non
     digest = seal_hash(envelope)
     obj = {"envelope": envelope, "seal": digest, "leaves": leaves,
            "sealed_by": {"gleitzeit": __version__, "python": platform.python_version()}}
-    outcome = await redis.eval(_COMMIT_SEAL, 2, _state_key(workflow_id), seals_key(workflow_id),
+    from .commits import backup_enabled, outbox_key
+    outcome = await redis.eval(_COMMIT_SEAL, 3, _state_key(workflow_id), seals_key(workflow_id),
+                               outbox_key(workflow_id),
                                generation, previous, str(version), digest, json.dumps(obj), sealed_at,
-                               ",".join(sorted(WORKFLOW_FINAL)))
+                               ",".join(sorted(WORKFLOW_FINAL)), workflow_id,
+                               "1" if backup_enabled() else "0")
     names = {1: "sealed", 0: "already", -1: "not_settled", -2: "resumed", -3: "raced"}
     result = {"outcome": names.get(int(outcome), str(outcome))}
     if int(outcome) == 1:

@@ -223,6 +223,10 @@ def graph_object(address: str) -> str:
     return f"objects/{algo}/{hexdigest[:2]}/{hexdigest[2:]}"
 
 
+def seal_object(workflow_id: str, version: int) -> str:
+    return f"seals/{workflow_id}/{version}.json"
+
+
 def ref_object(workflow_id: str) -> str:
     """A run's ref: its HEAD commit - an external copy of the chain head."""
     return f"refs/runs/{workflow_id}.json"
@@ -256,6 +260,19 @@ class Archive:
 
     async def get_object(self, address: str) -> Optional[bytes]:
         return await self.store.get(graph_object(address))
+
+    async def put_seal(self, workflow_id: str, version: int, data: bytes) -> None:
+        """A run's evidence seal (core/evidence.py), written once: the same seal
+        again is a no-op, another one under its address is refused."""
+        key = seal_object(workflow_id, version)
+        existing = await self.store.get(key)
+        if existing is None:
+            await self.store.put(key, data)
+        elif existing != data:
+            raise ValueError(f"seal {version} of {workflow_id} is in the archive already - with other content")
+
+    async def get_seal(self, workflow_id: str, version: int) -> Optional[bytes]:
+        return await self.store.get(seal_object(workflow_id, version))
 
     async def get_ref(self, workflow_id: str) -> Optional[Dict[str, Any]]:
         data = await self.store.get(ref_object(workflow_id))
@@ -613,6 +630,9 @@ async def archive_run(redis, archive: Archive, workflow_id: str) -> Dict[str, An
         await archive.put_ref(workflow_id, graph["commits"][-1], len(graph["commits"]) - 1, redis=redis)
     for task in manifest["tasks"]:
         await archive.put_task_index(task["task_id"], workflow_id)
+    from .evidence import seal_bytes
+    for obj in manifest.get("seals") or []:              # anchored, if the backup had not yet
+        await archive.put_seal(workflow_id, obj["envelope"]["version"], seal_bytes(obj))
     await archive.put_run(manifest)
     if (await archive.get_run(workflow_id) or {}).get("workflow_id") != workflow_id:
         raise RuntimeError(f"archived manifest of {workflow_id} could not be read back")

@@ -92,7 +92,8 @@ async def test_archive_run_writes_manifest_and_blobs_then_clears_redis(r, archiv
 
     # nothing of the run is left in Redis: the unrelated key stays, and the
     # run is now listed as archived (shared index keys with its summary)
-    keys = sorted(k.decode() for k in await r.keys("*"))
+    # the shared backup queue (a seal of the run went through it - core/evidence.py) is not the run's
+    keys = sorted(k.decode() for k in await r.keys("*") if not k.decode().endswith(":objects:outbox"))
     assert not [k for k in keys if wf in k]
     assert set(keys) == {"unrelated", "{shard:0}:archive:counts",
                          f"{{shard:{sh.get_shard(wf)}}}:archive:runs",

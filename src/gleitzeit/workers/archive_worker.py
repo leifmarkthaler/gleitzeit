@@ -160,6 +160,11 @@ class ArchiveWorker(BaseWorker):
 
     async def _backup_entry(self, archive, key, entry_id, fields) -> None:
         text = lambda v: v.decode() if isinstance(v, bytes) else str(v)
+        if b"seal_version" in fields:                      # an evidence seal (core/evidence.py)
+            from ..core.evidence import anchor
+            await anchor(self.redis, archive, text(fields.get(b"workflow_id")), int(text(fields[b"seal_version"])))
+            await self.redis.xack(key, commits.OUTBOX_GROUP, entry_id)
+            return
         workflow_id, address = text(fields.get(b"workflow_id")), text(fields.get(b"commit"))
         await backup_commit(self.redis, archive, workflow_id, address, int(text(fields.get(b"version", b"0"))))
         await self.redis.xack(key, commits.OUTBOX_GROUP, entry_id)

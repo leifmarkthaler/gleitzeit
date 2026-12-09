@@ -62,7 +62,8 @@ async def _state(r, wf):
 async def _wait_sealed(r, wf, version=1, timeout=90):
     for _ in range(timeout * 4):
         st = await _state(r, wf)
-        if st.get("evidence_state") == "sealed" and int(st.get("evidence_version") or 0) >= version:
+        if st.get("evidence_state") in ("sealed", "anchored", "verified") and \
+                int(st.get("evidence_version") or 0) >= version:          # anchoring follows within ms
             return st
         await asyncio.sleep(0.25)
     raise AssertionError(f"{wf} not sealed (v{version}): {await _state(r, wf)}")
@@ -172,3 +173,38 @@ def test_a_resumed_run_gets_a_second_seal_naming_the_first():
     assert s2["envelope"]["previous"] == s1["seal"] and s2["envelope"]["version"] == 2
     assert s2["envelope"]["finish_generation"] > s1["envelope"]["finish_generation"]
     assert s1["envelope"]["evidence_root"] != s2["envelope"]["evidence_root"]
+
+
+async def _wait_state(r, wf, state, timeout=90):
+    for _ in range(timeout * 4):
+        st = await _state(r, wf)
+        if st.get("evidence_state") == state:
+            return st
+        await asyncio.sleep(0.25)
+    raise AssertionError(f"{wf} never {state}: {await _state(r, wf)}")
+
+
+def test_a_seal_is_anchored_in_the_archive_and_read_back():
+    async def go():
+        from gleitzeit.core import evidence
+        from gleitzeit.core.archive import archive_now, get_archive
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow({"name": "evidence-anchor", "tasks": [py("a", "result = 1")]})).workflow_id
+            assert (await finish(c, wf))[0] == "completed"
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            st = await _wait_state(r, wf, "anchored")                 # sealed first, then anchored
+            [obj] = await evidence.seals(r, wf)
+            archive = get_archive()
+            copy = await archive.get_seal(wf, 1)
+            with pytest.raises(ValueError, match="other content"):        # write once
+                await archive.put_seal(wf, 1, evidence.seal_bytes({**obj, "seal": "sha256:forged"}))
+            done = await archive_now(r, archive, [wf])                   # archiving keeps the anchor
+            manifest = await archive.get_run(wf)
+            return st, obj, copy, done, manifest
+        finally:
+            await r.aclose()
+    st, obj, copy, done, manifest = asyncio.run(go())
+    from gleitzeit.core import evidence
+    assert st["anchored_at"] and copy == evidence.seal_bytes(obj)
+    assert done["archived"] and manifest["seals"][0]["seal"] == obj["seal"]
