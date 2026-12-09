@@ -76,7 +76,17 @@ async def test_result_from_the_definition_and_the_report():
     assert report["definition"]["address"].startswith("sha256:")
     assert md.startswith("# rep\n") and "## Result" in md and '"total": 45' in md
     async with GleitzeitClient(API_URL) as c:                          # computed: the same again
-        assert await c.get_workflow_report(wf) == report
+        again = await c.get_workflow_report(wf)
+
+    # - except what finishing goes on doing in the background: the seal is made
+    # and anchored, the history backed up (an intermittent failure in the 0.5.6
+    # release check: "pending" in one report, "anchored" in the next)
+    def settled(r):
+        return {k: v for k, v in r.items() if k != "evidence"} | {
+            "history": {k: v for k, v in r["history"].items() if k != "backup"}}
+    assert settled(again) == settled(report)
+    for r in (report, again):
+        assert r["evidence"]["state"] in ("pending", "sealed", "anchored", "verified")
 
 
 @pytest.mark.api
