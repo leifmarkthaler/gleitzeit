@@ -59,7 +59,8 @@ client = GleitzeitClient(
 
 Use it as `async with GleitzeitClient() as client:` - it connects and closes
 the connection pool itself (or call `await client.connect()` /
-`await client.close()`).
+`await client.close()`; `await client.ensure_connected()` connects only if it
+is not connected yet).
 
 The API token is taken from `api_key=`, else `$GLEITZEIT_API_TOKEN`,
 `auth.token` in `gleitzeit.yaml` or `~/.gleitzeit/api_token` - on the machine
@@ -135,7 +136,7 @@ methods also accept `workflow_id=` (unused by the server).
 
 | Method | Does |
 |---|---|
-| `retry_workflow(workflow_id)` | resumes a failed run in place: its failed tasks run again, then what they blocked; completed tasks are kept (`retry_failed_tasks` is the same) |
+| `retry_workflow(workflow_id)` | resumes a failed run in place: its failed tasks run again, then what they blocked; completed tasks are kept. `retry_failed_tasks(workflow_id)` is the same |
 | `retry_task(task_id)` | runs one failed task again (its run resumes; what it blocked follows once it succeeds) |
 | `replay_workflow(workflow_id, from_task=None, workflow=None, version=None, reuse_items=False)` | a finished run again as a new linked run - from a task (by name) onwards, with a corrected definition, or from a version of its history (`version=N` or `"head"`); only what receives a different input runs again ([replay](features/replay.md)). Answers the groups `rerun`, `check`, `reused`. Returns `{"workflow_id": <new run>, "rerun": [...], "reused": [...], ...}` |
 | `replay_task(task_id, params=None)` | one task again as a new one-task run, with the input it had (`params` changes parts) |
@@ -227,6 +228,7 @@ background and returns the `asyncio.Task`; `await` it to wait for the end.
 | `monitor_all_workflows(on_workflow_start=None, on_workflow_complete=None, on_task_event=None, duration=None)` | every event of every run for `duration` seconds; returns counts |
 | `get_workflow_events_history(workflow_id, event_types=None, limit=100)` | a run's stored events, newest first (over HTTP, also for archived runs); `event_types=["task:completed"]` also matches the `task_completed` entries made from a task's state |
 | `get_connection_stats()` | WebSocket connect time and ping latency |
+| `unsubscribe(websocket, workflow_ids=None, task_ids=None)` | on a WebSocket you opened yourself (`/ws/events`): **replaces** its filters with these ids - despite its name, it subscribes to them; answers `{"type": "subscription_updated", "filters": [...]}` |
 
 ```python
 async for event in client.stream_workflow_events(workflow_ids=[workflow_id]):

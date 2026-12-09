@@ -464,7 +464,11 @@ async def seal_backlog(redis, limit: int = 50, min_age_s: float = 120, archive=N
                 logger.error(f"Evidence of {wf}: seal {following} is in the archive but not in Redis - "
                              f"not sealed again")
                 continue
-            result = await seal(redis, wf, retrospective=True, archive=archive)
+            try:                    # one run that cannot be sealed must not hold up the others
+                result = await seal(redis, wf, retrospective=True, archive=archive)
+            except Exception as e:
+                logger.error(f"Sealing {wf} retrospectively failed (tried again later): {e}", exc_info=True)
+                continue
             if result["outcome"] == "sealed":
                 sealed += 1
     return sealed

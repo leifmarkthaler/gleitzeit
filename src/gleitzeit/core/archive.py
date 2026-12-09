@@ -480,9 +480,10 @@ def _text(v) -> str:
 async def _definition(redis, workflow_id: str) -> Dict[str, Any]:
     raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
     try:
-        return json.loads(raw) if raw else {}
+        value = json.loads(raw) if raw else {}
     except ValueError:
         return {}
+    return value if isinstance(value, dict) else {}       # `null`: a run cancelled before it was stored
 
 
 async def _graph_tasks(redis, workflow_id: str) -> List[Dict[str, Any]]:

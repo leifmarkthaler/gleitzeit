@@ -267,6 +267,14 @@ class DependencyWorker(BaseWorker):
             )
             return  # Don't process further
 
+        # Ended before it started (cancelled while being validated - a validation
+        # failure then carries no definition), or a message without one: never
+        # started - it would store a `null` definition for a run with no tasks
+        if workflow_status in TERMINAL_WORKFLOW_STATUSES or not data.get('workflow'):
+            logger.info(f"Workflow {workflow_id} not started: "
+                        f"{workflow_status or 'no definition in the message'}")
+            return
+
         # Emit workflow started event for successful validation
         await self.event_store.store_event(
             event_type=EventType.WORKFLOW_STARTED,

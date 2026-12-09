@@ -148,9 +148,13 @@ only those; `{"action": "ping"}` is answered with `pong`. Messages look like
 
 ## Discovery
 
-`/discovery/services/{service_type}` (`?nearest_only=`), `/discovery/machines`
-(`?datacenter=&rack=&zone=`), `/discovery/topology`,
-`/discovery/health/{service_type}` and `/discovery/instance/current` report the
-machine and instance registry. They are informational - nothing in Gleitzeit
-depends on them - and need the token. `/discovery/instance/current` answers
-only when the API was started with `GLEITZEIT_INSTANCE_NAME` set.
+The machine and instance registry. Informational - nothing in Gleitzeit
+depends on them; they need the token.
+
+| Endpoint | |
+|---|---|
+| `GET /discovery/services/{service_type}` | The instances of a service type (`?nearest_only=true`: the nearest). |
+| `GET /discovery/machines` | The registered machines (`?datacenter=&rack=&zone=`). |
+| `GET /discovery/topology` | Machines and instances by datacenter and rack. |
+| `GET /discovery/health/{service_type}` | The health of a service type's instances. |
+| `GET /discovery/instance/current` | This API's instance - only when it was started with `GLEITZEIT_INSTANCE_NAME` set. |

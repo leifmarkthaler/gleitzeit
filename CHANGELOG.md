@@ -48,6 +48,20 @@ provenance and research data - W3C PROV and Workflow Run RO-Crate.
   it redirected to the login page -, the API's `/docs` and `/redoc`) and the
   UI's navigation; the README. Also as ICO and PNG (`/favicon.ico`,
   `/apple-touch-icon.png`): Safari shows no SVG icons.
+- **Fixed:** a run cancelled while it was being validated got `null` stored as
+  its definition (the dependency worker started a run that had ended) - its
+  sealing and archiving failed, and the retrospective sealer stopped at it,
+  leaving the runs after it unsealed. Such a run is no longer started; a
+  stored `null` is read as no definition; one run that cannot be sealed no
+  longer holds up the others.
+- **Every entry point tested and documented** (`tests/test_surface.py`): each
+  public client method is called by a test and in docs/CLIENT_GUIDE.md, each
+  CLI command invoked by a test and in docs/cli.md with its options, each API
+  route in docs/api.md - from the code, so a gap fails when it is made. New
+  tests for what had none: `archive_workflow(s)`, `diff_task`,
+  `cancel_workflows_batch`, `retry_failed_tasks`, `unsubscribe`,
+  `ensure_connected`, `gleitzeit prov validate`, `export --profile redacted`
+  / `--validate`, `worker list`, `token`, `process machines`.
 
 ## 0.5.4 (2026-12-09)
 
