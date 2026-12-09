@@ -623,6 +623,8 @@ async def system_storage(redis: aioredis.Redis = Depends(get_redis)):
          "runs": {"in_redis": live, "archived": archived},
          "keep_in_redis_days": settings.get("keep_in_redis_days"),
          "keep_in_archive_days": settings.get("keep_in_archive_days"),
+         "keep_task_summaries_days": settings.get("keep_task_summaries_days"),
+         "keep_run_summaries_days": settings.get("keep_run_summaries_days"),
          "interval_seconds": settings.get("interval_seconds")}
     try:
         a["backup"] = await backup_lag(redis)

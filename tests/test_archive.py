@@ -96,7 +96,9 @@ async def test_archive_run_writes_manifest_and_blobs_then_clears_redis(r, archiv
     assert not [k for k in keys if wf in k]
     assert set(keys) == {"unrelated", "{shard:0}:archive:counts",
                          f"{{shard:{sh.get_shard(wf)}}}:archive:runs",
-                         f"{{shard:{sh.get_shard(wf)}}}:archive:summaries"}
+                         f"{{shard:{sh.get_shard(wf)}}}:archive:summaries",
+                         f"{{shard:{sh.get_shard(wf)}}}:archive:listed",          # its lifetime in Redis
+                         f"{{shard:{sh.get_shard(wf)}}}:archive:task_summaries"}
 
 
 async def test_blob_falls_back_to_the_archive(r, archive, monkeypatch):

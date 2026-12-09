@@ -315,6 +315,9 @@ archive:
     completed: 7
     failed: 30                     # failed and cancelled runs
   keep_in_archive_days: 0          # 0 = keep forever
+  keep_task_summaries_days: 30     # archived runs' per-task summaries in Redis (task/file lists),
+                                   #   then read from the archive; 0 = forever
+  keep_run_summaries_days: 365     # archived runs listed (run lists) this long, then readable by id only
   keep_stream_entries_days: 1      # fully processed work-stream entries
   interval_seconds: 60
 

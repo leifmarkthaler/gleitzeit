@@ -26,7 +26,7 @@ from .base import BaseWorker, WorkerConfig
 from ..core import commits
 from ..core.archive import (archive_now, archive_settings, backup_commit, collect_garbage, get_archive,
                             index_finished_runs, runs_due)
-from ..core.run_index import backfill_archived, backfill_live
+from ..core.run_index import backfill_archived, backfill_live, index_summaries, trim_summaries
 from ..core.sharding import default_sharding
 
 logger = logging.getLogger(__name__)
@@ -107,7 +107,8 @@ class ArchiveWorker(BaseWorker):
                 logger.info(f"Indexed {indexed} finished run(s) from before the finished index")
             listed = await backfill_live(self.redis)
             if archive is not None:
-                listed += await backfill_archived(self.redis, archive)
+                listed += await backfill_archived(self.redis, archive, self.settings["keep_run_summaries_days"])
+            await index_summaries(self.redis)
             if listed:
                 logger.info(f"Indexed {listed} run(s) for listing")
             checking = asyncio.create_task(self._backfill_checks())   # in the background, alongside the rounds
@@ -169,6 +170,12 @@ class ArchiveWorker(BaseWorker):
         if archive is not None:
             due = await runs_due(self.redis, self.settings, now)
             archived = len((await archive_now(self.redis, archive, due, owner=self.config.worker_id))["archived"])
+
+        bounded = await trim_summaries(self.redis, self.settings["keep_task_summaries_days"],
+                                       self.settings["keep_run_summaries_days"], now)
+        if bounded["tasks_dropped"] or bounded["unlisted"]:
+            logger.info(f"Archived runs' summaries: {bounded['tasks_dropped']} without their tasks now, "
+                        f"{bounded['unlisted']} no longer listed")
 
         trimmed = 0
         cutoff_ms = int((now - self.stream_days * 86400) * 1000)

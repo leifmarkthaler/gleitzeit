@@ -138,9 +138,28 @@ archive:
     completed: 7
     failed: 30                     # failed and cancelled runs
   keep_in_archive_days: 0          # 0 = keep forever
+  keep_task_summaries_days: 30     # 0 = keep forever
+  keep_run_summaries_days: 365     # 0 = keep forever
   keep_stream_entries_days: 1
   interval_seconds: 60
 ```
+
+### What an archived run keeps in Redis
+
+For lists and metrics an archived run leaves a summary in Redis: the run
+(name, status, times, labels, checks - about 400 bytes) and, per task, its id,
+key, type, status and times (about 230 bytes each; for the task, file and
+agent lists). Both have a lifetime, so Redis does not grow with the archive:
+
+- after `keep_task_summaries_days` the per-task part is dropped - the task
+  counts stay; the task and file lists then read the run's tasks from its
+  manifest in the archive (slower, rarely reached: the lists page newest
+  first);
+- after `keep_run_summaries_days` the summary is dropped - the run is no
+  longer in run lists but stays readable by its id (API, UI, replay); the
+  metrics' counts of archived runs and tasks keep it.
+
+Each pass of the ArchiveWorker does this (`core/run_index.trim_summaries`).
 
 With `enabled: false` finished runs stay in Redis forever (the streams are still
 trimmed).

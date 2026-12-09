@@ -160,3 +160,66 @@ def test_an_archive_summary_keeps_what_finds_agents():
     assert (tasks["chat"]["method"], tasks["chat"]["model"], tasks["chat"]["type"]) == ("ollama/chat", "qwen", "ollama")
     assert tasks["code"]["method"] == "python/execute" and "model" not in tasks["code"]
     assert (tasks["ask"]["method"], tasks["ask"]["program"], tasks["ask"]["type"]) == ("shell/exec", "claude", "shell")
+
+
+async def test_archived_runs_keep_a_bounded_summary_in_redis(r, monkeypatch):
+    """After keep_task_summaries_days the per-task part leaves Redis (lists
+    read it from the archive), after keep_run_summaries_days the summary -
+    the run is no longer listed; the counts stay."""
+    import time
+    from gleitzeit.core import archive as A
+    wf = await archived(r, 1, "failed")
+    shard = sh.get_shard(wf)
+    before = await RI.counts(r)
+    day = 86400
+
+    assert await RI.trim_summaries(r, 30, 365, now=time.time() + 29 * day) == {"tasks_dropped": 0, "unlisted": 0}
+    assert await RI.trim_summaries(r, 30, 365, now=time.time() + 31 * day) == {"tasks_dropped": 1, "unlisted": 0}
+    summary = json.loads(await r.hget(RI.summaries_key(shard), wf))
+    assert "tasks" not in summary and summary["task_count"] == 1
+    assert summary["task_counts"] == {"status": {"failed": 1}, "type": {"http": 1}}
+
+    runs, _ = await RI.list_runs(r)                                  # still listed, with its progress
+    assert runs[0]["workflow_id"] == wf and runs[0]["progress"]["failed"] == 1 and runs[0]["task_count"] == 1
+    manifest = {"workflow_id": wf, "name": "arch 1", "status": "failed", "state": {},
+                "definition": {"tasks": [{"id": f"{wf}-t", "protocol": "http/v1"}]},
+                "tasks": [{"task_id": f"{wf}-t", "key": "t", "state": {"status": "failed"}}]}
+    async def from_archive(workflow_id):
+        return manifest if workflow_id == wf else None
+    monkeypatch.setattr(A, "archived_run", from_archive)
+    tasks, _ = await RI.list_tasks(r, limit=10)                      # the tasks now from the archive
+    assert [(t["task_id"], t["task_type"], t["status"]) for t in tasks] == [(f"{wf}-t", "http", "failed")]
+
+    assert await RI.trim_summaries(r, 30, 365, now=time.time() + 366 * day) == {"tasks_dropped": 0, "unlisted": 1}
+    assert (await RI.list_runs(r))[0] == [] and not await r.hexists(RI.summaries_key(shard), wf)
+    assert await RI.counts(r) == before                              # metrics still count it
+    for key in (RI.listed_key(shard), RI.task_summaries_key(shard), RI.archived_index_key(shard)):
+        assert await r.zcard(key) == 0
+
+
+async def test_unindex_after_the_tasks_left(r):
+    wf = await archived(r, 1, "failed")
+    import time
+    await RI.trim_summaries(r, 1, 0, now=time.time() + 2 * 86400)
+    await RI.unindex_archived(r, wf)                                 # counts from task_counts
+    c = await RI.counts(r)
+    assert c["runs"] == {} and c["tasks"] == {} and c["types"] == {}
+
+
+async def test_older_summaries_are_indexed_once_and_the_backfill_runs_once(r, tmp_path):
+    from gleitzeit.core import archive as A
+    wf = "workflow-before"
+    await r.hset(RI.summaries_key(sh.get_shard(wf)), wf, json.dumps(
+        {"workflow_id": wf, "status": "completed", "archived_at": "2026-01-01T00:00:00", "tasks": []}))
+    assert await RI.index_summaries(r) == 1 and await RI.index_summaries(r) == 0
+    assert await r.zscore(RI.task_summaries_key(sh.get_shard(wf)), wf) is not None
+
+    store = A.Archive(A.FileSystemStore(str(tmp_path)), A.archive_settings({"archive": {"path": str(tmp_path)}}))
+    old = {"workflow_id": "workflow-long-ago", "status": "completed", "archived_at": "2020-01-01T00:00:00",
+           "state": {}, "tasks": []}
+    new = {**old, "workflow_id": "workflow-lately", "archived_at": "2026-12-01T00:00:00"}
+    for m in (old, new):
+        await store.put_run(m)
+    assert await RI.backfill_archived(r, store, run_days=365) == 1                 # not the one long ago
+    await r.hdel(RI.summaries_key(sh.get_shard("workflow-lately")), "workflow-lately")
+    assert await RI.backfill_archived(r, store, run_days=365) == 0                 # once: dropped stays dropped

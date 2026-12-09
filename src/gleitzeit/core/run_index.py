@@ -8,12 +8,19 @@ reading every run.
 - `{shard:N}:archive:summaries`   per archived run a small JSON summary: name,
   status, times, task counts and per task id/key/type/status (what lists show)
 - `{shard:0}:archive:counts`      archived runs and tasks per status (metrics)
+- `{shard:N}:archive:listed`      archived runs that have a summary (score =
+  archive time) and `{shard:N}:archive:task_summaries` those whose summary
+  still lists its tasks: the per-task part is dropped after
+  `archive.keep_task_summaries_days` (30) - lists then read the tasks from
+  the archive -, the summary after `archive.keep_run_summaries_days` (365) -
+  the run is no longer listed, still readable by id. Redis stays bounded.
 
 A page is built by taking the newest offset+limit entries of each shard's two
 sorted sets, merging them and reading details only for that page.
 """
 
 import json
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,6 +41,17 @@ def archived_index_key(shard: int) -> bytes:
 
 def summaries_key(shard: int) -> bytes:
     return f"{{shard:{shard}}}:archive:summaries".encode()
+
+
+def listed_key(shard: int) -> bytes:
+    return f"{{shard:{shard}}}:archive:listed".encode()
+
+
+def task_summaries_key(shard: int) -> bytes:
+    return f"{{shard:{shard}}}:archive:task_summaries".encode()
+
+
+BACKFILLED = b"{shard:0}:archive:backfilled"
 
 
 def utc_timestamp(value) -> Optional[float]:
@@ -97,6 +115,7 @@ def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
         "replay_of": (manifest.get("lineage") or {}).get("replay_of") or "",
         "labels": labels_in(state),
         "checks": run_checks.stored(state),
+        "task_count": len(manifest.get("tasks", [])),
         "tasks": [{"task_id": t["task_id"], "key": t.get("key", t["task_id"]),
                    "type": (protocol.get(t["task_id"]) or "").split("/")[0],
                    "status": (t.get("state") or {}).get("status", ""),
@@ -114,6 +133,15 @@ def _files_field(state: Dict[str, Any]) -> Dict[str, Any]:
     return {"files": records} if records else {}
 
 
+def task_counts(tasks: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+    """{"status": {status: n}, "type": {type: n}} of a summary's tasks."""
+    out: Dict[str, Dict[str, int]] = {"status": {}, "type": {}}
+    for t in tasks:
+        for kind, value in (("status", t.get("status")), ("type", t.get("type"))):
+            out[kind][value or "unknown"] = out[kind].get(value or "unknown", 0) + 1
+    return out
+
+
 async def index_archived(redis, manifest: Dict[str, Any]) -> bool:
     """Record an archived run for lists and metrics. False if already there."""
     summary = summary_of(manifest)
@@ -122,12 +150,77 @@ async def index_archived(redis, manifest: Dict[str, Any]) -> bool:
     if not await redis.hsetnx(summaries_key(shard), wf.encode(), json.dumps(summary).encode()):
         return False
     score = utc_timestamp(summary["submitted_at"]) or utc_timestamp(summary["archived_at"]) or 0
+    archived = utc_timestamp(summary["archived_at"]) or datetime.now(timezone.utc).timestamp()
     await redis.zadd(archived_index_key(shard), {wf.encode(): score})
+    await redis.zadd(listed_key(shard), {wf.encode(): archived})
+    await redis.zadd(task_summaries_key(shard), {wf.encode(): archived})
     await redis.hincrby(ARCHIVE_COUNTS, f"runs:{summary['status']}".encode(), 1)
-    for task in summary["tasks"]:
-        await redis.hincrby(ARCHIVE_COUNTS, f"tasks:{task['status'] or 'unknown'}".encode(), 1)
-        await redis.hincrby(ARCHIVE_COUNTS, f"types:{task['type'] or 'unknown'}".encode(), 1)
+    counts = task_counts(summary["tasks"])
+    for kind, key in (("tasks", "status"), ("types", "type")):
+        for value, n in counts[key].items():
+            await redis.hincrby(ARCHIVE_COUNTS, f"{kind}:{value}".encode(), n)
     return True
+
+
+async def trim_summaries(redis, task_days: float, run_days: float, now: Optional[float] = None,
+                         batch: int = 1000) -> Dict[str, int]:
+    """Bound what archived runs keep in Redis: summaries archived more than
+    `task_days` ago lose their per-task part (task_count and the counts stay),
+    those archived more than `run_days` ago are removed (the run is no longer
+    listed; the archive and the metrics' counts keep it). 0: keep forever."""
+    now = now or time.time()
+    out = {"tasks_dropped": 0, "unlisted": 0}
+    for shard in range(default_sharding.num_shards):
+        if run_days:
+            old = await redis.zrangebyscore(listed_key(shard), "-inf", now - run_days * 86400, start=0, num=batch)
+            if old:
+                await redis.hdel(summaries_key(shard), *old)
+                await redis.zrem(archived_index_key(shard), *old)
+                await redis.zrem(listed_key(shard), *old)
+                await redis.zrem(task_summaries_key(shard), *old)
+                out["unlisted"] += len(old)
+        if task_days:
+            old = await redis.zrangebyscore(task_summaries_key(shard), "-inf", now - task_days * 86400,
+                                            start=0, num=batch)
+            for wf in old:
+                raw = await redis.hget(summaries_key(shard), wf)
+                if raw:
+                    summary = json.loads(raw)
+                    if "tasks" in summary:
+                        summary["task_count"] = len(summary["tasks"])
+                        summary["task_counts"] = task_counts(summary.pop("tasks"))
+                        await redis.hset(summaries_key(shard), wf, json.dumps(summary).encode())
+                        out["tasks_dropped"] += 1
+            if old:
+                await redis.zrem(task_summaries_key(shard), *old)
+    return out
+
+
+async def index_summaries(redis) -> int:
+    """Summaries written before listed/task_summaries existed: indexed once by
+    their archive time (one pass over the summaries)."""
+    added = 0
+    for shard in range(default_sharding.num_shards):
+        async for wf, raw in redis.hscan_iter(summaries_key(shard)):
+            if await redis.zscore(listed_key(shard), wf) is not None:
+                continue
+            summary = json.loads(raw)
+            archived = utc_timestamp(summary.get("archived_at")) or time.time()
+            await redis.zadd(listed_key(shard), {wf: archived})
+            if "tasks" in summary:
+                await redis.zadd(task_summaries_key(shard), {wf: archived})
+            added += 1
+    return added
+
+
+async def archived_tasks(redis, workflow_id: str, summary: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """An archived run's per-task summary - from Redis while it is kept there,
+    then from the run's manifest in the archive."""
+    if "tasks" in summary:
+        return summary["tasks"]
+    from .archive import archived_run
+    manifest = await archived_run(workflow_id)
+    return summary_of(manifest)["tasks"] if manifest else []
 
 
 async def unindex_archived(redis, workflow_id: str) -> None:
@@ -138,10 +231,13 @@ async def unindex_archived(redis, workflow_id: str) -> None:
     summary = json.loads(raw)
     await redis.hdel(summaries_key(shard), workflow_id.encode())
     await redis.zrem(archived_index_key(shard), workflow_id.encode())
+    await redis.zrem(listed_key(shard), workflow_id.encode())
+    await redis.zrem(task_summaries_key(shard), workflow_id.encode())
     await redis.hincrby(ARCHIVE_COUNTS, f"runs:{summary['status']}".encode(), -1)
-    for task in summary["tasks"]:
-        await redis.hincrby(ARCHIVE_COUNTS, f"tasks:{task['status'] or 'unknown'}".encode(), -1)
-        await redis.hincrby(ARCHIVE_COUNTS, f"types:{task['type'] or 'unknown'}".encode(), -1)
+    counts = task_counts(summary["tasks"]) if "tasks" in summary else summary.get("task_counts") or {}
+    for kind, key in (("tasks", "status"), ("types", "type")):
+        for value, n in (counts.get(key) or {}).items():
+            await redis.hincrby(ARCHIVE_COUNTS, f"{kind}:{value}".encode(), -n)
 
 
 async def archive_counts(redis) -> Dict[str, Dict[str, int]]:
@@ -172,9 +268,15 @@ async def backfill_live(redis) -> int:
     return added
 
 
-async def backfill_archived(redis, archive) -> int:
-    """Summaries for archived runs from before the summaries existed."""
+async def backfill_archived(redis, archive, run_days: float = 0) -> int:
+    """Summaries for archived runs from before the summaries existed - once
+    (a run whose summary was dropped after keep_run_summaries_days must not
+    come back at the next start); never for runs archived longer ago than
+    `run_days`."""
+    if await redis.exists(BACKFILLED):
+        return 0
     added = 0
+    cutoff = time.time() - run_days * 86400 if run_days else None
     for key in await archive.store.list("runs/"):
         wf = key[len("runs/"):-len(".json")] if key.endswith(".json") else None
         if not wf:
@@ -183,8 +285,11 @@ async def backfill_archived(redis, archive) -> int:
         if await redis.hexists(summaries_key(shard), wf.encode()):
             continue
         manifest = await archive.get_run(wf)
-        if manifest and await index_archived(redis, manifest):
+        if not manifest or (cutoff and (utc_timestamp(manifest.get("archived_at")) or 0) < cutoff):
+            continue
+        if await index_archived(redis, manifest):
             added += 1
+    await redis.set(BACKFILLED, datetime.now(timezone.utc).isoformat())
     return added
 
 
@@ -248,7 +353,9 @@ async def _archived_summary(redis, workflow_id: str) -> Optional[Dict[str, Any]]
 
 def _archived_entry(summary: Dict[str, Any]) -> Dict[str, Any]:
     tasks = summary.get("tasks", [])
-    count = lambda s: sum(1 for t in tasks if t.get("status") == s)
+    statuses = task_counts(tasks)["status"] if "tasks" in summary else (summary.get("task_counts") or {}).get("status", {})
+    count = lambda s: statuses.get(s, 0)
+    total = summary.get("task_count", len(tasks))
     if "duration_s" in summary:
         times = {k: summary.get(k) for k in ("started_at", "finished_at", "duration_s")}
     else:                                                     # a summary from before 0.3.3
@@ -260,10 +367,10 @@ def _archived_entry(summary: Dict[str, Any]) -> Dict[str, Any]:
         "name": summary.get("name", ""), "status": summary.get("status", "unknown"),
         "created_at": summary.get("submitted_at", ""), "submitted_at": summary.get("submitted_at", ""),
         "completed_at": summary.get("completed_at", ""), "description": "",
-        "replay_of": summary.get("replay_of", ""), "labels": summary.get("labels") or [], "task_count": len(tasks),
+        "replay_of": summary.get("replay_of", ""), "labels": summary.get("labels") or [], "task_count": total,
         "checks": summary.get("checks"),
         **times,
-        "progress": {"total": len(tasks), "completed": count("completed"), "failed": count("failed"),
+        "progress": {"total": total, "completed": count("completed"), "failed": count("failed"),
                      "running": 0},
     }
 
@@ -386,7 +493,7 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
     async def tasks_of(wf: str, archived: bool, run_name: str, labels: List[str]):
         if archived:
             summary = await _archived_summary(redis, wf) or {}
-            for t in summary.get("tasks", []):
+            for t in await archived_tasks(redis, wf, summary):
                 agent = agent_rules.list_fields(agent_rules.node_from_summary(t), t["key"], rule) if agents else None
                 if agents and not agent:
                     continue
@@ -467,7 +574,7 @@ async def list_files(redis, limit: int = 100, offset: int = 0,
     async def files_of(wf: str, archived: bool):
         if archived:
             summary = await _archived_summary(redis, wf) or {}
-            for t in summary.get("tasks", []):
+            for t in await archived_tasks(redis, wf, summary):
                 for record in t.get("files") or ():
                     yield t["task_id"], t["key"], t.get("completed_at", ""), record
             return

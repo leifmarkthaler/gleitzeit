@@ -326,6 +326,9 @@ def archive_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
                                       "failed": float(keep.get("failed", 30))}
     settings["keep_in_archive_days"] = float(settings.get("keep_in_archive_days", 0) or 0)
     settings["interval_seconds"] = float(settings.get("interval_seconds", 60))
+    # what archived runs keep in Redis for lists (core/run_index.trim_summaries); 0 = forever
+    settings["keep_task_summaries_days"] = float(settings.get("keep_task_summaries_days", 30) or 0)
+    settings["keep_run_summaries_days"] = float(settings.get("keep_run_summaries_days", 365) or 0)
     return settings
 
 

@@ -12,6 +12,18 @@
   Redis for a week. The ArchiveWorker uses the same function
   (`core.archive.archive_now`).
 
+### Changed
+
+- **What archived runs keep in Redis is bounded** (docs/features/archive.md):
+  per archived run a summary stayed in Redis forever - about 400 bytes plus
+  230 per task (the 2,100 pilot runs: 75 MB), so Redis grew with the archive.
+  Now the per-task part is dropped after `archive.keep_task_summaries_days`
+  (30; task and file lists then read the tasks from the archive) and the
+  summary after `archive.keep_run_summaries_days` (365; the run is no longer
+  listed, still readable by id; the metrics keep counting it). The backfill of
+  summaries from the archive runs once, not at every start (it read every
+  archived run each time, and would bring dropped summaries back).
+
 ## 0.5.3 (2026-12-09)
 
 ### Changed
