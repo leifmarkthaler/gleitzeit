@@ -50,6 +50,7 @@ test = [
     "pytest-cov>=4.0.0",
     "pytest-mock>=3.10.0",
     "pytest-xdist>=3.5",        # pytest.ini runs the suite in 8 processes
+    "rfc8785>=0.1.4",     # an independent JCS implementation, checked against core/canonical.py
 ]
 # Archive in an S3-compatible store (RustFS, MinIO, AWS S3, ...)
 s3 = [
