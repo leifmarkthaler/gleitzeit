@@ -28,6 +28,22 @@
 
 ### Changed
 
+- **A replay runs again only what receives a different input**
+  (docs/features/replay.md, design docs/design/replay.md - reviewed twice).
+  Below a changed task or a validation the tasks used to run again
+  unconditionally - a replay with only its report changed asked the model
+  again after a router that decided as before. Now they are *checked* when
+  ready: reused if the original completed them with the same definition and
+  the same recorded input (the diff's fingerprint), else run. `from_task`
+  still forces everything after it; a plain replay runs everything (map items
+  too). New task field `replay: always`. Each replay task records
+  `replay_decision` (reused / checked-reused / checked-ran with the first
+  differing input). A planned reuse whose result or blob or file is gone runs
+  instead - it used to complete with a reference to a missing value. The
+  replay's answer lists `check` beside `rerun` and `reused`.
+- **A validation's result no longer contains `evaluated_at`** - the time is
+  in the task's state; with it two evaluations deciding the same way had
+  different results, and everything after a validation counted as changed.
 - **What archived runs keep in Redis is bounded** (docs/features/archive.md):
   per archived run a summary stayed in Redis forever - about 400 bytes plus
   230 per task (the 2,100 pilot runs: 75 MB), so Redis grew with the archive.

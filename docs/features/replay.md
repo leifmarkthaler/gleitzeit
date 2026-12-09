@@ -60,36 +60,52 @@ r["workflow_id"]   # the new run;  r["rerun"], r["reused"]: which tasks run / ar
 Only finished workflows (`completed`, `completed_with_skips`,
 `completed_with_failures`, `failed`, `cancelled`) can be replayed. A replay
 starts from the definition as submitted (v0 of the [run history](run_history.md)),
-not from tasks added while the run was running. Map bodies and loops are
-replayed like any other task; their instances are created again. Which tasks
-run again:
+not from tasks added while the run was running. **A replay runs again only
+what receives a different input** - one changed prompt in a workflow with many
+model calls runs that call and what its answer feeds, and keeps the original
+answers everywhere else. Every task falls into one of three groups (the
+replay's answer lists them):
 
-- the task given as `from_task`,
-- every task whose definition changed (protocol, method, params, dependencies;
-  for a map or loop also its list, limits, join rule and the tasks of its
-  body) and every new task,
-- every validation task (cheap to re-evaluate; keeps skip/block decisions right),
-- every task that did not complete in the original run - and every map or
-  loop with an instance that failed or was cancelled (a tolerant join,
-  `all_done`, completes with `None` for it): it runs again, its completed
-  instances are reused one by one, so only the gaps run,
-- and everything downstream of any of these.
+| Group | Which tasks | What happens |
+|---|---|---|
+| `rerun` - scheduled to run | the task given as `from_task` and **everything after it**; changed and new tasks; tasks that did not complete in the original; validation tasks (routers, gates); tasks marked `replay: always`. Without `from_task` and without changes: everything (a plain replay) | runs (a validation may still skip it) |
+| `check` - may run | downstream of a changed / new / validation / `replay: always` task (not below `from_task`) | when it is ready: **reused** if the original completed it with the same definition and the same recorded input, else it runs |
+| `reused` - planned reuse | everything else | the original's result at once - if it and what it refers to (large values, files) can still be read; else it is checked, and runs |
 
-All other tasks are **reused**: they get the original's result and are not run
-again (their task shows `reused_from: <workflow>/<task>`). Without `from_task`
-and without changes, everything runs again.
+"The same recorded input" is the task's parameters as its handler receives
+them - references and the dependencies' results filled in - and the files it
+reads, by content (`core/fingerprint.py`; the same as
+[`gleitzeit diff`](diff.md) compares). So:
 
-**Inside a map or loop that runs again** (its body changed, or something it
-depends on), each instance - `fetch[3]`, `critique#2` - is reused on its own
-when the task of the same name in the original run completed with the same
-type and the same input. A corrected `parse` in a map of `fetch -> parse`
-runs every `parse[i]` again but no `fetch[i]`; an item that changed runs
-its instances again, the others are reused. The input compared is the one
-the handler reads: for a Python task its `inputs` (every dependency's
-result) are part of it, for other task types they are not - a changed list
-is a changed input for a Python instance, not for a shell or HTTP one. Not
-reused: validation tasks, and instances of an original that is in the
-archive (only runs in Redis are compared).
+- a validation that decides as before: what follows is reused (no model asked
+  again); one that decides differently skips it, or the other branch runs;
+- a corrected task with the same output: what follows is reused;
+- a dependency's change in a field a task does not read (`${load.url}` when
+  `load.n` changed) leaves it reused; a Python task receives whole results.
+
+Every task of a replay says why: `replay_decision` - `reused`,
+`checked-reused`, or `checked-ran: input differs at inputs.load` (the first
+difference), and `reused_from: <workflow>/<task>` when it took a result.
+
+**`replay: always`** on a task: it runs in every replay - for a step whose
+output depends on something outside its recorded input (live data, the
+time, a path opened in code); its dependents are checked by input.
+**`from_task`** forces a task and everything after it to run - when the world
+changed and the recorded input cannot show it. A plain replay (no change, no
+`from_task`) runs everything, map items included - e.g. to measure how much
+a model's answers vary.
+
+**Side effects.** Reusing a result does not repeat what the task did; running
+it again does. A task that sent an email or wrote a database does it again
+when it runs in a replay - read `rerun` and `check` before replaying such a
+workflow.
+
+**Inside a map or loop that runs again**, each instance - `fetch[3]`,
+`critique#2` - is reused on its own by the same rule: a corrected `parse`
+in a map of `fetch -> parse` runs every `parse[i]` again but no `fetch[i]`.
+Not reused: validation tasks, instances below `from_task` or in a plain
+replay, and instances of an original that is in the archive (only runs in
+Redis are compared).
 
 With a changed definition, the new run is marked `replay_definition_changed` and
 the lineage lists the changed, added and removed tasks.

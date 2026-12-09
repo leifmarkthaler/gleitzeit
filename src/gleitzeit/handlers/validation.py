@@ -209,7 +209,6 @@ class ValidationHandler(BaseHandler):
                     'failed': failed_count
                 },
                 'details': details,
-                'evaluated_at': datetime.utcnow().isoformat()
             }
         )
 
@@ -290,7 +289,6 @@ class ValidationHandler(BaseHandler):
                 'valid': True,
                 'assertions_passed': len(assertions),
                 'details': details,
-                'evaluated_at': datetime.utcnow().isoformat()
             }
         )
 
@@ -360,7 +358,6 @@ class ValidationHandler(BaseHandler):
                     'enable_tasks': list(tasks_to_enable),
                     'skip_tasks': list(tasks_to_skip)
                 },
-                'evaluated_at': datetime.utcnow().isoformat()
             }
         )
 

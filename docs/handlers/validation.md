@@ -88,8 +88,7 @@ Result:
   "details": [
     {"name": "big_enough", "expression": "total >= 100", "result": true, "evaluated": true},
     {"name": "shippable", "expression": "country in ['DE', 'AT', 'CH']", "result": false, "evaluated": true}
-  ],
-  "evaluated_at": "2026-12-05T10:00:00.000000"
+  ]
 }
 ```
 
@@ -170,8 +169,7 @@ The gate always completes with `valid: true`:
   "valid": true,
   "gate_results": [{"name": "prod", "condition": "env == 'production'", "result": true,
                     "enabled": ["deploy_prod"], "disabled": ["deploy_dev"]}],
-  "control": {"enable_tasks": ["deploy_prod"], "skip_tasks": ["deploy_dev"]},
-  "evaluated_at": "..."
+  "control": {"enable_tasks": ["deploy_prod"], "skip_tasks": ["deploy_dev"]}
 }
 ```
 

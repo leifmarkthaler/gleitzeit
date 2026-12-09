@@ -334,6 +334,9 @@ async def replay_workflow(
         b"definition_changed": b"1" if changed else b"0",
         b"changes": json.dumps({k: p[k] for k in ("changed", "added", "removed")}).encode(),
         b"reuse": json.dumps(p["reuse"]).encode(),
+        b"rerun": json.dumps(p["rerun"]).encode(),
+        b"check": json.dumps(p["check"]).encode(),
+        b"forced": json.dumps(p["forced"]).encode(),
         # an archived original: the reused results travel with the plan
         b"reuse_results": json.dumps({k: archived_results[k] for k in p["reuse"] if k in archived_results}).encode(),
     })
@@ -344,10 +347,13 @@ async def replay_workflow(
         await EventStore(redis).store_event(
             event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
             data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,
-                  "rerun": p["rerun"], "reused": sorted(p["reuse"])})
+                  "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"]})
     await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id}, await labels_of(redis, workflow_id))
+    # rerun: scheduled to run (a validation may still skip it); reused: planned
+    # reuse (runs if its evidence is gone); check: may run, by its recorded input
     return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
-            "rerun": p["rerun"], "reused": sorted(p["reuse"]), "definition_changed": changed,
+            "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"],
+            "definition_changed": changed,
             "changed": p["changed"], "added": p["added"], "removed": p["removed"]}
 
 

@@ -17,6 +17,7 @@ from ..core.sharding import default_sharding
 from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
 from ..core.replay import plan_key
+from ..core import replay as replay_rules
 from ..core.resolution import _Missing, _NOT_A_REFERENCE, _resolve_reference, resolve_task_parameters
 from ..core.statuses import TASK_FINAL
 from ..core import commits, joins, loops, mapping, run_graph, run_progress
@@ -437,11 +438,20 @@ class DependencyWorker(BaseWorker):
             return set(), {}
         original = replay_plan[b"replay_of"].decode()
         reuse = json.loads(replay_plan.get(b"reuse", b"{}"))      # key -> original task id
+        check = set(json.loads(replay_plan.get(b"check", b"[]")))
         # results carried by the plan (the original run is in the archive)
         carried = json.loads(replay_plan.get(b"reuse_results", b"{}"))
-        by_key = {t.get('key', t['id']): t['id'] for t in workflow_data.get('tasks', [])}
-        reused = set()
-        now = datetime.utcnow().isoformat().encode()
+        tasks = workflow_data.get('tasks', [])
+        by_key = {t.get('key', t['id']): t['id'] for t in tasks}
+        key_of = {t['id']: t.get('key', t['id']) for t in tasks}
+        children: Dict[str, List[str]] = {}
+        for t in tasks:
+            for d in t.get('dependencies', []):
+                children.setdefault(key_of.get(d, d), []).append(t.get('key', t['id']))
+
+        # first the evidence: the original's result and what it refers to (blobs,
+        # files) must be readable - a missing blob never becomes a completed task
+        found, without = {}, {}
         for key, source_task_id in reuse.items():
             task_id = by_key.get(key)
             if not task_id:
@@ -451,20 +461,46 @@ class DependencyWorker(BaseWorker):
             if result is None and key in carried:
                 result = json.dumps(carried[key]).encode()
             if result is None:
-                continue   # original result gone: run it instead
-            # large results: copy the blobs into this run (it must not depend on
-            # the original staying in Redis)
+                without[key] = "the original's result is gone"
+                continue
             try:
                 value = json.loads(result)
-                if contains_ref(value):
-                    result = json.dumps(await copy_blobs(self.redis, value, workflow_id)).encode()
             except ValueError:
-                pass
+                value = None
+            why = await replay_rules.missing_evidence(self.redis, value, source_files)
+            if why:
+                without[key] = why
+                continue
+            found[key] = (task_id, source_task_id, result, value, source_files, source_inputs)
+        if without:
+            # they and what reuses below them are decided by input instead (and run: no evidence)
+            moved, stack = set(), list(without)
+            while stack:
+                k = stack.pop()
+                if k not in moved:
+                    moved.add(k)
+                    stack.extend(children.get(k, []))
+            moved &= set(reuse)
+            for k in moved:
+                found.pop(k, None)
+            check |= moved
+            await self.redis.hset(plan_key(workflow_id), mapping={
+                b"check": json.dumps(sorted(check)).encode(), b"evidence_missing": json.dumps(without).encode()})
+            logger.warning(f"Replay {workflow_id}: not reused for lack of evidence: {without}")
+
+        reused = set()
+        now = datetime.utcnow().isoformat().encode()
+        for key, (task_id, source_task_id, result, value, source_files, source_inputs) in found.items():
+            # large results: copy the blobs into this run (it must not depend on
+            # the original staying in Redis)
+            if value is not None and contains_ref(value):
+                result = json.dumps(await copy_blobs(self.redis, value, workflow_id)).encode()
             await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
                 b"status": b"completed",
                 b"result": result,
                 b"completed_at": now,
                 b"reused_from": f"{original}/{source_task_id}".encode(),
+                b"replay_decision": b"reused",
                 b"workflow_id": workflow_id.encode(),
                 # its files too - records by hash, the contents are shared (core/files.py)
                 **({b"files": source_files} if source_files else {}),
@@ -1340,32 +1376,51 @@ class DependencyWorker(BaseWorker):
         body changed runs again as a whole - its instances used to run again
         even when their own work was the same (a corrected parser fetched every
         paper again). True if the task was completed this way."""
-        if not task_data.get("scope") or resolved.get("unresolved") or "map" in task_data \
-                or "loop" in task_data or task_data.get("protocol") == "validation/v1":
+        if resolved.get("unresolved") or "map" in task_data or "loop" in task_data \
+                or task_data.get("protocol") == "validation/v1" or replay_rules.always_runs(task_data):
             return False
-        original = await self.redis.hget(plan_key(workflow_id), b"replay_of")
-        if not original:
+        plan = await self.redis.hmget(plan_key(workflow_id), [b"replay_of", b"check", b"forced"])
+        if not plan[0]:
             return False
-        original = original.decode()
+        original = plan[0].decode()
         name = task_data.get("key") or task_data.get("name")
+        scope = task_data.get("scope") or []
+        checked = name in set(json.loads(plan[1] or b"[]"))
+        # forced (from_task and below it, a plain replay): runs - its map items too
+        if scope and scope[0].get("task") in set(json.loads(plan[2] or b"[]")):
+            return False
+        if not scope and not checked:
+            return False
+        decision = await self._reuse_by_input(workflow_id, task_id, task_data, resolved, original, name)
+        if checked:
+            await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
+                                  b"replay_decision", b"checked-reused" if decision is True else
+                                  f"checked-ran: {decision}".encode())
+        return decision is True
+
+    async def _reuse_by_input(self, workflow_id: str, task_id: str, task_data: Dict, resolved: Dict,
+                              original: str, name: str):
+        """True if reused; else why not (the first difference - a string)."""
         source = await run_graph.load(self.redis, original)
         source_id = source.id_of(name) if source and name else None
         if not source_id:
-            return False                      # not in the original (or it is archived)
+            return "not in the original (or the original is archived)"
         source_key = default_sharding.get_task_key(source_id, original).encode()
         status, result, source_files, source_inputs = await self.redis.hmget(
             source_key, b"status", b"result", b"files", b"input_files")
         if status != b"completed" or result is None:
-            return False
+            return "the original did not complete"
         source_task = source.task(source_id) or {}
         if (source_task.get("protocol"), source_task.get("method")) != (task_data.get("protocol"), task_data.get("method")):
-            return False
+            return "another task type"
         from ..core.task_record import get_input
         source_input, missing = await get_input(self.redis, original, source_id)
         protocol = task_data.get("protocol")
-        if missing or source_input is None or \
-                _same_input(source_input, protocol) != _same_input(resolved.get("params", {}), protocol):
-            return False
+        if missing or source_input is None:
+            return "the original's input cannot be reconstructed"
+        if _same_input(source_input, protocol) != _same_input(resolved.get("params", {}), protocol):
+            from ..core.fingerprint import first_difference
+            return f"input differs at {first_difference(source_input, resolved.get('params', {}), protocol)}"
         # the files it reads (files:) and the images it looks at (images:) must be
         # the same too - by their content
         params_ = resolved.get("params") or {}
@@ -1375,11 +1430,17 @@ class DependencyWorker(BaseWorker):
                 now = run_files.input_signature(await run_files.resolve_inputs(self.redis, workflow_id, task_id, specs))
                 then = run_files.input_signature(json.loads(source_inputs)) if source_inputs else None
             except Exception:
-                return False
+                return "its files cannot be compared"
             if now != then:
-                return False
+                return "the files it reads differ"
         try:
             value = json.loads(result)
+        except ValueError:
+            value = None
+        why = await replay_rules.missing_evidence(self.redis, value, source_files)
+        if why:
+            return why                        # never a completed task without its value
+        try:
             if contains_ref(value):
                 result = json.dumps(await copy_blobs(self.redis, value, workflow_id)).encode()
         except ValueError:

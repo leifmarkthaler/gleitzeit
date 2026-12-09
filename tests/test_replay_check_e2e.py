@@ -1,0 +1,132 @@
+"""Reuse decided by input in replays (docs/design/replay.md, section 3) -
+against a running `gleitzeit serve`: what follows a validation that decides as
+before is reused, a changed decision skips it, a changed input runs it; a
+field a task does not read; from_task forces; replay: always; a missing blob
+is never reused."""
+
+import asyncio
+import json
+
+import pytest
+import redis.asyncio as aioredis
+
+from conftest import API_URL, REDIS_URL
+from gleitzeit.client import GleitzeitClient
+from gleitzeit.core.sharding import default_sharding as sh
+from test_e2e import finish, py
+
+pytestmark = pytest.mark.api
+
+
+def gated(load_code="result = {'n': 5, 'url': 'u'}", report_code="result = f'r {inputs[\"pick\"]}'",
+          pick_extra=None):
+    pick = py("pick", "result = inputs['load']['n'] * 10", deps=["gate", "load"])  # stands for a model call
+    pick.update(pick_extra or {})
+    return {"name": "replay-check", "tasks": [
+        py("load", load_code),
+        {"name": "gate", "type": "validation", "depends_on": ["load"],
+         "params": {"context": "${load}", "conditions": ["n > 1"], "on_failure": "skip"}},
+        pick,
+        py("report", report_code, deps=["pick"]),
+        {"name": "echo", "type": "shell", "depends_on": ["load"],                 # reads load.url only
+         "params": {"command": "echo", "args": ["${load.url}"]}},
+    ]}
+
+
+async def records(wf):
+    """{task name: its state} - status, replay_decision, reused_from."""
+    r = aioredis.from_url(REDIS_URL)
+    try:
+        out = {}
+        async with GleitzeitClient(API_URL) as c:
+            for t in await c.get_workflow_tasks(wf):
+                t = t if isinstance(t, dict) else t.__dict__
+                h = await r.hgetall(sh.get_task_key(t["task_id"], wf).encode())
+                out[t["name"]] = {k.decode(): v.decode() for k, v in h.items() if k != b"result"}
+        return out
+    finally:
+        await r.aclose()
+
+
+async def original_and_replay(replay_kwargs, original=None):
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow(original or gated())).workflow_id
+        assert (await finish(c, wf))[0] == "completed"
+        r = await c.replay_workflow(wf, **replay_kwargs)
+        status, tasks = await finish(c, r["workflow_id"])
+        return wf, r, status, tasks, await records(r["workflow_id"])
+
+
+def test_a_validation_deciding_as_before_keeps_what_follows():
+    """Only the report changed: the gate is evaluated again and decides as
+    before - pick (the model call) is reused, not asked again."""
+    _, plan, status, tasks, rec = asyncio.run(original_and_replay(
+        {"workflow": gated(report_code="result = f'report {inputs[\"pick\"]}'")}))
+    assert plan["check"] == ["pick"] and set(plan["rerun"]) == {"gate", "report"}
+    assert status == "completed" and tasks["report"]["result"] == "report 50"
+    assert rec["pick"]["replay_decision"] == "checked-reused" and rec["pick"]["reused_from"]
+    assert rec["load"]["replay_decision"] == "reused" and "reused_from" not in rec["report"]
+
+
+def test_a_changed_decision_skips_and_a_changed_input_runs():
+    _, _, status, tasks, rec = asyncio.run(original_and_replay(
+        {"workflow": gated(load_code="result = {'n': 0, 'url': 'u'}")}))
+    assert rec["pick"]["status"] == "skipped" and "reused_from" not in rec["pick"]   # never reused
+    _, _, status, tasks, rec = asyncio.run(original_and_replay(
+        {"workflow": gated(load_code="result = {'n': 7, 'url': 'u'}")}))
+    assert status == "completed" and tasks["pick"]["result"] == 70
+    assert rec["pick"]["replay_decision"].startswith("checked-ran: input differs at inputs.load")
+    assert rec["report"]["replay_decision"].startswith("checked-ran")
+
+
+def test_a_field_the_task_does_not_read():
+    """load.n changed, load.url not: the shell task reading ${load.url} is reused."""
+    _, plan, status, tasks, rec = asyncio.run(original_and_replay(
+        {"workflow": gated(load_code="result = {'n': 6, 'url': 'u'}")}))
+    assert "echo" in plan["check"] and status == "completed"
+    assert rec["echo"]["replay_decision"] == "checked-reused"
+    assert rec["pick"]["replay_decision"].startswith("checked-ran")
+
+
+def test_from_task_forces_everything_after_it():
+    _, plan, status, _, rec = asyncio.run(original_and_replay({"from_task": "load"}))
+    assert plan["check"] == [] and status == "completed"
+    assert all("reused_from" not in rec[k] for k in ("load", "pick", "report", "echo"))
+
+
+def test_replay_always_runs_and_its_dependents_are_checked():
+    always = gated(pick_extra={"replay": "always"})
+    _, plan, status, _, rec = asyncio.run(original_and_replay(
+        {"workflow": gated(report_code="result = 1", pick_extra={"replay": "always"})}, original=always))
+    assert "pick" in plan["rerun"] and status == "completed"
+    assert "reused_from" not in rec["pick"]                              # ran, though its input is the same
+
+
+def test_a_missing_blob_is_never_reused():
+    """A large result whose blob is gone: the task runs instead of completing
+    without its value."""
+    big = "result = 'x' * 100000"
+    definition = {"name": "replay-blob", "tasks": [py("big", big), py("tail", "result = len(inputs['big'])", deps=["big"]),
+                                                   py("other", "result = 1")]}
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow(definition)).workflow_id
+            assert (await finish(c, wf))[0] == "completed"
+            r = aioredis.from_url(REDIS_URL)
+            try:                                                         # lose the original's blob
+                for key in [k async for k in r.scan_iter(match=f"*blob:{wf}:*".encode())]:
+                    await r.delete(key)
+            finally:
+                await r.aclose()
+            changed = json.loads(json.dumps(definition))
+            changed["tasks"][2]["params"]["code"] = "result = 2"
+            replay = await c.replay_workflow(wf, workflow=changed)
+            status, tasks = await finish(c, replay["workflow_id"])
+            return replay, status, tasks, await records(replay["workflow_id"])
+    from unittest import mock
+    with mock.patch("gleitzeit.core.archive.get_archive", return_value=None):
+        replay, status, tasks, rec = asyncio.run(go())
+    assert set(replay["reused"]) == {"big", "tail"}                      # planned...
+    assert status == "completed" and tasks["tail"]["result"] == 100000
+    assert "reused_from" not in rec["big"]                               # ...but ran: no evidence

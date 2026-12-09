@@ -624,6 +624,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             task['optional'] = raw_task['optional']
         if raw_task.get('cancel_remaining') is not None:
             task['cancel_remaining'] = raw_task['cancel_remaining']
+        if raw_task.get('replay') is not None:            # replay: always (docs/design/replay.md)
+            task['replay'] = raw_task['replay']
         # map (core/mapping.py): the task is the collector and template of one task per item
         for field in ('map', 'max_items'):
             if field in raw_task:
@@ -710,7 +712,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             'dependencies': raw_task.get('depends_on', raw_task.get('dependencies', [])),
             'tasks': body,
         }
-        for field in ('map', 'max_items', 'join', 'cancel_remaining', 'optional', 'method', 'params'):
+        for field in ('map', 'max_items', 'join', 'cancel_remaining', 'optional', 'replay', 'method', 'params'):
             if field in raw_task:                     # method / params are refused by validation
                 task[field] = raw_task[field]
         return task

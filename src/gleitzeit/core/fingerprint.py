@@ -83,3 +83,20 @@ async def recorded(reader, workflow_id: str, node: Dict[str, Any], state: Dict[s
     except ValueError:
         return None
     return fingerprint(resolved.get("params") or {}, node.get("protocol"), files_read(records))
+
+
+def first_difference(a: Any, b: Any, protocol: Optional[str] = None) -> str:
+    """Where two inputs first differ, as a path (`inputs.extract`, `prompt`) -
+    for a replay's record of why a checked task ran."""
+    x, y = handler_input(a, protocol), handler_input(b, protocol)
+
+    def walk(p, u, v, depth):
+        if u == v:
+            return None
+        if isinstance(u, dict) and isinstance(v, dict) and depth < 2:
+            for k in sorted(set(u) | set(v), key=str):
+                found = walk(f"{p}.{k}" if p else str(k), u.get(k), v.get(k), depth + 1)
+                if found:
+                    return found
+        return p or "(the whole input)"
+    return walk("", x, y, 0) or "(no difference)"

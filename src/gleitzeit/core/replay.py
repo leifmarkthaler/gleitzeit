@@ -67,7 +67,7 @@ def _shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
         "protocol": task.get("protocol"), "method": task.get("method"), "params": task.get("params"),
         "depends_on": sorted(key_of.get(d, d) for d in task.get("dependencies", [])),
     }
-    for field in ("map", "max_items", "join", "optional", "cancel_remaining"):
+    for field in ("map", "max_items", "join", "optional", "cancel_remaining", "replay"):
         if task.get(field) is not None:
             shape[field] = task[field]
     if isinstance(task.get("tasks"), list):                      # a map's body
@@ -90,13 +90,28 @@ def _body(tasks: List[Dict[str, Any]], key_of: Dict[str, str]) -> Dict[str, Any]
     return {b.get("key") or b.get("name") or b.get("id"): _shape(b, key_of) for b in tasks}
 
 
+def always_runs(task: Dict[str, Any]) -> bool:
+    """`replay: always` - the task runs in every replay (its output depends on
+    something outside its recorded input)."""
+    return task.get("replay") == "always"
+
+
 def plan(original: Dict[str, Any], new: Dict[str, Any], completed: Set[str],
          from_task: Optional[str] = None) -> Dict[str, Any]:
-    """Which tasks of `new` (loaded form) run again and which reuse `original`'s results.
+    """Which tasks of `new` (loaded form) run, which reuse `original`'s results
+    and which are decided by their input when they are ready
+    (docs/design/replay.md, section 3).
 
     completed: keys of the tasks that completed in the original run.
-    Returns {"rerun": [keys], "reuse": {key: original task id}, "changed": [...],
-             "added": [...], "removed": [...]}.
+    Returns {"rerun": [keys], "reuse": {key: original task id}, "check": [keys],
+             "changed": [...], "added": [...], "removed": [...]}:
+    - rerun: `from_task` and everything downstream of it (forced); changed and
+      new tasks, tasks that did not complete, validations, `replay: always`;
+      with no change and no from_task (a plain replay): everything;
+    - check: downstream of a rerun task, not through from_task - reused at
+      run time if the original completed with the same definition and the
+      same recorded input (core/fingerprint.py), else run;
+    - reuse: the rest - the original's result at once (if it can be read).
     """
     o_key = {t["id"]: t.get("key", t["id"]) for t in original.get("tasks", [])}
     n_key = {t["id"]: t.get("key", t["id"]) for t in new.get("tasks", [])}
@@ -111,28 +126,35 @@ def plan(original: Dict[str, Any], new: Dict[str, Any], completed: Set[str],
     changed = sorted(k for k in set(n_tasks) & set(o_tasks)
                      if _signature(n_tasks[k], n_key) != _signature(o_tasks[k], o_key))
 
-    if from_task is None and not added and not changed:
-        roots = set(n_tasks)                        # plain replay: run everything again
-    else:
-        roots = set(added) | set(changed) | ({from_task} if from_task else set())
-        roots |= {k for k, t in n_tasks.items()
-                  if k not in completed or str(t.get("protocol", "")).startswith("validation/")}
-
-    # everything downstream of a rerun task runs again too
     children: Dict[str, List[str]] = {k: [] for k in n_tasks}
     for k, t in n_tasks.items():
         for d in t.get("dependencies", []):
             children.setdefault(n_key.get(d, d), []).append(k)
-    rerun, stack = set(), list(roots)
-    while stack:
-        k = stack.pop()
-        if k not in rerun:
-            rerun.add(k)
-            stack.extend(children.get(k, []))
+
+    def downstream(roots) -> Set[str]:
+        out, stack = set(), list(roots)
+        while stack:
+            k = stack.pop()
+            if k not in out:
+                out.add(k)
+                stack.extend(children.get(k, []))
+        return out
+
+    if from_task is None and not added and not changed:
+        forced = set(n_tasks)                       # plain replay: run everything again
+    else:
+        forced = downstream([from_task]) if from_task else set()
+    local = set(added) | set(changed) | {
+        k for k, t in n_tasks.items()
+        if k not in completed or str(t.get("protocol", "")).startswith("validation/") or always_runs(t)}
+    rerun = forced | local
+    check = downstream(local) - rerun
 
     return {
         "rerun": sorted(rerun),
-        "reuse": {k: o_tasks[k]["id"] for k in sorted(set(n_tasks) - rerun)},
+        "reuse": {k: o_tasks[k]["id"] for k in sorted(set(n_tasks) - rerun - check)},
+        "check": sorted(check),
+        "forced": sorted(forced),
         "changed": changed, "added": added, "removed": removed,
     }
 
@@ -168,3 +190,42 @@ def plan_key(workflow_id: str) -> bytes:
 
 def replays_key(workflow_id: str) -> bytes:
     return default_sharding.get_workflow_key("replays", workflow_id).encode()
+
+
+async def missing_evidence(redis, result: Any, file_records: Any = None) -> Optional[str]:
+    """Why an original's result cannot be reused (design section 3, "Evidence
+    for every reuse"): a large value (blob) that is neither in Redis nor in the
+    archive, or a file whose content is not in the store. None: it can be read.
+    A missing blob must never become a completed reused task."""
+    from .archive import blob_object, get_archive
+    from .blobs import blob_key, is_ref
+    from . import files as run_files
+    refs = []
+
+    def walk(v):
+        if is_ref(v):
+            refs.append(v)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+    walk(result)
+    archive = None
+    for ref in refs:
+        if await redis.exists(blob_key(ref["run"], ref["$blob"])):
+            continue
+        archive = archive or get_archive()
+        if archive is None or not await archive.store.exists(blob_object(ref["$blob"])):
+            return f"value {ref['$blob'][:19]} is not available"
+    try:
+        records = json.loads(file_records) if isinstance(file_records, (str, bytes)) else (file_records or [])
+    except ValueError:
+        return "its file records cannot be read"
+    for record in records or []:
+        if record.get("stored") is False or not record.get("sha256"):
+            continue                                   # never stored (too large): reused as recorded
+        if not await run_files.store().exists(run_files.object_key(record["sha256"])):
+            return f"file {record.get('name')} is not available"
+    return None

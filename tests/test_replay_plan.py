@@ -37,7 +37,7 @@ def test_from_task_reruns_it_and_downstream_only():
 def test_changed_task_reruns_with_downstream():
     fixed = ("b", ["a"], {"code": "result = inputs['a'] + 100"})
     p = plan(loaded(A, B, C, D), loaded(A, fixed, C, D), ALL)
-    assert p["changed"] == ["b"] and p["rerun"] == ["b", "c"]
+    assert p["changed"] == ["b"] and p["rerun"] == ["b"] and p["check"] == ["c"]   # c: by its input
     assert set(p["reuse"]) == {"a", "d"}
 
 
@@ -57,7 +57,7 @@ def test_validation_tasks_are_always_re_evaluated():
     V = ("v", ["a"], {"conditions": []}, "validation/v1")
     W = ("w", ["v"], {"code": "result = 1"})
     p = plan(loaded(A, V, W, D), loaded(A, V, W, D), {"a", "v", "w", "d"}, from_task="d")
-    assert p["rerun"] == ["d", "v", "w"] and set(p["reuse"]) == {"a"}
+    assert p["rerun"] == ["d", "v"] and p["check"] == ["w"] and set(p["reuse"]) == {"a"}
 
 
 def test_unknown_from_task():
@@ -142,3 +142,32 @@ def test_maps_and_loops_with_gaps():
     status = {"m0": "completed", "m1": "failed", "i0": "cancelled", "g0": "skipped"}
     assert with_gaps(tasks, status) == {"papers", "inner[0]", "outer"}
     assert with_gaps(tasks, {"m1": "completed", "i0": "blocked", "g0": "skipped"}) == set()
+
+
+def test_from_task_forces_its_downstream_no_check_below_it():
+    fixed = ("a", [], {"code": "result = 2"})
+    p = plan(loaded(A, B, C, D), loaded(fixed, B, C, D), ALL, from_task="b")
+    assert p["rerun"] == ["a", "b", "c"] and p["check"] == [] and set(p["reuse"]) == {"d"}
+
+
+def test_a_check_spreads_down_a_chain_and_stops_at_independent_tasks():
+    E = ("e", ["c"], {"code": "result = 1"})
+    fixed = ("a", [], {"code": "result = 2"})
+    p = plan(loaded(A, B, C, D, E), loaded(fixed, B, C, D, E), ALL | {"e"})
+    assert p["rerun"] == ["a"] and p["check"] == ["b", "c", "e"] and set(p["reuse"]) == {"d"}
+
+
+def test_replay_always_runs_and_its_dependents_are_checked():
+    always = ("b", ["a"], {"code": "result = inputs['a'] + 1"})
+    new = loaded(A, always, C, D)
+    new["tasks"][1]["replay"] = "always"
+    old = loaded(A, always, C, D)
+    old["tasks"][1]["replay"] = "always"
+    p = plan(old, new, ALL, from_task="d")
+    assert p["rerun"] == ["b", "d"] and p["check"] == ["c"] and set(p["reuse"]) == {"a"}
+
+
+def test_replay_field_is_checked():
+    from gleitzeit.core.naming import unknown_fields
+    assert unknown_fields({"name": "t", "type": "python", "replay": "always"}) == []
+    assert "replay must be 'always'" in unknown_fields({"name": "t", "type": "python", "replay": "never"})[0]

@@ -43,10 +43,10 @@ def resolve(raw: Dict[str, Any], where: str = "") -> Tuple[Optional[str], List[s
 # `depend_on` would silently drop a dependency), reported with a suggestion.
 TASK_FIELDS = frozenset({"name", "description", "type", "protocol", "method", "params", "depends_on",
                          "dependencies", "timeout", "retry", "join", "optional", "cancel_remaining",
-                         "map", "max_items"})
+                         "map", "max_items", "replay"})
 # a map with a body (`map:` + `tasks:`); method / params get their own error in validation
 MAP_BODY_FIELDS = frozenset({"name", "description", "depends_on", "dependencies", "map", "max_items", "tasks",
-                             "join", "cancel_remaining", "optional", "method", "params"})
+                             "join", "cancel_remaining", "optional", "method", "params", "replay"})
 # a loop task; join / map / cancel_remaining get their own error in validation
 LOOP_FIELDS = frozenset({"name", "description", "depends_on", "dependencies", "loop", "optional",
                          "join", "map", "cancel_remaining"})
@@ -86,6 +86,8 @@ def unknown_fields(raw: Dict[str, Any], allowed=None, what: Optional[str] = None
         close = difflib.get_close_matches(str(field), sorted(allowed), n=1, cutoff=0.6)
         hint = f" - did you mean {close[0]}?" if close else f" (known: {', '.join(sorted(allowed))})"
         errors.append(f"{what}: '{field}' is not a field{hint}")
+    if "replay" in allowed and raw.get("replay", "always") != "always":
+        errors.append(f"{what}: replay must be 'always' (the task runs in every replay) - or left out")
     retry = raw.get("retry") if kind == "task" and allowed is TASK_FIELDS else None
     if retry is not None:
         if not isinstance(retry, dict):
