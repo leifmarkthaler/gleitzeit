@@ -130,3 +130,41 @@ def test_a_missing_blob_is_never_reused():
     assert set(replay["reused"]) == {"big", "tail"}                      # planned...
     assert status == "completed" and tasks["tail"]["result"] == 100000
     assert "reused_from" not in rec["big"]                               # ...but ran: no evidence
+
+
+def test_an_archived_original_is_checked_the_same_way():
+    """The original moved to the archive before the replay: the check reads it
+    from its manifest - the same decisions as from Redis, map items included."""
+    def mapped_def(report_code):
+        return {"name": "replay-check-archived", "tasks": [
+            py("load", "result = [1, 2, 3]"),
+            {"name": "square", "type": "python", "depends_on": ["load"], "map": "${load}", "max_items": 10,
+             "params": {"code": "result = inputs['item'] ** 2", "inputs": {"item": "${item}"}}},
+            {"name": "gate", "type": "validation", "depends_on": ["square"],
+             "params": {"context": {"s": "${square}"}, "conditions": ["len(s) == 3"], "on_failure": "skip"}},
+            py("pick", "result = sum(inputs['square'])", deps=["gate", "square"]),
+            py("report", report_code, deps=["pick"])]}
+
+    async def go():
+        from gleitzeit.core.archive import archive_now, get_archive
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow(mapped_def("result = inputs['pick']"))).workflow_id
+            assert (await finish(c, wf))[0] == "completed"
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                assert (await archive_now(r, get_archive(), [wf]))["archived"] == [wf]
+            finally:
+                await r.aclose()
+            replay = await c.replay_workflow(wf, workflow=mapped_def("result = inputs['pick'] + 1"))
+            status, tasks = await finish(c, replay["workflow_id"])
+            # load's code changes, its output not: the map runs again, its items
+            # are compared one by one with the archived original's
+            same_output = mapped_def("result = inputs['pick']")
+            same_output["tasks"][0]["params"]["code"] = "result = [1, 2, 3]  # same output"
+            again = await c.replay_workflow(wf, workflow=same_output)
+            assert (await finish(c, again["workflow_id"]))[0] == "completed"
+            return replay, status, tasks, await records(replay["workflow_id"]), await records(again["workflow_id"])
+    replay, status, tasks, rec, items = asyncio.run(go())
+    assert status == "completed" and tasks["report"]["result"] == 15
+    assert rec["pick"]["replay_decision"] == "checked-reused"               # from the archived manifest
+    assert all(items[f"square[{i}]"].get("reused_from") for i in range(3)), items

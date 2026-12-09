@@ -158,6 +158,7 @@ class DependencyWorker(BaseWorker):
         cache_size = config.__dict__.get('dependency_cache_size', 500)
         cache_ttl = config.__dict__.get('dependency_cache_ttl', 1800)  # 30 minutes default
         self.dependency_cache = LRUCache(max_size=cache_size, default_ttl=cache_ttl)
+        self._archived_originals = LRUCache(max_size=20, default_ttl=3600)   # replays of archived runs
 
     async def on_initialize(self):
         """Initialize dependency resolution resources"""
@@ -1398,23 +1399,44 @@ class DependencyWorker(BaseWorker):
                                   f"checked-ran: {decision}".encode())
         return decision is True
 
+    async def _original_reader(self, original: str):
+        """Where a replay's original is read: Redis while it is there, else its
+        archived manifest (read once, kept while replays of it run) - the same
+        calls answer both (ManifestRedis), so an original archived during its
+        replay is read consistently. None if it is in neither."""
+        if await self.redis.exists(default_sharding.get_workflow_key("state", original).encode()):
+            return self.redis
+        cached = self._archived_originals.get(original)
+        if cached is not None:
+            return cached
+        from ..core.archive import ManifestRedis, archived_run
+        manifest = await archived_run(original)
+        if manifest is None:
+            return None
+        reader = ManifestRedis(manifest)
+        self._archived_originals.set(original, reader)
+        return reader
+
     async def _reuse_by_input(self, workflow_id: str, task_id: str, task_data: Dict, resolved: Dict,
                               original: str, name: str):
         """True if reused; else why not (the first difference - a string)."""
-        source = await run_graph.load(self.redis, original)
+        reader = await self._original_reader(original)
+        if reader is None:
+            return "the original is gone"
+        source = await run_graph.load(reader, original)
         source_id = source.id_of(name) if source and name else None
         if not source_id:
-            return "not in the original (or the original is archived)"
+            return "not in the original"
         source_key = default_sharding.get_task_key(source_id, original).encode()
-        status, result, source_files, source_inputs = await self.redis.hmget(
-            source_key, b"status", b"result", b"files", b"input_files")
+        status, result, source_files, source_inputs = await reader.hmget(
+            source_key, [b"status", b"result", b"files", b"input_files"])
         if status != b"completed" or result is None:
             return "the original did not complete"
         source_task = source.task(source_id) or {}
         if (source_task.get("protocol"), source_task.get("method")) != (task_data.get("protocol"), task_data.get("method")):
             return "another task type"
         from ..core.task_record import get_input
-        source_input, missing = await get_input(self.redis, original, source_id)
+        source_input, missing = await get_input(reader, original, source_id)
         protocol = task_data.get("protocol")
         if missing or source_input is None:
             return "the original's input cannot be reconstructed"

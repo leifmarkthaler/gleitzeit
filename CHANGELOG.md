@@ -40,7 +40,9 @@
   `replay_decision` (reused / checked-reused / checked-ran with the first
   differing input). A planned reuse whose result or blob or file is gone runs
   instead - it used to complete with a reference to a missing value. The
-  replay's answer lists `check` beside `rerun` and `reused`.
+  replay's answer lists `check` beside `rerun` and `reused`. Archived
+  originals are compared too (from their manifest) - map and loop instances
+  of an archived original used to run again.
 - **A validation's result no longer contains `evaluated_at`** - the time is
   in the task's state; with it two evaluations deciding the same way had
   different results, and everything after a validation counted as changed.

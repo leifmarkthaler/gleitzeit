@@ -103,9 +103,9 @@ workflow.
 **Inside a map or loop that runs again**, each instance - `fetch[3]`,
 `critique#2` - is reused on its own by the same rule: a corrected `parse`
 in a map of `fetch -> parse` runs every `parse[i]` again but no `fetch[i]`.
-Not reused: validation tasks, instances below `from_task` or in a plain
-replay, and instances of an original that is in the archive (only runs in
-Redis are compared).
+Not reused: validation tasks, and instances below `from_task` or in a plain
+replay. An original in the archive is compared the same way - from its
+archived manifest.
 
 With a changed definition, the new run is marked `replay_definition_changed` and
 the lineage lists the changed, added and removed tasks.
