@@ -59,6 +59,10 @@ body {
     align-items: center;
 }
 
+.brand-mark {
+    margin-right: 0.5rem;
+}
+
 .brand-link {
     display: flex;
     align-items: center;
