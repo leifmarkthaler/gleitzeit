@@ -7,7 +7,7 @@ import json
 import logging
 import uuid
 from datetime import datetime
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple, Union
 
 import redis.asyncio as aioredis
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, Response
@@ -275,6 +275,38 @@ class ReplayRequest(BaseModel):
                                                       "default: everything, unless the definition changed")
     workflow: Optional[Dict[str, Any]] = Field(None, description="Corrected workflow definition; "
                                                                 "default: the original one")
+    version: Optional[Union[int, str]] = Field(None, description="Start from this version of the run's history: "
+                                               "v0 (default) plus the tasks added up to it; 'head': all")
+
+
+async def _definition_at(redis, workflow_id: str, original: Dict[str, Any], manifest: Optional[Dict[str, Any]],
+                         version) -> Tuple[Dict[str, Any], int, str]:
+    """The original's definition (loaded form) at `version`: v0 plus the tasks
+    added (cause "added") in versions 1..N - expansions are recomputed by the
+    replay, not taken over (docs/design/replay.md, section 2). Returns
+    (definition, version, its commit address). ValueError: no such version,
+    or an added task depends on something the definition at N does not have
+    (a map item, a task of a later version) - refused, never left out."""
+    from ...core import commits
+    if manifest:
+        chain = (manifest.get("graph") or {}).get("commits") or []
+        entries = (manifest.get("graph") or {}).get("added") or []
+    else:
+        chain = [a.decode() for a in await redis.lrange(commits.commits_key(workflow_id), 0, -1)]
+        entries = await commits.added_entries(redis, workflow_id)
+    head = len(chain) - 1
+    n = head if version == "head" else version
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0 or n > max(head, 0):
+        raise ValueError(f"No version {version!r} - the run has versions 0 to {max(head, 0)} (or 'head')")
+    added = [e["task"] for e in entries if e.get("v", 0) <= n and (e["task"].get("origin") or "added") == "added"]
+    definition = {**original, "tasks": list(original.get("tasks", [])) + added}
+    ids = {t["id"]: t.get("key", t["id"]) for t in definition["tasks"]}
+    dangling = sorted(f"{t.get('key')} (on {d})" for t in added for d in t.get("dependencies", []) if d not in ids)
+    if dangling:
+        raise ValueError("Added tasks depend on what version {} does not contain - a map or loop instance, or a "
+                         "task of a later version: {}. Replay from an earlier version, or from 'head'"
+                         .format(n, ", ".join(dangling)))
+    return definition, n, chain[n] if chain else ""
 
 
 @router.post("/{workflow_id}/replay")
@@ -295,6 +327,13 @@ async def replay_workflow(
     status = manifest["status"] if manifest else await get_workflow_status(redis, workflow_id)
     if status not in replay.FINISHED:
         raise HTTPException(status_code=400, detail=f"Only finished workflows can be replayed (this one is {status})")
+    from_version, version_commit = 0, ""
+    if request.version not in (None, 0):
+        try:
+            original, from_version, version_commit = await _definition_at(redis, workflow_id, original, manifest,
+                                                                          request.version)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
 
     new_raw = request.workflow or replay.submittable(original)
     loaded, errors, _ = await _check_workflow(new_raw)
@@ -332,6 +371,8 @@ async def replay_workflow(
         b"replay_of": workflow_id.encode(),
         b"from_task": (request.from_task or "").encode(),
         b"definition_changed": b"1" if changed else b"0",
+        b"from_version": str(from_version).encode(),
+        b"version_commit": version_commit.encode(),
         b"changes": json.dumps({k: p[k] for k in ("changed", "added", "removed")}).encode(),
         b"reuse": json.dumps(p["reuse"]).encode(),
         b"rerun": json.dumps(p["rerun"]).encode(),
@@ -353,7 +394,7 @@ async def replay_workflow(
     # reuse (runs if its evidence is gone); check: may run, by its recorded input
     return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
             "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"],
-            "definition_changed": changed,
+            "version": from_version, "definition_changed": changed,
             "changed": p["changed"], "added": p["added"], "removed": p["removed"]}
 
 
@@ -570,10 +611,14 @@ class AddTasksRequest(BaseModel):
                                   description="Who adds them (an agent, a person) - recorded in the commit")
 
 
-async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any):
+async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any, already: Optional[List[str]] = None,
+                             conflicts: Optional[List[str]] = None):
     """Transform and validate tasks to add: (tasks, errors, warnings). Keys must
-    be new; dependencies may name existing tasks; the whole graph is validated
-    as it will be (references, cycles, join rules, parameters)."""
+    be new - a task the run has already with the same definition is listed in
+    `already` and not added again (an agent's retried or replayed call), one
+    with another definition in `conflicts`; dependencies may name existing
+    tasks; the whole graph is validated as it will be (references, cycles, join
+    rules, parameters)."""
     import copy
     from ...workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
     from ...workers.base import WorkerConfig
@@ -597,7 +642,21 @@ async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any):
             errors.append(f"Task at index {idx} needs a name")
             continue
         if key in existing:
-            errors.append(f"Task {key}: the workflow has a task '{key}' already")
+            same = False
+            try:
+                candidate = await worker.transform_task(copy.deepcopy(raw), workflow_id)
+                key_of = {v: k for k, v in existing.items()}
+                candidate["dependencies"] = [existing.get(d, new_keys.get(d, d))
+                                             for d in candidate.get("dependencies") or []]
+                same = replay._signature(candidate, key_of) == replay._signature(graph.task(existing[key]) or {}, key_of)
+            except Exception:
+                pass
+            if same and already is not None:
+                already.append(key)
+                continue
+            if conflicts is not None:
+                conflicts.append(key)
+            errors.append(f"Task {key}: the workflow has a task '{key}' already, defined differently")
         elif key in new_keys:
             errors.append(f"Task {key}: given twice")
         elif "[" in key or "#" in key:
@@ -654,12 +713,21 @@ async def add_tasks(
         raise HTTPException(status_code=409, detail=str(commits.NotAddable(status)))
 
     for _ in range(5):                      # HEAD moved: validate against the new graph
-        graph = await run_graph.load(redis, workflow_id)
+        # the head first, then the graph: read the other way round, an add
+        # committed in between was validated against the old graph but passed
+        # the compare-and-set with the new head - two concurrent adds of one
+        # task both committed it
         parent = await commits.ensure_definition_commit(redis, workflow_id)
-        tasks, errors, warnings = await _check_added_tasks(workflow_id, graph, request.tasks)
+        graph = await run_graph.load(redis, workflow_id)
+        already, conflicts = [], []
+        tasks, errors, warnings = await _check_added_tasks(workflow_id, graph, request.tasks, already, conflicts)
         if errors:
-            raise HTTPException(status_code=422, detail={"message": "Tasks not added", "errors": errors,
-                                                         "warnings": warnings})
+            raise HTTPException(status_code=409 if conflicts else 422,
+                                detail={"message": "Tasks not added", "errors": errors, "warnings": warnings})
+        if not tasks:                       # every task is there already, the same: nothing to commit
+            address, version = await commits.head(redis, workflow_id)
+            return {"workflow_id": workflow_id, "version": version, "commit": address, "tasks": [],
+                    "already": already, "warnings": warnings}
         try:
             address, version = await commits.commit_nodes(
                 redis, workflow_id, parent, tasks, {"kind": "added", "author": request.author or "api"})
@@ -686,6 +754,7 @@ async def add_tasks(
         "version": version,
         "commit": address,
         "tasks": [{"name": t["key"], "task_id": t["id"]} for t in tasks],
+        "already": already,
         "warnings": warnings,
     }
 

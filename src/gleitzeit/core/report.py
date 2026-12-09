@@ -149,7 +149,10 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
         "run": {"id": wf, "name": state.get("name") or definition.get("name"), "status": state.get("status"),
                 "submitted_at": state.get("submitted_at") or manifest.get("submitted_at"),
                 **times,
-                "replay_of": state.get("replay_of"), "labels": _labels(state)},
+                "replay_of": state.get("replay_of"),
+                **({"replay_from_version": int(state["replay_from_version"])}
+                   if state.get("replay_of") and state.get("replay_from_version") not in (None, "") else {}),
+                "labels": _labels(state)},
         "definition": {"address": address,
                        "as_submitted": submitted},
         "result": result,
@@ -199,7 +202,8 @@ def markdown(report: Dict[str, Any]) -> str:
     status = "**refused by validation** - never started" if run.get("rejected") else f"**{run.get('status')}**{duration}"
     lines = [f"# {run.get('name') or run['id']}", "",
              f"{status} - run `{run['id']}`"
-             + (f", replay of `{run['replay_of']}`" if run.get("replay_of") else ""), ""]
+             + (f", replay of `{run['replay_of']}`" if run.get("replay_of") else "")
+             + (f" from version {run['replay_from_version']}" if run.get("replay_from_version") else ""), ""]
 
     lines += ["## Result", ""]
     if result.get("available"):

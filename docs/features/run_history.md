@@ -31,13 +31,18 @@ for everyone - [authentication](../authentication.md)).
 The answer has the new `version`, its `commit`, the added `tasks` (`name`,
 `task_id`) and any validation `warnings`.
 
+- **Adding a task that is there already** with the same definition is
+  accepted and changes nothing (`already` in the answer) - an agent whose
+  call is retried, or replayed, adds nothing twice; the same name with
+  another definition is refused (409). Concurrent adds of one task commit it
+  once.
 - Tasks are written as in a definition. They may depend on **existing tasks**
   (by their names) and on each other; `${task.field}` and join rules
   work as usual.
 - A task whose dependencies are already complete **runs at once**; the others
   run when their join rules allow.
 - The whole graph is validated as it will be: task types and parameters,
-  references, cycles, join rules. Names must be new and must not contain `[`
+  references, cycles, join rules. Names must be new (see above) and must not contain `[`
   or `#` (reserved for map and loop instances). Nothing is added if anything is
   invalid - the error lists every problem (HTTP 422 with an `errors` list).
 - Only for a **running, waiting or scheduled** workflow. A finished one is
@@ -131,11 +136,12 @@ be altered even with the store's credentials.
 Maps and loops are built on the same commits:
 [patterns/map.md](../patterns/map.md), [patterns/loop.md](../patterns/loop.md).
 
+A finished run is replayed from any of its versions: [replay.md](replay.md).
+
 ## Not yet
 
 - In the Python API (`@gleitzeit.workflow`) adding tasks to a running run is
   not available yet; use the client.
-- Replays start from v0 (the definition as submitted), not from tasks added
-  later; replaying from a later version comes later.
+
 
 Design: [docs/design/control-flow.md](../design/control-flow.md).

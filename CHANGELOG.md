@@ -26,6 +26,21 @@
   parameters as the handler received them and the files read - a changed
   field a task does not read leaves its input the same.
 
+- **Replay from a version** (docs/features/replay.md): `version=N` or
+  `"head"` - v0 plus the tasks added while the run ran, up to N. It replays
+  the recorded structure; map items and loop iterations are computed again.
+  An added task on a map item or a later version refuses the replay (422).
+  The version is in the replay's state and report.
+- **Adding a task that is there already** with the same definition changes
+  nothing (`already`); another definition under that name: 409.
+
+### Fixed
+
+- **Two concurrent adds of the same task both committed it**: the add read
+  the graph before the history head - a commit in between was validated
+  against the old graph but passed the compare-and-set. Found by the
+  idempotent-add test.
+
 ### Changed
 
 - **A replay runs again only what receives a different input**

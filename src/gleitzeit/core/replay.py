@@ -32,7 +32,7 @@ def submittable(stored: Dict[str, Any]) -> Dict[str, Any]:
 
     def author_form(t: Dict[str, Any]) -> Dict[str, Any]:
         """A stored task as written: its name, depends_on by name - no internal ids."""
-        task = {k: v for k, v in t.items() if k not in ("id", "key", "workflow_id", "dependencies", "name")}
+        task = {k: v for k, v in t.items() if k not in ("id", "key", "workflow_id", "dependencies", "name", "origin")}
         task["name"] = t.get("key") or t.get("name") or t["id"]
         task["depends_on"] = [key_of.get(d, d) for d in t.get("dependencies", [])]
         if isinstance(task.get("tasks"), list) and "map" in task:

@@ -408,7 +408,8 @@ class WorkflowMixin:
             await asyncio.sleep(poll_interval)
 
     async def replay_workflow(self, workflow_id: str, from_task: Optional[str] = None,
-                              workflow: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                              workflow: Optional[Dict[str, Any]] = None,
+                              version: Optional[Any] = None) -> Dict[str, Any]:
         """
         Replay a finished workflow as a new run linked to it (the original is not
         changed). Tasks that need not run again reuse the original's results.
@@ -418,11 +419,16 @@ class WorkflowMixin:
             from_task: Re-run this task (your task id) and everything downstream;
                 default: everything, or - with `workflow` - what changed
             workflow: A corrected definition (default: the original one)
+            version: Start from this version of the run's history - v0 (default)
+                plus the tasks added up to it; "head": all added tasks
 
         Returns:
-            {"workflow_id": <new run>, "rerun": [...], "reused": [...], "changed": [...], ...}
+            {"workflow_id": <new run>, "rerun": [...] (scheduled), "check": [...] (may run,
+             by recorded input), "reused": [...], "version": n, "changed": [...], ...}
         """
         body: Dict[str, Any] = {}
+        if version is not None:
+            body["version"] = version
         if from_task:
             body["from_task"] = from_task
         if workflow is not None:

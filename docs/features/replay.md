@@ -59,8 +59,22 @@ r["workflow_id"]   # the new run;  r["rerun"], r["reused"]: which tasks run / ar
 
 Only finished workflows (`completed`, `completed_with_skips`,
 `completed_with_failures`, `failed`, `cancelled`) can be replayed. A replay
-starts from the definition as submitted (v0 of the [run history](run_history.md)),
-not from tasks added while the run was running. **A replay runs again only
+starts from the definition as submitted (v0 of the [run history](run_history.md));
+`version=N` starts from v0 plus the tasks added while the run ran (by an
+agent or a person) up to version N, `version="head"` with all of them:
+
+```python
+r = await client.replay_workflow(workflow_id, version="head")
+r["version"]          # the version it started from - also in its report
+```
+
+A replay from a version **replays the recorded structure** - the tasks an
+agent added are part of it, even if the agent, run again, would add others;
+to let it decide again, replay from a version before its additions. Map items
+and loop iterations are not taken over: the replay computes them again (and
+reuses unchanged ones). An added task that depends on a map item or on a task
+of a later version cannot be part of a definition - such a replay is refused
+(422), naming the tasks. **A replay runs again only
 what receives a different input** - one changed prompt in a workflow with many
 model calls runs that call and what its answer feeds, and keeps the original
 answers everywhere else. Every task falls into one of three groups (the

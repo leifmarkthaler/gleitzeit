@@ -402,6 +402,7 @@ class DependencyWorker(BaseWorker):
                 b"replay_from_task": replay_plan.get(b"from_task", b""),
                 b"replay_of_task": replay_plan.get(b"replay_of_task", b""),
                 b"replay_definition_changed": replay_plan.get(b"definition_changed", b"0"),
+                b"replay_from_version": replay_plan.get(b"from_version", b"0"),
                 b"reused_tasks": str(len(reused)).encode(),
             })
 
