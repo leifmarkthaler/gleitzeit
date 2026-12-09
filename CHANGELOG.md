@@ -37,6 +37,10 @@
   (the exporter sending every log line to Loki twice); now
   `redis_monitor-0@<machine>`, `loki_exporter-0@<machine>`. The exporter's
   uptime no longer restarts at every heartbeat.
+- **One heartbeat.** The reconciliation workers registered themselves a
+  second time (own keys, own heartbeat) and found each other with `KEYS`,
+  which blocks Redis while it walks the whole keyspace; they take their
+  members from the worker registry now.
 - **Fixed:** `serve` crashed on start if the old registry could not be
   initialised (the sharding check used its connection); the reconciliation
   workers share the shards by their own worker ids.

@@ -30,6 +30,21 @@ async def redis_mock():
     return mock
 
 
+@pytest.fixture(autouse=True)
+def members_from_mock(monkeypatch, redis_mock):
+    """The tests name the live reconciliation workers as `redis_mock.keys`
+    answers (how membership was found before 0.5.6); membership is the worker
+    registry now - its entries made from those names."""
+    from gleitzeit.core import worker_registry
+
+    async def list_workers(_redis):
+        names = redis_mock.keys.return_value
+        names = names if isinstance(names, list) else []
+        return [{"worker_id": (k.decode() if isinstance(k, bytes) else k).split(":")[-1],
+                 "worker_type": "reconciliation"} for k in names]
+    monkeypatch.setattr(worker_registry, "list_workers", list_workers)
+
+
 @pytest.fixture
 def mock_instance(monkeypatch):
     """This worker's member id is 'test-instance-1' (in production: its worker id)."""
@@ -129,18 +144,6 @@ class TestInstanceRegistration:
     """Test instance registration and heartbeat"""
 
     @pytest.mark.asyncio
-    async def test_register_instance(self, redis_mock, mock_instance):
-        """Test registering instance in Redis"""
-        assignment = ReconciliationShardAssignment(redis=redis_mock, heartbeat_interval=30)
-        await assignment._register_instance()
-
-        # Verify setex was called with correct parameters
-        redis_mock.setex.assert_called_once()
-        call_args = redis_mock.setex.call_args
-        assert 'test-instance-1' in call_args[0][0]
-        assert call_args[0][1] == 60  # 30s interval * 2
-
-    @pytest.mark.asyncio
     async def test_get_active_instances(self, redis_mock, mock_instance):
         """Test retrieving active instances"""
         redis_mock.keys.return_value = [
@@ -158,40 +161,16 @@ class TestInstanceRegistration:
         assert 'instance-3' in instances
 
     @pytest.mark.asyncio
-    async def test_heartbeat_registers_periodically(self, redis_mock, mock_instance):
-        """Test that heartbeat registers instance periodically"""
-        assignment = ReconciliationShardAssignment(redis=redis_mock, heartbeat_interval=0.1)
-
-        # Start heartbeat
-        task = asyncio.create_task(assignment.start_heartbeat())
-
-        # Wait for a few heartbeats
-        await asyncio.sleep(0.35)
-
-        # Stop heartbeat
-        await assignment.stop_heartbeat()
-        task.cancel()
-
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-        # Should have registered multiple times
-        assert redis_mock.setex.call_count >= 2
-
-    @pytest.mark.asyncio
-    async def test_stop_heartbeat_unregisters(self, redis_mock, mock_instance):
-        """Test that stopping heartbeat unregisters instance"""
+    async def test_membership_is_the_worker_registry(self, redis_mock, mock_instance):
+        """No registration of its own (it was a second heartbeat), no KEYS."""
+        redis_mock.keys.return_value = [b'x:reconciliation-0@a', b'x:reconciliation-0@b']
         assignment = ReconciliationShardAssignment(redis=redis_mock)
-        assignment.running = True  # Simulate running state
-
+        await assignment.get_assigned_shards()
+        assignment.running = True
         await assignment.stop_heartbeat()
-
-        # Verify delete was called
-        redis_mock.delete.assert_called_once()
-        call_args = redis_mock.delete.call_args
-        assert 'test-instance-1' in call_args[0][0]
+        assert not redis_mock.setex.called and not redis_mock.delete.called
+        assert not redis_mock.keys.await_count                                # KEYS never sent
+        assert assignment._last_known_instances == {"reconciliation-0@a", "reconciliation-0@b", "test-instance-1"}
 
 
 class TestRebalancing:

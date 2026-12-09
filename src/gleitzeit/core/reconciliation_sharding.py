@@ -47,16 +47,12 @@ class ReconciliationShardAssignment:
             import uuid
             self.instance_id = f"reconciliation-{socket.gethostname()}-{uuid.uuid4().hex[:8]}"
 
-        self.assignment_key = "global:reconciliation:shard_assignment"
         self.assigned_shards: List[int] = []
         self._last_known_instances: Set[str] = set()
         self.running = False
 
     async def get_assigned_shards(self) -> List[int]:
         """Get shards assigned to this instance"""
-
-        # Step 1: Register this instance
-        await self._register_instance()
 
         # Step 2: Get all active instances (always including ourselves - our own
         # registration may not be visible yet, which used to divide by zero)
@@ -99,31 +95,13 @@ class ReconciliationShardAssignment:
 
         return assigned_shards
 
-    async def _register_instance(self):
-        """Register this instance as active reconciliation worker"""
-        key = f"{self.assignment_key}:{self.instance_id}"
-        await self.redis.setex(
-            key,
-            self.heartbeat_interval * 2,  # 2x heartbeat for safety
-            json.dumps({
-                'instance_id': self.instance_id,
-                'timestamp': time.time()
-            })
-        )
-
     async def _get_active_instances(self) -> List[str]:
-        """Get all active reconciliation worker instances"""
-        pattern = f"{self.assignment_key}:*"
-        keys = await self.redis.keys(pattern)
-
-        instances = []
-        for key in keys:
-            # Decode key if bytes
-            key_str = key.decode() if isinstance(key, bytes) else key
-            instance_id = key_str.split(":")[-1]
-            instances.append(instance_id)
-
-        return instances
+        """The live reconciliation workers - from the worker registry, which
+        their heartbeat keeps (core/worker_registry.py). They used to register
+        here a second time and were found with KEYS (a scan that blocks Redis)."""
+        from .worker_registry import list_workers
+        return sorted({w["worker_id"] for w in await list_workers(self.redis)
+                       if w.get("worker_type") == "reconciliation" and w.get("worker_id")})
 
     async def detect_rebalance(self) -> bool:
         """Detect if rebalancing is needed"""
@@ -140,15 +118,13 @@ class ReconciliationShardAssignment:
         return False
 
     async def start_heartbeat(self):
-        """Maintain instance registration via periodic heartbeat"""
+        """Every `heartbeat_interval`: have reconciliation workers come or gone?
+        Then share the shards anew. (Membership itself is the worker registry.)"""
         self.running = True
-        logger.info(f"Starting reconciliation shard assignment heartbeat (interval={self.heartbeat_interval}s)")
+        logger.info(f"Starting reconciliation shard rebalance checks (interval={self.heartbeat_interval}s)")
 
         while self.running:
             try:
-                await self._register_instance()
-
-                # Check if rebalancing needed
                 if await self.detect_rebalance():
                     # Refresh shard assignment
                     await self.get_assigned_shards()
@@ -159,13 +135,9 @@ class ReconciliationShardAssignment:
             await asyncio.sleep(self.heartbeat_interval)
 
     async def stop_heartbeat(self):
-        """Stop the heartbeat loop"""
+        """Stop the rebalance checks (the worker leaves the worker registry itself)."""
         self.running = False
-        logger.info("Stopping reconciliation shard assignment heartbeat")
-
-        # Unregister this instance
-        key = f"{self.assignment_key}:{self.instance_id}"
-        await self.redis.delete(key)
+        logger.info("Stopping reconciliation shard rebalance checks")
 
     async def acquire_shard_lock(self, shard: int, ttl: int = 90) -> bool:
         """
