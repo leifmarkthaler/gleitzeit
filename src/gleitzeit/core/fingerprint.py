@@ -1,0 +1,85 @@
+"""
+A task's recorded input and its fingerprint (docs/design/replay.md, section 1).
+
+One definition of "the same input" for the diff (core/diff.py), the replay's
+reuse by check, and the reuse of map / loop instances
+(workers/dependency_worker.py): the parameters as the task's handler receives
+them - `${...}` references and the dependencies' results filled in - and the
+files it reads, by content. Definition equality is a separate condition.
+
+Missing evidence is not equality: when the input cannot be reconstructed,
+there is no fingerprint (None).
+"""
+
+import hashlib
+import json
+from typing import Any, Dict, Iterable, List, Optional
+
+FORMAT = "gleitzeit-input-fingerprint/2"
+
+# handlers that read params["inputs"] (the dependencies' results, injected
+# for every task) - for the others it is not part of what they receive
+READS_INPUTS = {"python/v1"}
+
+# a task that never ran has no input - compared by its status instead
+NOT_RUN = "not-run"
+
+
+def handler_input(params: Any, protocol: Optional[str] = None) -> Any:
+    """What the handler reads: `inputs` only for READS_INPUTS; a large value by
+    its blob digest (the run it is stored under does not matter)."""
+    if isinstance(params, dict) and protocol not in READS_INPUTS:
+        params = {k: v for k, v in params.items() if k != "inputs"}
+
+    def plain(value):
+        if isinstance(value, dict):
+            if "$blob" in value:
+                return {"$blob": value["$blob"]}
+            return {k: plain(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [plain(v) for v in value]
+        return value
+    return plain(params)
+
+
+def same_input(params: Any, protocol: Optional[str] = None) -> str:
+    """The handler's input as canonical text - equal text, equal input."""
+    return json.dumps(handler_input(params, protocol), sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, default=str)
+
+
+def files_read(records: Iterable[Dict[str, Any]]) -> List[List[Any]]:
+    """The files a task read: [[task, name, sha256], ...] sorted (core/files.input_signature)."""
+    return sorted([r.get("task"), r.get("name"), r.get("sha256")] for r in records or ())
+
+
+def fingerprint(params: Any, protocol: Optional[str], files: Iterable[Iterable[Any]] = ()) -> str:
+    """sha256 of the canonical recorded input."""
+    body = {"format": FORMAT, "params": handler_input(params, protocol), "files": sorted(list(f) for f in files)}
+    data = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode()
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+async def recorded(reader, workflow_id: str, node: Dict[str, Any], state: Dict[str, Any]) -> Optional[str]:
+    """A finished task's fingerprint from the run's records (`reader`: Redis or
+    a ManifestRedis - read only). NOT_RUN for a task that never ran (skipped,
+    blocked, cancelled before it started); None without evidence (a reference
+    that does not resolve, a large value that cannot be read)."""
+    from .resolution import resolve_task_parameters
+    status = state.get("status") or "pending"
+    if status in ("skipped", "blocked") or (status == "cancelled" and not (
+            state.get("executed_at") or state.get("started_at"))):
+        return NOT_RUN
+    task = json.loads(json.dumps(node))                  # resolution edits it
+    try:
+        resolved = await resolve_task_parameters(reader, task, workflow_id)
+    except Exception:
+        return None
+    if resolved.get("unresolved"):
+        return None
+    raw = state.get("input_files")
+    try:
+        records = json.loads(raw) if isinstance(raw, (str, bytes)) else (raw or [])
+    except ValueError:
+        return None
+    return fingerprint(resolved.get("params") or {}, node.get("protocol"), files_read(records))

@@ -35,8 +35,11 @@ Per task, each observed on its own:
 
 - **definition** - protocol, method, parameters (a Python task's code, a map
   item's value), dependencies; for a map or loop its list, limits, join, body;
-- **input** - the *input fingerprint*: a hash of the definition, the outputs
-  of the tasks it depends on and the files it read;
+- **input** - the *input fingerprint*: a hash of the parameters as the task's
+  handler received them (references and the dependencies' results filled in)
+  and the files it read - a dependency's change in a field the task does not
+  read leaves it unchanged (a Python task receives whole results in
+  `inputs`); the same fingerprint a replay uses to decide reuse;
 - **output** - by SHA-256 (large values by their blob digest, not read);
 - **files read / written** - names and SHA-256;
 - **status** - and the error.
@@ -53,7 +56,7 @@ model's version at its provider, external sources, sampling.
 | Classification | |
 |---|---|
 | `local_modification` | its definition changed (also below another change) |
-| `propagated` | a task it depends on came out differently ("upstream changed" - not "caused by") |
+| `propagated` | its recorded input changed because a task it depends on came out differently ("upstream changed" - not "caused by") |
 | `external_input_change` | a file it read changed |
 | `unexplained` | same recorded input, different output: a model answered differently, a source changed, code is not deterministic - the engine cannot tell which |
 | `status_only` / `files_only` | same output, another status / other written files |

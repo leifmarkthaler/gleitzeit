@@ -24,7 +24,6 @@ from .sharding import default_sharding
 from .statuses import TASK_FINAL, workflow_finished
 
 FORMAT = "gleitzeit-diff/1"
-FINGERPRINT_FORMAT = "gleitzeit-input-fingerprint/1"
 
 SCOPES = ("result", "checks", "outputs", "all")
 TASK_ASPECTS = {"outputs": ("output", "status", "output_files"),
@@ -34,9 +33,9 @@ CLASSIFICATIONS = ("only_in_a", "only_in_b", "not_expanded", "local_modification
                    "unexplained", "status_only", "files_only", "incomplete", "same")
 EXIT = {"same": 0, "different": 1, "inconclusive": 2}
 
-NOTE = ("Equal input fingerprints mean equal recorded inputs (definition, the dependencies' outputs, the files "
-        "read) - not seen: package versions, environment variables, a model's version at its provider, external "
-        "sources, sampling.")
+NOTE = ("Equal input fingerprints mean equal recorded inputs (the parameters as the handler received them, the "
+        "files read) - not seen: package versions, environment variables, a model's version at its provider, "
+        "external sources, sampling.")
 
 
 # --------------------------------------------------------------------------- hashing
@@ -118,12 +117,15 @@ def _json_list(raw: Any) -> List[Any]:
     return value if isinstance(value, list) else []
 
 
-async def _tasks(manifest: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """The run's tasks at its head, by key, with what the diff compares."""
+async def _tasks(manifest: Dict[str, Any], blobs=None) -> Dict[str, Dict[str, Any]]:
+    """The run's tasks at its head, by key, with what the diff compares.
+    `blobs`: the live Redis for a run still there (its large values)."""
     from .archive import ManifestRedis
     from .files import records_of
+    from . import fingerprint
     wf = manifest["workflow_id"]
-    graph = await run_graph.load(ManifestRedis(manifest), wf)
+    reader = ManifestRedis(manifest, blobs=blobs)              # read only, live and archived alike
+    graph = await run_graph.load(reader, wf)
     nodes = list(graph.tasks) if graph else list((manifest.get("definition") or {}).get("tasks") or [])
     key_of = {t["id"]: t.get("key") or t["id"] for t in nodes}
     states = {e["task_id"]: e.get("state") or {} for e in manifest.get("tasks") or []}
@@ -146,29 +148,10 @@ async def _tasks(manifest: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
             "output_files": written if final else None,
             "input_files": read if final else None,
             "reused_from": state.get("reused_from") or None,
+            # the recorded input (core/fingerprint.py - the replay's reuse uses the same)
+            "fingerprint": await fingerprint.recorded(reader, wf, node, state) if final else None,
         }
-    for info in out.values():                       # the input fingerprint (design section 2)
-        info["fingerprint"] = _fingerprint(info, out)
     return out
-
-
-def _fingerprint(info: Dict[str, Any], tasks: Dict[str, Dict[str, Any]]) -> Optional[str]:
-    """sha256 of the canonical recorded input; None while it is not known (a
-    dependency or the task itself still pending)."""
-    deps = {}
-    for key in info["dependencies"]:
-        dep = tasks.get(key)
-        if dep is None:
-            deps[key] = {"missing": True}
-            continue
-        out = dep["output"]
-        if out["state"] == "pending":
-            return None
-        deps[key] = out.get("digest") or {"missing": True}
-    if info["input_files"] is None:
-        return None
-    return digest({"format": FINGERPRINT_FORMAT, "definition": info["signature"], "dependencies": deps,
-                   "input_files": info["input_files"]})
 
 
 async def _run_level(manifest: Dict[str, Any], reader, archive) -> Dict[str, Any]:
@@ -191,8 +174,17 @@ async def _run_level(manifest: Dict[str, Any], reader, archive) -> Dict[str, Any
             result = {"state": "present", "digest": digest(value.get("value"))}
         else:
             result = {"state": "pending" if not workflow_finished(status) else "missing"}
-    return {"status": status, "finished": workflow_finished(status), "result": result,
-            "checks": run_checks.stored(state)}
+    checks = run_checks.stored(state)
+    if checks is None and workflow_finished(status):
+        # not kept yet (it is written just after the run finishes) or a run from
+        # before checks: computed from the same records - never "differs" from
+        # a summary that is merely missing
+        from .report import build_report
+        try:
+            checks = (await build_report(manifest, reader=reader, archive=archive))["outcome"]["checks"]
+        except Exception:
+            checks = None
+    return {"status": status, "finished": workflow_finished(status), "result": result, "checks": checks}
 
 
 # --------------------------------------------------------------------------- comparing
@@ -287,7 +279,7 @@ def compare_tasks(a: Dict[str, Dict[str, Any]], b: Dict[str, Dict[str, Any]]) ->
         unknown_upstream = any(d in entries and entries[d]["in"] == "both" and entries[d]["changes"]["output"] is None
                                for d in deps)
         if entry["in"] == "both":
-            entry["classification"] = _classify(entry["changes"], changed, unknown_upstream)
+            entry["classification"] = _classify(entry["changes"], changed)
         differs = (entry["in"] != "both" and entry["classification"] != "not_expanded") or \
             any(v for v in entry["changes"].values())
         entry["differs"] = bool(differs)
@@ -296,17 +288,16 @@ def compare_tasks(a: Dict[str, Dict[str, Any]], b: Dict[str, Dict[str, Any]]) ->
     return entries
 
 
-def _classify(c: Dict[str, Optional[bool]], changed_upstream: List[str], unknown_upstream: bool) -> str:
+def _classify(c: Dict[str, Optional[bool]], changed_upstream: List[str]) -> str:
+    """The primary classification (design section 3). `propagated`: its
+    recorded input changed (a dependency's result as the task reads it) - an
+    upstream change in a field it does not read leaves its input the same."""
     if c["definition"]:
         return "local_modification"
-    if changed_upstream:
-        return "propagated"
-    if c["input_files"]:
-        return "external_input_change"
-    if unknown_upstream or any(c[k] is None for k in ("input", "output", "status", "output_files")):
-        return "incomplete"
     if c["input"]:
-        return "propagated"
+        return "external_input_change" if c["input_files"] and not changed_upstream else "propagated"
+    if any(c[k] is None for k in ("input", "output", "status", "output_files")):
+        return "incomplete"
     if c["output"]:
         return "unexplained"
     if c["status"]:
@@ -318,7 +309,7 @@ def _classify(c: Dict[str, Optional[bool]], changed_upstream: List[str], unknown
 
 def _run_comparison(ra: Dict[str, Any], rb: Dict[str, Any]) -> Dict[str, Any]:
     def side(x, y, pending_if_unfinished=True):
-        unknown = pending_if_unfinished and not (ra["finished"] and rb["finished"])
+        unknown = (pending_if_unfinished and not (ra["finished"] and rb["finished"])) or x is None or y is None
         return {"a": x, "b": y, "differs": None if unknown else x != y}
     result_unknown = "pending" in (ra["result"]["state"], rb["result"]["state"])
     return {
@@ -413,8 +404,9 @@ async def diff_runs(redis, a: str, b: str, scope: str = "outputs", ignore: Optio
     sides = []
     for wf in (a, b):
         manifest, identity = await snapshot(redis, wf)
-        reader = redis if identity["source"] == "redis" else ManifestRedis(manifest)
-        sides.append((manifest, identity, await _tasks(manifest), await _run_level(manifest, reader, archive)))
+        live = redis if identity["source"] == "redis" else None
+        reader = ManifestRedis(manifest, blobs=live)
+        sides.append((manifest, identity, await _tasks(manifest, blobs=live), await _run_level(manifest, reader, archive)))
     (ma, ida, ta, ra), (mb, idb, tb, rb) = sides
     return diff_manifests(ma, mb, ta, tb, ra, rb, ida, idb, scope, ignore, only_changed)
 
@@ -474,8 +466,9 @@ async def task_values(redis, a: str, b: str, key: str) -> Dict[str, Any]:
     values = {}
     for side, wf in (("a", a), ("b", b)):
         manifest, identity = await snapshot(redis, wf)
-        reader = redis if identity["source"] == "redis" else ManifestRedis(manifest)
-        tasks = await _tasks(manifest)
+        live = redis if identity["source"] == "redis" else None
+        reader = ManifestRedis(manifest, blobs=live)
+        tasks = await _tasks(manifest, blobs=live)
         info = tasks.get(key)
         if info is None:
             out[side] = {"state": "absent"}

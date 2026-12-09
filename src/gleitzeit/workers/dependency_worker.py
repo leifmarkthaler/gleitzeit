@@ -136,24 +136,8 @@ return 1
 # The handlers that read `params.inputs` - the dependencies' results the
 # resolution adds to every task. For the others they are carried along unused:
 # a changed upstream result is no changed input for a shell or HTTP task.
-READS_INPUTS = {"python/v1"}
-
-
-def _same_input(params: Any, protocol: Optional[str] = None) -> str:
-    """A task's input for comparing two runs: what its handler reads (`inputs`
-    only for READS_INPUTS); a large value by its content hash - the run it is
-    stored under does not matter."""
-    if isinstance(params, dict) and protocol not in READS_INPUTS:
-        params = {k: v for k, v in params.items() if k != "inputs"}
-    def plain(value):
-        if isinstance(value, dict):
-            if "$blob" in value:
-                return {"$blob": value["$blob"]}
-            return {k: plain(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [plain(v) for v in value]
-        return value
-    return json.dumps(plain(params), sort_keys=True, default=str)
+# one definition of "the same input" - diff, replay check, instances (core/fingerprint.py)
+from ..core.fingerprint import READS_INPUTS, same_input as _same_input  # noqa: E402
 
 
 class DependencyWorker(BaseWorker):

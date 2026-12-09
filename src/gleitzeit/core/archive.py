@@ -776,8 +776,11 @@ class ManifestRedis:
     through exactly the same code as live ones. Writes are ignored; blob reads
     miss here and fall back to the archive."""
 
-    def __init__(self, manifest: Dict[str, Any]):
+    def __init__(self, manifest: Dict[str, Any], blobs=None):
+        """`blobs`: where large values are read besides the archive - the live
+        Redis for a run still there (read only; writes stay ignored)."""
         from . import commits, objects
+        self._blobs = blobs
         wf = manifest["workflow_id"]
         graph = manifest.get("graph") or {}
         self._hashes: Dict[bytes, Dict[bytes, bytes]] = {
@@ -813,7 +816,7 @@ class ManifestRedis:
         return [h.get(self._b(f)) for f in fields]
 
     async def get(self, key):
-        return None
+        return await self._blobs.get(key) if self._blobs is not None else None
 
     async def lrange(self, key, start, end):
         items = self._lists.get(self._b(key), [])

@@ -257,3 +257,29 @@ async def test_items_of_a_map_reused_whole_are_not_differences():
     c = manifest("C", [t for t in tasks if "[" not in t["key"]], {**res, "square": [1, 5]},
                  states={"square": {"reused_from": "A/square"}})       # a different output: no excuse
     assert (await compare(a, c))["summary"]["counts"].get("only_in_a") == 2
+
+
+async def test_a_changed_field_the_task_does_not_read_leaves_its_input_the_same():
+    """The shared fingerprint (core/fingerprint.py): the parameters as the
+    handler receives them - an HTTP task reading ${load.url} does not see
+    load.rows change; a Python task gets the whole result in inputs."""
+    tasks = [task("load"), task("get", ["load"], "http/v1", {"url": "${load.url}"}),
+             task("count", ["load"])]
+    a = manifest("A", tasks, {"load": {"url": "u", "rows": 1}, "get": "page", "count": 1})
+    b = manifest("B", tasks, {"load": {"url": "u", "rows": 2}, "get": "page", "count": 2})
+    t = by_key(await compare(a, b, only_changed=False))
+    assert t["get"]["changes"]["input"] is False and t["get"]["classification"] == "same"
+    assert t["get"]["changed_upstream"] == ["load"]                       # observed, not its input
+    assert t["count"]["changes"]["input"] and t["count"]["classification"] == "propagated"
+    c = manifest("C", tasks, {"load": {"url": "u", "rows": 2}, "get": "other page", "count": 2})
+    assert by_key(await compare(a, c))["get"]["classification"] == "unexplained"
+
+
+async def test_checks_not_kept_yet_are_computed_not_different():
+    """A finished run's checks summary is written just after it finishes - a
+    diff in between computed "checks differ" from the missing summary (seen in
+    the end-to-end test under load)."""
+    a = manifest("A", CHAIN, SAME, checks={"problem": 0, "warning": 0, "info": 0})
+    b = manifest("B", CHAIN, SAME)                                  # no summary kept
+    r = await compare(a, b, scope="checks")
+    assert r["run"]["checks"]["b"] == {"problem": 0, "warning": 0} and r["outcome"] == "same"

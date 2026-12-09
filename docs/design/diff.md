@@ -55,6 +55,12 @@ execution ids.
 
 ## 2. The input fingerprint
 
+**Superseded** by `gleitzeit-input-fingerprint/2` ([replay.md](replay.md),
+section 1; `core/fingerprint.py`): the resolved parameters as the handler
+receives them and the files read - shared by the diff, the replay's reuse
+by check and map/loop instance reuse. The v1 text below is kept as the
+record.
+
 What a task received is its definition with its dependencies' results filled
 in (`core/task_record.get_input` reconstructs it so). The diff does not
 reconstruct inputs; it hashes a **canonical object** of what determines them:

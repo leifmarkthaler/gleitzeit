@@ -21,7 +21,10 @@
   inconclusive, never "same" from incomplete evidence). One task's values as
   JSON paths or a line diff. In the UI the run page's Compare tab (a replay
   against its original at once); a replay's report has a short section
-  *Against the original*. Design reviewed twice (docs/design/diff.md).
+  *Against the original*. Design reviewed twice (docs/design/diff.md). The
+  input fingerprint is the one the replay uses (`core/fingerprint.py`): the
+  parameters as the handler received them and the files read - a changed
+  field a task does not read leaves its input the same.
 
 ### Changed
 
