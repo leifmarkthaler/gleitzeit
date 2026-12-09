@@ -172,3 +172,5 @@ not that it is authentic (that is the [seal](evidence.md)), private or
 reproducible. Gleitzeit's own tests check every kind of run - replays,
 retries, map items, files - this way.
 
+
+Design record: [decisions/export.md](../decisions/export.md).
