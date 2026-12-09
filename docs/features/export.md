@@ -10,6 +10,7 @@ or archived, also one from before the export existed.
 gleitzeit export workflow-41c0... > run.prov.json                  # PROV-JSON, the default profile
 gleitzeit export workflow-41c0... --format prov-n --profile full -o run.provn
 gleitzeit export workflow-41c0... --key-file experiment.key -o run.json
+gleitzeit export workflow-41c0... --format ro-crate --license https://spdx.org/licenses/CC-BY-4.0
 ```
 
 `GET /workflows/{id}/export?format=...&profile=...` - with a key of your own:
@@ -23,7 +24,29 @@ never goes into a URL). In Python: `await client.export_run(id, format=..., prof
 | `prov-jsonld` | PROV-JSON-LD |
 | `prov-o` | PROV-O as Turtle (RDF) |
 
-The last three need `pip install 'gleitzeit[prov]'`.
+| `ro-crate` | a **Workflow Run RO-Crate** - see below |
+
+`prov-n`, `prov-jsonld` and `prov-o` need `pip install 'gleitzeit[prov]'`.
+
+## As a Workflow Run RO-Crate
+
+For research repositories (WorkflowHub, Zenodo, ...): the run as a crate
+following the **Provenance Run Crate** profile 0.6 (RO-Crate 1.3) - the way
+Nextflow, Snakemake and other workflow systems publish runs. A zip with
+`ro-crate-metadata.json`, the PROV document, the report (Markdown and JSON),
+the workflow definition and a `README.md` - all under the same profile and
+key: in `metadata` the definition file holds only the structure and the
+report no texts or values.
+
+The definition is the `ComputationalWorkflow` (its tasks `HowToStep`s, the
+handlers the tools), every attempt a `CreateAction`, every task's execution a
+`ControlAction`, the run an `OrganizeAction` of Gleitzeit. Checked in the test
+suite with `roc-validator` against the profile's required checks, for both
+profiles.
+
+**A license is your decision**: RO-Crate requires one, Gleitzeit does not
+choose it for your data - without `--license` the crate says "Not specified -
+the depositor sets the terms".
 
 ## Profiles - what leaves the installation
 
@@ -67,5 +90,4 @@ definition declared.
 The same run, profile and key give the same bytes - live or archived.
 Gleitzeit's own terms are in the namespace `https://w3id.org/gleitzeit/ns#`.
 
-Coming: the run as a **Workflow Run RO-Crate** (for research repositories),
-a `redacted` profile, and formal validation with ProvToolbox.
+Coming: a `redacted` profile, and formal validation with ProvToolbox.

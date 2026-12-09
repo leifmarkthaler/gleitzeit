@@ -308,7 +308,8 @@ records, live or archived. See [features/export.md](features/export.md).
 
 | Option | |
 |---|---|
-| `--format prov-json\|prov-n\|prov-jsonld\|prov-o` | the format (default `prov-json`) |
+| `--format prov-json\|prov-n\|prov-jsonld\|prov-o\|ro-crate` | the format (default `prov-json`); `ro-crate` writes a zip |
+| `--license URL\|TEXT` | `ro-crate`: its license (default: not specified - your decision) |
 | `--profile metadata\|full` | what leaves: `metadata` (default) the structure with pseudonyms and keyed digests; `full` everything |
 | `--key-file FILE` | a key of your own - exports under it are comparable |
 | `-o, --out FILE` | write to a file (default: stdout) |

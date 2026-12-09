@@ -650,8 +650,10 @@ def _task_diff_text(t: dict) -> str:
 
 @cli.command('export')
 @click.argument('workflow_id')
-@click.option('--format', 'fmt', type=click.Choice(['prov-json', 'prov-n', 'prov-jsonld', 'prov-o']),
-              default='prov-json', show_default=True, help='The W3C PROV format')
+@click.option('--format', 'fmt', type=click.Choice(['prov-json', 'prov-n', 'prov-jsonld', 'prov-o', 'ro-crate']),
+              default='prov-json', show_default=True,
+              help='A W3C PROV format, or ro-crate: a Workflow Run RO-Crate (a zip, for research repositories)')
+@click.option('--license', 'license_', help='ro-crate: its license - a URL (https://spdx.org/licenses/...) or a text')
 @click.option('--profile', type=click.Choice(['metadata', 'full']), default='metadata', show_default=True,
               help='metadata: the structure - names as pseudonyms, digests keyed, no values or texts; '
                    'full: everything recorded')
@@ -660,7 +662,7 @@ def _task_diff_text(t: dict) -> str:
                    '(default: a fresh key per export)')
 @click.option('--out', '-o', 'out', type=click.Path(dir_okay=False), help='Write to this file (default: stdout)')
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
-def export_cmd(workflow_id, fmt, profile, key_file, out, api_url):
+def export_cmd(workflow_id, fmt, profile, key_file, license_, out, api_url):
     """A run as W3C PROV - reconstructed from its records, live or archived
     (docs/features/export.md).
 
@@ -668,17 +670,20 @@ def export_cmd(workflow_id, fmt, profile, key_file, out, api_url):
       gleitzeit export workflow-41c0... > run.prov.json
       gleitzeit export workflow-41c0... --format prov-n --profile full -o run.provn
       gleitzeit export workflow-41c0... --key-file experiment.key -o run.json
+      gleitzeit export workflow-41c0... --format ro-crate --license https://spdx.org/licenses/CC-BY-4.0
     """
     from ..client import GleitzeitClient
     key = open(key_file, "rb").read() if key_file else None
 
     async def act():
         async with GleitzeitClient(api_url) as client:
-            return await client.export_run(workflow_id, format=fmt, profile=profile, key=key)
+            return await client.export_run(workflow_id, format=fmt, profile=profile, key=key, license=license_)
     try:
         data = asyncio.run(act())
     except Exception as e:
         raise click.ClickException(str(getattr(e, "message", "") or e).removeprefix("Client error: "))
+    if fmt == "ro-crate" and not out:
+        out = f"{workflow_id}.{profile}.crate.zip"           # a zip does not go to a terminal
     if out:
         with open(out, "wb") as f:
             f.write(data)

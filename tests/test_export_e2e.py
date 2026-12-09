@@ -190,3 +190,52 @@ def test_the_api_the_client_and_the_command_line(tmp_path):
     result = CliRunner().invoke(cli, ["export", wf, "--key-file", str(keyfile), "-o", str(out), "--api-url", API_URL])
     assert result.exit_code == 0, result.output
     assert out.read_bytes() == same[0]
+
+
+def _validate_crate(zip_bytes, tmp_path, name):
+    """roc-validator against Provenance Run Crate 0.6, required checks."""
+    import io
+    import subprocess
+    import sys
+    import zipfile
+    from pathlib import Path
+    folder = tmp_path / name
+    zipfile.ZipFile(io.BytesIO(zip_bytes)).extractall(folder)
+    tool = Path(sys.executable).parent / "rocrate-validator"
+    if not tool.exists():
+        pytest.skip("roc-validator is not installed (a test dependency)")
+    report = tmp_path / f"{name}.json"
+    subprocess.run([str(tool), "validate", "-p", "provenance-run-crate-0.6", "-l", "required", "-v", "--no-paging",
+                    "-f", "json", "-o", str(report), str(folder)], capture_output=True, timeout=300)
+    return folder, json.loads(report.read_text())
+
+
+def test_a_run_as_a_provenance_run_crate(tmp_path):
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = await _run(c)
+            meta = await c.export_run(wf, format="ro-crate", key=KEY)
+            full = await c.export_run(wf, format="ro-crate", profile="full",
+                                      license="https://spdx.org/licenses/CC-BY-4.0")
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            from gleitzeit.core.crate import crate_bytes
+            same = [await crate_bytes(r, wf, "metadata", KEY, published="2026-12-09T00:00:00+00:00")
+                    for _ in range(2)]
+        finally:
+            await r.aclose()
+        return meta, full, same
+    meta, full, same = asyncio.run(go())
+    assert same[0] == same[1]                                       # one run, key and date: the same bytes
+    for name, data in (("metadata", meta), ("full", full)):
+        folder, result = _validate_crate(data, tmp_path, name)
+        assert result["passed"], [i["message"] for i in result["issues"]]
+        assert sorted(p.name for p in folder.iterdir()) == ["README.md", "provenance.json", "report.json",
+                                                             "report.md", "ro-crate-metadata.json", "workflow.json"]
+    meta_text = "".join((tmp_path / "metadata" / f).read_text() for f in os.listdir(tmp_path / "metadata"))
+    for secret in (SECRET_NAME, SECRET_VALUE, "report_mueller", "Leifs-Air", "export-check"):
+        assert secret not in meta_text, secret                     # nowhere in the crate - report included
+    crate = json.loads((tmp_path / "full" / "ro-crate-metadata.json").read_text())
+    root = next(e for e in crate["@graph"] if e["@id"] == "./")
+    assert root["license"] == {"@id": "https://spdx.org/licenses/CC-BY-4.0"}
+    assert {"@id": "https://w3id.org/ro/wfrun/provenance/0.6"} in root["conformsTo"]

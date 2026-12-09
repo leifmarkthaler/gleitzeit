@@ -10,6 +10,8 @@
   reused results as the original's entities, the history, the seals. Profile
   `metadata` (default): names as keyed pseudonyms, keyed digests, no values or
   texts; `full`: everything. A fresh key per export, or your own to compare.
+  Also as a **Workflow Run RO-Crate** (`--format ro-crate`, Provenance Run
+  Crate 0.6) for research repositories - checked with roc-validator.
 - **The evidence seal** (docs/features/evidence.md): a finished run's records
   - every task's input (as recorded when its attempt ran, and as
   reconstructed), result, error, attempts and files, by digest, and the
