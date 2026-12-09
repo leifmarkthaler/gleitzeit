@@ -504,3 +504,23 @@ async def task_values(redis, a: str, b: str, key: str) -> Dict[str, Any]:
         out[side]["value"] = shown
         out[side]["value_truncated"] = cut
     return out
+
+
+# --------------------------------------------------------------------------- in a replay's report
+
+async def against_original(redis, workflow_id: str, original: str) -> Dict[str, Any]:
+    """A replay's comparison with its original, short - for its report (design
+    section 7): outcome, root divergences, counts. {"available": False,
+    "reason"} when it cannot be compared (the original deleted, ...)."""
+    try:
+        d = await diff_runs(redis, original, workflow_id)
+    except Exception as e:
+        return {"original": original, "available": False, "reason": str(e)}
+    tasks = {t["key"]: t for t in d["tasks"]}
+    return {"original": original, "available": True, "outcome": d["outcome"], "scope": d["scope"],
+            "comparison_complete": d["comparison_complete"],
+            "roots": [{"key": k, "classification": tasks[k]["classification"],
+                       **({"definition_changes": tasks[k]["definition_changes"]}
+                          if tasks[k].get("definition_changes") else {})} for k in d["roots"] if k in tasks],
+            "counts": d["summary"]["counts"], "reused": d["summary"]["reused"],
+            "result_differs": d["run"]["result"]["differs"]}

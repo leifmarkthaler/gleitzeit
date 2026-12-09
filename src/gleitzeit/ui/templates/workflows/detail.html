@@ -47,6 +47,7 @@
             <button data-tab="history">History</button>
             <button data-tab="logs">Logs</button>
             <button data-tab="report">Report</button>
+            <button data-tab="compare">Compare</button>
         </nav>
         <section class="rd-card rd-panel" data-panel="result" id="rd-result"></section>
         <section class="rd-card rd-panel" data-panel="tasks" id="rd-tasks" hidden></section>
@@ -57,10 +58,23 @@
         <section class="rd-card rd-panel" data-panel="history" id="rd-history" hidden></section>
         <section class="rd-card rd-panel" data-panel="logs" id="rd-logs" hidden></section>
         <section class="rd-card rd-panel" data-panel="report" id="rd-report" hidden></section>
+        <section class="rd-card rd-panel" data-panel="compare" id="rd-compare" hidden></section>
     </div>
 </div>
 
 
+<style>
+.cmp-form { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-bottom: .75rem; }
+.cmp-form input { font-family: var(--font-mono, monospace); font-size: .85em; max-width: 100%; }
+.cmp-outcome.cmp-same { color: var(--success, #2e7d32); }
+.cmp-outcome.cmp-different { color: var(--warning, #b26a00); }
+.cmp-outcome.cmp-inconclusive { color: var(--muted, #777); }
+.cmp-row { cursor: pointer; }
+.cmp-text { white-space: pre-wrap; max-height: 28rem; overflow: auto; }
+.cmp-add { background: rgba(46, 160, 67, .15); }
+.cmp-del { background: rgba(248, 81, 73, .15); }
+.cmp-note { font-size: .85em; margin-top: 1rem; }
+</style>
 <script>
 const RUN_ID = {{ workflow_id|tojson }};
 const EMBEDDED = {{ (embed or False)|tojson }};
@@ -368,7 +382,8 @@ async function loadHistory() {
     let lineage = '';
     const replays = ((REPORT || {}).lineage || {}).replays || [];
     if (replays.length) lineage = `<p class="rd-muted">Replays: ${replays.map(id =>
-        `<a href="/workflows/${esc(encodeURIComponent(id))}">${esc(id.slice(0, 17))}…</a>`).join(', ')}</p>`;
+        `<a href="/workflows/${esc(encodeURIComponent(id))}">${esc(id.slice(0, 17))}…</a>
+         (<a href="#compare" onclick="compareWith(RUN_ID, ${esc(JSON.stringify(id))}); return false;">compare</a>)`).join(', ')}</p>`;
     panel.innerHTML = `<p class="rd-muted">${check}</p><table class="rd-table"><thead><tr><th>Version</th><th>Cause</th>
         <th>Tasks</th><th>Time</th><th>Commit</th></tr></thead><tbody>${rows}</tbody></table>${lineage}`;
 }
@@ -595,8 +610,107 @@ document.getElementById('rd-agents').addEventListener('click', event => {
     if (row && !event.target.closest('a')) toggleAgent(row.dataset.agent);
 });
 
+// Compare: this run with another, task by task (GET /workflows/{a}/diff/{b}; docs/features/diff.md).
+// A replay is compared with its original; any run with a run id given.
+const COMPARE = {a: null, b: null, scope: 'outputs'};
+const WHY = {only_in_a: 'only in A', only_in_b: 'only in B', local_modification: 'definition changed',
+             external_input_change: 'a file it read changed', propagated: 'upstream changed',
+             unexplained: 'same recorded input, different output', status_only: 'status only',
+             files_only: 'written files only', incomplete: 'not finished', not_expanded: 'map reused whole', same: 'same'};
+function compareWith(a, b) { COMPARE.a = a; COMPARE.b = b; loaded.compare = true; showTab('compare'); loadCompare(); }
+
+async function loadCompare() {
+    const panel = document.getElementById('rd-compare');
+    const run = (REPORT || {}).run || {};
+    if (!COMPARE.a && !COMPARE.b) { COMPARE.a = run.replay_of || ''; COMPARE.b = RUN_ID; }
+    const scopes = ['outputs', 'result', 'checks', 'all'].map(s =>
+        `<option${s === COMPARE.scope ? ' selected' : ''}>${s}</option>`).join('');
+    const form = `<form id="cmp-form" class="cmp-form">
+        <label>A <input id="cmp-a" size="44" placeholder="run id" value="${esc(COMPARE.a || '')}"></label>
+        <label>B <input id="cmp-b" size="44" placeholder="run id" value="${esc(COMPARE.b || '')}"></label>
+        <label>scope <select id="cmp-scope">${scopes}</select></label>
+        <button class="btn btn-secondary btn-sm">Compare</button></form>`;
+    const bind = () => document.getElementById('cmp-form').addEventListener('submit', event => {
+        event.preventDefault();
+        COMPARE.a = document.getElementById('cmp-a').value.trim();
+        COMPARE.b = document.getElementById('cmp-b').value.trim();
+        COMPARE.scope = document.getElementById('cmp-scope').value;
+        loadCompare();
+    });
+    if (!COMPARE.a || !COMPARE.b) {
+        panel.innerHTML = form + '<p class="rd-muted">Enter the run to compare this one with (A: before, B: after).</p>';
+        bind(); return;
+    }
+    panel.innerHTML = form + '<p class="rd-muted">Comparing…</p>'; bind();
+    const response = await fetch(`/api/workflows/${encodeURIComponent(COMPARE.a)}/diff/${encodeURIComponent(COMPARE.b)}` +
+                                 `?scope=${encodeURIComponent(COMPARE.scope)}&only=all`);
+    const d = await response.json().catch(() => ({}));
+    if (!response.ok) { panel.innerHTML = form + `<p class="rd-muted">${esc(d.detail || response.statusText)}</p>`; bind(); return; }
+    const runLink = id => `<a href="/workflows/${esc(encodeURIComponent(id))}">${esc(id.slice(0, 17))}…</a>`;
+    const state = x => x === true ? 'differs' : x === false ? 'same' : 'unknown';
+    const outcome = {same: '✓ same', different: '≠ different', inconclusive: '? inconclusive'}[d.outcome] || d.outcome;
+    const counts = Object.entries(d.summary.counts).map(([c, n]) => `<span class="rd-chip">${esc(n)} ${esc(WHY[c] || c)}</span>`).join(' ');
+    const head = `<p><strong class="cmp-outcome cmp-${esc(d.outcome)}">${esc(outcome)}</strong> in scope <code>${esc(d.scope)}</code>
+        ${d.comparison_complete ? '' : ' · <span class="rd-muted">incomplete comparison</span>'}
+        · A ${runLink(d.a.workflow_id)} (${esc(d.a.status)}${d.a.source === 'archive' ? ', archived' : ''})
+        · B ${runLink(d.b.workflow_id)} (${esc(d.b.status)}${d.b.source === 'archive' ? ', archived' : ''})</p>
+        <p class="rd-muted">Run: status ${state(d.run.status.differs)} · result ${state(d.run.result.differs)} ·
+        checks ${state(d.run.checks.differs)}${d.summary.reused ? ` · ${esc(d.summary.reused)} reused` : ''}</p><p>${counts}</p>`;
+    const shown = d.tasks.filter(t => t.differs || t.classification === 'incomplete');
+    const roots = shown.filter(t => t.root), rest = shown.filter(t => !t.root);
+    const row = t => {
+        const what = Object.entries(t.changes || {}).filter(([, v]) => v).map(([k]) => k.replace('_', ' ')).join(', ');
+        const why = esc(WHY[t.classification] || t.classification) +
+            ((t.definition_changes || []).length ? ` <code>${esc(t.definition_changes.join(', '))}</code>` :
+             (t.changed_upstream || []).length ? `: ${esc(t.changed_upstream.join(', '))}` : '');
+        const ignored = d.summary.ignored.includes(t.key) ? ' <span class="rd-muted">(ignored)</span>' : '';
+        return `<tr class="cmp-row" data-key="${esc(t.key)}"><td><button class="rd-toggle" aria-label="Open">+</button><code>${esc(t.key)}</code>${ignored}</td>
+            <td>${why}</td><td class="rd-muted">${esc(what)}</td><td>${badge(t.status.a || 'absent')}</td><td>${badge(t.status.b || 'absent')}</td></tr>`;
+    };
+    const table = (title, list) => list.length ? `<h3>${title}</h3><table class="rd-table cmp-table"><thead><tr><th>Task</th>
+        <th>Why</th><th>What differs</th><th>A</th><th>B</th></tr></thead><tbody>${list.map(row).join('')}</tbody></table>` : '';
+    panel.innerHTML = form + head + (shown.length
+        ? table('Root divergences', roots) + table('Other differences', rest)
+        : '<p class="rd-muted">No task differs.</p>') + `<p class="rd-muted cmp-note">${esc(d.note)}</p>`;
+    bind();
+    panel.querySelectorAll('tr.cmp-row').forEach(r => r.addEventListener('click', () => toggleCompareTask(r)));
+}
+
+async function toggleCompareTask(row) {
+    const next = row.nextElementSibling;
+    const button = row.querySelector('.rd-toggle');
+    if (next && next.classList.contains('cmp-detail')) { next.remove(); button.textContent = '+'; return; }
+    button.textContent = '−';
+    row.insertAdjacentHTML('afterend', '<tr class="cmp-detail"><td colspan="5" class="rd-muted">Loading…</td></tr>');
+    const cell = row.nextElementSibling.firstElementChild;
+    const response = await fetch(`/api/workflows/${encodeURIComponent(COMPARE.a)}/diff/${encodeURIComponent(COMPARE.b)}` +
+                                 `/tasks/${encodeURIComponent(row.dataset.key)}`);
+    const t = await response.json().catch(() => ({}));
+    if (!response.ok) { cell.textContent = t.detail || response.statusText; return; }
+    const side = (label, v) => {
+        v = v || {}; const out = v.output || {};
+        return `<div><strong>${label}</strong> ${badge(v.status || v.state || 'absent')} output ${esc(out.state || '')}
+            ${out.digest ? `<code>${esc(out.digest.slice(0, 19))}</code>` : ''}${v.error ? ` · <span class="rd-muted">${esc(v.error)}</span>` : ''}</div>`;
+    };
+    let body = '';
+    const diff = t.diff;
+    if (diff && diff.kind === 'text') {
+        body = `<pre class="cmp-text">${(diff.diff || '(same text)').split('\n').map(l =>
+            `<span class="${l.startsWith('+') && !l.startsWith('+++') ? 'cmp-add' : l.startsWith('-') && !l.startsWith('---') ? 'cmp-del' : ''}">${esc(l)}</span>`).join('\n')}</pre>`
+            + (diff.truncated ? '<p class="rd-muted">… cut</p>' : '');
+    } else if (diff) {
+        const short = v => esc(JSON.stringify(v === undefined ? null : v).slice(0, 300));
+        body = diff.paths.length ? `<table class="rd-table"><thead><tr><th>Path</th><th>Change</th><th>A</th><th>B</th></tr></thead><tbody>${
+            diff.paths.map(p => `<tr><td><code>${esc(p.path)}</code></td><td>${esc(p.change)}</td>
+                <td class="cmp-del">${p.change === 'added' ? '' : short(p.a)}</td><td class="cmp-add">${p.change === 'removed' ? '' : short(p.b)}</td></tr>`).join('')
+        }</tbody></table>` : '<p class="rd-muted">Same value.</p>';
+    }
+    cell.classList.remove('rd-muted');
+    cell.innerHTML = side('A', t.a) + side('B', t.b) + body;
+}
+
 const LOADERS = {timeline: loadTimeline, history: loadHistory, logs: loadLogs, report: loadReportTab, agents: loadAgents,
-                 files: loadFiles};
+                 files: loadFiles, compare: loadCompare};
 function showTab(name) {
     document.querySelectorAll('#rd-tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.rd-panel').forEach(p => p.hidden = p.dataset.panel !== name);
@@ -649,7 +763,7 @@ async function refresh() {
 document.addEventListener('DOMContentLoaded', async () => {
     await refresh();
     const tab = location.hash.slice(1);
-    showTab(['result', 'tasks', 'agents', 'files', 'timeline', 'definition', 'history', 'logs', 'report'].includes(tab) ? tab : 'result');
+    showTab(['result', 'tasks', 'agents', 'files', 'timeline', 'definition', 'history', 'logs', 'report', 'compare'].includes(tab) ? tab : 'result');
 });
 </script>
 {% endblock %}

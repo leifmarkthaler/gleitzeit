@@ -71,3 +71,33 @@ def test_storage_shows_redis_health(page):
     assert panel.locator("table.sy-table tbody tr").count() > 0     # the work streams' groups
     assert "task:ready" in panel.inner_text()
     assert page.errors == [], page.errors
+
+
+def test_compare_shows_a_replay_against_its_original(page):
+    """Compare tab: a replay is compared with its original at once - the
+    root divergence, its reason, and one task's values when its row opens."""
+    import asyncio
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).parent))
+    from test_diff_e2e import runs
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(1) as pool:                  # Playwright's sync API has a loop running here
+        r = pool.submit(asyncio.run, runs()).result()
+    page.errors.clear()
+    page.goto(f"{UI_URL}/workflows/{r['other_output']}#compare")
+    page.wait_for_load_state("load")
+    panel = page.locator("#rd-compare")
+    panel.locator("text=Root divergences").wait_for(timeout=20000)
+    text = panel.inner_text()
+    assert "different" in text and "definition changed" in text and "params.code" in text
+    assert "upstream changed: total" in text and "map reused whole" in text
+    panel.locator('tr.cmp-row[data-key="total"]').click()
+    panel.locator("tr.cmp-detail table").wait_for(timeout=10000)
+    assert "14" in panel.locator("tr.cmp-detail").inner_text() and "28" in panel.locator("tr.cmp-detail").inner_text()
+    page.locator("#cmp-a").fill(r["a"])
+    page.locator("#cmp-b").fill(r["plain"])
+    page.locator("#cmp-form button").click()
+    panel.locator("text=No task differs").wait_for(timeout=20000)
+    assert "same" in panel.inner_text()
+    assert page.errors == [], page.errors

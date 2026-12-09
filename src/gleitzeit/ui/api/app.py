@@ -706,6 +706,24 @@ async def api_task_attempts(task_id: str):
     return await _forward_get(f"/tasks/{task_id}/attempts")
 
 
+@app.get("/api/workflows/{workflow_id}/diff/{other_id}")
+async def api_diff_workflows(workflow_id: str, other_id: str, request: Request):
+    """Compare two runs task by task (scope, ignore, only as the API)"""
+    try:
+        response = await client.get(f"/workflows/{workflow_id}/diff/{other_id}",
+                                    params=list(request.query_params.multi_items()))
+        return JSONResponse(status_code=response.status_code, content=response.json())
+    except Exception as e:
+        return JSONResponse(status_code=502, content={"detail": f"API not reachable: {e}"})
+
+
+@app.get("/api/workflows/{workflow_id}/diff/{other_id}/tasks/{key:path}")
+async def api_diff_task(workflow_id: str, other_id: str, key: str):
+    """One task's values in both runs and how they differ"""
+    from urllib.parse import quote
+    return await _forward_get(f"/workflows/{workflow_id}/diff/{other_id}/tasks/{quote(key, safe='')}")
+
+
 @app.get("/api/workflows/{workflow_id}/lineage")
 async def api_workflow_lineage(workflow_id: str):
     return await _forward_get(f"/workflows/{workflow_id}/lineage")

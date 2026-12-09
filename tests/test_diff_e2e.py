@@ -84,6 +84,19 @@ def test_comparing_real_replays():
     assert value.exit_code == 0 and "14 -> 28" in value.output
     assert invoke(r["a"], "workflow-does-not-exist").exit_code == 2
 
+    # the replay's report has a short section against its original
+    async def report():
+        async with GleitzeitClient(API_URL) as c:
+            return (await c.get_workflow_report(r["other_output"]),
+                    await c.get_workflow_report(r["other_output"], format="markdown"))
+    data, text = asyncio.run(report())
+    against = data["lineage"]["against_original"]
+    assert against["outcome"] == "different" and against["result_differs"]
+    assert against["roots"] == [{"key": "total", "classification": "local_modification",
+                                 "definition_changes": ["params.code"]}]
+    text = text if isinstance(text, str) else text.get("content", "")
+    assert "## Against the original" in text and "root divergence **total**" in text
+
     # the same comparison once the original is archived (live/archive parity)
     async def archive_original():
         from gleitzeit.core.archive import archive_now, get_archive

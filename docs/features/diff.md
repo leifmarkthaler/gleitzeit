@@ -91,6 +91,17 @@ gleitzeit diff $BEFORE $AFTER --scope result     # did the refactoring change th
 A comparison never concludes "same" from incomplete evidence:
 `comparison_complete` says whether every task could be compared.
 
+## In the UI and the report
+
+The run page has a **Compare** tab: a replay is compared with its original
+at once, any other run with a run id given (A before, B after). Root
+divergences first; a row opens that task's values in both runs. The History
+tab's replays have a *compare* link.
+
+A replay's report (`gleitzeit report`, the Report tab) has a short section
+*Against the original*: the outcome, the root divergences and the counts
+(`lineage.against_original` in the JSON report).
+
 ## API and Python
 
 ```

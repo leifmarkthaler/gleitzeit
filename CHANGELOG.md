@@ -19,7 +19,9 @@
   (`local_modification`, `propagated`, `unexplained`, ...), the root
   divergences, and an outcome per scope with `diff`'s exit codes (0 / 1 / 2 -
   inconclusive, never "same" from incomplete evidence). One task's values as
-  JSON paths or a line diff. Design reviewed twice (docs/design/diff.md).
+  JSON paths or a line diff. In the UI the run page's Compare tab (a replay
+  against its original at once); a replay's report has a short section
+  *Against the original*. Design reviewed twice (docs/design/diff.md).
 
 ### Changed
 

@@ -813,6 +813,10 @@ async def get_workflow_report(
         raise HTTPException(status_code=400, detail="format must be json or markdown")
     manifest, reader = await _run_manifest(redis, workflow_id)
     report = await build_report(manifest, reader=reader, archive=get_archive())
+    original = report["lineage"].get("replay_of")
+    if original and report["run"].get("status") in TERMINAL_WORKFLOW_STATUSES:
+        from ...core.diff import against_original              # a replay: what came out differently
+        report["lineage"]["against_original"] = await against_original(redis, workflow_id, original)
     if format == "markdown":
         return Response(content=markdown(report), media_type="text/markdown; charset=utf-8")
     return report

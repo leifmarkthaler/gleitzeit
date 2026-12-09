@@ -224,6 +224,25 @@ def markdown(report: Dict[str, Any]) -> str:
     if outcome["errors"]:
         lines.append("")
 
+    against = (report.get("lineage") or {}).get("against_original")
+    if against:
+        lines += ["## Against the original", ""]
+        if not against.get("available"):
+            lines += [f"Not compared with `{against['original']}`: {against.get('reason')}", ""]
+        else:
+            said = {"same": "the same outputs", "different": "different outputs",
+                    "inconclusive": "not conclusive (incomplete)"}[against["outcome"]]
+            counts = ", ".join(f"{n} {c.replace('_', ' ')}" for c, n in against["counts"].items())
+            lines += [f"Compared with `{against['original']}`: {said}"
+                      + ("; the result differs" if against.get("result_differs") else "")
+                      + f". {counts}" + (f"; {against['reused']} reused" if against.get("reused") else "") + ".", ""]
+            for root in against["roots"]:
+                where = f" ({', '.join(root['definition_changes'])})" if root.get("definition_changes") else ""
+                lines.append(f"- root divergence **{root['key']}**: {root['classification'].replace('_', ' ')}{where}")
+            if against["roots"]:
+                lines.append("")
+            lines += [f"_`gleitzeit diff {report['run']['id']}` shows every task._", ""]
+
     checks = report.get("checks") or []
     lines += ["## Checks", ""]
     if checks:
