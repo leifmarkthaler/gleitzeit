@@ -1,8 +1,10 @@
 # Design: replay from a version, and reuse decided by input
 
-Status: **draft, revised** (2026-12-09) after a design review (ChatGPT: one
-fingerprint for diff and replay, version replay replays a recorded structure,
-files, side effects, control flow before reuse). Not built.
+Status: **approved, frozen** (2026-12-09) after two design reviews (ChatGPT:
+one fingerprint for diff and replay, version replay replays a recorded
+structure, files, side effects, control flow before reuse; then: static reuse
+needs its evidence too, planned vs possible execution, the last acceptance
+test). Being built on 0.5.4.
 Today's behaviour: [features/replay.md](../features/replay.md). Related:
 [diff.md](diff.md), [control-flow.md](control-flow.md) ("Replay is a branch",
 "execution key").
@@ -103,7 +105,7 @@ The replay plan sorts every task into one of three groups:
 | Group | Which tasks | At run time |
 |---|---|---|
 | **rerun** | `from_task` and everything downstream of it; changed and new tasks; tasks that did not complete in the original; validation tasks; tasks marked `replay: always` | run |
-| **reuse** | nothing upstream of them is in *rerun* or *check*, unchanged definition (as today) | the original's result when the replay starts |
+| **reuse** | nothing upstream of them is in *rerun* or *check*, unchanged definition (as today) | the original's result when the replay starts - if it and everything it refers to (blobs, files) can be read; else it moves to *check* (and so runs: no evidence) |
 | **check** | downstream of a rerun task only through changed / new / validation / `replay: always` tasks - not through `from_task` | when ready: reused if the original completed, the definition is the same and the fingerprint (section 1) is equal; else run |
 
 - a validation that decides as before: what follows has the same input -
@@ -112,6 +114,11 @@ The replay plan sorts every task into one of three groups:
 - a corrected task with another output: its dependents run where their
   resolved input changed - and theirs after them only if theirs changed in
   turn.
+
+**Evidence for every reuse.** Static or checked, a result is reused only if
+the original's result and everything it refers to - large values (blobs),
+files - can be read from Redis or the archive. A missing blob never becomes
+a successfully completed reused task: the task runs instead.
 
 **`from_task`** keeps its meaning: run it and everything after it - when the
 world changed (a source, a model) and the recorded input cannot show it.
@@ -164,7 +171,11 @@ loop instances ("only runs in Redis are compared").
 ## 5. What changes for users
 
 - `POST /workflows/{id}/replay` gains `version` (int or `"head"`); the answer
-  lists `rerun`, `reuse`, `check`, and the version.
+  lists the version and three groups, named for what they promise:
+  `rerun` - **scheduled to run** (subject to eligibility: a validation may
+  still skip it); `reuse` - **planned reuse** (falls back to running if its
+  evidence is gone); `check` - **may run**, depending on recorded inputs.
+  Anyone worried about side effects reads `rerun` and `check` together.
 - A replay's task records why: `reused_from` (as today) and `replay: rerun |
   reused | checked-reused | checked-ran` (with the first differing input).
 - **CLI** (missing today): `gleitzeit workflow replay <id> [--from-task T]
@@ -224,5 +235,10 @@ Each against a live and an archived original where it applies.
   script - `_CLAIM_AND_REUSE`).
 - The original archived while its replay runs: the same reuse decisions.
 - Diff and fingerprint agree: a task reused by check has, in the replay's
-  diff, an equal input fingerprint and an equal output; a task that ran had
-  a different fingerprint (or none) - its output may still be equal.
+  diff, the same definition, an equal input fingerprint and an equal output;
+  a task recorded `checked-ran` had a different fingerprint or none (its
+  output may still be equal). Tasks that run for other reasons - validations,
+  `replay: always`, `from_task`, a changed definition - may have an equal
+  fingerprint.
+- A missing blob or file of the original: the task (statically reused or
+  checked) runs; never a completed task without its value.
