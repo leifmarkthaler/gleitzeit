@@ -143,5 +143,3 @@ only those; `{"action": "ping"}` is answered with `pong`. Messages look like
 | `GET /health/ready` | no | Readiness probe: 200 `{"ready": true}`, or 503 `{"ready": false}` when Redis does not answer. |
 | `GET /health/live` | no | Liveness probe. |
 | `GET /health/detailed` | yes | Detailed health of Redis, workers and streams. |
-| `GET /health/cluster` | yes | Service instances across deployment modes. |
-| `GET /health/coordination` | yes | Leader election, registry, streams, sharding. |

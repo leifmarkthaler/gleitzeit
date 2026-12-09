@@ -67,7 +67,9 @@ What every setup needs:
 1. **One Redis** reachable from all machines. Workers use the whole Redis URL
    - user, password, database, `rediss://` for TLS; still, keep Redis on a
    private network. Run it with `appendonly yes` so a Redis restart loses
-   nothing (`serve` reports the persistence it finds).
+   nothing (`serve` reports the persistence it finds). Gleitzeit runs on one
+   Redis node; Redis Cluster support is planned for a later release (the keys
+   of a run are laid out for it already).
 2. **One shared archive.** Every machine's archive worker moves finished runs
    into the archive, and every machine must reach the same one - use the `s3`
    backend (RustFS, MinIO, AWS S3, ...) or a directory all machines share. See

@@ -1,8 +1,12 @@
 """
-Redis Cluster support Gleitzeit
+The Redis client of Gleitzeit's workers - one Redis (with its URL's
+credentials, database and TLS).
 
-All Redis operations use cluster-compatible key formats with hash tags
-to ensure workflow locality.
+Redis Cluster is not supported yet - planned for a later release. The keys
+are laid out for it already: a run's keys carry a hash tag (`{shard:N}`), so
+they would share a cluster slot and its Lua scripts and transactions keep
+working. (A multi-node branch here was never reachable or tested - removed
+in 0.5.6.)
 """
 
 import os
@@ -10,8 +14,6 @@ import logging
 from typing import Dict, List, Optional, Any, Union
 from dataclasses import dataclass
 import redis.asyncio as aioredis
-from redis.asyncio.cluster import RedisCluster
-from redis.cluster import ClusterNode
 
 logger = logging.getLogger(__name__)
 
@@ -26,14 +28,14 @@ def _node_of(redis_url: str) -> Dict[str, Any]:
 
 
 def redis_node(redis_url: str) -> str:
-    """host:port of a Redis URL - without credentials (for logs and REDIS_CLUSTER_NODES)."""
+    """host:port of a Redis URL - without credentials (for logs)."""
     node = _node_of(redis_url)
     return f"{node['host']}:{node['port']}"
 
 
 @dataclass
 class RedisConfig:
-    """Redis Cluster configuration"""
+    """How to reach Redis: `cluster_nodes` holds its one node (host, port)."""
     cluster_nodes: List[Dict[str, Any]]
     max_connections_per_node: int = 50
     socket_keepalive: bool = True
@@ -53,31 +55,16 @@ class RedisConfig:
 
     @classmethod
     def from_env(cls) -> 'RedisConfig':
-        """Create config from environment variables or ConfigurationManager"""
-        # First try environment variables (NO FALLBACK)
-        nodes_str = os.getenv("REDIS_CLUSTER_NODES")
+        """From REDIS_URL, else the configuration file - the whole URL
+        (credentials, database, TLS), not only host:port."""
         redis_url = os.getenv("REDIS_URL")
-
-        # If no config from environment, use ConfigurationManager
-        if not nodes_str and not redis_url:
+        if not redis_url:
             from ..core.config_manager import ConfigurationManager
             config_manager = ConfigurationManager(os.environ.get('GLEITZEIT_CONFIG', 'gleitzeit.yaml'), {})
             redis_url = config_manager.get_redis_url()
-
-        # One node: the whole URL (credentials, database, TLS), not only host:port
-        url = None
-        if redis_url and (not nodes_str or "," not in nodes_str):
-            nodes, url = [_node_of(redis_url)], redis_url
-        else:
-            nodes = []
-            for node_str in nodes_str.split(","):
-                if ":" in node_str:
-                    host, port = node_str.strip().split(":")
-                    nodes.append({"host": host, "port": int(port)})
-
         return cls(
-            cluster_nodes=nodes,
-            url=url,
+            cluster_nodes=[_node_of(redis_url)],
+            url=redis_url,
             max_connections_per_node=int(os.getenv("REDIS_MAX_CONNECTIONS", "50")),
             socket_keepalive=os.getenv("REDIS_KEEPALIVE", "true").lower() == "true",
             decode_responses=False,  # Always use bytes for Gleitzeit
@@ -86,18 +73,13 @@ class RedisConfig:
 
 
 class GleitzeitRedisCluster:
-    """
-    Redis Cluster client for Gleitzeit.
-
-    All keys use hash tags to ensure workflow locality:
-    - {shard:N} prefix ensures all workflow data stays on same node
-    - Enables atomic operations, pipelines, and Lua scripts
-    """
+    """The Redis client of a worker: one Redis node (Redis Cluster - planned,
+    see the module). Proxies every command to redis-py's client."""
 
     def __init__(self, config: RedisConfig = None, redis_url: str = None):
         """
-        Initialize Redis Cluster client.
-        ALWAYS uses ConfigurationManager for configuration.
+        The client for `redis_url` (else `config`, else REDIS_URL / the
+        configuration file).
 
         Args:
             config: Redis configuration (optional override)
@@ -112,63 +94,25 @@ class GleitzeitRedisCluster:
             # ALWAYS use from_env which uses ConfigurationManager
             self.config = RedisConfig.from_env()
 
-        self.client: Optional[RedisCluster] = None
+        self.client: Optional[aioredis.Redis] = None
         self._initialized = False
 
     async def initialize(self):
-        """
-        Initialize the Redis client.
-
-        If only one node is configured, uses regular Redis client (for testing).
-        Otherwise, uses RedisCluster for production.
-
-        Returns:
-            Initialized Redis client
-        """
+        """Connect (once) and return the client."""
         if self._initialized:
             return self.client
-
-        # If only one node, use regular Redis (for testing/development)
-        if len(self.config.cluster_nodes) == 1:
-            node = self.config.cluster_nodes[0]
-            self.client = await aioredis.from_url(
-                self.config.url or f"redis://{node['host']}:{node['port']}",
-                decode_responses=self.config.decode_responses,
-                socket_keepalive=self.config.socket_keepalive,
-                socket_connect_timeout=self.config.socket_connect_timeout,
-                # passed on: it used to be set here but never given to the
-                # client, so redis-py 8.x timed out every blocking XREADGROUP
-                socket_timeout=self.config.socket_timeout,
-                max_connections=self.config.max_connections_per_node,
-            )
-            logger.info(f"Redis single instance initialized at {node['host']}:{node['port']}")
-        else:
-            # Create startup nodes for cluster
-            startup_nodes = [
-                ClusterNode(node["host"], node["port"])
-                for node in self.config.cluster_nodes
-            ]
-
-            # Create cluster client with connection pooling per node
-            cluster_args = {
-                "startup_nodes": startup_nodes,
-                "decode_responses": self.config.decode_responses,
-                "socket_keepalive": self.config.socket_keepalive,
-                "socket_connect_timeout": self.config.socket_connect_timeout,
-                "socket_timeout": self.config.socket_timeout,
-            }
-
-            # Add optional parameters if they're supported
-            if self.config.socket_keepalive:
-                cluster_args["socket_keepalive_options"] = {
-                    1: 1,   # TCP_KEEPIDLE
-                    2: 1,   # TCP_KEEPINTVL
-                    3: 5,   # TCP_KEEPCNT
-                }
-
-            self.client = RedisCluster(**cluster_args)
-            logger.info(f"Redis Cluster initialized with {len(startup_nodes)} nodes")
-
+        node = self.config.cluster_nodes[0]
+        self.client = await aioredis.from_url(
+            self.config.url or f"redis://{node['host']}:{node['port']}",
+            decode_responses=self.config.decode_responses,
+            socket_keepalive=self.config.socket_keepalive,
+            socket_connect_timeout=self.config.socket_connect_timeout,
+            # passed on: it used to be set here but never given to the
+            # client, so redis-py 8.x timed out every blocking XREADGROUP
+            socket_timeout=self.config.socket_timeout,
+            max_connections=self.config.max_connections_per_node,
+        )
+        logger.info(f"Redis initialized at {node['host']}:{node['port']}")
         self._initialized = True
         return self.client
 
@@ -176,9 +120,7 @@ class GleitzeitRedisCluster:
         """Close all connections"""
         if self.client:
             await self.client.close()
-            # Only cluster has connection_pool.disconnect()
-            if hasattr(self.client, 'connection_pool') and hasattr(self.client.connection_pool, 'disconnect'):
-                await self.client.connection_pool.disconnect()
+            await self.client.connection_pool.disconnect()
             self._initialized = False
             logger.info("Redis connections closed")
 
@@ -186,8 +128,8 @@ class GleitzeitRedisCluster:
         """
         Create a pipeline for batch operations.
 
-        Note: In cluster mode, all operations in a pipeline must target
-        the same hash slot (ensured by our {shard:N} key format).
+        (For Redis Cluster, later: a transaction's keys must share a hash
+        slot - the {shard:N} key format.)
         """
         if not self._initialized:
             raise RuntimeError("Redis client not initialized. Call initialize() first")
@@ -195,9 +137,8 @@ class GleitzeitRedisCluster:
 
     async def execute_lua(self, script: str, keys: List[str], args: List[Any] = None):
         """
-        Execute a Lua script on the cluster.
-
-        All keys must belong to the same hash slot (ensured by our key format).
+        Run a Lua script. (For Redis Cluster, later: its keys must share a
+        hash slot - the {shard:N} key format.)
         """
         if not self._initialized:
             raise RuntimeError("Redis client not initialized. Call initialize() first")
@@ -207,21 +148,15 @@ class GleitzeitRedisCluster:
     async def healthcheck(self) -> bool:
         """Check Redis health"""
         try:
-            # For single instance, just ping
-            if len(self.config.cluster_nodes) == 1:
-                await self.client.ping()
-                return True
-            else:
-                # For cluster, check cluster state
-                info = await self.client.cluster_info()
-                return info.get('cluster_state') == 'ok'
+            await self.client.ping()
+            return True
         except Exception as e:
             logger.error(f"Health check failed: {e}")
             return False
 
     # Proxy all Redis commands to the client
     def __getattr__(self, name):
-        """Proxy all other attributes to the underlying cluster client"""
+        """Proxy all other attributes to the underlying client"""
         if not self._initialized:
             raise RuntimeError("Redis client not initialized. Call initialize() first")
         return getattr(self.client, name)

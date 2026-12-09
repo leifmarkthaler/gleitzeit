@@ -238,10 +238,6 @@ class AsyncProcessManager:
         if env:
             process_env.update(env)
 
-        # CRITICAL: Set REDIS_CLUSTER_NODES for workers
-        if 'REDIS_CLUSTER_NODES' not in process_env:
-            process_env['REDIS_CLUSTER_NODES'] = 'localhost:6379'
-
         # Create process with asyncio
         # Only use PIPEs if file logging is enabled, otherwise redirect to DEVNULL
         # to prevent pipe buffer deadlock when no drain tasks are created
@@ -669,9 +665,6 @@ class AsyncServiceManager:
         # (including CLI overrides such as --api-host / --api-port).
         self.worker_specs[process_name] = (worker_config, index)
 
-        from .redis_cluster import redis_node
-        redis_nodes = redis_node(self.redis_url)     # host:port; workers connect with the full URL
-
         # Build complete configuration including handler configs
         full_config = {
             'worker_type': worker_type,
@@ -682,7 +675,6 @@ class AsyncServiceManager:
             'block_timeout': worker_config.get('block_timeout', 5000),
             'shards': list(range(16)),  # All shards
             'redis_url': self.redis_url,
-            'redis_cluster_nodes': [redis_nodes],
             'extra': worker_config.get('extra', {})  # Include extra config (e.g., host/port for API worker)
         }
 
@@ -736,7 +728,6 @@ class AsyncServiceManager:
 
         env = {
             'REDIS_URL': self.redis_url,
-            'REDIS_CLUSTER_NODES': redis_nodes,
             'LOG_LEVEL': 'INFO'
         }
         # Every worker reads the same config file serve loaded (e.g. `serve -c x.yaml`)

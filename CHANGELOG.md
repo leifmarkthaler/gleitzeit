@@ -20,6 +20,14 @@
   closes it, and the task's process group is killed at once - no timer, no
   polling. Python tasks watch it themselves; shell tasks and container mode
   through a small guard process (container mode stops the container first).
+- **Removed as well:** `/health/cluster` (it reported the system as
+  unhealthy while everything ran) and `/health/coordination` (always
+  "unknown" - the worker that was to fill it never existed), and modules
+  nothing imported (`core/health_checks.py`, `core/event_monitor.py`,
+  `core/sharding_cluster.py`, `api/run_server.py`); the unreachable
+  multi-node branch of the Redis client and `REDIS_CLUSTER_NODES`. Gleitzeit
+  runs on one Redis node; Redis Cluster support is planned for a later
+  release.
 - **Fixed:** `serve` crashed on start if the old registry could not be
   initialised (the sharding check used its connection); the reconciliation
   workers share the shards by their own worker ids.

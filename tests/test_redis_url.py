@@ -36,9 +36,7 @@ async def test_rediss_uses_tls_and_the_port_defaults_to_6379():
 
 @pytest.mark.asyncio
 async def test_from_env_keeps_the_url(monkeypatch):
-    # serve sets both for its workers; REDIS_CLUSTER_NODES is only host:port
     monkeypatch.setenv("REDIS_URL", "redis://:pw@localhost:6379/15")
-    monkeypatch.setenv("REDIS_CLUSTER_NODES", "localhost:6379")
     config = RedisConfig.from_env()
     assert config.url == "redis://:pw@localhost:6379/15"
     kwargs, _ = await _connection_kwargs(config=config)

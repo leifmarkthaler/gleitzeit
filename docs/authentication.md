@@ -32,8 +32,7 @@ Gleitzeit is restarted; it also logs out every UI session.
 ## Sending it
 
 Every endpoint except the health probes (`/health/`, `/health/ready`,
-`/health/live`) answers `401` without the token - also `/health/detailed`,
-`/health/cluster` and `/health/coordination`.
+`/health/live`) answers `401` without the token - also `/health/detailed`.
 
 ```bash
 TOKEN=$(gleitzeit token)

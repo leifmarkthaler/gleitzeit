@@ -215,8 +215,7 @@ A variable that is set (and not empty) wins over the configuration file.
 | `GLEITZEIT_MAX_COMMITS_PER_RUN` | most graph versions a run may have - each loop iteration, map expansion and set of added tasks is one (default 200); an agent loop with a map per round uses two per round |
 | `GLEITZEIT_ALLOWED_PATHS`, `GLEITZEIT_MAX_FILE_SIZE_MB`, `GLEITZEIT_MAX_WORKFLOW_SIZE_MB`, `GLEITZEIT_BLOCKED_EXTENSIONS` | limits for file access by `file` tasks (`type: file`: reads files on the worker - an older task type; for files of a run see [features/files.md](features/files.md)) and the workflow loader (comma-separated paths / extensions; sizes in MB) |
 
-`serve` itself sets `REDIS_CLUSTER_NODES` and
-`LOG_LEVEL` for its workers; you do not set these. There is no
+`serve` itself sets `LOG_LEVEL` for its workers; you do not set it. There is no
 `GLEITZEIT_LOG_LEVEL`; use `gleitzeit serve --log-level debug`.
 
 Tasks do not see the worker's environment: Python and shell tasks get a
