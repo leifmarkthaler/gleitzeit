@@ -182,10 +182,14 @@ Decided after the review: PROV-JSON for the API, the crate for the CLI and
 UI; `prov` as the optional extra `gleitzeit[prov]`; the report in the crate as
 Markdown and JSON, under the export profile.
 
-1. **The vocabulary namespace** - the review suggests
-   `https://gleitzeit.io/ns/prov#` (independent of DOSagents and of
-   deployments). It needs a domain Gleitzeit controls for good - to decide by
-   the owner, before the first export ships (a namespace cannot change later).
+1. **The vocabulary namespace** - must never change once exports exist.
+   Candidates (2026-12-09): `https://w3id.org/gleitzeit/ns#` (suggested: a
+   permanent identifier registered at w3id.org - as RO-Crate's own - that
+   redirects to the vocabulary page wherever it is hosted, so it survives a
+   domain change); or the project's domain directly -
+   `https://ns.gleitzeit.io/prov#` / `https://gleitzeit.io/ns/prov#` (the
+   domain is being acquired), fallback `gleitzeit.dev`. To fix before the
+   first export ships.
 2. **Semantic validation** - which validator (section 7).
 3. **`metadata` profile key**: per export (random, kept by whoever exports)
    or per installation (equal values comparable across exports)?
