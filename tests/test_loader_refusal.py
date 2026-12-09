@@ -89,3 +89,36 @@ async def test_a_submitted_run_is_listed_before_it_is_loaded():
         await r.aclose()
     (run,) = [w for w in runs if w["workflow_id"] == "workflow-not-loaded-yet"]
     assert (run["status"], run["name"], run["labels"]) == ("submitted", "waiting", ["x"]) and total == 1
+
+
+@pytest.mark.redis
+async def test_a_run_s_tasks_can_be_looked_up_before_they_are_listed(monkeypatch):
+    """The lookups (task -> run, run -> shard) are written before the run's
+    graph: once the graph is there its tasks are listed, and a task looked up
+    then was "Task not found" (GET /tasks/{id}, a busy CI runner)."""
+    from gleitzeit.core import commits, run_graph
+    from gleitzeit.workers.base import WorkerConfig
+    from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
+
+    worker = WorkflowLoaderWorkerV2(WorkerConfig(worker_type="workflow_loader", worker_id="order-test",
+                                                 consumer_group="order-test", redis_url=REDIS_URL, batch_size=1))
+    worker.redis = aioredis.from_url(REDIS_URL, db=TEST_DB)
+    await worker.redis.flushdb()
+    seen = {}
+    real_commit = commits.commit_definition
+
+    async def commit_and_look(redis, workflow_id, source, tasks):
+        seen["tasks"] = {t["id"]: await redis.hget(run_graph.TASK_WORKFLOW_INDEX, t["id"].encode()) for t in tasks}
+        seen["shard"] = await redis.hget(b"{shard:0}:index:workflow_shards", workflow_id.encode())
+        return await real_commit(redis, workflow_id, source, tasks)
+    monkeypatch.setattr(commits, "commit_definition", commit_and_look)
+    wf = "workflow-order-test"
+    try:
+        await worker.process_message("workflow:load", "1-0", {
+            "workflow_id": wf, "workflow": json.dumps({"name": "order", "tasks": [py("a", "result = 1"),
+                                                                              py("b", "result = 2")]})})
+    finally:
+        await worker.redis.flushdb()
+        await worker.redis.aclose()
+    assert seen["tasks"] and all(v == wf.encode() for v in seen["tasks"].values()), seen
+    assert seen["shard"] is not None

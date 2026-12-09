@@ -228,6 +228,15 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     b"workflow": json.dumps(workflow).encode()
                 }
             )
+            # The lookups first - a task id -> its run, a run -> its shard: once the
+            # graph below is written the run's tasks are listed, and once it is
+            # announced they run; a task looked up in between was "Task not found"
+            # (GET /tasks/{id} - seen on a busy CI runner)
+            await self.redis.hset(b"{shard:0}:index:workflow_shards", workflow_id.encode(),
+                                  str(default_sharding.get_shard(workflow_id)).encode())
+            await run_graph.index_tasks(self.redis, workflow_id,
+                                        [t.get('id') for t in workflow.get('tasks', [])])
+
             # v0 of the run's history: the definition as submitted and its
             # tasks, content-addressed (core/commits.py)
             source = raw_workflow.get('workflow') if isinstance(raw_workflow.get('workflow'), dict) else raw_workflow
@@ -257,13 +266,6 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 }
             )
 
-            # Add workflow to global shard mapping index
-            await self.redis.hset(
-                b"{shard:0}:index:workflow_shards",
-                workflow_id.encode(),
-                str(shard).encode()
-            )
-
             # Add to per-shard workflow index for efficient listing
             await self.redis.sadd(
                 f"{{shard:{shard}}}:index:workflows".encode(),
@@ -271,11 +273,6 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             )
             # ... and to the time-ordered index lists page through
             await index_live(self.redis, workflow_id, data.get('submitted_at'))
-
-            # The run's tasks: the per-run task index and the task -> workflow
-            # lookup (core/run_graph.py - commits will add their tasks the same way)
-            await run_graph.index_tasks(self.redis, workflow_id,
-                                        [t.get('id') for t in workflow.get('tasks', [])])
 
             # Log WARNING: Large workflows
             task_count = len(workflow.get('tasks', []))

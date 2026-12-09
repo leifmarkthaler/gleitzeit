@@ -81,6 +81,11 @@
   during a map run. No worker dies, every task runs once, the run completes
   correctly (tests/test_crash_recovery.py, opt-in, in CI).
 
+- **A task just submitted was "Task not found".** The loader wrote the
+  run's graph (its tasks are listed from then on) and announced the run
+  (they run from then on) before the lookups `GET /tasks/{id}` needs (task
+  to run, run to shard). It writes them first now (seen on a busy CI runner).
+
 Runs that stayed in Redis forever, found among the leftovers of a developer's
 server and each reproduced in tests/test_stall_detection.py:
 
