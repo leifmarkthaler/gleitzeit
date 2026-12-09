@@ -368,6 +368,11 @@ NAME`, `process logs NAME` (`-f`, `-n/--lines`) and `process machines`
 (`--json`). All take `--redis-url` (or `REDIS_URL`). Informational;
 `gleitzeit worker list` and `gleitzeit ps` are the usual views.
 
+**`process ps`, `process inspect` and `process logs` do not show the processes
+`gleitzeit serve` starts** - they read an older per-instance registry that
+`serve` no longer writes. Use `gleitzeit ps` and `gleitzeit logs` (and
+`gleitzeit worker list`). They will be removed.
+
 ```bash
 gleitzeit process machines
 ```
