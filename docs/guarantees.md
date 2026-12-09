@@ -13,6 +13,7 @@ point links to the page with the details.
 | Files the tasks wrote and read | **recorded** by SHA-256 - a file's content is checkable against its address | [files](features/files.md) |
 | Replay | a finished run again as a new linked run - from any version of its history, from a task onwards, or with a changed definition; only what receives a different input runs again | [replay](features/replay.md) |
 | Replay of an archived run | **yes** | [archive](features/archive.md) |
+| A run in standard formats | **exported** as W3C PROV or a Workflow Run RO-Crate, reconstructed from the records; formal PROV validation on request | [export](features/export.md) |
 | A task that fails for a transient reason | **retried** (by its `retry`), every attempt recorded | [retries](features/retries.md) |
 | Work in flight when a worker or machine dies | **taken over** by another worker; delivery is at least once | [recovery](features/recovery.md) |
 

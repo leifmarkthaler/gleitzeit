@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5.5 (2026-12-09)
+
+A finished run's records sealed; a run exported in the standard formats of
+provenance and research data - W3C PROV and Workflow Run RO-Crate.
 
 - **A run as W3C PROV** (docs/features/export.md): `gleitzeit export`, `GET
   /workflows/{id}/export`, `client.export_run` - PROV-JSON (no dependency),

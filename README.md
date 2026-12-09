@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.4/docs/images/gleitzeit.svg" alt="Gleitzeit" width="56">
+<img src="https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.5/docs/images/gleitzeit.svg" alt="Gleitzeit" width="56">
 
 # Gleitzeit
 
@@ -11,7 +11,7 @@ Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
 transparency.
 
-**Version** 0.5.4 · **Python** 3.11+, with Redis · **License** [MIT](LICENSE)
+**Version** 0.5.5 · **Python** 3.11+, with Redis · **License** [MIT](LICENSE)
 
 ---
 
@@ -35,8 +35,10 @@ the record itself, without a model.
 
 The workflow graph is versioned using a Git-like, append-only commit history.
 Commits are content-addressed using SHA-256, making the graph's evolution
-independently verifiable. Task inputs, results and attempts are recorded with
-the tasks, not sealed by the hash chain - what is and is not guaranteed:
+independently verifiable. When a run has finished, its records - every task's
+input, result, attempts, errors and files - are **sealed** under a Merkle root
+bound to that history and anchored in the archive: a later change is detected,
+and named. What is and is not guaranteed:
 [guarantees and limits](docs/guarantees.md).
 
 ### Replay and reproducibility
@@ -50,6 +52,14 @@ replay creates a new run with explicit lineage to its predecessor.
 
 Completed runs are archived to the filesystem or S3-compatible object storage,
 where they remain accessible, inspectable and replayable.
+
+### Standard exports
+
+A run can be exported as **W3C PROV** (PROV-JSON, PROV-N, PROV-JSON-LD,
+PROV-O) or as a **Workflow Run RO-Crate** for research repositories -
+reconstructed from its records, live or archived. Profiles decide what leaves
+the installation: the structure with pseudonyms (default), redacted under your
+rules, or everything. [Export](docs/features/export.md)
 
 This makes it possible to reconstruct not only what a workflow produced, but
 how it arrived at that result - even when its execution path was determined
@@ -138,7 +148,7 @@ Docker only (Gleitzeit, Redis and an S3 archive in containers; prints the
 URLs and the API token):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.5.4/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.5.5/scripts/install-docker.sh | sh
 ```
 
 ## Quick start
@@ -229,22 +239,22 @@ what each run recorded:
 
 The latest results, one opened as a JSON tree - a research run's PubMed papers:
 
-![The results page of the web UI: the latest runs, a research run's result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.4/docs/images/ui-results.png)
+![The results page of the web UI: the latest runs, a research run's result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.5/docs/images/ui-results.png)
 
 A run's history - each version of its graph, why it was made, its hash (a
 literature search agent, each search round a new version):
 
-![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.4/docs/images/ui-history.png)
+![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.5/docs/images/ui-history.png)
 
 The model calls of its agents, round by round - a supervisor delegating to
 specialist agents:
 
-![The agents of a run in the web UI: a supervisor's agent loop, each round with the specialist it asked and the answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.4/docs/images/ui-agents.png)
+![The agents of a run in the web UI: a supervisor's agent loop, each round with the specialist it asked and the answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.5/docs/images/ui-agents.png)
 
 The files of a run - the papers' full texts, stored by their SHA-256, with
 the task that wrote and the task that read each one:
 
-![The files of a research run in the web UI: full texts as JSON and XML, the task that wrote and the task that read each, type and size](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.4/docs/images/ui-files.png)
+![The files of a research run in the web UI: full texts as JSON and XML, the task that wrote and the task that read each, type and size](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.5/docs/images/ui-files.png)
 
 ## Documentation
 
