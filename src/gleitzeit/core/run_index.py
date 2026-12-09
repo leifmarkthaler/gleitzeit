@@ -122,9 +122,23 @@ def summary_of(manifest: Dict[str, Any]) -> Dict[str, Any]:
                    "completed_at": (t.get("state") or {}).get("completed_at", ""),
                    "executed_at": (t.get("state") or {}).get("executed_at", ""),
                    **_files_field(t.get("state") or {}),                        # the files page, once archived
-                   **summary_fields(defined.get(t["task_id"]) or {})}           # agents found once archived
+                   **summary_fields(defined.get(t["task_id"]) or {}),           # agents found once archived
+                   **_tokens_field(t.get("state") or {})}                       # and their tokens
                   for t in manifest.get("tasks", [])],
     }
+
+
+def _tokens_field(state: Dict[str, Any]) -> Dict[str, Any]:
+    """A model task's token counts, kept in the archive summary - the Agents
+    list showed them for live runs (from the result) and lost them once a run
+    was archived."""
+    from .agents import _tokens
+    result = state.get("result")
+    if isinstance(result, dict) and "$blob" not in result:
+        tokens = _tokens(result)
+        if tokens:
+            return {"tokens": tokens}
+    return {}
 
 
 def _files_field(state: Dict[str, Any]) -> Dict[str, Any]:
@@ -495,6 +509,8 @@ async def list_tasks(redis, limit: int = 100, offset: int = 0, status: Optional[
             summary = await _archived_summary(redis, wf) or {}
             for t in await archived_tasks(redis, wf, summary):
                 agent = agent_rules.list_fields(agent_rules.node_from_summary(t), t["key"], rule) if agents else None
+                if agent and t.get("tokens"):
+                    agent["tokens"] = t["tokens"]
                 if agents and not agent:
                     continue
                 done = t.get("completed_at", "")

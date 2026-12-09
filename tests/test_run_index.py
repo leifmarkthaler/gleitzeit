@@ -223,3 +223,18 @@ async def test_older_summaries_are_indexed_once_and_the_backfill_runs_once(r, tm
     assert await RI.backfill_archived(r, store, run_days=365) == 1                 # not the one long ago
     await r.hdel(RI.summaries_key(sh.get_shard("workflow-lately")), "workflow-lately")
     assert await RI.backfill_archived(r, store, run_days=365) == 0                 # once: dropped stays dropped
+
+
+async def test_an_archived_agent_keeps_its_tokens_in_the_list(r):
+    """The Agents list showed a model task's tokens for a live run (from its
+    result) and none once the run was archived - the summary keeps them now."""
+    await RI.index_archived(r, {
+        "workflow_id": "workflow-asked", "name": "asked", "status": "completed",
+        "submitted_at": "2026-12-09T12:00:00", "state": {},
+        "definition": {"tasks": [{"id": "t1", "protocol": "ollama/v1", "method": "ollama/generate",
+                                  "params": {"model": "qwen3.5:4b", "prompt": "?"}}]},
+        "tasks": [{"task_id": "t1", "key": "ask", "state": {
+            "status": "completed", "result": {"response": "blue", "prompt_eval_count": 23, "eval_count": 1}}}]})
+    tasks, _ = await RI.list_tasks(r, limit=10, agents=True)
+    assert [(t["name"], t["archived"], t["agent"]["tokens"]) for t in tasks] == [
+        ("ask", True, {"in": 23, "out": 1})]

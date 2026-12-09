@@ -42,6 +42,9 @@ input, replay from a version, archiving on demand, a bounded Redis.
 
 ### Fixed
 
+- **The Agents list lost a model task's tokens once its run was archived** -
+  the archive summary kept method, program and model, not the token counts;
+  it keeps them now (runs archived before keep none).
 - **Two concurrent adds of the same task both committed it**: the add read
   the graph before the history head - a commit in between was validated
   against the old graph but passed the compare-and-set. Found by the
