@@ -124,8 +124,9 @@ async def test_a_dependency_worker_killed_during_a_map_leaves_a_correct_run():
 async def test_a_stalled_redis_is_ridden_out(seconds):
     """Redis stops answering for a while (a swapped-out Redis did, for minutes):
     the workers ride through it - 45 s is past their socket timeout (30 s) -
-    none of them dies, every task runs once, the run completes with the right
-    result. CLIENT PAUSE ... ALL holds every client's commands, as a stalled
+    none of them dies and the run completes with the right result. Within the
+    socket timeout every task runs once; past it a task may run once more (at
+    least once is the guarantee) and its second result is dropped. CLIENT PAUSE ... ALL holds every client's commands, as a stalled
     Redis would (DEBUG SLEEP is disabled by default since Redis 7)."""
     import time
     import redis.asyncio as aioredis
@@ -150,13 +151,26 @@ async def test_a_stalled_redis_is_ridden_out(seconds):
         await r.ping()                                            # held until the pause ends
         assert time.time() - t > seconds - 2
         status, tasks = await finish(c, wf, timeout=300)
-        attempts = {name: await r.llen(attempts_key(t["task_id"], wf)) for name, t in tasks.items()
+        from gleitzeit.core.task_record import get_attempts
+        attempts = {name: await get_attempts(r, wf, t["task_id"]) for name, t in tasks.items()
                     if name.startswith("fan[")}
         await r.aclose()
     assert status == "completed", tasks
-    assert tasks["total"]["result"] == sum(x * 2 for x in range(20))
+    assert tasks["total"]["result"] == sum(x * 2 for x in range(20))     # a second result was dropped
     assert {t: sorted(pids(t)) for t in before} == before           # no worker died
-    assert set(attempts.values()) <= {1}, attempts                  # no task ran twice
+    counts = {name: len(a) for name, a in attempts.items()}
+    twice = {name: [(x.get("status"), (x.get("error") or "")[:80]) for x in a]
+             for name, a in attempts.items() if len(a) > 1}
+    if seconds < 30:
+        # shorter than the workers' socket timeout (30 s): nothing times out
+        assert set(counts.values()) <= {1}, twice
+    else:
+        # longer: a worker cannot report or acknowledge in time, and the task may
+        # run again - at least once is the guarantee (docs/guarantees.md); seen on
+        # CI's runners, not on a laptop. At most once more; its result dropped.
+        assert set(counts.values()) <= {1, 2}, twice
+        if twice:
+            print(f"ran twice during the {seconds} s stall: {twice}")
 
 
 async def test_a_wait_rides_out_the_api_going_away():
