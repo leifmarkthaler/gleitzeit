@@ -291,3 +291,130 @@ async def seal_when_settled(redis, workflow_id: str, timeout: float = SETTLE_SEC
 
 async def seals(reader, workflow_id: str) -> List[Dict[str, Any]]:
     return [json.loads(s) for s in await reader.lrange(seals_key(workflow_id), 0, -1)]
+
+
+# --------------------------------------------------------------------------- verifying
+
+async def _deep_check(manifest: Dict[str, Any], live, archive) -> List[str]:
+    """Re-hash the contents behind the digests: every blob a result refers to
+    and every file a task wrote or read. Problems found (none: [])."""
+    from .blobs import blob_key, digest_of
+    from . import files as run_files
+    problems, seen = [], set()
+
+    def refs(v):
+        if is_ref(v):
+            yield v
+        elif isinstance(v, dict):
+            for x in v.values():
+                yield from refs(x)
+        elif isinstance(v, list):
+            for x in v:
+                yield from refs(x)
+    for entry in manifest.get("tasks") or []:
+        state = entry.get("state") or {}
+        key = entry.get("key") or entry.get("task_id")
+        result = _json_field(state.get("result")) if isinstance(state.get("result"), (str, bytes)) else state.get("result")
+        for ref in refs(result):
+            if ref["$blob"] in seen:
+                continue
+            seen.add(ref["$blob"])
+            data = await live.get(blob_key(ref["run"], ref["$blob"])) if live is not None else None
+            if data is None and archive is not None:
+                data = await archive.get_blob(ref["$blob"])
+            if data is None:
+                problems.append(f"{key}: value {ref['$blob'][:23]} cannot be read")
+            elif digest_of(data) != ref["$blob"]:
+                problems.append(f"{key}: the stored value {ref['$blob'][:23]} does not match its digest")
+        from .files import records_of
+        for rec in list(records_of(state)) + list(_json_field(state.get("input_files")) or []):
+            sha = rec.get("sha256")
+            if not sha or rec.get("stored") is False or sha in seen:
+                continue
+            seen.add(sha)
+            data = await run_files.read(sha)
+            if data is None:
+                problems.append(f"{key}: file {rec.get('name')} cannot be read")
+            elif "sha256:" + hashlib.sha256(data).hexdigest() != sha:
+                problems.append(f"{key}: file {rec.get('name')} does not match its digest")
+    return problems
+
+
+async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool = False) -> Dict[str, Any]:
+    """The three questions of docs/design/evidence.md section 4, for a run's
+    manifest (`live`: the Redis it is in, else None - archived):
+
+    1. the chain of seals (hashes, previous, versions, the anchored copies);
+    2. the current records against the latest seal (which tasks changed; the
+       input recorded at execution against the reconstruction);
+    3. earlier seals against their archived snapshots.
+    `deep`: re-hash the blobs and files behind the digests too."""
+    wf = manifest["workflow_id"]
+    all_seals = manifest.get("seals") or []
+    state = manifest.get("state") or {}
+    out: Dict[str, Any] = {"state": state.get("evidence_state") or ("unsealed" if not all_seals else "sealed"),
+                           "version": len(all_seals), "deep": deep}
+    if not all_seals:
+        out.update(verified=None, reason="not sealed yet" if state.get("status") else "no run")
+        return out
+
+    # 1. the chain
+    chain_problems, anchored = [], []
+    for i, obj in enumerate(all_seals):
+        env = obj["envelope"]
+        if seal_hash(env) != obj["seal"]:
+            chain_problems.append(f"seal {i + 1}: its hash does not match its contents")
+        if env.get("version") != i + 1:
+            chain_problems.append(f"seal {i + 1}: says version {env.get('version')}")
+        if env.get("previous") != (all_seals[i - 1]["seal"] if i else None):
+            chain_problems.append(f"seal {i + 1}: does not name seal {i} as previous")
+        if archive is not None:
+            copy = await archive.get_seal(wf, i + 1)
+            if copy is None:
+                anchored.append(False)
+            elif copy != seal_bytes(obj):
+                anchored.append(False)
+                chain_problems.append(f"seal {i + 1}: differs from the archive's copy")
+            else:
+                anchored.append(True)
+    latest = all_seals[-1]
+    out.update(sealed_at=latest["envelope"].get("sealed_at"), seal=latest["seal"],
+               chain_verified=not chain_problems, anchored=bool(anchored) and all(anchored))
+
+    # 2. the current records against the latest seal
+    run_rec, task_recs = await records_of(manifest, blobs=live, archive=archive)
+    root, leaves = root_of(run_rec, task_recs)
+    names = {r["id"]: r["task"] for r in task_recs}
+    names["run"] = "(the run)"
+    sealed_leaves = latest.get("leaves") or {}
+    changed = sorted(names.get(k, k) for k in set(leaves) | set(sealed_leaves)
+                     if leaves.get(k) != sealed_leaves.get(k))
+    inputs_differ = sorted(r["task"] for r in task_recs
+                           if r.get("input_recorded") and r.get("input") and r["input_recorded"] != r["input"])
+    problems = list(chain_problems)
+    if root != latest["envelope"]["evidence_root"]:
+        problems.append("the records no longer match the latest seal")
+    if deep:
+        problems += await _deep_check(manifest, live, archive)
+    # 3. earlier seals - only against an archived snapshot (made before a run is reopened)
+    earlier = []
+    for obj in all_seals[:-1]:
+        v = obj["envelope"]["version"]
+        snap = await archive.get_snapshot(wf, v) if archive is not None and hasattr(archive, "get_snapshot") else None
+        if snap is None:
+            earlier.append({"version": v, "verified": None, "reason": "no snapshot"})
+        else:
+            s_run, s_tasks = await records_of(snap, archive=archive)
+            earlier.append({"version": v, "verified": root_of(s_run, s_tasks)[0] == obj["envelope"]["evidence_root"]})
+    out.update(verified=not problems and not changed, changed=changed, inputs_differ=inputs_differ,
+               problems=problems, earlier=earlier)
+    return out
+
+
+async def record_outcome(redis, workflow_id: str, result: Dict[str, Any]) -> None:
+    """A live run's state after a verification: verified (with the time) or mismatch."""
+    if result.get("verified") is None:
+        return
+    await redis.hset(_state_key(workflow_id), mapping={
+        b"evidence_state": b"verified" if result["verified"] else b"mismatch",
+        b"evidence_checked_at": datetime.utcnow().isoformat().encode()})

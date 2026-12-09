@@ -208,3 +208,100 @@ def test_a_seal_is_anchored_in_the_archive_and_read_back():
     from gleitzeit.core import evidence
     assert st["anchored_at"] and copy == evidence.seal_bytes(obj)
     assert done["archived"] and manifest["seals"][0]["seal"] == obj["seal"]
+
+
+async def _verify(c, wf, deep=False):
+    return (await c._request("GET", f"/workflows/{wf}/history",
+                             params={"verify": "true", "deep": "true" if deep else "false"}))["evidence"]
+
+
+async def _sealed_run(c, r, tasks, name="evidence-verify"):
+    wf = (await c.submit_workflow({"name": name, "tasks": tasks})).workflow_id
+    assert (await finish(c, wf))[0] == "completed"
+    await _wait_state(r, wf, "anchored")
+    return wf
+
+
+async def _task_key(r, wf, name):
+    graph = await run_graph.load(r, wf)
+    return sh.get_task_key(graph.id_of(name), wf).encode()
+
+
+def test_verification_finds_and_names_what_changed():
+    big = "x" * 200_000
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                tasks = [py("a", "result = {'n': 1}"), py("b", "result = inputs['a']['n'] + 1", deps=["a"]),
+                         py("large", f"result = {big!r}")]
+                out = {}
+                wf = await _sealed_run(c, r, tasks)
+                out["clean"] = (await _verify(c, wf), await _verify(c, wf, deep=True), await _state(r, wf))
+
+                wf = await _sealed_run(c, r, tasks)                  # a result changed afterwards
+                await r.hset(await _task_key(r, wf, "b"), "result", "3")
+                out["result"] = (await _verify(c, wf), await _state(r, wf))
+
+                wf = await _sealed_run(c, r, tasks)                  # a dependency's result: b's input differs
+                await r.hset(await _task_key(r, wf, "a"), "result", '{"n": 5}')
+                out["input"] = await _verify(c, wf)
+
+                wf = await _sealed_run(c, r, tasks)                  # the run's own outcome
+                await r.hset(sh.get_workflow_key("state", wf).encode(), "status", "completed_with_warnings")
+                out["run"] = await _verify(c, wf)
+
+                # a blob's content under its old address - a value not in the run's result
+                # (that one is read for the run's record, so even the standard check sees it)
+                wf = await _sealed_run(c, r, tasks + [py("size", "result = len(inputs['large'])", deps=["large"])])
+                ref = json.loads(await r.hget(await _task_key(r, wf, "large"), "result"))
+                await r.set(f"{{shard:{sh.get_shard(wf)}}}:blob:{wf}:{ref['$blob']}".encode(), json.dumps("y" * 200_000))
+                out["blob"] = (await _verify(c, wf), await _verify(c, wf, deep=True))
+
+                wf = await _sealed_run(c, r, tasks)                  # a forged seal
+                key = sh.get_workflow_key("seals", wf).encode()
+                obj = json.loads(await r.lindex(key, 0))
+                obj["envelope"]["evidence_root"] = "00" * 32
+                await r.lset(key, 0, json.dumps(obj))
+                out["seal"] = await _verify(c, wf)
+                return out
+            finally:
+                await r.aclose()
+    import json
+    out = asyncio.run(go())
+    standard, deep, state = out["clean"]
+    assert standard["verified"] and deep["verified"] and standard["chain_verified"] and standard["anchored"]
+    assert state["evidence_state"] == "verified" and state["evidence_checked_at"]
+    result, state = out["result"]
+    # b is a leaf: its result is part of the run's result - the run's record changes with it
+    assert not result["verified"] and result["changed"] == ["(the run)", "b"] and state["evidence_state"] == "mismatch"
+    assert "b" in out["input"]["inputs_differ"] and set(out["input"]["changed"]) >= {"a", "b"}
+    assert out["run"]["changed"] == ["(the run)"]
+    standard, deep = out["blob"]
+    assert standard["verified"] and not deep["verified"] and "does not match its digest" in deep["problems"][0]
+    assert not out["seal"]["chain_verified"] and not out["seal"]["verified"]
+
+
+def test_an_archived_run_verifies_the_same_way():
+    async def go():
+        from gleitzeit.core.archive import archive_now, get_archive
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                wf = await _sealed_run(c, r, [py("a", "result = 1"), py("b", "result = 2", deps=["a"])])
+                live = await _verify(c, wf, deep=True)
+                assert (await archive_now(r, get_archive(), [wf]))["archived"] == [wf]
+                archived = await _verify(c, wf, deep=True)
+                archive = get_archive()                                  # tamper with the archived manifest
+                manifest = await archive.get_run(wf)
+                for t in manifest["tasks"]:
+                    if t["key"] == "b":
+                        t["state"]["result"] = 99
+                await archive.put_run(manifest)
+                return live, archived, await _verify(c, wf)
+            finally:
+                await r.aclose()
+    live, archived, tampered = asyncio.run(go())
+    assert live["verified"] and archived["verified"] and archived["anchored"]
+    assert not tampered["verified"] and tampered["changed"] == ["(the run)", "b"]

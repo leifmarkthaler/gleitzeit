@@ -907,11 +907,14 @@ async def get_workflow_report(
 async def get_workflow_history(
     workflow_id: str,
     verify: bool = False,
+    deep: bool = False,
     redis: aioredis.Redis = Depends(get_redis)
 ):
     """The run's versions, oldest first: v0 (the definition as submitted) and
     each commit on top - its cause (who added what), time and tasks.
-    `verify=true` re-hashes the history (every object, the parent chain)."""
+    `verify=true` re-hashes the history (every object, the parent chain) and
+    checks the run's evidence against its seals (docs/design/evidence.md);
+    `deep=true` also re-hashes every value and file behind the digests."""
     from ...core import commits
     reader = await _history_reader(redis, workflow_id)
     graph = await run_graph.load(reader, workflow_id)
@@ -933,6 +936,11 @@ async def get_workflow_history(
         result["verified"] = not problems
         result["problems"] = problems
         result["backup"] = backup
+        from ...core import evidence
+        manifest, live = await _run_manifest(redis, workflow_id)
+        result["evidence"] = await evidence.verify(manifest, live=live, archive=get_archive(), deep=deep)
+        if live is not None:
+            await evidence.record_outcome(redis, workflow_id, result["evidence"])
     return result
 
 

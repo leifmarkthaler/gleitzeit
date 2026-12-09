@@ -162,6 +162,10 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
         "files": files,
         "tasks": tasks[:MAX_TASKS],
         "history": history,
+        # the evidence seal (core/evidence.py) - its state as recorded, not verified
+        # here (GET .../history?verify=true); kept out of `history` and the checks:
+        # the run's sealed record is computed from this report
+        "evidence": _evidence_summary(manifest),
         "lineage": {"replay_of": (manifest.get("lineage") or {}).get("replay_of"),
                     "replays": (manifest.get("lineage") or {}).get("replays") or []},
     }
@@ -170,6 +174,17 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     if len(tasks) > MAX_TASKS:
         report["tasks_omitted"] = len(tasks) - MAX_TASKS
     return report
+
+
+def _evidence_summary(manifest: Dict[str, Any]) -> Dict[str, Any]:
+    seals = manifest.get("seals") or []
+    state = manifest.get("state") or {}
+    if not seals:
+        return {"state": state.get("evidence_state") or "unsealed"}
+    env = seals[-1]["envelope"]
+    return {"state": state.get("evidence_state") or "sealed", "version": env.get("version"),
+            "seal": seals[-1].get("seal"), "sealed_at": env.get("sealed_at"),
+            "retrospective": env.get("retrospective", False), "checked_at": state.get("evidence_checked_at")}
 
 
 def _labels(state: Dict[str, Any]):
@@ -275,6 +290,13 @@ def markdown(report: Dict[str, Any]) -> str:
               f"{history['versions']} version(s), head `{head.get('head')}` - "
               + ("verified" if history["verified"] else "**NOT verified**: " + "; ".join(history["problems"]))
               + (f"; backup: {history['backup']}" if history.get("backup") else ""), ""]
+    ev = report.get("evidence") or {}
+    if ev.get("seal"):
+        lines += [f"Evidence: sealed (v{ev['version']}, `{ev['seal'][:23]}`, {ev.get('sealed_at', '')[:19]}"
+                  + (", retrospectively" if ev.get("retrospective") else "") + f") - {ev['state']}"
+                  + (f", checked {ev['checked_at'][:19]}" if ev.get("checked_at") else ""), ""]
+    elif ev:
+        lines += [f"Evidence: {ev['state']}", ""]
     if report["lineage"]["replays"]:
         lines += ["Replays: " + ", ".join(f"`{r}`" for r in report["lineage"]["replays"]), ""]
 

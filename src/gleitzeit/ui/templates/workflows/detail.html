@@ -390,7 +390,14 @@ async function loadHistory() {
     if (replays.length) lineage = `<p class="rd-muted">Replays: ${replays.map(id =>
         `<a href="/workflows/${esc(encodeURIComponent(id))}">${esc(id.slice(0, 17))}…</a>
          (<a href="#compare" onclick="compareWith(RUN_ID, ${esc(JSON.stringify(id))}); return false;">compare</a>)`).join(', ')}</p>`;
-    panel.innerHTML = `<p class="rd-muted">${check}</p><table class="rd-table"><thead><tr><th>Version</th><th>Cause</th>
+    const ev = data.evidence || {};
+    let evidence = '';
+    if (ev.verified === true) evidence = `✓ Evidence verified - sealed v${esc(ev.version)} ${ev.anchored ? '(anchored in the archive)' : '(not anchored yet)'}`;
+    else if (ev.verified === false) evidence = `⚠ Evidence does not match its seal${(ev.changed || []).length ? ': ' + esc(ev.changed.join(', ')) : ''}`
+        + ((ev.problems || []).length ? ` - ${esc(ev.problems.join('; '))}` : '');
+    else if (ev.reason) evidence = `Evidence: ${esc(ev.reason)}`;
+    if ((ev.inputs_differ || []).length) evidence += ` · input at execution differs from the records: ${esc(ev.inputs_differ.join(', '))}`;
+    panel.innerHTML = `<p class="rd-muted">${check}</p>${evidence ? `<p class="rd-muted">${evidence}</p>` : ''}<table class="rd-table"><thead><tr><th>Version</th><th>Cause</th>
         <th>Tasks</th><th>Time</th><th>Commit</th><th></th></tr></thead><tbody>${rows}</tbody></table>${lineage}`;
     panel.querySelectorAll('.rd-replay-from').forEach(b => b.addEventListener('click', async () => {
         try { const r = await post('/replay', {version: Number(b.dataset.version)}); go(`/workflows/${encodeURIComponent(r.workflow_id)}`); }
