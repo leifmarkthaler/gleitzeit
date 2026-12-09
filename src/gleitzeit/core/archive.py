@@ -236,6 +236,11 @@ def ref_object(workflow_id: str) -> str:
     return f"refs/runs/{workflow_id}.json"
 
 
+class SealConflict(ValueError):
+    """Another seal is in the archive under this run and version - the run's
+    seals in Redis were changed or lost (core/evidence.anchor)."""
+
+
 class Archive:
     def __init__(self, store: ObjectStore, settings: Optional[Dict[str, Any]] = None):
         self.store = store
@@ -273,7 +278,7 @@ class Archive:
         if existing is None:
             await self.store.put(key, data)
         elif existing != data:
-            raise ValueError(f"seal {version} of {workflow_id} is in the archive already - with other content")
+            raise SealConflict(f"seal {version} of {workflow_id} is in the archive already - with other content")
 
     async def get_seal(self, workflow_id: str, version: int) -> Optional[bytes]:
         return await self.store.get(seal_object(workflow_id, version))

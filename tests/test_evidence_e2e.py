@@ -360,14 +360,48 @@ def test_an_unsealed_finished_run_is_sealed_retrospectively():
         async with GleitzeitClient(API_URL) as c:
             r = aioredis.from_url(REDIS_URL)
             try:
+                from gleitzeit.core.archive import get_archive, seal_object
                 wf = await _sealed_run(c, r, [py("a", "result = 1")])
-                # as a run from before 0.5.5: no seal, no generation
+                # as a run from before 0.5.5: no seal, no generation - nor one in the archive
                 await r.delete(sh.get_workflow_key("seals", wf).encode())
                 await r.hdel(sh.get_workflow_key("state", wf).encode(), "evidence_seal", "evidence_version",
                              "sealed_generation", "finish_generation", "evidence_state", "sealed_at", "anchored_at")
-                count = await evidence.seal_backlog(r, min_age_s=0, limit=10_000)
+                archive = get_archive()
+                await archive.store.delete(seal_object(wf, 1))
+                count = await evidence.seal_backlog(r, min_age_s=0, limit=10_000, archive=archive)
                 return count, await evidence.seals(r, wf)
             finally:
                 await r.aclose()
     count, all_seals = asyncio.run(go())
     assert count >= 1 and len(all_seals) == 1 and all_seals[0]["envelope"]["retrospective"] is True
+
+
+def test_deleted_seals_are_found_against_the_archive_and_never_sealed_again():
+    """Deleting a run's seals in Redis - all of them, or only the latest - is
+    found against the archive's copies; the backlog does not seal the run
+    again (that would replace the evidence): it marks it mismatch."""
+    async def go():
+        from gleitzeit.core import evidence
+        from gleitzeit.core.archive import get_archive
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                out = {}
+                wf = await _sealed_run(c, r, [py("a", "result = 1")])
+                await r.delete(sh.get_workflow_key("seals", wf).encode())       # the list only
+                out["list"] = await _verify(c, wf)
+
+                wf = await _sealed_run(c, r, [py("a", "result = 2")])           # and every trace in the state
+                await r.delete(sh.get_workflow_key("seals", wf).encode())
+                await r.hdel(sh.get_workflow_key("state", wf).encode(), "evidence_seal", "evidence_version",
+                             "sealed_generation", "evidence_state", "sealed_at", "anchored_at")
+                await evidence.seal_backlog(r, min_age_s=0, limit=10_000, archive=get_archive())
+                out["backlog"] = (await evidence.seals(r, wf), await _state(r, wf), await _verify(c, wf))
+                return out
+            finally:
+                await r.aclose()
+    out = asyncio.run(go())
+    assert out["list"]["verified"] is False and "deleted" in out["list"]["problems"][0]
+    seals, state, verified = out["backlog"]
+    assert seals == [] and state["evidence_state"] == "mismatch" and "archive" in state["evidence_problem"]
+    assert verified["verified"] is False

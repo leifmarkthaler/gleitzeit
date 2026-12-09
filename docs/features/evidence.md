@@ -71,7 +71,8 @@ GET /workflows/{id}/history?verify=true&deep=true  # also re-hash every value an
 `evidence` in the answer:
 
 - `chain_verified` - every seal's hash, version and `previous`; the archive's
-  copies (`anchored`);
+  copies (`anchored`); a seal the archive has but the run no longer has - its
+  seals deleted, all or the latest - is found;
 - `verified`, `changed` - the run's current records recomputed against the
   latest seal: which tasks (or the run's own record) no longer match;
 - `inputs_differ` - tasks whose input recorded at execution differs from the
@@ -84,6 +85,11 @@ GET /workflows/{id}/history?verify=true&deep=true  # also re-hash every value an
 
 The History tab of a run shows the outcome; the report names the seal.
 Archived runs verify from their manifest - the same check.
+
+A run whose seals were deleted is **never sealed again** - a new seal would
+replace the evidence. When the archive holds a seal the run lacks, or a
+different one under the same version, the run is marked `mismatch` with the
+reason (`evidence_problem`) and logged once.
 
 **A run leaves Redis only sealed and verified (deep).** If its evidence does
 not match its seal, it is not archived: it stays in Redis, marked `mismatch`

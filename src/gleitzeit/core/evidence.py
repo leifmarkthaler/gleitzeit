@@ -209,17 +209,29 @@ async def anchor(redis, archive, workflow_id: str, version: int) -> str:
     """Write seal `version` to the archive, read it back, mark the run
     `anchored`. "anchored", "gone" (the run left Redis - archiving anchors its
     seals) or "stale" (a later seal exists - it gets its own entry)."""
+    from .archive import SealConflict
     raw = await redis.lindex(seals_key(workflow_id), version - 1)
     if raw is None:
         return "gone"
     obj = json.loads(raw)
     data = seal_bytes(obj)
-    await archive.put_seal(workflow_id, version, data)
+    try:
+        await archive.put_seal(workflow_id, version, data)
+    except SealConflict as e:              # the archive keeps its copy; the run is marked, never retried
+        await _mismatch(redis, workflow_id, f"seal {version} differs from the archive's copy")
+        logger.error(f"Evidence of {workflow_id} does not match the archive: {e}")
+        return "conflict"
     if await archive.get_seal(workflow_id, version) != data:
         raise RuntimeError(f"seal {version} of {workflow_id}: the archive's copy does not read back")
     marked = await redis.eval(_MARK_ANCHORED, 1, _state_key(workflow_id), str(version),
                               datetime.utcnow().isoformat())
     return "anchored" if marked else "stale"
+
+
+async def _mismatch(redis, workflow_id: str, problem: str) -> None:
+    await redis.hset(_state_key(workflow_id), mapping={
+        b"evidence_state": b"mismatch", b"evidence_problem": problem.encode(),
+        b"evidence_checked_at": datetime.utcnow().isoformat().encode()})
 
 
 async def _settled(redis, workflow_id: str) -> bool:
@@ -354,8 +366,15 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
     state = manifest.get("state") or {}
     out: Dict[str, Any] = {"state": state.get("evidence_state") or ("unsealed" if not all_seals else "sealed"),
                            "version": len(all_seals), "deep": deep}
+    # a seal the archive has beyond the run's own: its seals were deleted (or the latest ones)
+    missing = (archive is not None and hasattr(archive, "get_seal")
+               and await archive.get_seal(wf, len(all_seals) + 1) is not None)
     if not all_seals:
-        out.update(verified=None, reason="not sealed yet" if state.get("status") else "no run")
+        if missing:
+            out.update(verified=False, chain_verified=False, anchored=False, changed=[],
+                       problems=["seal 1 is in the archive, but the run has no seal - its seals were deleted"])
+        else:
+            out.update(verified=None, reason="not sealed yet" if state.get("status") else "no run")
         return out
 
     # 1. the chain
@@ -377,6 +396,8 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
                 chain_problems.append(f"seal {i + 1}: differs from the archive's copy")
             else:
                 anchored.append(True)
+    if missing:
+        chain_problems.append(f"seal {len(all_seals) + 1} is in the archive, not with the run - it was deleted")
     latest = all_seals[-1]
     out.update(sealed_at=latest["envelope"].get("sealed_at"), seal=latest["seal"],
                chain_verified=not chain_problems, anchored=bool(anchored) and all(anchored))
@@ -432,8 +453,16 @@ async def seal_backlog(redis, limit: int = 50, min_age_s: float = 120, archive=N
             if sealed >= limit:
                 return sealed
             wf = raw.decode() if isinstance(raw, bytes) else raw
-            done, generation = await redis.hmget(_state_key(wf), [b"sealed_generation", b"finish_generation"])
-            if done is not None and done == (generation or b"0"):
+            done, generation, state, version = await redis.hmget(
+                _state_key(wf), [b"sealed_generation", b"finish_generation", b"evidence_state", b"evidence_version"])
+            if (done is not None and done == (generation or b"0")) or state == b"mismatch":
+                continue
+            # the archive has the seal this one would be: the run's seals were deleted - said, not replaced
+            following = int(version or 0) + 1
+            if archive is not None and await archive.get_seal(wf, following) is not None:
+                await _mismatch(redis, wf, f"seal {following} is in the archive, not with the run - deleted?")
+                logger.error(f"Evidence of {wf}: seal {following} is in the archive but not in Redis - "
+                             f"not sealed again")
                 continue
             result = await seal(redis, wf, retrospective=True, archive=archive)
             if result["outcome"] == "sealed":

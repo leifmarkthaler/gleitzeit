@@ -40,8 +40,10 @@ provenance and research data - W3C PROV and Workflow Run RO-Crate.
   re-hashes every value and file); a change is named by task. A resumed run
   gets a second seal naming the first; the sealed state is kept before
   reopening (else the retry is refused). A run is archived only sealed and
-  verified; runs from before are sealed retrospectively. Closes "results are
-  not sealed" (docs/guarantees.md).
+  verified; runs from before are sealed retrospectively - never a run whose
+  seals were deleted: that, and a seal differing from the archive's copy, is
+  found against the archive and marked `mismatch`. Closes "results are not
+  sealed" (docs/guarantees.md).
 - **The Gleitzeit icon** in the browser tab (the UI's pages, `/favicon.ico` -
   it redirected to the login page -, the API's `/docs` and `/redoc`) and the
   UI's navigation; the README. Also as ICO and PNG (`/favicon.ico`,
