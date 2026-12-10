@@ -27,10 +27,11 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .run_index import index_archived, unindex_archived, unindex_live, utc_timestamp
 from .sharding import default_sharding
@@ -212,14 +213,23 @@ def run_object(workflow_id: str) -> str:
     return f"runs/{workflow_id}.json"
 
 
-def blob_object(digest: str) -> str:
+def _digest_parts(digest: str) -> Tuple[str, str]:
+    """`sha256:<64 hex>` split - anything else is refused: a key built from
+    `sha256:../../runs/x.json` left the blob folder (audit 0.5.6, V5)."""
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError(f"not a sha256 digest: {str(digest)[:80]!r}")
     algo, hexdigest = digest.split(":", 1)
+    return algo, hexdigest
+
+
+def blob_object(digest: str) -> str:
+    algo, hexdigest = _digest_parts(digest)
     return f"blobs/{algo}/{hexdigest[:2]}/{hexdigest[2:]}"
 
 
 def graph_object(address: str) -> str:
     """A run-graph object (definition, node, commit - core/commits.py)."""
-    algo, hexdigest = address.split(":", 1)
+    algo, hexdigest = _digest_parts(address)
     return f"objects/{algo}/{hexdigest[:2]}/{hexdigest[2:]}"
 
 

@@ -92,7 +92,7 @@ def test_a_finished_run_is_sealed_and_its_root_recomputes():
             await r.aclose()
     st, obj, root = asyncio.run(go())
     env = obj["envelope"]
-    assert env["seal_schema"] == 1 and env["canonicalization"] == "jcs-rfc8785" and env["merkle"] == "rfc6962-mth"
+    assert env["seal_schema"] == 2 and env["canonicalization"] == "jcs-rfc8785" and env["merkle"] == "rfc6962-mth"
     assert env["version"] == 1 and env["previous"] is None and env["tasks"] == 2 and env["graph_head"]
     assert env["evidence_root"] == root                                   # deterministic
     assert st["evidence_seal"] == obj["seal"] and set(obj["leaves"]) >= {"run"}
@@ -405,3 +405,47 @@ def test_deleted_seals_are_found_against_the_archive_and_never_sealed_again():
     seals, state, verified = out["backlog"]
     assert seals == [] and state["evidence_state"] == "mismatch" and "archive" in state["evidence_problem"]
     assert verified["verified"] is False
+
+
+def test_the_seal_binds_the_definition_that_ran_and_its_history():
+    """Audit 0.5.6, V1-V3: a task's method changed in the stored definition
+    still verified - the record covered its parameters only, and a process
+    that had the graph cached never read the change; the history cut back
+    (its last commits dropped) verified too."""
+    import json
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                out = {}
+                tasks = [py("a", "result = 1"), py("b", "result = inputs['a'] + 1", deps=["a"])]
+                wf = await _sealed_run(c, r, tasks)
+                assert (await _verify(c, wf))["verified"]
+                await c.get_workflow_tasks(wf)                          # the API has the graph cached now
+                data_key = sh.get_workflow_key("data", wf).encode()
+                definition = json.loads(await r.hget(data_key, "workflow"))
+                definition["tasks"][1]["method"] = "python/elsewhere"   # same parameters, another method
+                await r.hset(data_key, "workflow", json.dumps(definition))
+                out["method"] = await _verify(c, wf)
+
+                wf = await _sealed_run(c, r, [py("items", "result = [1, 2]"),
+                                              {"name": "each", "type": "python", "depends_on": ["items"],
+                                               "map": "${items}", "params": {"code": "result = 1"}}])
+                from gleitzeit.core.commits import commits_key
+                commits = commits_key(wf)
+                assert await r.llen(commits) >= 2                       # v0 and the map's expansion
+                await r.rpop(commits)                                   # the expansion dropped
+                head = await r.lindex(commits, -1)
+                await r.hset(sh.get_workflow_key("state", wf).encode(), "graph_head", head)
+                out["cut"] = await _verify(c, wf)
+                return out
+            finally:
+                await r.aclose()
+    out = asyncio.run(go())
+    method = out["method"]
+    assert not method["verified"] and "b" in method["changed"]
+    assert any("is not the one in the run's history" in p and "b" in p for p in method["problems"]), method
+    cut = out["cut"]
+    assert not cut["verified"]
+    assert any("history does not end where the latest seal says" in p for p in cut["problems"]), cut

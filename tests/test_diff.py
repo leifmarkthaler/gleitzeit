@@ -155,7 +155,8 @@ async def test_a_blob_is_compared_by_its_digest():
 def test_canonical_hashing():
     assert D.digest({"x": 1, "y": [1.5, "ä"]}) == D.digest({"y": [1.5, "ä"], "x": 1})
     assert D.digest(None) != D.digest("null") and D.digest(0.1 + 0.2) == D.digest(0.30000000000000004)
-    assert D.digest({"$blob": "sha256:ab", "size": 3, "run": "A"}) == "sha256:ab"   # not read
+    blob = "sha256:" + "ab" * 32
+    assert D.digest({"$blob": blob, "size": 3, "run": "A"}) == blob   # not read
 
 
 async def test_the_same_manifests_give_the_same_bytes():

@@ -26,7 +26,12 @@ from .statuses import TASK_FINAL, WORKFLOW_FINAL
 
 logger = logging.getLogger(__name__)
 
-SEAL_SCHEMA = 1
+# 2 (0.5.7): a task's record names its node - the definition that ran (method,
+# protocol, parameters as written), by its address in the run's history; schema
+# 1 covered the parameters only through the input fingerprint: a task changed
+# from llm/chat to python/exec still verified (audit 0.5.6, V2). A seal is
+# checked with the records of its own schema.
+SEAL_SCHEMA = 2
 RULES = {"seal_schema": SEAL_SCHEMA, "canonicalization": canonical.CANONICALIZATION,
          "hash": canonical.HASH, "merkle": canonical.MERKLE}
 
@@ -69,12 +74,15 @@ def _json_field(raw: Any) -> Any:
 # --------------------------------------------------------------------------- records
 
 async def task_record(reader, workflow_id: str, node: Dict[str, Any], state: Dict[str, Any],
-                      attempts: List[Dict[str, Any]]) -> Dict[str, Any]:
+                      attempts: List[Dict[str, Any]], schema: int = SEAL_SCHEMA) -> Dict[str, Any]:
     """One task's record (design section 1). A field without a value is absent;
     an explicit null result stays null."""
     from .files import records_of
+    from .commits import node_address
     status = state.get("status") or "pending"
     rec: Dict[str, Any] = {"task": node.get("key") or node["id"], "id": node["id"], "status": status}
+    if schema >= 2:
+        rec["node"] = node_address(node)
     if "result" in state:
         rec["result"] = value_digest(_json_field(state["result"]) if isinstance(state["result"], (str, bytes))
                                      else state["result"])
@@ -134,19 +142,22 @@ async def run_record(manifest: Dict[str, Any], reader, archive=None) -> Dict[str
     return rec
 
 
-async def records_of(manifest: Dict[str, Any], blobs=None, archive=None) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+async def records_of(manifest: Dict[str, Any], blobs=None, archive=None,
+                     schema: int = SEAL_SCHEMA) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """(run record, task records sorted by task id) of a run's manifest - live
-    (`blobs`: the Redis it is in) or archived, the same code."""
+    (`blobs`: the Redis it is in) or archived, the same code. `schema`: the
+    records of that seal schema (a seal is checked with its own)."""
     from .archive import ManifestRedis
     wf = manifest["workflow_id"]
     reader = ManifestRedis(manifest, blobs=blobs)
-    graph = await run_graph.load(reader, wf)
+    graph = await run_graph.load(reader, wf, cached=False)
     nodes = list(graph.tasks) if graph else list((manifest.get("definition") or {}).get("tasks") or [])
     entries = {e["task_id"]: e for e in manifest.get("tasks") or []}
     tasks = []
     for node in sorted(nodes, key=lambda n: n["id"]):
         entry = entries.get(node["id"]) or {}
-        tasks.append(await task_record(reader, wf, node, entry.get("state") or {}, entry.get("attempts") or []))
+        tasks.append(await task_record(reader, wf, node, entry.get("state") or {}, entry.get("attempts") or [],
+                                       schema))
     return await run_record(manifest, reader, archive), tasks
 
 
@@ -240,10 +251,21 @@ async def _settled(redis, workflow_id: str) -> bool:
     status = await redis.hget(_state_key(workflow_id), b"status")
     if not status or status.decode() not in WORKFLOW_FINAL:
         return False
+    from .task_record import attempts_key
     for task_id in await run_graph.task_ids(redis, workflow_id):
-        raw = await redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+        tid = task_id.decode() if isinstance(task_id, bytes) else task_id
+        raw = await redis.hget(default_sharding.get_task_key(tid, workflow_id).encode(), b"status")
         if not raw or raw.decode() not in TASK_FINAL:
             return False
+        # a task cancelled while its handler runs is final at once - its attempt
+        # is closed when the handler stops: sealed before that, the closing
+        # looked like a change, and the run was kept as `mismatch` (audit 0.5.6, V4)
+        for entry in await redis.lrange(attempts_key(tid, workflow_id).encode(), 0, -1):
+            try:
+                if json.loads(entry).get("status") == "running":
+                    return False
+            except ValueError:
+                pass
     return True
 
 
@@ -402,8 +424,9 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
     out.update(sealed_at=latest["envelope"].get("sealed_at"), seal=latest["seal"],
                chain_verified=not chain_problems, anchored=bool(anchored) and all(anchored))
 
-    # 2. the current records against the latest seal
-    run_rec, task_recs = await records_of(manifest, blobs=live, archive=archive)
+    # 2. the current records against the latest seal - of the seal's own schema
+    schema = int(latest["envelope"].get("seal_schema") or 1)
+    run_rec, task_recs = await records_of(manifest, blobs=live, archive=archive, schema=schema)
     root, leaves = root_of(run_rec, task_recs)
     names = {r["id"]: r["task"] for r in task_recs}
     names["run"] = "(the run)"
@@ -415,6 +438,21 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
     problems = list(chain_problems)
     if root != latest["envelope"]["evidence_root"]:
         problems.append("the records no longer match the latest seal")
+    # the history the seal names is the run's (commits dropped and the head reset
+    # passed: audit 0.5.6, V3), and what ran is in it - every task's node an
+    # object of its commits (a definition changed beside the history: V2)
+    graph = manifest.get("graph") or {}
+    chain = graph.get("commits") or []
+    sealed_head = latest["envelope"].get("graph_head")
+    if sealed_head and (chain[-1] if chain else None) != sealed_head:
+        problems.append("the run's history does not end where the latest seal says")
+    if schema >= 2 and chain:
+        objs = graph.get("objects") or {}
+        in_history = {n for c in chain for n in ((objs.get(c) or {}).get("nodes") or [])}
+        outside = sorted(r["task"] for r in task_recs if r.get("node") and r["node"] not in in_history)
+        if outside:
+            problems.append("the definition of " + ", ".join(outside[:10])
+                            + " is not the one in the run's history")
     if deep:
         problems += await _deep_check(manifest, live, archive)
     # 3. earlier seals - only against an archived snapshot (made before a run is reopened)
@@ -425,8 +463,12 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
         if snap is None:
             earlier.append({"version": v, "verified": None, "reason": "no snapshot"})
         else:
-            s_run, s_tasks = await records_of(snap, archive=archive)
+            s_run, s_tasks = await records_of(snap, archive=archive,
+                                              schema=int(obj["envelope"].get("seal_schema") or 1))
             earlier.append({"version": v, "verified": root_of(s_run, s_tasks)[0] == obj["envelope"]["evidence_root"]})
+    # an earlier seal its snapshot no longer matches is a finding too (audit 0.5.6, V7)
+    if any(e.get("verified") is False for e in earlier):
+        problems.append("an earlier seal does not match its archived snapshot")
     out.update(verified=not problems and not changed, changed=changed, inputs_differ=inputs_differ,
                problems=problems, earlier=earlier)
     return out

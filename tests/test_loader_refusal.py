@@ -122,3 +122,51 @@ async def test_a_run_s_tasks_can_be_looked_up_before_they_are_listed(monkeypatch
         await worker.redis.aclose()
     assert seen["tasks"] and all(v == wf.encode() for v in seen["tasks"].values()), seen
     assert seen["shard"] is not None
+
+
+@pytest.mark.redis
+async def test_a_load_processed_again_keeps_its_task_ids(monkeypatch):
+    """Audit 0.5.6, C1: an error after the run was announced (indexing it) left
+    the message to be processed again - transformed again, every task got a
+    new id: the run held two sets of tasks, both ran, and their completions
+    together finished it early. Loaded again, it keeps its ids; a run that has
+    started meanwhile is not set back to "loaded"."""
+    from gleitzeit.workers.base import WorkerConfig
+    from gleitzeit.workers import workflow_loader_worker_v2 as loader
+    from gleitzeit.core.sharding import default_sharding as sh
+
+    worker = loader.WorkflowLoaderWorkerV2(WorkerConfig(worker_type="workflow_loader", worker_id="reload-test",
+                                                        consumer_group="reload-test", redis_url=REDIS_URL,
+                                                        batch_size=1))
+    worker.redis = aioredis.from_url(REDIS_URL, db=TEST_DB)
+    await worker.redis.flushdb()
+    wf = "workflow-reload-test"
+    message = {"workflow_id": wf, "workflow": json.dumps(
+        {"name": "reload", "tasks": [py("a", "result = 1"), py("b", "result = 2", ["a"])]})}
+    calls = {"n": 0}
+    real_index_live = loader.index_live
+
+    async def flaky_index_live(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionError("Redis went away for a moment")
+        return await real_index_live(*args, **kwargs)
+    monkeypatch.setattr(loader, "index_live", flaky_index_live)
+    state_key = sh.get_workflow_key("state", wf).encode()
+    try:
+        first = await worker.process_message("workflow:load", "1-0", message)
+        stored_first = json.loads(await worker.redis.hget(sh.get_workflow_key("data", wf).encode(), b"workflow"))
+        await worker.redis.hset(state_key, b"status", b"running")          # the DependencyWorker started it
+        again = await worker.process_message("workflow:load", "1-0", message)
+        stored_again = json.loads(await worker.redis.hget(sh.get_workflow_key("data", wf).encode(), b"workflow"))
+        announced = [json.loads(f[b"workflow"]) for _, f in
+                     await worker.redis.xrange(sh.get_stream_key("workflow:submitted", wf).encode())]
+        status = await worker.redis.hget(state_key, b"status")
+    finally:
+        await worker.redis.flushdb()
+        await worker.redis.aclose()
+    ids = sorted(t["id"] for t in stored_first["tasks"])
+    assert first is False and calls["n"] == 2                      # failed once, processed again
+    assert sorted(t["id"] for t in stored_again["tasks"]) == ids
+    assert [sorted(t["id"] for t in w["tasks"]) for w in announced] == [ids, ids]
+    assert status == b"running"

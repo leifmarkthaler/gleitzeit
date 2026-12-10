@@ -238,3 +238,26 @@ async def test_overlapping_attempts_each_record_their_own_outcome(r):
     assert (await task_record.get_attempts(r, WF, "t"))[0]["status"] == "discarded"
     await task_record.finish_attempt(r, WF, "t", "lost", execution_id="exec-b")    # finished: stays
     assert (await task_record.get_attempts(r, WF, "t"))[1]["status"] == "failed"
+
+
+# --------------------------------------------------------------------------- V4, V6: sealing
+
+async def test_a_run_is_not_settled_while_an_attempt_still_runs(r):
+    """V4: a task cancelled while its handler runs is final at once; the run
+    was sealed before the attempt was closed - that closing looked like a change."""
+    from gleitzeit.core import evidence, run_graph
+    await r.hset(wkey("state"), b"status", b"cancelled")
+    await run_graph.index_tasks(r, WF, ["t"])
+    await r.hset(tkey("t"), b"status", b"cancelled")
+    await task_record.start_attempt(r, WF, "t", "w", "exec-1")
+    assert not await evidence._settled(r, WF)
+    await task_record.finish_attempt(r, WF, "t", "cancelled", execution_id="exec-1")
+    assert await evidence._settled(r, WF)
+
+
+def test_values_beyond_canonical_json_still_get_a_digest():
+    """V6: an integer beyond any double, or a lone surrogate, raised past the
+    fallback - the run could never be sealed and stayed in Redis."""
+    from gleitzeit.core import evidence
+    for value in (10 ** 400, {"text": "\ud800"}):
+        assert evidence.value_digest(value).startswith("json-sha256:")

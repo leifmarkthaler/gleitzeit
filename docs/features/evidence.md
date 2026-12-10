@@ -14,6 +14,7 @@ One record per task - digests, no values:
 
 | | |
 |---|---|
+| node | the task as it ran - type, method, parameters as written - by its address among the objects of the run's history (seal schema 2, since 0.5.7) |
 | status, result, error | the result by its digest (a large value by its blob digest) |
 | input | the input fingerprint - the parameters as the handler was given them and the files it read - **as recorded when the attempt ran**, and as reconstructed from the run's records |
 | files | written and read, by name and SHA-256 |
@@ -38,9 +39,10 @@ any implementation of the two RFCs.
 
 ## When
 
-- **When the run has finished and settled** - its final status written and
-  every task final (a run that failed fast can have siblings still writing
-  their results; the seal waits for them).
+- **When the run has finished and settled** - its final status written,
+  every task final and every attempt closed (a run that failed fast can have
+  siblings still writing their results; a task cancelled while it ran has its
+  attempt closed when its handler stops; the seal waits for them).
 - **A resumed run** (retry) is sealed again when it finishes again: seal 2
   names seal 1 - the seals of a run form a chain. Before a sealed run is
   reopened, its sealed state is kept in the archive as a snapshot, so the
@@ -74,7 +76,13 @@ GET /workflows/{id}/history?verify=true&deep=true  # also re-hash every value an
   copies (`anchored`); a seal the archive has but the run no longer has - its
   seals deleted, all or the latest - is found;
 - `verified`, `changed` - the run's current records recomputed against the
-  latest seal: which tasks (or the run's own record) no longer match;
+  latest seal: which tasks (or the run's own record) no longer match. The
+  records are recomputed from what is stored, not from a copy a process
+  holds. Also a `problem`: the run's history no longer ends where the seal
+  says (commits dropped), a task's definition is not one of the history's
+  objects (changed beside the history), an earlier seal no longer matches its
+  snapshot. A seal is checked with the records of its own schema - seals made
+  before 0.5.7 (schema 1, without the node) verify as they were made;
 - `inputs_differ` - tasks whose input recorded at execution differs from the
   one reconstructed from the records (a dependency's result changed since);
 - `earlier` - each earlier seal against its snapshot (`no snapshot` for runs

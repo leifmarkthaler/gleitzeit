@@ -30,6 +30,15 @@ from ..handlers import handler_loader
 
 logger = logging.getLogger(__name__)
 
+# A run's state set to loaded - unless it has moved on (started, finished): a
+# load processed again must not set a running run back (KEYS: state; ARGV: pairs)
+_MARK_LOADED = """
+local status = redis.call('HGET', KEYS[1], 'status')
+if status and status ~= 'submitted' and status ~= 'loaded' and status ~= 'pending' then return 0 end
+redis.call('HSET', KEYS[1], unpack(ARGV))
+return 1
+"""
+
 
 class WorkflowLoaderConfig:
     """Configuration for workflow loader with resource limits"""
@@ -190,11 +199,22 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     workflow_format
                 )
 
+            # Loaded before (this message is processed again - an error after the
+            # definition was stored): the stored definition, with the task ids it
+            # was given then. Transformed again, every task got a new id - the run
+            # held two sets of tasks, both ran, and their completions together
+            # finished it early (audit 0.5.6, C1)
+            stored = await self.redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(),
+                                           b"workflow")
+            if stored:
+                logger.info(f"Workflow {workflow_id} was loaded before - continuing with its stored definition")
+                self.last_warnings = []           # reported the first time
+
             # Transform and validate. Whatever goes wrong here goes wrong every
             # time for this definition: refused (with the reason, kept with the
             # run) - not retried, dead-lettered and left "submitted" for good
             try:
-                workflow = await self.transform_workflow(raw_workflow, workflow_id)
+                workflow = json.loads(stored) if stored else await self.transform_workflow(raw_workflow, workflow_id)
                 logger.debug(f"Transformed workflow {workflow_id}: "
                              f"{json.dumps(workflow, default=str)[:2000]}")
                 validation_errors = self.validate_workflow(workflow)
@@ -221,13 +241,14 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 has_dependencies=any(t.get('dependencies') for t in workflow.get('tasks', []))
             )
 
-            # Store workflow definition only (state is handled separately)
-            await self.redis.hset(
-                default_sharding.get_workflow_key("data", workflow_id).encode(),
-                mapping={
-                    b"workflow": json.dumps(workflow).encode()
-                }
-            )
+            # Store workflow definition only (state is handled separately) - once
+            if not stored:
+                await self.redis.hset(
+                    default_sharding.get_workflow_key("data", workflow_id).encode(),
+                    mapping={
+                        b"workflow": json.dumps(workflow).encode()
+                    }
+                )
             # The lookups first - a task id -> its run, a run -> its shard: once the
             # graph below is written the run's tasks are listed, and once it is
             # announced they run; a task looked up in between was "Task not found"
@@ -242,18 +263,16 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             source = raw_workflow.get('workflow') if isinstance(raw_workflow.get('workflow'), dict) else raw_workflow
             await commits.commit_definition(self.redis, workflow_id, source, workflow.get('tasks', []))
 
-            # Update consolidated state to loaded status
+            # Update consolidated state to loaded status - only a run not started
+            # yet: loaded again after it started, it went back to "loaded"
             now = datetime.utcnow().isoformat()
-            await self.redis.hset(
-                default_sharding.get_workflow_key("state", workflow_id).encode(),
-                mapping={
-                    b"status": b"loaded",
-                    b"loaded_at": now.encode(),
-                    b"name": workflow.get('name', 'unnamed').encode(),
-                    b"description": workflow.get('description', '').encode(),
-                    b"version": workflow.get('version', '1.0.0').encode()
-                }
-            )
+            await self.redis.eval(
+                _MARK_LOADED, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
+                b"status", b"loaded",
+                b"loaded_at", now.encode(),
+                b"name", workflow.get('name', 'unnamed').encode(),
+                b"description", workflow.get('description', '').encode(),
+                b"version", workflow.get('version', '1.0.0').encode())
 
             # Emit to workflow:submitted stream (sharded)
             shard = default_sharding.get_shard(workflow_id)

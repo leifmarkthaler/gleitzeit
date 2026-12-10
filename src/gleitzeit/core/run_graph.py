@@ -126,11 +126,14 @@ _CACHE: "OrderedDict[str, tuple]" = OrderedDict()
 _CACHE_SIZE = 128
 
 
-async def load(redis, workflow_id: str) -> Optional[RunGraph]:
-    """The run's graph at HEAD; None if the run is not in Redis."""
+async def load(redis, workflow_id: str, cached: bool = True) -> Optional[RunGraph]:
+    """The run's graph at HEAD; None if the run is not in Redis. `cached=False`:
+    read and parsed now - evidence checks what is stored, never a copy kept
+    from earlier (a definition changed under an unchanged HEAD verified from a
+    warm cache: audit 0.5.6, V1)."""
     from . import commits
     head = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"graph_head")
-    if head:
+    if head and cached:
         cached = _CACHE.get(workflow_id)
         if cached and cached[0] == head:
             _CACHE.move_to_end(workflow_id)
@@ -142,7 +145,7 @@ async def load(redis, workflow_id: str) -> Optional[RunGraph]:
         graph = from_definition(workflow_id, json.loads(raw), await commits.added_tasks(redis, workflow_id))
     except (ValueError, TypeError):
         return None
-    if head:                                    # runs without a history (before 0.1.0): not cached
+    if head and cached:                         # runs without a history (before 0.1.0): not cached
         _CACHE[workflow_id] = (head, graph)
         _CACHE.move_to_end(workflow_id)
         while len(_CACHE) > _CACHE_SIZE:

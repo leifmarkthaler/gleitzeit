@@ -752,6 +752,16 @@ class TaskExecutionWorker(BaseWorker):
         """Emit task completion event with handler tracking"""
         shard = default_sharding.get_shard(workflow_id)
 
+        # A blob reference is Gleitzeit's own: a result that holds one (made by
+        # task code) would be followed by the next task - into another run's
+        # values (audit 0.5.6, V5). Refused, not stored.
+        if contains_ref(result.result):
+            await self.handle_task_failure(
+                task_id, workflow_id, "[TASK_RESULT_INVALID] the result holds a blob reference "
+                "({'$blob': ..., 'run': ...}) - a name Gleitzeit keeps for its own references",
+                error_type="ValidationError")
+            return
+
         # A large result is stored once as a blob; the task hash, the
         # task:completed message and the event carry only the reference
         try:

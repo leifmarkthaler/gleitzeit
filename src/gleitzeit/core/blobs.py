@@ -20,6 +20,7 @@ archive (see core/archive.py).
 """
 
 import hashlib
+import re
 import json
 from typing import Any, Optional
 
@@ -60,8 +61,15 @@ def run_blobs_key(workflow_id: str) -> bytes:
     return default_sharding.get_workflow_key("blobs", workflow_id).encode()
 
 
+# a blob's address: a SHA-256 digest, nothing else - a reference with another
+# `$blob` (`sha256:../../runs/<other run>.json`) read any object of the archive
+# (filesystem store) and handed it to the next task (audit 0.5.6, V5)
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+
+
 def is_ref(value: Any) -> bool:
-    return isinstance(value, dict) and isinstance(value.get("$blob"), str) and "run" in value
+    return (isinstance(value, dict) and isinstance(value.get("$blob"), str) and "run" in value
+            and DIGEST.fullmatch(value["$blob"]) is not None)
 
 
 def digest_of(data: bytes) -> str:
@@ -86,6 +94,8 @@ async def store_value(redis, workflow_id: str, value: Any) -> Any:
 
 async def load(redis, ref: dict) -> Any:
     """The value a reference points to (Redis first, then the archive)."""
+    if not DIGEST.fullmatch(str(ref.get("$blob"))):
+        raise BlobMissing(f"not a blob address: {str(ref.get('$blob'))[:80]!r}")
     data = await redis.get(blob_key(ref["run"], ref["$blob"]))
     if data is None:
         from .archive import get_archive

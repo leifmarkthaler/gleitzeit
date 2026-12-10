@@ -73,6 +73,35 @@ Fixes from the 0.5.6 code audit.
     (worker, input fingerprint - the seal is built on them). An attempt that
     completed but did not count is recorded `discarded` (a `discarded`
     warning in the report: the task ran twice).
+- **Fixed: a run loaded twice ran its tasks twice.** An error after the
+  loader had announced a run (indexing it) left the submission to be
+  processed again; transformed again, every task got a new id - the run held
+  two sets of tasks, both ran, and their completions together finished it
+  early. Loaded again, a run keeps its stored definition and task ids; a run
+  that has started is not set back to `loaded`.
+- **Fixed: the evidence seal did not bind the definition that ran.** A
+  task's record covered its parameters only (through its input fingerprint):
+  a task changed from `llm/chat` to `python/exec` in the stored definition
+  still verified - and in a process that had the run's graph cached the
+  change was never even read. Seals now name each task's node - type, method,
+  parameters as written - by its address in the run's history (seal schema 2;
+  seals made before verify with the records of their own schema), and
+  verifying reads the records fresh and checks that every task's definition
+  is one of the history's objects and that the history ends where the seal
+  says (its last commits dropped passed before). An earlier seal that no
+  longer matches its snapshot now fails `verified` too.
+- **Fixed: a run was sealed while a cancelled task's attempt was still
+  open** - its closing a moment later looked like a change, and the run was
+  kept in Redis as `mismatch` for good. Sealing waits for every attempt.
+- **Fixed: a value beyond canonical JSON (an integer of more than ~300
+  digits, a lone surrogate in a text) made a run unsealable** - it stayed in
+  Redis for good. Such a value gets its JSON digest, as NaN does.
+- **Fixed: a blob reference made by a task could read other objects of the
+  archive.** `{"$blob": "sha256:../../runs/<run>.json", "run": ...}` in a
+  task's result was followed (filesystem archive) and another run's manifest
+  handed to the next task. A reference is now only a real SHA-256 digest, and
+  a task result holding a reference is refused - references are Gleitzeit's
+  own.
 
 ## 0.5.6 (2026-12-10)
 
