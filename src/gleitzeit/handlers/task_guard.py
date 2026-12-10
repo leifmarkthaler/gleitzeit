@@ -132,3 +132,37 @@ def cannot_start(stderr: str) -> Optional[str]:
     """The reason the guard could not start the command, or None."""
     first = (stderr or "").lstrip().splitlines()[:1]
     return first[0][len(CANNOT_START):] if first and first[0].startswith(CANNOT_START) else None
+
+
+async def communicate_capped(process, stdin: Optional[bytes], keep: int):
+    """(stdout, stderr) of a process - only the last `keep` bytes of each are
+    held, however much it writes: `communicate()` buffered everything on the
+    host before it was trimmed, and a container's memory limit did not protect
+    the worker from a task that wrote without end (audit 0.5.6, S3)."""
+    async def drain(stream) -> bytes:
+        kept = bytearray()
+        if stream is None:
+            return b""
+        while True:
+            chunk = await stream.read(65536)
+            if not chunk:
+                return bytes(kept)
+            kept += chunk
+            if len(kept) > keep:
+                del kept[:len(kept) - keep]
+
+    async def feed():
+        if process.stdin is None:
+            return
+        try:
+            if stdin:
+                process.stdin.write(stdin)
+                await process.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            process.stdin.close()
+
+    out, err, _ = await asyncio.gather(drain(process.stdout), drain(process.stderr), feed())
+    await process.wait()
+    return out, err

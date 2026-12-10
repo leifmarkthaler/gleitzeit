@@ -162,3 +162,50 @@ async def test_python_tasks_run_the_runner_directly_with_the_lifeline(monkeypatc
     assert "gleitzeit.handlers.python_runner" in argv and "-S" not in argv      # no guard in front
     assert task_guard.LIFELINE_ENV in kwargs["env"] and kwargs["pass_fds"]
     assert result.result == 42
+
+
+# --------------------------------------------------------------------------- audit 0.5.6, S3
+
+def test_the_result_file_is_read_only_as_a_regular_file_of_bounded_size(tmp_path, monkeypatch):
+    """What the task (in container mode: the container) leaves in /work: a link
+    to /dev/zero filled the worker's memory, a FIFO blocked it, a link to a
+    host file read that file."""
+    import os
+    import time
+    import pytest
+    from gleitzeit.core import blobs
+    from gleitzeit.handlers.python import _read_result
+    good = tmp_path / "result.json"
+    good.write_text('{"success": true}')
+    assert _read_result(good) == '{"success": true}'
+    link = tmp_path / "link.json"
+    link.symlink_to("/dev/zero")
+    with pytest.raises(ValueError):
+        _read_result(link)
+    host = tmp_path / "host.json"
+    host.symlink_to(good)                                   # a link to a file: not followed either
+    with pytest.raises(ValueError):
+        _read_result(host)
+    fifo = tmp_path / "fifo.json"
+    os.mkfifo(fifo)
+    began = time.monotonic()
+    with pytest.raises(ValueError):
+        _read_result(fifo)
+    assert time.monotonic() - began < 2                     # not waited on
+    monkeypatch.setattr(blobs, "MAX_VALUE", 10)
+    big = tmp_path / "big.json"
+    big.write_text('"' + "x" * 20 + '"')
+    with pytest.raises(ValueError, match="larger than"):
+        _read_result(big)
+
+
+async def test_output_is_held_only_up_to_its_limit():
+    import asyncio
+    import sys
+    from gleitzeit.handlers.task_guard import communicate_capped
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "import sys; sys.stdout.write('a' * 5_000_000 + 'END'); "
+                              "sys.stderr.write(sys.stdin.read())",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    out, err = await communicate_capped(process, b"from stdin", 1000)
+    assert len(out) == 1000 and out.endswith(b"END") and err == b"from stdin" and process.returncode == 0

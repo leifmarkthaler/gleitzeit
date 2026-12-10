@@ -120,6 +120,20 @@ Fixes from the 0.5.6 code audit.
 - **Fixed: a map or loop over the history's commit limit hung.** The limit's
   error was retried until dead-lettered and the map stayed `mapping`; it now
   fails, saying which limit.
+- **Fixed: an HTTP task's API key followed redirects to other hosts.** With
+  `auth: {type: api_key}` the key header went on to wherever a redirect
+  pointed (aiohttp drops only `Authorization`); it now stays with the task's
+  origin. Response bodies are capped (`handlers.http` `max_response_mb`,
+  default 100) - they were read whole, however large; and one HTTP session
+  served every run with one cookie jar - cookies are no longer kept.
+- **Fixed: a Python task (container mode especially) could stall or exhaust
+  its worker through what it left behind.** The result file was read
+  whatever it was: a link to `/dev/zero` filled the worker's memory, a FIFO
+  blocked it (every task and its heartbeat), a link to a host file read that
+  file. It is now read only as a regular file, not followed, not waited on,
+  up to `storage.max_value_mb`. And a task's stdout / stderr were buffered
+  whole on the host before being trimmed - now only the kept tail is held
+  (Python and shell tasks).
 
 ## 0.5.6 (2026-12-10)
 

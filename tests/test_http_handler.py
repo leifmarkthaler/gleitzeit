@@ -185,7 +185,9 @@ class TestHttpHandler:
         )
 
         with patch.object(handler, '_session') as mock_session:
-            mock_session.request.return_value.__aenter__.return_value = mock_response
+            # with an API key the handler follows redirects itself: request() is awaited
+            mock_response.headers = {'Content-Type': 'application/json'}
+            mock_session.request = AsyncMock(return_value=mock_response)
 
             result = await handler.execute(task)
 
@@ -513,3 +515,74 @@ async def test_a_body_that_is_not_json_or_text_is_still_a_storable_result(conten
     result = await HttpHandler({})._parse_response(response, task)
     assert result == expected
     json.dumps(result)
+
+
+
+# --------------------------------------------------------------------------- audit 0.5.6, S5
+
+@pytest.mark.asyncio
+async def test_an_api_key_is_not_sent_to_another_origin_and_bodies_are_capped():
+    """An `api_key` header went on to wherever a redirect pointed (aiohttp drops
+    only `Authorization`); cookies were shared by every run; a body was read
+    whole, however large."""
+    from aiohttp import web
+    seen = {}
+
+    async def elsewhere(request):
+        seen["elsewhere"] = request.headers.get("X-Key")
+        seen["cookie"] = request.headers.get("Cookie")
+        return web.json_response({"ok": True})
+
+    async def big(request):
+        return web.Response(body=b"x" * (2 * 1024 * 1024), content_type="application/octet-stream")
+
+    other = web.Application()
+    other.router.add_get("/", elsewhere)
+    other_runner = web.AppRunner(other)
+    await other_runner.setup()
+    other_site = web.TCPSite(other_runner, "127.0.0.1", 0)
+    await other_site.start()
+    other_port = other_site._server.sockets[0].getsockname()[1]
+
+    async def start(request):
+        seen["start"] = request.headers.get("X-Key")
+        raise web.HTTPFound(f"http://127.0.0.1:{other_port}/", headers={"Set-Cookie": "session=abc"})
+
+    async def same(request):
+        seen["same"] = request.headers.get("X-Key")
+        raise web.HTTPFound("/ok")
+
+    async def ok(request):
+        seen["ok"] = request.headers.get("X-Key")
+        return web.json_response({"ok": True})
+
+    app = web.Application()
+    app.router.add_get("/start", start)
+    app.router.add_get("/same", same)
+    app.router.add_get("/ok", ok)
+    app.router.add_get("/big", big)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    def task(path, **params):
+        return Task(id="t", workflow_id="w", name="t", type="http", protocol="http/v1", method="http/get",
+                    params={"url": f"http://127.0.0.1:{port}{path}", **params}, config={})
+    auth = {"auth": {"type": "api_key", "key": "secret", "header_name": "X-Key"}}
+    handler = HttpHandler(config={"max_response_mb": 1})
+    try:
+        crossed = await handler.execute(task("/start", **auth))
+        kept = await handler.execute(task("/same", **auth))
+        capped = await handler.execute(task("/big"))
+    finally:
+        if handler._session:
+            await handler._session.close()
+        await runner.cleanup()
+        await other_runner.cleanup()
+    assert crossed.status == TaskStatus.COMPLETED and seen["start"] == "secret"
+    assert seen["elsewhere"] is None                                # not sent to another origin
+    assert seen["cookie"] is None                                   # no cookie carried along
+    assert kept.status == TaskStatus.COMPLETED and seen["same"] == seen["ok"] == "secret"   # same origin: kept
+    assert capped.status == TaskStatus.FAILED and "max_response_mb" in capped.error

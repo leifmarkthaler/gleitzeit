@@ -66,6 +66,30 @@ _CONTAINER_DEFAULTS = {
 _MAX_CAPTURED_OUTPUT = 64 * 1024  # bytes of stdout/stderr kept per task
 
 
+def _read_result(path: Path) -> str:
+    """The task's result file - what the task process (in container mode: the
+    container, through /work) left there. Not followed if it is a link, not
+    waited on if it is a pipe, not read past the largest value a result may
+    be: a link to /dev/zero filled the worker's memory, a FIFO blocked it - all
+    its tasks and its heartbeat - and a link to a file of the host read that
+    file as the worker's user (audit 0.5.6, S3)."""
+    import stat
+    from ..core.blobs import MAX_VALUE
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError as e:
+        raise ValueError(f"the task's result file cannot be read as a file: {e.strerror}")
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("the task's result is not a regular file")
+        limit = MAX_VALUE
+        data = f.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"the task's result is larger than {limit // 1048576} MB (storage.max_value_mb)")
+    return data.decode("utf-8")
+
+
 @HandlerRegistry.register
 class PythonHandler(BaseHandler):
     """Run Python code (python/execute) and expressions (python/eval)."""
@@ -231,7 +255,8 @@ class PythonHandler(BaseHandler):
                 raise self._error(task, f"Cannot start {argv[0]}: {e}")
 
             try:
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+                stdout, stderr = await asyncio.wait_for(
+                    task_guard.communicate_capped(process, None, _MAX_CAPTURED_OUTPUT), timeout=timeout)
             except asyncio.TimeoutError:
                 await self._kill(process, cleanup)
                 raise TaskTimeoutError(task_id=task.id, timeout=timeout, task_name=task.name)
@@ -249,7 +274,10 @@ class PythonHandler(BaseHandler):
                     task,
                     detail[-1] if detail else f"Task process exited with code {process.returncode} without a result",
                     traceback=output.get('stderr', ''))
-            envelope = json.loads(result_path.read_text())
+            try:
+                envelope = json.loads(_read_result(result_path))
+            except ValueError as e:                     # not a file, too large, not JSON
+                raise self._error(task, str(e))
 
         if not envelope.get('success'):
             raise self._error(task, envelope.get('error') or 'Unknown error',

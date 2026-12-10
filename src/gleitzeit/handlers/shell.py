@@ -155,7 +155,8 @@ class ShellHandler(BaseHandler):
 
         try:
             out, err = await asyncio.wait_for(
-                process.communicate(stdin.encode() if stdin is not None else None), timeout=timeout)
+                task_guard.communicate_capped(process, stdin.encode() if stdin is not None else None, _MAX_OUTPUT),
+                timeout=timeout)
         except asyncio.TimeoutError:
             await self._kill(process)
             raise TaskTimeoutError(task_id=task.id, timeout=timeout, task_name=task.name)

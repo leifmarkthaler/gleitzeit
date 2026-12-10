@@ -64,6 +64,23 @@ _HTTP_OPTIONAL = ['headers', 'params', 'json', 'data', 'timeout', 'auth', 'expec
                   'files', 'body_file', 'file_field']
 
 
+
+class _Redirected:
+    """`async with` for a request whose redirects the handler follows itself."""
+
+    def __init__(self, handler, method, url, kwargs, secret_header):
+        self._args = (method, url, kwargs, secret_header)
+        self._handler = handler
+        self._response = None
+
+    async def __aenter__(self) -> aiohttp.ClientResponse:
+        self._response = await self._handler._follow(*self._args)
+        return self._response
+
+    async def __aexit__(self, *exc):
+        if self._response is not None:
+            self._response.release()
+
 @HandlerRegistry.register
 class HttpHandler(BaseHandler):
     """
@@ -139,6 +156,9 @@ class HttpHandler(BaseHandler):
                 connector=connector,
                 timeout=aiohttp.ClientTimeout(total=60),
                 headers={"User-Agent": self.config.get("user_agent") or default_user_agent()},
+                # one session serves every run: cookies one site set must not go
+                # with another run's requests (audit 0.5.6, S5)
+                cookie_jar=aiohttp.DummyCookieJar(),
             )
             logger.info("HTTP session initialized")
 
@@ -167,11 +187,9 @@ class HttpHandler(BaseHandler):
             await self._apply_rate_limit(task)
 
             # Execute request
-            async with self._session.request(
-                http_method,
-                task.params['url'],
-                **request_kwargs
-            ) as response:
+            async with self._open(http_method, task.params['url'], request_kwargs,
+                                  self._secret_header(task)) as response:
+                await self._read_capped(response)
 
                 # Validate response if configured
                 await self._validate_response(response, task)
@@ -424,6 +442,65 @@ class HttpHandler(BaseHandler):
             limiter["next"] = start + 1.0 / rate_limit
         if start > now:
             await asyncio.sleep(start - now)
+
+    REDIRECTS = (301, 302, 303, 307, 308)
+
+    def _secret_header(self, task: Task) -> Optional[str]:
+        """The header an `api_key` auth sends - not to be sent to another origin."""
+        auth = task.params.get('auth') or {}
+        if isinstance(auth, dict) and auth.get('type') == 'api_key':
+            return auth.get('header_name', 'X-API-Key')
+        return None
+
+    def _open(self, method: str, url: str, kwargs: Dict[str, Any], secret_header: Optional[str]):
+        """The response, as an async context manager - redirects followed. With an
+        API key in a header of its own they are followed here, and the key is
+        not sent on to another origin: aiohttp drops `Authorization` there, not
+        a header it does not know (audit 0.5.6, S5)."""
+        if not secret_header or kwargs.get('allow_redirects') is False:
+            return self._session.request(method, url, **kwargs)
+        return _Redirected(self, method, url, kwargs, secret_header)
+
+    async def _follow(self, method: str, url: str, kwargs: Dict[str, Any],
+                      secret_header: str) -> aiohttp.ClientResponse:
+        from yarl import URL
+        kwargs = dict(kwargs, headers=dict(kwargs.get('headers') or {}))
+        current = URL(url)
+        for _ in range(10):
+            response = await self._session.request(method, current, allow_redirects=False, **kwargs)
+            location = response.headers.get('Location')
+            if response.status not in self.REDIRECTS or not location:
+                return response
+            response.release()
+            target = current.join(URL(location))
+            if (target.scheme, target.host, target.port) != (current.scheme, current.host, current.port):
+                kwargs['headers'].pop(secret_header, None)
+            if response.status == 303 or (response.status in (301, 302) and method not in ('GET', 'HEAD')):
+                method = 'GET'
+                kwargs.pop('data', None)
+                kwargs.pop('json', None)
+            current = target
+        raise GleitzeitError(f"More than 10 redirects from {url}", code=ErrorCode.PROVIDER_ERROR)
+
+    async def _read_capped(self, response: aiohttp.ClientResponse) -> None:
+        """Read the body - at most handlers.http max_response_mb (default 100):
+        it was read whole into memory, whatever its size (audit 0.5.6, S5). The
+        bytes are kept as the response's body, so text() / json() / read() use them."""
+        if not isinstance(response, aiohttp.ClientResponse):
+            return                                   # a stand-in (tests)
+        limit = int(float(self.config.get('max_response_mb') or 100) * 1024 * 1024)
+        declared = response.content_length
+        if declared is not None and declared > limit:
+            raise GleitzeitError(f"Response of {declared} bytes is above handlers.http max_response_mb "
+                                 f"({limit // 1048576} MB)", code=ErrorCode.TASK_RESULT_INVALID)
+        chunks, size = [], 0
+        async for chunk in response.content.iter_chunked(65536):
+            size += len(chunk)
+            if size > limit:
+                raise GleitzeitError(f"Response larger than handlers.http max_response_mb "
+                                     f"({limit // 1048576} MB)", code=ErrorCode.TASK_RESULT_INVALID)
+            chunks.append(chunk)
+        response._body = b"".join(chunks)          # aiohttp's own cache of the read body
 
     async def _validate_response(self, response: aiohttp.ClientResponse, task: Task):
         """Validate response against expected criteria"""

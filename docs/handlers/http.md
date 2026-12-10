@@ -103,9 +103,17 @@ client error (retried); use `auto` or `text` for such APIs. Retry settings:
 
 ## Configuration
 
-The HTTP handler reads no settings from `gleitzeit.yaml`: everything is a task
-parameter. Nothing restricts which hosts a task may call - run only workflows
-you trust.
+Everything about a request is a task parameter. In `gleitzeit.yaml`
+(`handlers.http.config`): `user_agent` (see `headers`) and `max_response_mb`
+(default 100) - a larger response body fails the task instead of being read
+into memory.
+
+Redirects are followed (at most 10). The credentials of `auth` go only to the
+origin of the task's URL: `Authorization` (bearer, basic) and an `api_key`
+header are not sent on when a redirect leads to another host, port or scheme.
+Cookies are not kept - not between requests, tasks or runs.
+
+Nothing restricts which hosts a task may call - run only workflows you trust.
 
 ## Example: one request per page
 
