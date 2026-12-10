@@ -384,6 +384,32 @@ class WorkflowReconciliationWorker(BaseWorker):
             )
 
     LOST_GRACE_SECONDS = 60
+    # a task whose worker is alive runs under its handler's own limit (a
+    # configured default, 600 s for some handlers) - lost only far past it
+    LIVE_WORKER_FLOOR_SECONDS = 3600
+
+    @staticmethod
+    def attempt_budget(task: Dict) -> float:
+        """How long one attempt may run: the task's timeout (field or param;
+        300 s when it names none), once per handler call - `extract: json` with
+        `invalid_json: {retry: n}` makes up to n + 1 calls in one attempt."""
+        from ..core import json_answer
+        params = task.get("params") or {}
+        try:
+            timeout = float(task.get("timeout") or params.get("timeout") or 300)
+        except (TypeError, ValueError):
+            timeout = 300.0
+        calls = (json_answer.retries(params) or 0) + 1 if isinstance(params, dict) else 1
+        return timeout * calls
+
+    async def _executor_alive(self, worker_id: Optional[bytes]) -> Optional[bool]:
+        """Whether the worker running an attempt is alive (its registry entry);
+        None when the attempt does not say which worker runs it."""
+        if not worker_id:
+            return None
+        from ..core.worker_registry import is_alive
+        name = worker_id.decode()
+        return await is_alive(self.redis, name.split("@")[0].rsplit("-", 1)[0], name)
 
     async def detect_lost_tasks(self, workflow_id: str) -> List[str]:
         """Fail attempts that can no longer produce a result.
@@ -404,21 +430,35 @@ class WorkflowReconciliationWorker(BaseWorker):
             if not task_id:
                 continue
             key = default_sharding.get_task_key(task_id, workflow_id).encode()
-            status, started, executed, execution_id, reported = await self.redis.hmget(
-                key, [b"status", b"started_at", b"executed_at", b"execution_id", b"lost_execution_id"])
+            status, started, executed, execution_id, reported, worker_id = await self.redis.hmget(
+                key, [b"status", b"started_at", b"executed_at", b"execution_id", b"lost_execution_id",
+                      b"worker_id"])
             if status != b"running" or (execution_id and reported == execution_id):
                 continue
             try:
                 started_at = datetime.fromisoformat((started or executed or b"").decode())
             except ValueError:
                 continue
-            timeout = float(task.get("timeout") or 300)
             age = (now - started_at).total_seconds()
-            if age < timeout + self.LOST_GRACE_SECONDS:
-                continue
+            budget = self.attempt_budget(task)
+            # Whether the worker running it is alive decides (audit 0.5.6, E4): a dead
+            # one's attempt is lost now (the lifeline killed its process); a live
+            # one's only far past its handler's limit - it used to be judged by the
+            # task field alone (300 s by default), so a long `params.timeout` or an
+            # extract retry was taken for lost and run a second time in parallel
+            alive = await self._executor_alive(worker_id)
+            if alive is False:
+                if age < self.LOST_GRACE_SECONDS:
+                    continue
+                why = f"its worker {worker_id.decode()} is gone"
+            else:
+                limit = max(budget, self.LIVE_WORKER_FLOOR_SECONDS) if alive else budget
+                if age < limit + self.LOST_GRACE_SECONDS:
+                    continue
+                why = "its result never arrived" if alive else "the worker died or its result never arrived"
 
-            error = (f"Task attempt lost: still running {age:.0f}s after it started, its timeout is "
-                     f"{timeout:.0f}s - the worker died or its result never arrived")
+            error = (f"Task attempt lost: still running {age:.0f}s after it started, its time limit is "
+                     f"{budget:.0f}s - {why}")
             await self.redis.hset(key, b"lost_execution_id", execution_id or b"unknown")
             await finish_attempt(self.redis, workflow_id, task_id, "lost", error)
             payload = await resolve_task_parameters(self.redis, json.loads(json.dumps(task)), workflow_id)

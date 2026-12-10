@@ -565,7 +565,8 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
             "worker_id": self.config.worker_id,
             "shards": json.dumps(self.assigned_shards),
             "started_at": self.started_at.isoformat(),
-            "status": "running",
+            # stopping: told to stop, finishing what it runs (see _heartbeat_loop)
+            "status": "running" if self._running else "stopping",
             # Real hostname + OS pid so `serve` can tell whether a registered worker
             # is a live process on this machine (previously host was always "localhost"
             # and pid was the event loop's thread id).
@@ -577,8 +578,13 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         await register_worker(self.redis, self.config.worker_type, self.config.worker_id, worker_info)
 
     async def _heartbeat_loop(self):
-        """Send periodic heartbeats with enhanced metrics"""
-        while self._running:
+        """Send periodic heartbeats with enhanced metrics - until the worker's
+        run loop cancels it, after its running messages finished: a worker told
+        to stop (`worker stop`, `--restart`) is alive while it drains them. A
+        heartbeat stopped at once let its registry entry expire with a task
+        still running, and another worker claimed that task and ran it a second
+        time (audit 0.5.6, E1)."""
+        while True:
             try:
                 await self._register_worker()  # Refresh registration
 

@@ -88,8 +88,8 @@ class SignalWorker(BaseWorker):
         signal_task = asyncio.create_task(self._signal_processing_loop())
 
         try:
-            # Run all tasks
-            await asyncio.gather(heartbeat_task, election_task, signal_task)
+            # until the worker stops; the heartbeat runs until it is cancelled (base.py)
+            await asyncio.gather(election_task, signal_task)
         except asyncio.CancelledError:
             logger.info("Worker cancelled")
         finally:

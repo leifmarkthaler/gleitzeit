@@ -34,6 +34,21 @@ Fixes from the 0.5.6 code audit.
   redacted field (a 6-digit patient id) could be found by trying. Now each
   task's result and the definition are redacted from their own root, before a
   preview is cut, and the address is keyed.
+- **Fixed: `worker stop` / `--restart` let another worker run a task a
+  second time.** The stopped worker's heartbeat ended at once while it
+  finished its running tasks; its registry entry expired and another worker
+  claimed a task still running. It now heartbeats (status `stopping`) until
+  its tasks are done.
+- **Fixed: a long task was taken for lost and run twice in parallel.** Lost
+  attempts were judged by the task field `timeout` alone (300 s by default):
+  a shell task with `params.timeout: 900`, or an `extract: json` task asking
+  again, was reported lost at 360 s and retried while it still ran. Now the
+  worker running it decides: gone - lost at once; alive - only long past
+  the task's real time limit (its `timeout` or `params.timeout`, times the
+  extract retries; at least an hour).
+- **Fixed: a Redis error while a task was watched for a cancel left it
+  running unwatched** - reported failed and retried while the first run went
+  on. The check is asked again; whatever ends the watch stops the handler.
 
 ## 0.5.6 (2026-12-10)
 

@@ -10,7 +10,7 @@ a restarted or replacement worker picks up where the old one stopped.
 | A message's processing raises or returns "not done" | It stays pending and is processed again within 30 s |
 | A worker process crashes | `gleitzeit serve` restarts it; with the same worker id it re-reads the messages it held |
 | A worker is gone for good (machine down) | After 60 s without heartbeat, a live worker of the same type claims its messages |
-| A task's attempt is lost (worker died while running it) | After `timeout` + 60 s the attempt is marked `lost` and the task is retried |
+| A task's attempt is lost (worker died while running it) | Once its worker's registry entry has expired (60 s after its last heartbeat) the attempt is marked `lost` and the task is retried |
 | A message keeps failing | After 5 deliveries it moves to a dead letter stream |
 | A task fails | Retried if the error is transient - see [retries.md](retries.md) |
 
@@ -76,8 +76,21 @@ redis-cli XRANGE dead_letter:tasks - + COUNT 10
 
 A task can be acknowledged and running when its worker dies - then there is
 no pending message, but the task stays `running`. The reconciliation worker
-checks every 60 seconds: a task `running` for longer than its `timeout` +
-60 s gets its attempt recorded as `lost` and is reported as failed with
+checks every 60 seconds, and the worker the task records as running it
+decides:
+
+- **that worker is gone** (its registry entry expired - 60 s after its last
+  heartbeat): the attempt is lost; its process died with the worker (the
+  lifeline);
+- **that worker is alive**: the task runs under its handler's own limit - it
+  counts as lost only when it is still `running` long past its time limit
+  (the task's `timeout` or `params.timeout`, 300 s if none, once per call of
+  an `extract: json` retry) and at least an hour after it started - a result
+  that never arrived;
+- an attempt that names no worker (recorded before 0.5.7): after its time
+  limit + 60 s.
+
+A lost attempt is recorded as `lost` and reported as failed with
 `error_type: TaskLost`. The retry worker retries it like any transient error;
 with no attempts left it fails, and the run continues as its
 [join rules](../patterns/join_rules.md) decide (by default the run fails).
@@ -95,7 +108,9 @@ itself fails (a worker that cannot start while Redis refuses writes comes back
 once Redis does). A worker stopped on purpose (`gleitzeit worker stop ID`, or
 `POST /system/workers/{id}/stop`) is not restarted; `--restart` (or
 `POST /system/workers/{id}/restart`) restarts it, e.g. to reset in-memory
-state such as a circuit breaker. If `serve` itself was killed and workers of
+state such as a circuit breaker. Either way the worker first finishes the
+tasks it is running - status `stopping`, still heartbeating, so no other
+worker takes them over and runs them a second time. If `serve` itself was killed and workers of
 it are left over, `gleitzeit serve --restart` stops them before starting (in
 Docker the container restarts).
 
@@ -133,6 +148,6 @@ redis-cli ZRANGE "{shard:0}:workers:alive" 0 -1 WITHSCORES      # live workers b
 | Symptom | Cause and fix |
 |---|---|
 | Messages stay pending | Their worker still heartbeats (a hung process) - restart it: `gleitzeit worker stop ID --restart`. Or no other worker of that type runs to claim them. |
-| A task stays `running` | Its attempt was lost; it is reported after `timeout` + 60 s. Is the reconciliation worker running? |
+| A task stays `running` | Its worker is alive and the task within its time limit (at least an hour on a live worker) - or the reconciliation worker is not running. |
 | A worker does not pick up its old messages after a restart | It came back with another id - the node name changed (host name, `GLEITZEIT_NODE_ID`). The old id's messages are claimed once it counts as dead (60 s). |
 | Tasks run twice on several machines | Two machines use the same node name - set `GLEITZEIT_NODE_ID` |

@@ -128,12 +128,13 @@ class TimerWorker(BaseWorker):
         scan_task = asyncio.create_task(self._timer_scan_loop())
 
         try:
-            # Wait for tasks
-            await asyncio.gather(heartbeat_task, scan_task)
+            await scan_task                     # until the worker stops
         except asyncio.CancelledError:
             logger.info(f"Worker {self.config.worker_id} cancelled")
         finally:
             self._running = False
+            scan_task.cancel()
+            heartbeat_task.cancel()             # the heartbeat runs until it is cancelled (base.py)
             await self._cleanup()
 
     async def _timer_scan_loop(self):

@@ -501,15 +501,24 @@ class TaskExecutionWorker(BaseWorker):
                 done, _ = await asyncio.wait({run}, timeout=self.CANCEL_POLL_SECONDS)
                 if done:
                     return run.result()
-                if await self._was_cancelled(task_id, workflow_id):
+                try:
+                    cancelled = await self._was_cancelled(task_id, workflow_id)
+                except Exception as e:          # Redis unreachable for a moment: ask again
+                    self.logger.warning(f"Cancel check for task {task_id} failed, the task keeps running: {e}")
+                    cancelled = False
+                if cancelled:
                     run.cancel()
                     try:
                         await run
                     except BaseException:       # CancelledError or the handler's own error
                         pass
                     return None
-        except asyncio.CancelledError:          # the worker itself is stopping
-            run.cancel()
+        except BaseException:
+            # the worker stopping (CancelledError) or anything else ending this
+            # wait: the handler never runs on unwatched - it was reported failed
+            # and retried while it went on (audit 0.5.6, E6)
+            if not run.done():
+                run.cancel()
             raise
 
     async def _execute_with_outputs(self, handler, task, task_id: str, workflow_id: str, execution_id: str):

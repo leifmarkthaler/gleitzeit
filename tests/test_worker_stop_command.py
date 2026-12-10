@@ -137,3 +137,65 @@ async def test_serve_does_not_restart_a_stopped_worker(monkeypatch):
         await mgr.monitor_loop()
 
     assert restarted == ["dependency"]   # the crashed one, not the stopped one
+
+
+# --------------------------------------------------------------------------- draining
+
+@pytest.mark.redis
+async def test_a_stopping_worker_stays_alive_until_its_tasks_are_done():
+    """Audit 0.5.6, E1: `worker stop` / `--restart` stopped the heartbeat at
+    once; the registry entry expired while a task still ran, and another
+    worker claimed the task and ran it a second time. The heartbeat now goes
+    on - status `stopping` - until the running messages are done, and the
+    worker still ends then."""
+    from conftest import TEST_DB
+    from gleitzeit.core.worker_registry import is_alive
+    from gleitzeit.workers.base import BaseWorker, WorkerConfig
+
+    stream = f"zz-drain-{uuid.uuid4().hex[:6]}"
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Slow(BaseWorker):
+        async def on_initialize(self):
+            pass
+
+        def get_base_streams(self):
+            return [stream]
+
+        async def process_message(self, stream_name, message_id, data):
+            started.set()
+            await release.wait()                     # "the task runs" until the test lets it end
+            return True
+
+    worker_id = f"zzdrain-{uuid.uuid4().hex[:6]}"
+    worker = Slow(WorkerConfig(worker_type="zzdrain", worker_id=worker_id, consumer_group=f"{stream}-group",
+                               redis_url=f"{REDIS_URL}/{TEST_DB}", assigned_shards=[0],
+                               block_timeout=200, heartbeat_interval=1))
+    await worker.initialize()
+    client = aioredis.from_url(f"{REDIS_URL}/{TEST_DB}")
+    key = f"{{shard:0}}:worker:registry:zzdrain:{worker_id}".encode()
+    try:
+        running = asyncio.create_task(worker.run())
+        await asyncio.sleep(0.5)                     # the group exists, the worker reads
+        await client.xadd(f"{{shard:0}}:{stream}".encode(), {b"x": b"1"})
+        await asyncio.wait_for(started.wait(), 10)
+
+        await worker._handle_stop_command({"reason": "test"})
+        await asyncio.sleep(1.2)                     # a heartbeat that was due anyway has passed
+        await client.expire(key, 3)                  # the entry ends unless a heartbeat renews it
+        await asyncio.sleep(4)                       # the task still runs
+        assert not running.done(), "the worker ended with a task still running"
+        assert await is_alive(client, "zzdrain", worker_id), "no heartbeat while draining - taken for dead"
+        assert await client.ttl(key) > 10            # renewed to the full 60 s
+        assert (await client.hget(key, b"status")) == b"stopping"
+
+        release.set()                                # the task ends - so does the worker
+        await asyncio.wait_for(running, 15)
+        assert worker.exit_code == EXIT_STOPPED
+    finally:
+        release.set()
+        if not running.done():
+            running.cancel()
+        await unregister_worker(client, "zzdrain", worker_id)
+        await client.delete(f"{{shard:0}}:{stream}".encode(), command_key(worker_id))
+        await client.aclose()
