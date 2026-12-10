@@ -16,6 +16,14 @@ Fixes from the 0.5.6 code audit.
   file's name into the page unescaped; a file named
   `<img src=x onerror=...>.txt` (an archive member, a name a model chose) ran
   script as soon as its preview opened. Escaped now.
+- **Fixed: a replay reused an approval for content nobody approved.** A
+  signal task's input did not include what came before it, so in a replay
+  with a corrected prompt (`gen -> approve -> publish`) the approval counted
+  as unchanged and the new text was published under the old approval. A
+  signal task's dependencies' results are now part of its input: when they
+  differ, the replay waits for the signal again; when they come out the same,
+  the approval is kept. The export's provenance names them as `used` by the
+  signal task too.
 
 ## 0.5.6 (2026-12-10)
 

@@ -238,3 +238,53 @@ def test_the_original_archived_while_its_replay_runs():
     status, rec = asyncio.run(go())
     assert status == "completed"
     assert rec["pick"]["replay_decision"] == "checked-reused" and rec["report"]["replay_decision"] == "checked-reused"
+
+
+def approval(expression):
+    """A text, a person approves it, it is published (audit 0.5.6, R1)."""
+    return {"name": "approve-and-publish", "tasks": [
+        py("gen", f"result = {expression}"),                                  # stands for a model call
+        {"name": "approve", "type": "signal", "method": "signal/wait", "depends_on": ["gen"],
+         "params": {"signal_name": "ok", "timeout": 120}},
+        py("publish", "result = 'published: ' + inputs['gen']", deps=["approve", "gen"]),
+    ]}
+
+
+async def _approved(c, wf):
+    """Give the approval when the run asks for it (its task "waiting" for the
+    signal), then wait for the run's end. A run that never asks is not sent one."""
+    for _ in range(240):
+        state = {t["name"]: t.get("status") for t in await c.get_workflow_tasks(wf)}.get("approve")
+        if state == "waiting":
+            await c.send_signal(wf, "ok", {"approved": True}, sender="reviewer")
+            break
+        if state in ("completed", "failed", "cancelled", "skipped"):
+            break
+        await asyncio.sleep(0.25)
+    await c.wait_for_workflow(wf, timeout=60)
+    return await finish(c, wf)
+
+
+def test_an_approval_holds_only_for_what_was_approved():
+    """A replay whose text changed asks again - the old approval was given for
+    other content; a changed step that makes the same text keeps the approval."""
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow(approval("'OLD TEXT'"))).workflow_id
+            assert (await _approved(c, wf))[0] == "completed"
+
+            same = await c.replay_workflow(wf, workflow=approval("'OLD ' + 'TEXT'"))   # the same text
+            await c.wait_for_workflow(same["workflow_id"], timeout=60)
+            same_status, _ = await finish(c, same["workflow_id"])
+
+            changed = await c.replay_workflow(wf, workflow=approval("'NEW TEXT'"))
+            await asyncio.sleep(4)                                           # it must wait, not publish
+            waiting = {t["name"]: t.get("status") for t in await c.get_workflow_tasks(changed["workflow_id"])}
+            status, tasks = await _approved(c, changed["workflow_id"])
+            return same_status, waiting, status, tasks, await records(same["workflow_id"]), \
+                await records(changed["workflow_id"])
+    same_status, waiting, status, tasks, same_rec, rec = asyncio.run(go())
+    assert same_status == "completed" and same_rec["approve"]["replay_decision"] == "checked-reused"
+    assert waiting["approve"] == "waiting" and waiting["publish"] != "completed", waiting
+    assert rec["approve"]["replay_decision"].startswith("checked-ran"), rec["approve"]
+    assert status == "completed" and tasks["publish"]["result"] == "published: NEW TEXT"

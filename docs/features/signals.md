@@ -156,6 +156,15 @@ A waiting task can be cancelled on its own (`POST /tasks/{id}/cancel`,
 `client.cancel_task`); its dependents follow their join rules. Cancelling the
 run (`POST /workflows/{id}/cancel`) ends the wait too.
 
+## In a replay
+
+A replay reuses a wait task's recorded signal only when it would decide on
+the same thing: the results of its dependencies are part of its input. A
+replay with a corrected prompt that writes another `draft` waits for
+`approve-post` again - the approval given for the old text is not carried
+over to the new one. A replay whose `draft` comes out the same keeps the
+approval ([replay](replay.md)).
+
 ## Signals or timers
 
 | | Signal | Timer |

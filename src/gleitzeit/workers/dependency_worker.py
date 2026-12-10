@@ -138,7 +138,7 @@ return 1
 # resolution adds to every task. For the others they are carried along unused:
 # a changed upstream result is no changed input for a shell or HTTP task.
 # one definition of "the same input" - diff, replay check, instances (core/fingerprint.py)
-from ..core.fingerprint import READS_INPUTS, same_input as _same_input  # noqa: E402
+from ..core.fingerprint import same_input as _same_input  # noqa: E402
 
 
 def _provenance(original: str, source_id: str, source_origin) -> Dict[bytes, bytes]:

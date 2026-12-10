@@ -21,6 +21,19 @@ FORMAT = "gleitzeit-input-fingerprint/2"
 # for every task) - for the others it is not part of what they receive
 READS_INPUTS = {"python/v1"}
 
+# a signal task is a person's decision on what came before it (an approval of
+# a text): it holds for those results only. A replay whose upstream results
+# differ asks again - an old approval is never reused for content it did not
+# see (audit 0.5.6, R1). Its dependencies' results are part of its input.
+DECIDES_ON_INPUTS = {"signal/v1"}
+
+
+def takes_inputs(protocol: Optional[str]) -> bool:
+    """Whether the dependencies' results (`params.inputs`) are part of what a
+    task of this protocol receives - one rule for the fingerprint, the replay's
+    instance check and the export's `used` (core/export.py)."""
+    return protocol in READS_INPUTS or protocol in DECIDES_ON_INPUTS
+
 # a task that never ran has no input - compared by its status instead
 NOT_RUN = "not-run"
 
@@ -28,7 +41,7 @@ NOT_RUN = "not-run"
 def handler_input(params: Any, protocol: Optional[str] = None) -> Any:
     """What the handler reads: `inputs` only for READS_INPUTS; a large value by
     its blob digest (the run it is stored under does not matter)."""
-    if isinstance(params, dict) and protocol not in READS_INPUTS:
+    if isinstance(params, dict) and not takes_inputs(protocol):
         params = {k: v for k, v in params.items() if k != "inputs"}
 
     def plain(value):

@@ -96,6 +96,10 @@ reads, by content (`core/fingerprint.py`; the same as
 - a corrected task with the same output: what follows is reused;
 - a dependency's change in a field a task does not read (`${load.url}` when
   `load.n` changed) leaves it reused; a Python task receives whole results.
+- an approval (a `signal/wait` task) holds only for what it was given: its
+  dependencies' results are part of its input. When they differ - a corrected
+  prompt wrote another text - the replay waits for the signal again; the old
+  approval is never reused for content nobody saw ([signals](signals.md)).
 
 Every task of a replay says why: `replay_decision` - `reused`,
 `checked-reused`, or `checked-ran: input differs at inputs.load` (the first

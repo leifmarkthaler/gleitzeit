@@ -43,7 +43,9 @@ below) must mean the same by "same input". One function, versioned,
   that read them; a large value by its blob digest, never loaded). So a
   dependency's output that changed **in a field the task does not read**
   leaves its fingerprint unchanged. (A Python task receives its dependencies'
-  results whole in `inputs` - for it every field is read.)
+  results whole in `inputs` - for it every field is read. A signal task too:
+  it is a decision on what came before it - an approval holds for those
+  results only; 0.5.7, after the 0.5.6 audit's R1.)
 - **files**: the files it reads (`files:`, `images:`) by content.
 - **Definition equality is a separate condition** (the signature replay and
   diff use) - reuse needs both: same definition, same recorded input.

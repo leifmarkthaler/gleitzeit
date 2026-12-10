@@ -144,9 +144,10 @@ def _json(raw: Any) -> Any:
 
 def _used_keys(node: Dict[str, Any], dep_keys: List[str]) -> Tuple[List[str], List[str]]:
     """(the dependencies whose results the handler received, the others): a
-    Python task gets every dependency's result in `inputs`; another handler
+    Python task gets every dependency's result in `inputs`, a signal task
+    decides on them; another handler
     only those its parameters reference (`${name...}`) - core/fingerprint.py."""
-    if node.get("protocol") in fingerprint.READS_INPUTS:
+    if fingerprint.takes_inputs(node.get("protocol")):
         return dep_keys, []
     text = json.dumps(node.get("params") or {}, default=str)
     named = set(_REF.findall(text))
