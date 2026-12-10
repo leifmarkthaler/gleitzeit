@@ -35,10 +35,16 @@ The answer has the new `version`, its `commit`, the added `tasks` (`name`,
   accepted and changes nothing (`already` in the answer) - an agent whose
   call is retried, or replayed, adds nothing twice; the same name with
   another definition is refused (409). Concurrent adds of one task commit it
-  once.
+  once. A retry after an error answer (the tasks were committed, the answer
+  was lost) starts them as well.
 - Tasks are written as in a definition. They may depend on **existing tasks**
   (by their names) and on each other; `${task.field}` and join rules
-  work as usual.
+  work as usual - with one exception: an added task may not
+  `cancel_remaining` on tasks the run has already (it would stop work the
+  definition started; 422). A tolerant join (`all_done`, `any_succeeded`,
+  ...) on an existing task tolerates that task's failure like any dependent
+  does: a run whose only failure an added task tolerates ends
+  `completed_with_failures`, not `failed`.
 - A task whose dependencies are already complete **runs at once**; the others
   run when their join rules allow.
 - The whole graph is validated as it will be: task types and parameters,

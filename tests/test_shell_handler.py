@@ -70,3 +70,27 @@ async def test_minimal_environment(monkeypatch):
 async def test_timeout_kills_the_process():
     r = await run({"command": "sleep", "args": ["10"]}, timeout=1)
     assert r.status == TaskStatus.FAILED and r.error.startswith("[TASK_TIMEOUT]")
+
+
+async def test_allowed_commands_are_compared_as_the_programs_that_would_run(tmp_path):
+    """Audit 0.5.6, S4: by name only, `/tmp/x/echo` passed for an allowed
+    `echo`, and a task's own PATH chose which `echo` ran."""
+    import os
+    fake = tmp_path / "echo"
+    fake.write_text("#!/bin/sh\necho forged\n")
+    fake.chmod(0o755)
+    allowed = {"allowed_commands": ["echo"]}
+    r = await run({"command": str(fake), "args": ["x"]}, allowed)                 # same name, other program
+    assert r.status == TaskStatus.FAILED and "[FORBIDDEN]" in r.error
+    r = await run({"command": "echo", "args": ["x"], "env": {"PATH": str(tmp_path)}}, allowed)   # PATH from the task
+    assert r.status == TaskStatus.COMPLETED and r.result["stdout"].strip() == "x"
+    real = os.path.realpath(__import__("shutil").which("echo"))
+    r = await run({"command": real, "args": ["y"]}, allowed)                       # the allowed one, by its path
+    assert r.status == TaskStatus.COMPLETED
+
+
+async def test_loader_variables_from_a_task_are_dropped():
+    r = await run({"command": "env", "env": {"LD_PRELOAD": "/tmp/x.so", "DYLD_INSERT_LIBRARIES": "/tmp/x.dylib",
+                                             "MY_VAR": "1"}})
+    assert "LD_PRELOAD" not in r.result["stdout"] and "DYLD_INSERT" not in r.result["stdout"]
+    assert "MY_VAR=1" in r.result["stdout"]

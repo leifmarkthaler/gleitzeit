@@ -204,3 +204,58 @@ async def test_tasks_can_be_added_while_a_map_runs():
         status, tasks = await finish(c, wf, 60)
     assert status == "completed" and tasks["total"]["result"] == 60
 
+
+
+@pytest.mark.asyncio
+async def test_an_addition_cannot_cancel_the_runs_own_tasks():
+    """Audit 0.5.6, A1: an added task with `join: first_succeeded,
+    cancel_remaining: true` on existing tasks cancelled a running analysis."""
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "no-cancel-by-addition", "tasks": [
+            py("plan", "result = 1"), py("long_analysis", "import time; time.sleep(3); result = 2")]})).workflow_id
+        for _ in range(80):                                         # additions: to a running run
+            if (await c.get_workflow_status(wf)).status in ("running", "waiting"):
+                break
+            await asyncio.sleep(0.25)
+        with pytest.raises(Exception) as refused:
+            await c.add_tasks(wf, [{"name": "x", "type": "python", "depends_on": ["plan", "long_analysis"],
+                                    "join": "first_succeeded", "cancel_remaining": True,
+                                    "params": {"code": "result = 3"}}])
+        status, tasks = await finish(c, wf)
+    assert "cancel_remaining on tasks the run has already" in str(refused.value)
+    assert status == "completed" and tasks["long_analysis"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_an_add_retried_after_an_error_is_still_decided():
+    """Audit 0.5.6, A3: the add committed its tasks, then failed before
+    indexing and announcing them; the client's retry found them "already"
+    there and returned - they were never decided, the run never finished."""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.api.routes.workflows import _check_added_tasks
+    from gleitzeit.core import commits, run_graph
+    added = [py("late", "result = inputs['first'] + 1", ["first"])]
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "add-retried", "tasks": [
+            py("first", "result = 1"),
+            {"name": "hold", "type": "signal", "method": "signal/wait", "params": {"signal_name": "go", "timeout": 60}},
+        ]})).workflow_id
+        r = aioredis.from_url(REDIS_URL)
+        try:                                     # the first add: committed, then the API failed
+            for _ in range(80):
+                if (await c.get_workflow_status(wf)).status in ("running", "waiting"):
+                    break
+                await asyncio.sleep(0.25)
+            parent = await commits.ensure_definition_commit(r, wf)
+            graph = await run_graph.load(r, wf)
+            tasks, errors, _ = await _check_added_tasks(wf, graph, added, [], [])
+            assert not errors
+            await commits.commit_nodes(r, wf, parent, tasks, {"kind": "added", "author": "test"})
+        finally:
+            await r.aclose()
+        retried = await c.add_tasks(wf, added)                      # the client's retry
+        await c.send_signal(wf, "go", {})
+        status, result = await finish(c, wf)
+    assert retried["already"] == ["late"]
+    assert status == "completed" and result["late"]["result"] == 2

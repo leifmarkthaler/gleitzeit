@@ -97,6 +97,15 @@ handlers:
       allowed_commands: [claude, jq]   # empty: any program
 ```
 
+`allowed_commands` compares the program that would run - found with the
+worker's own `PATH`, links followed - with the allowed programs found the same
+way: a task cannot pass another `jq` by its path or by setting `PATH` in its
+`env`. Loader variables (`LD_*`, `DYLD_*`) in a task's `env` are always
+dropped. **It limits which programs start, not what they do:** an allowed
+program that runs others (`find -exec`, `xargs`, `env`, `git -c alias...`,
+`claude` with shell tools) runs what its arguments say. Allow only programs
+whose arguments cannot start other programs, or use container mode.
+
 ## Example: the Claude Code CLI
 
 `claude -p "<prompt>"` prints Claude's answer. Useful flags: `--model`

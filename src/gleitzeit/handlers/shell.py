@@ -43,7 +43,14 @@ logger = logging.getLogger(__name__)
 _MAX_OUTPUT = 10 * 1024 * 1024      # bytes kept per stream (larger values go to the blob store)
 
 
+def _LOADER_ENV(name: str) -> bool:
+    """Variables that make the dynamic loader run code of the task's choosing in
+    any program - never taken from a task's `env` (audit 0.5.6, S4)."""
+    return name.startswith(("LD_", "DYLD_"))
+
+
 @HandlerRegistry.register
+
 class ShellHandler(BaseHandler):
     """Run a program (no shell) with arguments, stdin and a minimal environment."""
 
@@ -94,15 +101,30 @@ class ShellHandler(BaseHandler):
             raise GleitzeitError("'command' is empty", code=ErrorCode.TASK_PARAMETER_ERROR)
 
         program = argv[0]
-        if self.allowed_commands and program not in self.allowed_commands \
-                and os.path.basename(program) not in self.allowed_commands:
-            raise GleitzeitError(f"Command '{program}' is not in handlers.shell allowed_commands",
-                                 code=ErrorCode.FORBIDDEN)
+        if self.allowed_commands:
+            # The program as it would run - found with the worker's own PATH, links
+            # followed - must be one of the allowed programs, found the same way. By
+            # name alone, `/tmp/x/jq` passed for an allowed `jq`, and a task's own
+            # `env: {PATH: ...}` chose which `jq` that was (audit 0.5.6, S4).
+            resolved = shutil.which(os.path.expanduser(program), path=os.environ.get('PATH'))
+            if not resolved or os.path.realpath(resolved) not in self._allowed_paths():
+                raise GleitzeitError(f"Command '{program}' is not in handlers.shell allowed_commands",
+                                     code=ErrorCode.FORBIDDEN)
+            return [resolved] + argv[1:]
         resolved = shutil.which(os.path.expanduser(program), path=env.get('PATH'))
         if not resolved:
             raise GleitzeitError(f"Command not found: {program} (PATH={env.get('PATH', '')})",
                                  code=ErrorCode.CONFIGURATION_ERROR)
         return [resolved] + argv[1:]
+
+    def _allowed_paths(self) -> set:
+        """The allowed programs as real paths (with the worker's PATH)."""
+        paths = set()
+        for name in self.allowed_commands:
+            found = shutil.which(os.path.expanduser(str(name)), path=os.environ.get('PATH'))
+            if found:
+                paths.add(os.path.realpath(found))
+        return paths
 
     async def _run(self, task: Task):
         params = task.params
@@ -113,7 +135,8 @@ class ShellHandler(BaseHandler):
         in_dir = run_files.input_dir_of(params)
         if in_dir:                                   # the files it reads (files:)
             env[run_files.INPUT_ENV] = in_dir
-        env.update({str(k): str(v) for k, v in (params.get('env') or {}).items()})
+        env.update({str(k): str(v) for k, v in (params.get('env') or {}).items()
+                    if not _LOADER_ENV(str(k))})
         argv = self._argv(params, env)
         cwd = os.path.expanduser(params['cwd']) if params.get('cwd') else None
         stdin = params.get('stdin')

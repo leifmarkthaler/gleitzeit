@@ -1267,6 +1267,13 @@ class DependencyWorker(BaseWorker):
                 continue
             except commits.NotAddable:
                 return [], []                                 # the run finished meanwhile
+            except ValueError as e:
+                # a limit of the run's history (the number of its commits): the
+                # collector fails and says which - it was retried until the message
+                # was dead-lettered, and the map stayed `mapping` (audit 0.5.6, A4)
+                await self._fail_collector(workflow_id, collector_id,
+                                           f"could not add the {cause['kind']}'s tasks: {e}")
+                return [], []
         else:
             await self._fail_collector(workflow_id, collector_id, f"could not add the {cause['kind']}'s tasks (busy)")
             return [], []

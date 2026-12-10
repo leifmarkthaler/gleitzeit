@@ -752,6 +752,12 @@ async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any, already: O
             if d not in known:
                 errors.append(f"Task {task['key']}: depends on unknown task '{d}'")
         task["dependencies"] = deps
+        # an addition only adds: cancelling the run's own tasks once its join
+        # fires would stop work the definition started - a task an agent
+        # writes cancelled a running analysis (audit 0.5.6, A1)
+        if task.get("cancel_remaining") and any(d in graph.task_ids for d in deps):
+            errors.append(f"Task {task['key']}: cancel_remaining on tasks the run has already - "
+                          f"an added task may only cancel tasks added with it")
     limit = worker.loader_config.MAX_TASKS_PER_WORKFLOW
     if len(graph.task_ids) + len(added) > limit:
         errors.append(f"The workflow would have {len(graph.task_ids) + len(added)} tasks (limit {limit})")
@@ -760,6 +766,18 @@ async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any, already: O
     errors = worker.validate_workflow({"name": graph.definition.get("name") or "workflow",
                                        "tasks": list(graph.tasks) + added})
     return added, errors, warnings + worker.last_warnings
+
+
+async def _announce_added(redis, workflow_id: str, commit: str, task_ids: List[str]) -> None:
+    """Index added tasks (the task -> workflow lookup, another hash slot than the
+    commit) and tell the DependencyWorker - it decides them (their dependencies
+    may be done). Safe to repeat."""
+    await run_graph.index_tasks(redis, workflow_id, task_ids)
+    await redis.xadd(
+        default_sharding.get_stream_key("workflow:tasks_added", workflow_id).encode(),
+        {b"workflow_id": workflow_id.encode(), b"commit": commit.encode(),
+         b"task_ids": json.dumps(task_ids).encode(),
+         b"timestamp": datetime.utcnow().isoformat().encode()})
 
 
 @router.post("/{workflow_id}/tasks")
@@ -799,6 +817,13 @@ async def add_tasks(
                                 detail={"message": "Tasks not added", "errors": errors, "warnings": warnings})
         if not tasks:                       # every task is there already, the same: nothing to commit
             address, version = await commits.head(redis, workflow_id)
+            # ... but the add that committed them may have failed after the commit
+            # (indexing, announcing - the caller got an error and retried): index
+            # and announce them again - deciding them is idempotent. Returned
+            # "already" alone, they were never decided (audit 0.5.6, A3)
+            ids = [graph.id_of(k) for k in already if graph.id_of(k)]
+            if ids:
+                await _announce_added(redis, workflow_id, address, ids)
             return {"workflow_id": workflow_id, "version": version, "commit": address, "tasks": [],
                     "already": already, "warnings": warnings}
         try:
@@ -814,14 +839,7 @@ async def add_tasks(
     else:
         raise HTTPException(status_code=409, detail="The workflow changed too often meanwhile - try again")
 
-    # the task -> workflow lookup (another hash slot than the commit)
-    await run_graph.index_tasks(redis, workflow_id, [t["id"] for t in tasks])
-    # the DependencyWorker decides the new tasks (their dependencies may be done)
-    await redis.xadd(
-        default_sharding.get_stream_key("workflow:tasks_added", workflow_id).encode(),
-        {b"workflow_id": workflow_id.encode(), b"commit": address.encode(),
-         b"task_ids": json.dumps([t["id"] for t in tasks]).encode(),
-         b"timestamp": datetime.utcnow().isoformat().encode()})
+    await _announce_added(redis, workflow_id, address, [t["id"] for t in tasks])
     return {
         "workflow_id": workflow_id,
         "version": version,

@@ -261,3 +261,25 @@ def test_values_beyond_canonical_json_still_get_a_digest():
     from gleitzeit.core import evidence
     for value in (10 ** 400, {"text": "\ud800"}):
         assert evidence.value_digest(value).startswith("json-sha256:")
+
+
+async def test_a_map_over_the_commit_limit_fails_and_says_why(r, monkeypatch):
+    """A4: the history's commit limit raised past the expansion - retried until
+    dead-lettered, the map stayed `mapping` with no error naming the limit."""
+    from gleitzeit.core import commits
+    failed = {}
+
+    async def at_the_limit(*args, **kwargs):
+        raise ValueError("the workflow has 200 versions already (limit 200)")
+
+    async def head(*args, **kwargs):
+        return "sha256:" + "0" * 64
+
+    async def fail_collector(workflow_id, collector_id, error):
+        failed[collector_id] = error
+    monkeypatch.setattr(commits, "commit_nodes", at_the_limit)
+    monkeypatch.setattr(commits, "ensure_definition_commit", head)
+    worker = SimpleNamespace(redis=r, _fail_collector=fail_collector)
+    out = await dw.DependencyWorker._commit_instances(worker, WF, "each", [{"id": "each[0]"}],
+                                                      {"kind": "map", "task": "each"})
+    assert out == ([], []) and "limit 200" in failed["each"]

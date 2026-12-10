@@ -102,6 +102,24 @@ Fixes from the 0.5.6 code audit.
   handed to the next task. A reference is now only a real SHA-256 digest, and
   a task result holding a reference is refused - references are Gleitzeit's
   own.
+- **Fixed: shell `allowed_commands` was easy to pass.** A program was allowed
+  by its name or base name - `/tmp/x/jq` passed for an allowed `jq` - and a
+  task's own `env: {PATH: ...}` chose which `jq` ran. The program that would
+  run (the worker's `PATH`, links followed) is compared with the allowed
+  programs found the same way; `LD_*` / `DYLD_*` from a task's `env` are
+  dropped. It limits which programs start, not what they do (documented).
+- **Fixed: an added task could cancel the run's own tasks.** An addition with
+  `join: first_succeeded, cancel_remaining: true` on existing tasks cancelled
+  them once its join fired - a task an agent writes stopped a running
+  analysis. Refused now (422); an added task may cancel only tasks added with
+  it.
+- **Fixed: an add retried after an error was never started.** The tasks were
+  committed, then indexing or announcing them failed; the client's retry
+  found them "already" there and returned - nothing decided them, the run
+  hung until the stall rule failed it. A retry announces them again.
+- **Fixed: a map or loop over the history's commit limit hung.** The limit's
+  error was retried until dead-lettered and the map stayed `mapping`; it now
+  fails, saying which limit.
 
 ## 0.5.6 (2026-12-10)
 
