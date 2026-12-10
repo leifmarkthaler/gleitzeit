@@ -791,11 +791,62 @@ class WorkflowLoaderWorkerV2(BaseWorker):
         # The handler is responsible for validating its own params
         return raw_task.get('params', {})
 
+    # Parameters that are code: a value spliced into them as text becomes part of
+    # the program - a fetched page or a model's answer in `code` is Python source
+    # (audit 0.5.6, S6). Such values go in through `inputs` (Python) / `args`
+    # (shell) / the validation's `context`, where they stay data.
+    CODE_PARAMS = {"python/execute": ("code",), "python/eval": ("expression",),
+                   "shell/exec": ("command",), "validation/evaluate": ("conditions", "custom_logic")}
+    # placeholders that are Gleitzeit's own values, not data from outside
+    SAFE_REFERENCES = {"item_index", "iteration", "workflow"}
+
+    def _code_reference_problems(self, method: Optional[str], params: Dict) -> List[str]:
+        from ..core.resolution import REFERENCE
+        problems = []
+        data_roots = getattr(self, "_data_roots", set()) | {"item", "previous"}
+        for name in self.CODE_PARAMS.get(method or "", ()):
+            value = params.get(name)
+            if name == "command" and isinstance(value, list):
+                value = value[:1]                      # the program; the rest are arguments
+            texts = value if isinstance(value, list) else [value]
+            for text in texts:
+                if not isinstance(text, str):
+                    continue
+                for ref in REFERENCE.findall(text):
+                    root = ref.split(".")[0].split("[")[0]
+                    if root in data_roots and root not in self.SAFE_REFERENCES:
+                        where = {"command": "args", "conditions": "context",
+                                 "custom_logic": "context"}.get(name, "inputs")
+                        problems.append(f"'${{{ref}}}' in '{name}' would make data part of the code - "
+                                        f"pass it through '{where}' (e.g. {where}: {{x: \"${{{ref}}}\"}})")
+        return problems
+
+    @staticmethod
+    def _task_names(workflow: Dict) -> set:
+        """Every task name of a definition, bodies of maps and loops included."""
+        found = set()
+
+        def walk(obj):
+            if isinstance(obj, dict):
+                for key, value in obj.items():
+                    if key == "tasks" and isinstance(value, list):
+                        for t in value:
+                            if isinstance(t, dict):
+                                found.update(str(t[k]) for k in ("key", "id", "name") if t.get(k))
+                    walk(value)
+            elif isinstance(obj, list):
+                for value in obj:
+                    walk(value)
+        walk(workflow)
+        return found
+
     def validate_workflow(self, workflow: Dict, _nested: bool = False) -> List[str]:
         """
         Validate workflow structure and task parameters.
         """
         errors = []
+        if not _nested:
+            self._data_roots = self._task_names(workflow)
 
         # Check required fields
         if not workflow.get('name'):
@@ -879,6 +930,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                                for p in run_files.spec_problems(params.get(param), param)]
                 if protocol == "http/v1":
                     errors += [f"Task {names.get(task_id, task_id)}: {p}" for p in run_files.http_problems(params)]
+                errors += [f"Task {names.get(task_id, task_id)}: {p}"
+                           for p in self._code_reference_problems(method, params)]
 
         graph_errors, self.last_warnings = self._check_graph(tasks, names, task_ids)
         errors += graph_errors

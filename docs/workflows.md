@@ -137,6 +137,15 @@ A task runs when the tasks in its `depends_on` have completed (or as its
   refer to itself.
 - `${name}` where `name` is no task of the workflow is left as it is (shell
   variables, Python f-strings); validation warns, in case it is a typo.
+- **Data never goes into code.** A reference to a task's data - `${task...}`,
+  a map's `${item}`, a loop's `${previous}` - is refused in the parameters
+  that are code: a Python task's `code`, `python/eval`'s `expression`, a
+  shell task's `command` (the program) and a validation's `conditions` /
+  `custom_logic`. Spliced in as text, a fetched page or a model's answer
+  would become part of the program. Pass it as data instead: `inputs: {x:
+  "${fetch.body}"}` (Python - `inputs['x']`), `args` (shell), `context`
+  (validation). `${item_index}`, `${iteration}` and `${workflow.*}` are
+  allowed there (since 0.5.7).
 - **What a reference puts in is data, never a reference.** A result, a map
   item or a loop's `${previous}` that contains `${...}` text - a document
   about Gleitzeit, a model's answer - is passed on as that text; it is not

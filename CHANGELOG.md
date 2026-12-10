@@ -4,6 +4,16 @@
 
 Fixes from the 0.5.6 code audit.
 
+**Changed - check your workflows:** a reference to a task's data (`${task...}`,
+a map's `${item}`, a loop's `${previous}`) is refused in a parameter that is
+code - a Python task's `code`, `python/eval`'s `expression`, a shell task's
+`command`, a validation's `conditions` / `custom_logic`. Spliced in as text, a
+fetched page or a model's answer became part of the program (audit S6). Pass
+it as data: `inputs: {x: "${fetch.body}"}` and `inputs['x']` in the code;
+`args` for shell; `context` for a validation. `${item_index}`,
+`${iteration}`, `${workflow.*}` and text that names no task (a shell's
+`${HOME}`) are still allowed.
+
 - **Fixed: a run's file could run as the web UI.** An HTML or SVG file a run
   produced (a fetched page, a model's `report.html`) was served inline on the
   UI's origin: opened from the Files list, its script ran with your session

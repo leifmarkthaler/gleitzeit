@@ -77,3 +77,40 @@ def test_good_retry_settings_and_the_stored_form_pass():
     stored = WorkflowLoaderWorkerV2._create_retry_config(None, good)
     for retry in (good, stored, {"max_retries": 0}, {"delay": 0}):
         assert errors({"name": "w", "tasks": [py("a", retry=retry)]}) == [], retry
+
+
+async def test_data_is_never_spliced_into_code():
+    """Audit 0.5.6, S6: `${fetch.body}` in `code` made a fetched page Python
+    source. A reference to a task's data (or a map item, a loop's previous
+    result) in a code-like parameter is refused - it goes through `inputs`,
+    `args` or the validation's `context`. Gleitzeit's own values
+    (`${item_index}`, `${iteration}`, `${workflow.id}`) and text that names no
+    task (a shell's `${HOME}`) stay."""
+    from gleitzeit.workers.base import WorkerConfig
+    from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
+    worker = WorkflowLoaderWorkerV2(WorkerConfig(worker_type="l", worker_id="s6", consumer_group="g"))
+
+    async def errors(*tasks):
+        loaded = await worker.transform_workflow({"name": "s6", "tasks": [
+            {"name": "fetch", "type": "python", "params": {"code": "result = {'body': 'x'}"}}, *tasks]}, "workflow-s6")
+        return [e for e in worker.validate_workflow(loaded) if "part of the code" in e]
+
+    def task(**params):
+        return {"name": "t", "type": params.pop("type", "python"), "depends_on": ["fetch"], **params}
+    refused = [
+        task(params={"code": "result = ${fetch.body}"}),
+        task(method="python/eval", params={"expression": "1 + ${fetch}"}),
+        task(type="shell", params={"command": "${fetch.body}"}),
+        task(type="shell", params={"command": ["${fetch}", "x"]}),
+        task(type="validation", params={"context": {}, "conditions": ["${fetch.body} == 1"]}),
+    ]
+    for t in refused:
+        assert await errors(t), t
+    allowed = [
+        task(params={"code": "result = inputs['b']", "inputs": {"b": "${fetch.body}"}}),
+        task(type="shell", params={"command": "echo", "args": ["${fetch.body}"]}),
+        task(params={"code": "result = '${HOME} ${workflow.id}'"}),
+        task(type="validation", params={"context": "${fetch}", "conditions": ["body == 'x'"]}),
+    ]
+    for t in allowed:
+        assert not await errors(t), t

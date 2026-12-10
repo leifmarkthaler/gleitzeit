@@ -223,13 +223,15 @@ async def test_a_tasks_definition_is_its_node_in_the_run_graph():
     from gleitzeit.core.api_token import load_token
     wf, _, report, _ = await submit({"name": "defs", "tasks": [
         py("nums", "result = [1, 2]"),
-        py("sq", "result = ${item} * 2", ["nums"], map="${nums}", max_items=5),
-        py("total", "result = sum(${sq})", depends_on=["sq"])]})
+        {"name": "sq", "type": "python", "depends_on": ["nums"], "map": "${nums}", "max_items": 5,
+         "params": {"code": "result = inputs['n'] * 2", "inputs": {"n": "${item}"}}},
+        {"name": "total", "type": "python", "depends_on": ["sq"],
+         "params": {"code": "result = sum(inputs['sq'])", "inputs": {"sq": "${sq}"}}}]})
     ids = {t["name"]: t["task_id"] for t in report["tasks"]}
     async with GleitzeitClient(API_URL) as c:
         total = (await c._request("GET", f"/tasks/{ids['total']}/definition"))["definition"]
         inst = (await c._request("GET", f"/tasks/{ids['sq[1]']}/definition"))["definition"]
-    assert "${sq}" in total["params"]["code"] and total["dependencies"] == [ids["sq"]]
+    assert total["params"]["inputs"] == {"sq": "${sq}"} and total["dependencies"] == [ids["sq"]]
     assert inst["scope"][0]["task"] == "sq" and inst["scope"][0]["item_index"] == 1
     async with aiohttp.ClientSession(headers={"X-API-Key": load_token()}) as s:
         async with s.get(f"{API_URL}/tasks/nope/definition") as r:

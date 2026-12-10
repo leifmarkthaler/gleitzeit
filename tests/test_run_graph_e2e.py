@@ -83,7 +83,10 @@ async def test_invalid_additions_are_refused_and_change_nothing():
             ([py("x[1]", "result = 1")], "reserved"),
             ([py("x", "result = 1"), py("x", "result = 2")], "given twice"),
             ([{"name": "x", "type": "teleport", "params": {}}], "teleport"),
-            ([{"name": "x", "type": "python", "params": {"code": "result = ${a}"}}], "does not depend on 'a'"),
+            ([{"name": "x", "type": "python", "params": {"code": "result = inputs['v']", "inputs": {"v": "${a}"}}}],
+             "does not depend on 'a'"),
+            ([{"name": "x", "type": "python", "depends_on": ["a"], "params": {"code": "result = ${a}"}}],
+             "would make data part of the code"),                                   # audit 0.5.6, S6
             ([], "at least one task"),
         ]:
             with pytest.raises(Exception, match=error):
@@ -197,7 +200,8 @@ async def test_tasks_can_be_added_while_a_map_runs():
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "map-add", "tasks": [
             py("items", "result = [1, 2, 3]"),
-            py("each", "import time; time.sleep(2); result = ${item} * 10", ["items"], map="${items}"),
+            {"name": "each", "type": "python", "depends_on": ["items"], "map": "${items}",
+             "params": {"code": "import time; time.sleep(2); result = inputs['n'] * 10", "inputs": {"n": "${item}"}}},
         ]})).workflow_id
         await asyncio.sleep(1.5)                                        # the items are running
         await c.add_tasks(wf, [py("total", "result = sum(inputs['each'])", deps=["each"])], author="test")
