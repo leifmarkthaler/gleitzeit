@@ -151,3 +151,53 @@ def test_the_report_tab_offers_the_exports(page):
     assert crate.ok and crate.body()[:2] == b"PK"                     # a zip
     assert "attachment" in crate.headers.get("content-disposition", "")
     assert page.errors == [], page.errors
+
+
+HOSTILE_FILES = r'''
+import os
+out = os.environ["GLEITZEIT_OUTPUT_DIR"]
+open(os.path.join(out, "<img src=x onerror=window.__gz_xss=1>.txt"), "w").write("a file name made of HTML")
+open(os.path.join(out, "page.html"), "w").write(
+    "<h1>page</h1><script>document.title = 'script ran'; fetch('/api/workflows/list')</script>")
+result = 1
+'''
+
+
+def test_run_files_never_run_as_the_ui(page):
+    """Audit 0.5.6 S1/S2: a file of a run - its name or its content - is
+    content from outside. Its name is shown as text, not HTML; an HTML file
+    opened in its own tab is sandboxed: its script does not run."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from gleitzeit.client import GleitzeitClient
+    from conftest import API_URL
+
+    async def make():
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow({"name": "hostile-files", "tasks": [
+                {"name": "write", "type": "python", "params": {"code": HOSTILE_FILES}}]})).workflow_id
+            await c.wait_for_workflow(wf, timeout=60)
+            return wf, (await c._request("GET", f"/workflows/{wf}/files"))["files"]
+    with ThreadPoolExecutor(1) as pool:
+        wf, files = pool.submit(asyncio.run, make()).result()
+    by_name = {f["name"]: f for f in files}
+    assert set(by_name) == {"<img src=x onerror=window.__gz_xss=1>.txt", "page.html"}
+
+    page.errors.clear()
+    page.goto(f"{UI_URL}/files")
+    page.wait_for_load_state("load")
+    page.locator("#rl-show-test").check()                          # the suite's runs are hidden by default
+    row = page.locator("tr.rl-row", has_text="onerror=window.__gz_xss").first
+    row.wait_for(timeout=20000)
+    row.locator("button.rl-toggle").click()                         # the text preview, with the name in its header
+    page.locator(".rd-file-text").first.wait_for(timeout=20000)
+    page.wait_for_timeout(1000)
+    assert page.evaluate("window.__gz_xss") is None, "a file name ran as HTML"
+    assert "onerror=window.__gz_xss" in page.locator(".gz-tools-label").first.inner_text()   # shown as text
+
+    html = by_name["page.html"]
+    page.goto(f"{UI_URL}/files/{html['sha256']}?name=page.html")    # as "Open in a new tab" does
+    page.wait_for_load_state("load")
+    page.wait_for_timeout(500)
+    assert page.locator("h1").inner_text() == "page"                # still readable
+    assert page.title() != "script ran", "a run's HTML file ran its script on the UI's origin"

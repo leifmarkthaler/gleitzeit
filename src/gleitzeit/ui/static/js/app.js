@@ -348,7 +348,8 @@ function collapsible(box, {maxRem = document.body.classList.contains('embedded')
     const tools = document.createElement('div');
     tools.className = 'gz-tools';
     const treeable = tree !== undefined && tree !== null && typeof tree === 'object' && typeof jsonTree === 'function';
-    // label: what the box holds (HTML, escaped by the caller) - left in the header strip
+    // label: what the box holds - HTML: the caller escapes what comes from a run (esc) -
+    // left in the header strip
     tools.innerHTML = `<span class="gz-tools-label">${label}</span><span class="gz-tools-inner">${treeable ? GZ_VIEW_BUTTONS : ''
         }<button type="button" class="gz-tool" data-gz="toggle"></button>${copy !== null
         ? `<button type="button" class="gz-tool" data-gz="copy" title="Copy to the clipboard" aria-label="Copy to the clipboard">${GZ_ICONS.copy}</button>` : ''}${link
@@ -529,7 +530,7 @@ async function showFilePreview(box, f, title = `${f.task} · ${f.name}`, onClose
         box.innerHTML = `${head}<div class="gz-code rd-file-text"></div>`;
         const code = box.querySelector('.rd-file-text');
         codeView(code, shown);
-        collapsible(code, {link: url, copy: text, tree, label: f.name});
+        collapsible(code, {link: url, copy: text, tree, label: esc(f.name)});
     } else {
         box.innerHTML = `${head}<p class="rd-muted">No preview for ${esc(mime || 'this type')} -
             <a href="${fileUrl(f, true)}">download it</a>.</p>`;

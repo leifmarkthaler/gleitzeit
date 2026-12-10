@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (0.5.7)
+
+Fixes from the 0.5.6 code audit.
+
+- **Fixed: a run's file could run as the web UI.** An HTML or SVG file a run
+  produced (a fetched page, a model's `report.html`) was served inline on the
+  UI's origin: opened from the Files list, its script ran with your session
+  and could, for example, replay a run with a shell task of its choosing -
+  code on the workers from someone without the token. Run files are now
+  served in a sandbox (`Content-Security-Policy: sandbox; default-src 'none'`,
+  PDFs excepted): still shown, no scripts, no requests, no session. The UI
+  passes the header on.
+- **Fixed: a file name could run as HTML in the UI.** The text preview put the
+  file's name into the page unescaped; a file named
+  `<img src=x onerror=...>.txt` (an archive member, a name a model chose) ran
+  script as soon as its preview opened. Escaped now.
+
 ## 0.5.6 (2026-12-10)
 
 A cleanup release: what an earlier scalable-infrastructure plan left behind

@@ -805,7 +805,8 @@ async def file_raw(sha256: str, name: str = "", download: bool = False):
     except Exception as e:
         return Response(f"API not reachable: {e}", status_code=502, media_type="text/plain; charset=utf-8")
     headers = {k: v for k, v in response.headers.items()
-               if k.lower() in ("content-disposition", "cache-control", "x-content-type-options")}
+               if k.lower() in ("content-disposition", "cache-control", "x-content-type-options",
+                                "content-security-policy")}
     return Response(response.content, status_code=response.status_code, headers=headers,
                     media_type=response.headers.get("content-type", "application/octet-stream"))
 

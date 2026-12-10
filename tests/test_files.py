@@ -35,6 +35,43 @@ def test_types_by_name():
     assert run_files.mime_of("blob.unknownext") == "application/octet-stream"
 
 
+# ---------------------------------------------------------------- served to a browser
+
+async def test_a_run_file_opened_in_the_browser_runs_no_script(store):
+    """A run's file is content from outside (a fetched page, a model's
+    report.html, an SVG): served in a sandbox - an opaque origin, no scripts,
+    no requests - so it cannot act as the logged-in UI (audit 0.5.6, S1)."""
+    from gleitzeit.api.routes.files import file_content
+    page = b"<script>fetch('/api/workflows/x/replay', {method: 'POST'})</script>"
+    digest = "sha256:" + hashlib.sha256(page).hexdigest()
+    await store.put(run_files.object_key(digest), page)
+    for name in ("page.html", "chart.svg", "feed.xml", "page.xhtml", "notes.txt", "data.json", "no-name", ""):
+        response = await file_content(digest, name=name)
+        csp = response.headers.get("content-security-policy", "")
+        assert csp.startswith("sandbox;") and "default-src 'none'" in csp, (name, csp)
+        assert "allow-scripts" not in csp and "script-src" not in csp
+        assert response.headers["x-content-type-options"] == "nosniff"
+    pdf = await file_content(digest, name="paper.pdf")              # the PDF viewer does not run sandboxed
+    assert "content-security-policy" not in pdf.headers
+
+
+async def test_the_ui_passes_the_sandbox_on(monkeypatch):
+    """The UI serves run files through itself (same origin as its pages): it
+    must keep the API's sandbox header, not drop it."""
+    import httpx
+    import gleitzeit.ui.api.app as ui_app
+    sent = httpx.Response(200, content=b"<svg/>", headers={
+        "content-type": "image/svg+xml", "content-security-policy": "sandbox; default-src 'none'",
+        "content-disposition": 'inline; filename="a.svg"', "x-content-type-options": "nosniff"})
+
+    async def get(url, params=None):
+        return sent
+    monkeypatch.setattr(ui_app.client, "get", get)
+    response = await ui_app.file_raw("sha256:" + "ab" * 32, name="a.svg")
+    assert response.headers["content-security-policy"] == "sandbox; default-src 'none'"
+    assert response.headers["x-content-type-options"] == "nosniff"
+
+
 async def test_collect_stores_each_file_once_by_its_content(tmp_path, store):
     out = tmp_path / "out"
     (out / "sub").mkdir(parents=True)

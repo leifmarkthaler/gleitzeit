@@ -69,6 +69,12 @@ The UI asks for the token once and then keeps you logged in with a cookie:
   check), so other websites cannot trigger them;
 - the browser only talks to the UI server; the UI server talks to the API with
   the token (also for the live event stream).
+- what a run produced is content from outside - a fetched page, a model's
+  `report.html` or `.svg`, the name of a file in an extracted archive. The UI
+  shows it as text, never as its own HTML, and opens a run's file in a
+  sandbox (`Content-Security-Policy: sandbox`): an HTML or SVG file is shown,
+  but its scripts do not run and it cannot act with your session (PDFs, which
+  the browser's viewer cannot show sandboxed, are the exception).
 
 "Log out" in the navigation removes the cookie.
 

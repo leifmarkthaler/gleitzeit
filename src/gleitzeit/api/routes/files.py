@@ -70,6 +70,13 @@ async def files_list(limit: int = 100, offset: int = 0, exclude_label: Optional[
     return {"files": files, "more": more, "limit": limit, "offset": offset}
 
 
+# A run's file is content from outside (a fetched page, a model's report.html or
+# .svg, an archive member): opened in the browser it must not run as the UI. A
+# sandbox gives it an opaque origin - no scripts, no cookies, no requests to the
+# UI or the API; it may show its own styles and images.
+FILE_CSP = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; media-src data:"
+
+
 @router.get("/files/{sha256}")
 async def file_content(sha256: str, name: str = Query("", max_length=500), download: bool = False):
     """A file's bytes, by its hash. `name` gives its type and the name to save it under."""
@@ -84,8 +91,11 @@ async def file_content(sha256: str, name: str = Query("", max_length=500), downl
     if mime.startswith("text/") or mime in ("application/json", "application/xml"):
         mime += "; charset=utf-8"
     disposition = "attachment" if download else "inline"
-    return Response(data, media_type=mime, headers={
+    headers = {
         "Content-Disposition": f'{disposition}; filename="{filename}"',
         "X-Content-Type-Options": "nosniff",
         # a stored file never changes - its address is its content
-        "Cache-Control": "private, max-age=31536000, immutable"})
+        "Cache-Control": "private, max-age=31536000, immutable"}
+    if not mime.startswith("application/pdf"):          # the browser's PDF viewer does not run sandboxed
+        headers["Content-Security-Policy"] = FILE_CSP
+    return Response(data, media_type=mime, headers=headers)
