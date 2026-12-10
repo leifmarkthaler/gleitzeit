@@ -223,6 +223,7 @@ class TestTaskExecutionWorkerACK:
         worker.redis.hgetall = AsyncMock(return_value={})  # Empty task data
         worker.redis.hset = AsyncMock()
         worker.redis.xadd = AsyncMock()
+        worker.redis.eval = AsyncMock(return_value=b"")   # _START: marked running (not completed / cancelled)
 
         # Create a failing handler
         failing_handler = AsyncMock()

@@ -30,6 +30,24 @@ logger = logging.getLogger(__name__)
 # run's pending-timer set. ARGV: task id, wake time, n, n task field/value pairs,
 # then the timer's field/value pairs. 1: scheduled; 0: the task completed
 # meanwhile; -1: a retry is scheduled already (a redelivered failure).
+# A task failed for good - unless it completed or was cancelled meanwhile (it
+# ran twice: a redelivery, a lost-task retry, and the other run finished). The
+# status check, the mark, tasks:failed and task:permanently_failed in one step:
+# marked unconditionally, a late failure turned a completed task into failed
+# once its run had finished (audit 0.5.6, E3).
+# KEYS: the task's state, tasks:failed, task:permanently_failed. ARGV: task id,
+# n, n field/value pairs for the task, then the stream message's pairs.
+# Returns the status that stopped it, or "" when marked.
+_FAIL_FOR_GOOD = """
+local status = redis.call('HGET', KEYS[1], 'status')
+if status == 'completed' or status == 'cancelled' then return status end
+local n = tonumber(ARGV[2])
+redis.call('HSET', KEYS[1], unpack(ARGV, 3, 2 + 2 * n))
+redis.call('SADD', KEYS[2], ARGV[1])
+redis.call('XADD', KEYS[3], '*', unpack(ARGV, 3 + 2 * n))
+return ''
+"""
+
 _SCHEDULE_RETRY = """
 local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' then return 0 end
@@ -335,40 +353,26 @@ class RetryWorker(BaseWorker):
         decision: RetryDecision,
         metadata: Dict[str, Any]
     ) -> None:
-        """Mark task as permanently failed."""
-        task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
-
-        # Update task status
-        await self.redis.hset(
-            task_key,
-            mapping={
-                b"status": TaskStatus.FAILED.encode(),
-                b"error": error_msg.encode(),
-                b"retry_decision": decision.value.encode(),
-                b"retry_metadata": json.dumps(metadata).encode(),
-                b"failed_at": datetime.utcnow().isoformat().encode()
-            }
-        )
-
-        # Add to failed tasks set for dependency resolution
-        await self.redis.sadd(
+        """Mark task as permanently failed - and tell the DependencyWorker (it
+        fails the workflow and blocks the remaining tasks; retryable failures
+        never reach it). Not a task that completed or was cancelled meanwhile."""
+        now = datetime.utcnow().isoformat().encode()
+        fields = {b"status": TaskStatus.FAILED.encode(), b"error": error_msg.encode(),
+                  b"retry_decision": decision.value.encode(), b"retry_metadata": json.dumps(metadata).encode(),
+                  b"failed_at": now}
+        message = {b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"status": b"failed",
+                   b"error": error_msg.encode(), b"timestamp": now}
+        stopped = await self.redis.eval(
+            _FAIL_FOR_GOOD, 3,
+            default_sharding.get_task_key(task_id, workflow_id).encode(),
             default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
-            task_id.encode()
-        )
-
-        # Tell the DependencyWorker the failure is final (it fails the workflow and
-        # blocks the remaining tasks). Retryable failures never reach it.
-        final_stream = default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode()
-        await self.redis.xadd(
-            final_stream,
-            {
-                b"workflow_id": workflow_id.encode(),
-                b"task_id": task_id.encode(),
-                b"status": b"failed",
-                b"error": error_msg.encode(),
-                b"timestamp": datetime.utcnow().isoformat().encode()
-            }
-        )
+            default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode(),
+            task_id.encode(), len(fields), *[x for kv in fields.items() for x in kv],
+            *[x for kv in message.items() for x in kv])
+        if stopped:
+            stopped = stopped.decode() if isinstance(stopped, bytes) else stopped
+            logger.info(f"Not marking {task_id} failed: it is {stopped} - that outcome stands")
+            return
 
         # Record failure in metrics
         await self.retry_service.record_retry_failure(workflow_id, task_id)

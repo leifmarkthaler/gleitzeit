@@ -1,0 +1,240 @@
+"""Status writes that decide and write in one step (audit 0.5.6, group 2).
+
+Messages are handled concurrently and delivered at least once: a check in one
+Redis round trip and the write it guards in another let a second copy of a
+task, a cancel or a redelivery come in between. Each decision below is one
+Lua script; the tests play the interleavings the audit found, in both orders.
+"""
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import redis.asyncio as aioredis
+
+from conftest import REDIS_URL, TEST_DB
+from gleitzeit.core import task_record
+from gleitzeit.core.sharding import default_sharding as sh
+from gleitzeit.core.statuses import TASK_FINAL
+from gleitzeit.core.workflow_state import TERMINAL_WORKFLOW_STATUSES
+from gleitzeit.workers import dependency_worker as dw
+from gleitzeit.workers.task_execution_worker import _COMPLETE, _START
+
+pytestmark = pytest.mark.redis
+WF = "workflow-guarded-1"
+FINAL = ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode()
+
+
+@pytest.fixture
+async def r():
+    client = aioredis.from_url(REDIS_URL, db=TEST_DB)
+    await client.flushdb()
+    yield client
+    await client.flushdb()
+    await client.aclose()
+
+
+def wkey(name):
+    return sh.get_workflow_key(name, WF).encode()
+
+
+def tkey(task_id):
+    return sh.get_task_key(task_id, WF).encode()
+
+
+async def status(r, task_id):
+    return (await r.hget(tkey(task_id), b"status") or b"").decode()
+
+
+# --------------------------------------------------------------------------- E2: running
+
+async def test_a_task_is_marked_running_only_if_it_did_not_finish_meanwhile(r):
+    """E2: a second copy marked the task running after the first had completed:
+    its result was overwritten and announced twice; a cancel was lost."""
+    for before in ("completed", "cancelled"):
+        await r.hset(tkey(before), b"status", before.encode())
+        assert (await r.eval(_START, 1, tkey(before), b"status", b"running")) == before.encode()
+        assert await status(r, before) == before
+    await r.hset(tkey("open"), b"status", b"pending")
+    assert (await r.eval(_START, 1, tkey("open"), b"status", b"running", b"worker_id", b"w")) == b""
+    assert await status(r, "open") == "running"
+
+
+async def test_a_result_never_overwrites_a_completion_or_a_cancel(r):
+    stream = sh.get_stream_key("task:completed", WF).encode()
+    for before in ("completed", "cancelled"):
+        await r.hset(tkey(before), mapping={b"status": before.encode(), b"result": b"first"})
+        written = await r.eval(_COMPLETE, 2, tkey(before), stream, 2, b"status", b"completed",
+                               b"result", b"second", b"task_id", before.encode())
+        assert written == 0 and await r.hget(tkey(before), b"result") == b"first"
+    assert await r.xlen(stream) == 0                              # announced nothing
+
+
+# --------------------------------------------------------------------------- C2: cancel vs completion
+
+async def cancel(r, task_id):
+    outcomes = sorted(TASK_FINAL - {"cancelled"})
+    out = await r.eval(dw._CANCEL, 5 + len(outcomes),
+                       wkey("tasks:cancelled"), tkey(task_id), wkey("state"), wkey("tasks:running"),
+                       wkey("tasks:failure_counted"), *[wkey(f"tasks:{o}") for o in outcomes],
+                       task_id.encode(), b"test", b"now", WF.encode(), b"running_tasks", FINAL,
+                       *[o.encode() for o in outcomes])
+    return out.decode()
+
+
+async def complete(r, task_id):
+    return await r.eval(dw._COUNT_COMPLETION, 3, wkey("tasks:completed"), wkey("state"), wkey("tasks:cancelled"),
+                        task_id.encode(), b"running_tasks", *[s.encode() for s in TERMINAL_WORKFLOW_STATUSES])
+
+
+async def counters(r):
+    state = await r.hgetall(wkey("state"))
+    return {k.decode(): int(v) for k, v in state.items() if k.endswith(b"_tasks")}
+
+
+async def test_cancel_and_completion_count_a_task_once_in_either_order(r):
+    """C2: each checked the other's set in its own round trip - a task ended up
+    in both, counted twice, and its run finished while a task still ran."""
+    await r.hset(wkey("state"), mapping={b"status": b"running", b"running_tasks": 2, b"pending_tasks": 0,
+                                         b"completed_tasks": 0, b"cancelled_tasks": 0})
+    await r.sadd(wkey("tasks:running"), b"a", b"b")
+
+    assert await complete(r, "a") == 1                          # completion first
+    assert await cancel(r, "a") == "was:completed"              # the cancel comes too late
+    assert await status(r, "a") == "completed"
+
+    assert await cancel(r, "b") == "counted"                    # cancel first
+    assert await complete(r, "b") == -2                         # the completion comes too late
+
+    assert await counters(r) == {"running_tasks": 0, "pending_tasks": 0, "completed_tasks": 1, "cancelled_tasks": 1}
+    assert not await r.smembers(wkey("tasks:completed")) & await r.smembers(wkey("tasks:cancelled"))
+
+
+async def test_a_redelivered_cancel_is_counted_once_and_decided_again(r):
+    """C3: "processed" was marked before the counters - a crash in between and
+    the redelivery was skipped: never counted, the run hung."""
+    await r.hset(wkey("state"), mapping={b"status": b"running", b"pending_tasks": 1, b"cancelled_tasks": 0})
+    assert await cancel(r, "c") == "counted"
+    assert await cancel(r, "c") == "again"                      # the redelivery: counters untouched
+    assert await counters(r) == {"pending_tasks": 0, "cancelled_tasks": 1}
+    await r.hset(wkey("state"), b"status", b"cancelled")
+    assert await cancel(r, "d") == "finished"                   # a finished run: marked only
+    assert await counters(r) == {"pending_tasks": 0, "cancelled_tasks": 1}
+
+
+# --------------------------------------------------------------------------- C3 / E3: failure
+
+async def count_failure(r, task_id):
+    return await r.eval(dw._COUNT_FAILURE, 6, wkey("tasks:cancelled"), wkey("tasks:failure_counted"),
+                        wkey("state"), wkey("tasks:failed"), tkey(task_id), wkey("tasks:completed"),
+                        task_id.encode(), b"running_tasks", FINAL)
+
+
+async def test_a_failure_is_counted_once_with_its_counters(r):
+    await r.hset(wkey("state"), mapping={b"status": b"running", b"running_tasks": 3, b"failed_tasks": 0})
+    assert await count_failure(r, "f") == 1
+    assert await count_failure(r, "f") == 0                     # redelivered: decided again, not counted
+    assert await counters(r) == {"running_tasks": 2, "failed_tasks": 1}
+    assert await r.sismember(wkey("tasks:failed"), b"f")
+
+    await r.sadd(wkey("tasks:cancelled"), b"x")                 # cancelled first: the cancel stands
+    await r.sadd(wkey("tasks:failed"), b"x")
+    assert await count_failure(r, "x") == -2
+    assert await status(r, "x") == "cancelled" and not await r.sismember(wkey("tasks:failed"), b"x")
+
+    await r.sadd(wkey("tasks:completed"), b"y")                 # E3: completed - the completion stands
+    await r.sadd(wkey("tasks:failed"), b"y")
+    assert await count_failure(r, "y") == -3
+    assert not await r.sismember(wkey("tasks:failed"), b"y")
+    assert await counters(r) == {"running_tasks": 2, "failed_tasks": 1}
+
+
+async def test_a_late_failure_does_not_fail_a_completed_task(r):
+    """E3: with its run finished, a late failure of the other copy was marked
+    unconditionally - the completed task became failed."""
+    from gleitzeit.workers.retry_worker import RetryWorker, RetryDecision
+    worker = SimpleNamespace(redis=r, retry_service=AsyncMock(), event_store=AsyncMock())
+    for before in ("completed", "cancelled"):
+        await r.hset(tkey(before), mapping={b"status": before.encode(), b"result": b"ok"})
+        await RetryWorker._mark_permanently_failed(worker, before, WF, "late", RetryDecision.SKIP, {})
+        assert await status(r, before) == before
+    await r.hset(tkey("open"), b"status", b"running")
+    await RetryWorker._mark_permanently_failed(worker, "open", WF, "boom", RetryDecision.SKIP, {})
+    assert await status(r, "open") == "failed" and await r.sismember(wkey("tasks:failed"), b"open")
+    assert await r.xlen(sh.get_stream_key("task:permanently_failed", WF).encode()) == 1   # only that one
+
+
+async def test_skipped_and_blocked_are_recorded_once_with_their_counters(r):
+    await r.hset(wkey("state"), mapping={b"pending_tasks": 2, b"skipped_tasks": 0})
+    worker = SimpleNamespace(redis=r)
+    assert await dw.DependencyWorker._mark_resolved(worker, WF, "s", "skipped", "a validation")
+    assert not await dw.DependencyWorker._mark_resolved(worker, WF, "s", "skipped", "a validation")
+    assert await counters(r) == {"pending_tasks": 1, "skipped_tasks": 1}
+    assert await r.hget(tkey("s"), b"skipped_reason") == b"a validation"
+
+
+# --------------------------------------------------------------------------- C4: run status
+
+async def test_a_run_status_is_written_only_while_the_run_is_active(r):
+    await r.hset(wkey("state"), b"status", b"cancelled")
+    assert not await r.eval(dw._SET_IF_ACTIVE, 1, wkey("state"), FINAL, b"status", b"failed")
+    assert await r.hget(wkey("state"), b"status") == b"cancelled"
+    await r.hset(wkey("state"), b"status", b"running")
+    assert await r.eval(dw._SET_IF_ACTIVE, 1, wkey("state"), FINAL, b"status", b"failed")
+
+
+async def test_reconciliation_leaves_a_run_that_changed_since_it_was_checked(r):
+    """C4: reconciliation wrote the status it decided on without checking the
+    run was still running - a finished run became "waiting" forever."""
+    from gleitzeit.workers.base import WorkerConfig
+    from gleitzeit.workers.reconciliation_worker import WorkflowReconciliationWorker
+    worker = WorkflowReconciliationWorker(WorkerConfig(worker_type="reconciliation", worker_id="rec-g",
+                                                       consumer_group="g"))
+    worker.redis = r
+    shard = sh.get_shard(WF)
+    for mark in (worker.mark_workflow_waiting, worker.mark_workflow_scheduled,
+                 lambda w, s: worker.mark_workflow_completed(w, s, "completed"),
+                 lambda w, s: worker.mark_workflow_failed(w, s, "stalled")):
+        await r.hset(wkey("state"), b"status", b"cancelled")
+        await mark(WF, shard)
+        assert await r.hget(wkey("state"), b"status") == b"cancelled"
+    assert await r.xlen(sh.get_stream_key("workflow:completed", WF).encode()) == 0
+    await r.hset(wkey("state"), b"status", b"running")
+    await worker.mark_workflow_waiting(WF, shard)
+    assert await r.hget(wkey("state"), b"status") == b"waiting"
+
+
+# --------------------------------------------------------------------------- E5: attempts
+
+async def test_overlapping_attempts_each_record_their_own_outcome(r):
+    """E5: start/note/finish acted on the last entry - with two copies
+    overlapping, A's completion was written into B's entry (B's worker, B's
+    input fingerprint), and the seal was built on that."""
+    import asyncio
+
+    async def copy(execution_id, worker_id, go, outcome):
+        await task_record.start_attempt(r, WF, "t", worker_id, execution_id, input_fingerprint=f"fp-{execution_id}")
+        await go.wait()
+        await task_record.note_attempt(r, WF, "t", files=[execution_id])
+        await task_record.finish_attempt(r, WF, "t", outcome)
+
+    go_a, go_b = asyncio.Event(), asyncio.Event()
+    a = asyncio.create_task(copy("exec-a", "w-a", go_a, "completed"))
+    await asyncio.sleep(0.05)
+    b = asyncio.create_task(copy("exec-b", "w-b", go_b, "failed"))       # B starts: A counts as interrupted
+    await asyncio.sleep(0.05)
+    go_a.set()
+    await a                                                              # A still finishes - and says so
+    attempts = await task_record.get_attempts(r, WF, "t")
+    assert [(x["execution_id"], x["status"]) for x in attempts] == [("exec-a", "completed"), ("exec-b", "running")]
+    assert attempts[0]["worker_id"] == "w-a" and attempts[0]["files"] == ["exec-a"]
+    go_b.set()
+    await b
+    attempts = await task_record.get_attempts(r, WF, "t")
+    assert [(x["attempt"], x["execution_id"], x["status"], x["input_fingerprint"]) for x in attempts] == [
+        (1, "exec-a", "completed", "fp-exec-a"), (2, "exec-b", "failed", "fp-exec-b")]
+
+    await task_record.discard_attempt(r, WF, "t", "not counted", execution_id="exec-a")
+    assert (await task_record.get_attempts(r, WF, "t"))[0]["status"] == "discarded"
+    await task_record.finish_attempt(r, WF, "t", "lost", execution_id="exec-b")    # finished: stays
+    assert (await task_record.get_attempts(r, WF, "t"))[1]["status"] == "failed"

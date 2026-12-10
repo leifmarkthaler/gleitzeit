@@ -78,6 +78,7 @@ missing or wrong), `warning` (it went through, but not cleanly) or `info`:
 | `gap` | problem | a map or loop completed with incomplete items - a tolerant join (`all_done`) put `None` in the result for them |
 | `history` | problem | the history does not verify |
 | `timeout`, `lost`, `unavailable` | warning | a task needed more than one attempt: an attempt timed out, was lost (its worker died), or the model endpoint was refused by the circuit breaker |
+| `discarded` | warning | an attempt completed, but did not count: the task had completed by another attempt, or was cancelled, first - it ran twice |
 | `invalid` | warning | a `json/validate` step found the data not valid (`on_invalid: keep`) |
 | `invalid_json`, `interrupted`, `error` | info | an earlier attempt had no valid JSON, was interrupted by a restart, or failed otherwise - the task completed later |
 | `queued` | info | tasks waited at least 30 s for a slot of a model endpoint (`max_concurrent`) |

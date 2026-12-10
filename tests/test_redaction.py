@@ -76,6 +76,7 @@ def _definition():
     ]}
 
 
+@pytest.mark.api
 def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
     async def go():
         async with GleitzeitClient(API_URL) as c:
@@ -157,6 +158,7 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
         assert provvalidate.validate(export.dumps(doc), "prov-json")["outcome"] == "valid"
 
 
+@pytest.mark.api
 def test_the_crate_report_keeps_the_rules_promise(tmp_path):
     """Audit 0.5.6, X1-X3 - the crate's report.json / report.md, not only
     provenance.json: a path rule means a path in the value (X2), a result too

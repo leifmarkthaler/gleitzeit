@@ -11,7 +11,7 @@ The kinds - what using Gleitzeit with real models showed is worth seeing:
 - failed       a task failed for good
 - gap          a map / loop completed with failed items (a tolerant join
                fills them with None) - the result is incomplete
-- timeout, lost, interrupted, unavailable, invalid_json, error
+- timeout, lost, interrupted, discarded, unavailable, invalid_json, error
                a task needed more than one attempt - and why the earlier ones
                did not count
 - invalid      a json/validate step found the data not valid (on_invalid: keep)
@@ -48,7 +48,7 @@ def _short(text: Any, limit: int = 200) -> str:
 def _why(attempt: Dict[str, Any]) -> Optional[str]:
     """Why an attempt did not count: the kind of check it makes."""
     status, error = attempt.get("status"), str(attempt.get("error") or "")
-    if status in ("lost", "interrupted", "invalid_json"):
+    if status in ("lost", "interrupted", "discarded", "invalid_json"):
         return status
     if status not in ("failed", "cancelled"):
         return None
@@ -94,7 +94,7 @@ def find(entries: List[Dict[str, Any]], nodes: Dict[str, Dict[str, Any]],
             earlier = earlier[:-1]                     # the final failure is the `failed` check
         for attempt in earlier:
             why = _why(attempt)
-            severity = "warning" if why in ("timeout", "lost", "unavailable") else "info"
+            severity = "warning" if why in ("timeout", "lost", "unavailable", "discarded") else "info"
             outcome = f"; completed on attempt {len(attempts)}" if status == "completed" else ""
             add(why, severity, name, f"attempt {attempt.get('attempt', '?')}: "
                                      f"{_short(attempt.get('error') or why, 160)}{outcome}")

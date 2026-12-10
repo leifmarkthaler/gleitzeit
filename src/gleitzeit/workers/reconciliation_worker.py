@@ -460,7 +460,8 @@ class WorkflowReconciliationWorker(BaseWorker):
             error = (f"Task attempt lost: still running {age:.0f}s after it started, its time limit is "
                      f"{budget:.0f}s - {why}")
             await self.redis.hset(key, b"lost_execution_id", execution_id or b"unknown")
-            await finish_attempt(self.redis, workflow_id, task_id, "lost", error)
+            await finish_attempt(self.redis, workflow_id, task_id, "lost", error,
+                                 execution_id=execution_id.decode() if execution_id else None)
             payload = await resolve_task_parameters(self.redis, json.loads(json.dumps(task)), workflow_id)
             await self.redis.xadd(default_sharding.get_stream_key("task:failed", workflow_id).encode(), {
                 b"workflow_id": workflow_id.encode(),
@@ -634,6 +635,11 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         # Bug #11 & #14: Use Lua script for atomicity and index cleanup
         lua_script = """
+        -- Only a run still running (the status this check read) and not paused:
+        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
+            or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
+
         -- Update workflow state
         redis.call('hset', KEYS[1],
             'status', ARGV[1],
@@ -660,7 +666,7 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         try:
             now = datetime.utcnow()
-            await self.redis.eval(
+            written = await self.redis.eval(
                 lua_script.encode(),
                 6,  # number of keys
                 workflow_key.encode(),
@@ -675,6 +681,9 @@ class WorkflowReconciliationWorker(BaseWorker):
                 workflow_id.encode(),
                 str(now.timestamp()).encode()
             )
+            if not written:
+                logger.info(f"Workflow {workflow_id} changed since it was checked - left as it is")
+                return
 
             # Bug #8: Fix stream key to use helper
             # Emit workflow:failed event after atomic update succeeds
@@ -705,6 +714,11 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         # Bug #11 & #14: Use Lua script for atomicity and index cleanup
         lua_script = """
+        -- Only a run still running (the status this check read) and not paused:
+        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
+            or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
+
         -- Update workflow state
         redis.call('hset', KEYS[1],
             'status', ARGV[1],
@@ -730,7 +744,7 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         try:
             now = datetime.utcnow()
-            await self.redis.eval(
+            written = await self.redis.eval(
                 lua_script.encode(),
                 6,  # number of keys
                 workflow_key.encode(),
@@ -744,6 +758,9 @@ class WorkflowReconciliationWorker(BaseWorker):
                 workflow_id.encode(),
                 str(now.timestamp()).encode()
             )
+            if not written:
+                logger.info(f"Workflow {workflow_id} changed since it was checked - left as it is")
+                return
 
             # Bug #8: Fix stream key to use helper
             # Emit workflow:completed event after atomic update succeeds
@@ -771,6 +788,11 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         # Use Lua script for atomicity and index cleanup
         lua_script = """
+        -- Only a run still running (the status this check read) and not paused:
+        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
+            or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
+
         -- Update workflow state
         redis.call('hset', KEYS[1],
             'status', ARGV[1],
@@ -795,7 +817,7 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         try:
             now = datetime.utcnow()
-            await self.redis.eval(
+            written = await self.redis.eval(
                 lua_script.encode(),
                 6,  # number of keys
                 workflow_key.encode(),
@@ -809,6 +831,9 @@ class WorkflowReconciliationWorker(BaseWorker):
                 workflow_id.encode(),
                 str(now.timestamp()).encode()
             )
+            if not written:
+                logger.info(f"Workflow {workflow_id} changed since it was checked - left as it is")
+                return
 
             logger.info(f"Marked workflow {workflow_id} as waiting")
 
@@ -821,6 +846,11 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         # Use Lua script for atomicity and index cleanup
         lua_script = """
+        -- Only a run still running (the status this check read) and not paused:
+        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
+            or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
+
         -- Update workflow state
         redis.call('hset', KEYS[1],
             'status', ARGV[1],
@@ -845,7 +875,7 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         try:
             now = datetime.utcnow()
-            await self.redis.eval(
+            written = await self.redis.eval(
                 lua_script.encode(),
                 6,  # number of keys
                 workflow_key.encode(),
@@ -859,6 +889,9 @@ class WorkflowReconciliationWorker(BaseWorker):
                 workflow_id.encode(),
                 str(now.timestamp()).encode()
             )
+            if not written:
+                logger.info(f"Workflow {workflow_id} changed since it was checked - left as it is")
+                return
 
             logger.info(f"Marked workflow {workflow_id} as scheduled")
 

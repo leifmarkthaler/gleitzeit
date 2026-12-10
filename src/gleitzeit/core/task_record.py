@@ -12,6 +12,7 @@ replaying single tasks.
   stored again for every task and attempt.
 """
 
+import contextvars
 import functools
 import json
 import logging
@@ -35,6 +36,56 @@ def _best_effort(func):
     return wrapper
 
 
+# The attempt this worker's message is running (set by start_attempt): note_attempt
+# and finish_attempt act on that attempt's own entry, not on "the last one" - with
+# two copies of a task overlapping (a redelivery, a lost-task retry) the last
+# entry is the other copy's: it was marked completed with the wrong worker and
+# input fingerprint, and the seal was built on that (audit 0.5.6, E5). Each
+# message is processed in its own asyncio task, so each has its own value.
+CURRENT_EXECUTION: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "gleitzeit_current_execution", default=None)
+
+# KEYS: the attempts list, the task's state. ARGV: the new entry (JSON), its
+# execution id, now, the interrupted text. Every other attempt still running is
+# closed as interrupted; the attempt number counted; the entry appended - one step.
+_START_ATTEMPT = """
+local entries = redis.call('LRANGE', KEYS[1], 0, -1)
+for i, raw in ipairs(entries) do
+    local e = cjson.decode(raw)
+    if e.status == 'running' and e.execution_id ~= ARGV[2] then
+        e.status = 'interrupted'
+        e.finished_at = ARGV[3]
+        e.error = ARGV[4]
+        redis.call('LSET', KEYS[1], i - 1, cjson.encode(e))
+    end
+end
+local attempt = redis.call('HINCRBY', KEYS[2], 'attempts', 1)
+local entry = cjson.decode(ARGV[1])
+entry.attempt = attempt
+redis.call('RPUSH', KEYS[1], cjson.encode(entry))
+return attempt
+"""
+
+# KEYS: the attempts list. ARGV: execution id ("" - the last entry), the fields
+# to set (JSON), the statuses it may have (comma). The newest entry of that
+# execution (an `extract` retry makes several under one id) - 1 if updated.
+_UPDATE_ATTEMPT = """
+local n = redis.call('LLEN', KEYS[1])
+for i = n - 1, 0, -1 do
+    local e = cjson.decode(redis.call('LINDEX', KEYS[1], i))
+    if ARGV[1] == '' or e.execution_id == ARGV[1] then
+        local allowed = false
+        for s in string.gmatch(ARGV[3], '[^,]+') do if s == e.status then allowed = true end end
+        if not allowed then return 0 end
+        for k, v in pairs(cjson.decode(ARGV[2])) do e[k] = v end
+        redis.call('LSET', KEYS[1], i, cjson.encode(e))
+        return 1
+    end
+end
+return 0
+"""
+
+
 def attempts_key(task_id: str, workflow_id: str) -> str:
     # Own namespace on the task's shard: not under task:status:*, which code
     # scans expecting task hashes
@@ -46,21 +97,12 @@ async def start_attempt(redis, workflow_id: str, task_id: str,
                         worker_id: str, execution_id: str, input_fingerprint: Optional[str] = None) -> int:
     """Record the start of an attempt. Returns the attempt number.
 
-    An earlier attempt still "running" was interrupted - its worker stopped or
+    Another attempt still "running" was interrupted - its worker stopped or
     restarted, and the task is taken up again: it is closed as `interrupted`
-    (it stayed "running" in the record for good)."""
-    task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
-    key = attempts_key(task_id, workflow_id).encode()
-    last = await redis.lindex(key, -1)
-    if last is not None:
-        entry = json.loads(last)
-        if entry.get("status") == "running":
-            entry.update(status="interrupted", finished_at=datetime.utcnow().isoformat(),
-                         error="interrupted - the task was taken up again (its worker stopped or restarted)")
-            await redis.lset(key, -1, json.dumps(entry))
-    attempt = await redis.hincrby(task_key, b"attempts", 1)
+    (it stayed "running" in the record for good). Should it still finish, it
+    records its real outcome over that (finish_attempt)."""
+    CURRENT_EXECUTION.set(execution_id)
     entry = {
-        "attempt": attempt,
         "execution_id": execution_id,
         "worker_id": worker_id,
         "started_at": datetime.utcnow().isoformat(),
@@ -70,44 +112,54 @@ async def start_attempt(redis, workflow_id: str, task_id: str,
         # what the handler is given, hashed when the attempt starts (core/fingerprint.py) -
         # the evidence seal compares it with the input reconstructed from the records
         entry["input_fingerprint"] = input_fingerprint
-    await redis.rpush(key, json.dumps(entry))
-    return attempt
+    return await redis.eval(
+        _START_ATTEMPT, 2,
+        attempts_key(task_id, workflow_id).encode(), default_sharding.get_task_key(task_id, workflow_id).encode(),
+        json.dumps(entry), execution_id, datetime.utcnow().isoformat(),
+        "interrupted - the task was taken up again (its worker stopped or restarted)")
+
+
+async def _update(redis, workflow_id: str, task_id: str, execution_id: Optional[str],
+                  fields: Dict[str, Any], statuses: str) -> bool:
+    execution_id = execution_id if execution_id is not None else (CURRENT_EXECUTION.get() or "")
+    return bool(await redis.eval(_UPDATE_ATTEMPT, 1, attempts_key(task_id, workflow_id).encode(),
+                                 execution_id, json.dumps(fields), statuses))
 
 
 @_best_effort
-async def note_attempt(redis, workflow_id: str, task_id: str, **fields) -> None:
+async def note_attempt(redis, workflow_id: str, task_id: str, execution_id: Optional[str] = None,
+                       **fields) -> None:
     """Add fields to the running attempt's record (the input fingerprint once
-    the files the task reads are known)."""
-    key = attempts_key(task_id, workflow_id).encode()
-    last = await redis.lindex(key, -1)
-    if last is None:
-        return
-    entry = json.loads(last)
-    if entry.get("status") != "running":
-        return
-    entry.update(fields)
-    await redis.lset(key, -1, json.dumps(entry))
+    the files the task reads are known). `execution_id`: default the attempt
+    this message runs (CURRENT_EXECUTION) - also one closed as interrupted
+    meanwhile: it still runs."""
+    await _update(redis, workflow_id, task_id, execution_id, fields, "running,interrupted")
 
 
 @_best_effort
 async def finish_attempt(redis, workflow_id: str, task_id: str, status: str,
-                         error: Optional[str] = None, answer: Optional[str] = None) -> None:
-    """Record how the latest attempt ended (completed, failed, scheduled,
-    waiting, invalid_json). `answer`: the raw answer, when it is why the
-    attempt did not count (no valid JSON in it)."""
-    key = attempts_key(task_id, workflow_id).encode()
-    last = await redis.lindex(key, -1)
-    if last is None:
-        return
-    entry = json.loads(last)
-    if entry.get("status") != "running":
-        return  # already finished (e.g. a redelivered message)
-    entry.update(status=status, finished_at=datetime.utcnow().isoformat())
+                         error: Optional[str] = None, answer: Optional[str] = None,
+                         execution_id: Optional[str] = None) -> None:
+    """Record how an attempt ended (completed, failed, scheduled, waiting,
+    invalid_json, lost) - the attempt this message runs, or `execution_id`.
+    `answer`: the raw answer, when it is why the attempt did not count (no
+    valid JSON in it). One already finished stays (a redelivered message); one
+    closed as interrupted that still finished records how."""
+    fields: Dict[str, Any] = {"status": status, "finished_at": datetime.utcnow().isoformat()}
     if error:
-        entry["error"] = error[:4000]
+        fields["error"] = error[:4000]
     if answer is not None:
-        entry["answer"] = answer
-    await redis.lset(key, -1, json.dumps(entry))
+        fields["answer"] = answer
+    await _update(redis, workflow_id, task_id, execution_id, fields, "running,interrupted")
+
+
+@_best_effort
+async def discard_attempt(redis, workflow_id: str, task_id: str, why: str,
+                          execution_id: Optional[str] = None) -> None:
+    """An attempt that completed, but whose result did not count: the task had
+    completed by another attempt, or was cancelled, first (its outcome stands)."""
+    await _update(redis, workflow_id, task_id, execution_id, {"status": "discarded", "error": why[:4000]},
+                  "completed")
 
 
 async def get_attempts(redis, workflow_id: str, task_id: str) -> List[Dict[str, Any]]:

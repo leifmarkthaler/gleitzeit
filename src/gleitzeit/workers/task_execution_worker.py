@@ -22,7 +22,7 @@ from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core import json_answer
 from ..core import files as run_files
-from ..core.task_record import finish_attempt, get_attempts, note_attempt, start_attempt
+from ..core.task_record import discard_attempt, finish_attempt, get_attempts, note_attempt, start_attempt
 from ..core.timers import schedule_timer
 from ..core.workflow_state import is_workflow_finished
 # Retry is now handled by RetryWorker - no local retry imports needed
@@ -34,13 +34,28 @@ logger = logging.getLogger(__name__)
 
 # KEYS: the task's state hash, the run's task:completed stream. ARGV: n, then n
 # field/value pairs for the task, then the stream message's field/value pairs.
-# 1: written and announced; 0: the task had completed already - nothing written.
+# 1: written and announced; 0: the task had completed already, or was cancelled
+# while it ran (the cancel stands - its handler is being stopped) - nothing written.
 _COMPLETE = """
-if redis.call('HGET', KEYS[1], 'status') == 'completed' then return 0 end
+local status = redis.call('HGET', KEYS[1], 'status')
+if status == 'completed' or status == 'cancelled' then return 0 end
 local n = tonumber(ARGV[1])
 redis.call('HSET', KEYS[1], unpack(ARGV, 2, 1 + 2 * n))
 redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2 + 2 * n))
 return 1
+"""
+
+# KEYS: the task's state hash. ARGV: field/value pairs. Marks the task running -
+# unless it completed or was cancelled since it was checked: between that check
+# and this write another copy of the task (a redelivery) may have finished, or a
+# cancel arrived; an unconditional write turned it back to running, and its
+# result was overwritten and announced a second time (audit 0.5.6, E2).
+# Returns the status that stopped it, or "" when written.
+_START = """
+local status = redis.call('HGET', KEYS[1], 'status')
+if status == 'completed' or status == 'cancelled' then return status end
+redis.call('HSET', KEYS[1], unpack(ARGV))
+return ''
 """
 
 
@@ -384,18 +399,18 @@ class TaskExecutionWorker(BaseWorker):
             # Store execution metadata - and mark the task as running while its
             # handler executes (it used to keep its previous status: none on the
             # first attempt, "pending" on a retry)
-            await self.redis.hset(
-                default_sharding.get_task_key(task_id, workflow_id).encode(),
-                mapping={
-                    b"status": b"running",
-                    b"started_at": datetime.utcnow().isoformat().encode(),
-                    b"execution_id": execution_id.encode(),
-                    b"executed_at": datetime.utcnow().isoformat().encode(),
-                    b"handler_id": handler.handler_id.encode(),
-                    b"worker_id": self.config.worker_id.encode(),
-                    b"workflow_id": workflow_id.encode()
-                }
-            )
+            now = datetime.utcnow().isoformat().encode()
+            stopped = await self.redis.eval(
+                _START, 1, default_sharding.get_task_key(task_id, workflow_id).encode(),
+                b"status", b"running", b"started_at", now, b"execution_id", execution_id.encode(),
+                b"executed_at", now, b"handler_id", handler.handler_id.encode(),
+                b"worker_id", self.config.worker_id.encode(), b"workflow_id", workflow_id.encode())
+            if stopped:
+                # completed by another copy (it announced itself) or cancelled
+                # (the cancel is handled where it was made): nothing to run
+                logger.info(f"Task {task_id} is {stopped.decode() if isinstance(stopped, bytes) else stopped} "
+                            f"- not running it")
+                return True
 
             # Record the attempt (its input can be reconstructed: core/task_record.py),
             # with the fingerprint of the parameters - the files it reads are added
@@ -845,7 +860,10 @@ class TaskExecutionWorker(BaseWorker):
             default_sharding.get_stream_key("task:completed", workflow_id).encode(),
             len(fields), *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv])
         if not written:
-            logger.warning(f"Task {task_id} completed a second time - its first result stands")
+            logger.warning(f"Task {task_id} completed a second time, or after it was cancelled - "
+                           f"its first outcome stands")
+            await discard_attempt(self.redis, workflow_id, task_id,
+                                  "completed after the task had completed or was cancelled - not counted")
             return
 
         logger.info(f"Task {task_id} completed successfully by handler {message.get(b'handler_id', b'unknown').decode()}")

@@ -49,6 +49,30 @@ Fixes from the 0.5.6 code audit.
 - **Fixed: a Redis error while a task was watched for a cancel left it
   running unwatched** - reported failed and retried while the first run went
   on. The check is asked again; whatever ends the watch stops the handler.
+- **Fixed: status decisions made in two steps.** Tasks are handled
+  concurrently and messages delivered at least once; where a check and the
+  write it guards were separate Redis round trips, a second copy of a task,
+  a cancel or a redelivery could come in between. Each is one step now:
+  - a task is marked `running` only if it did not complete or get cancelled
+    meanwhile - a second copy overwrote the stored result and announced it
+    twice; a result is never stored over a cancel;
+  - a cancel and a completion of the same task: whichever is counted first
+    stands - a task could be counted as both, and its run finished while a
+    task still ran;
+  - a cancel, a permanent failure and a skipped / blocked task are counted
+    together with their counters - marked "processed" first, a crash in
+    between left them uncounted for good and the run hung until the stall
+    rule failed it; a redelivery now decides what follows again;
+  - a late failure of a task that completed (it ran twice) no longer turns
+    it into failed after its run finished;
+  - the run's failure, and reconciliation's corrections (`waiting`,
+    `scheduled`, finished), are written only while the run is still active -
+    a cancel written since was overwritten, a finished run set to `waiting`;
+  - each attempt record is updated by its own execution id - with two copies
+    of a task overlapping, one's outcome was written into the other's entry
+    (worker, input fingerprint - the seal is built on them). An attempt that
+    completed but did not count is recorded `discarded` (a `discarded`
+    warning in the report: the task ran twice).
 
 ## 0.5.6 (2026-12-10)
 

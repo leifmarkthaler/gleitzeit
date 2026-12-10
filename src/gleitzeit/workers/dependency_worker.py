@@ -91,8 +91,13 @@ return 1
 
 # -1: the run is gone (deleted or archived): nothing is counted - incrementing
 # would make its state again, a run that looked live with only counters in it
+# -2: counted as cancelled already - the cancel stands; checked here, in one step
+# with counting: checked before in its own round trip, a cancel counted in
+# between left the task in both sets - counted twice, the run finished while a
+# task still ran (audit 0.5.6, C2). KEYS[3]: tasks:cancelled.
 _COUNT_COMPLETION = """
 if redis.call('EXISTS', KEYS[2]) == 0 then return -1 end
+if redis.call('SISMEMBER', KEYS[3], ARGV[1]) == 1 then return -2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], 'completed_tasks', 1)
 local status = redis.call('HGET', KEYS[2], 'status')
@@ -100,6 +105,99 @@ for i = 3, #ARGV do
     if status == ARGV[i] then return 1 end
 end
 redis.call('HINCRBY', KEYS[2], ARGV[2], -1)
+return 1
+"""
+
+
+# A task's cancel, decided and counted in one step (audit 0.5.6, C2, C3).
+# KEYS: tasks:cancelled, the task's state, the run's state, tasks:running,
+# tasks:failure_counted, then one outcome set per ARGV[7..] name.
+# ARGV: task id, reason, now, run id, the dispatch counter, final run statuses (comma).
+# Returns "was:<outcome>" - it finished before (keeps that outcome); "again" -
+# counted before (a redelivery: what follows is done again, it is idempotent);
+# "finished" - the run had ended (marked only); "counted".
+# The check against the outcome sets used to be its own round trip (a completion
+# counted in between: both), and "processed" was marked before the counters
+# (a crash in between: never counted, the run hung).
+_CANCEL = """
+local task = ARGV[1]
+for i = 7, #ARGV do
+    if redis.call('SISMEMBER', KEYS[i - 1], task) == 1 then
+        -- a failure not processed yet: the cancel wins (see handle_task_failure)
+        if not (ARGV[i] == 'failed' and redis.call('SISMEMBER', KEYS[5], task) == 0) then
+            redis.call('HSET', KEYS[2], 'status', ARGV[i])
+            return 'was:' .. ARGV[i]
+        end
+    end
+end
+redis.call('HSET', KEYS[2], 'status', 'cancelled', 'workflow_id', ARGV[4])
+redis.call('HSETNX', KEYS[2], 'cancelled_reason', ARGV[2])
+redis.call('HSETNX', KEYS[2], 'cancelled_at', ARGV[3])
+if redis.call('SADD', KEYS[1], task) == 0 then return 'again' end
+local status = redis.call('HGET', KEYS[3], 'status') or ''
+for s in string.gmatch(ARGV[6], '[^,]+') do if s == status then return 'finished' end end
+redis.call('HINCRBY', KEYS[3], 'cancelled_tasks', 1)
+if redis.call('SISMEMBER', KEYS[4], task) == 1 then
+    redis.call('HINCRBY', KEYS[3], ARGV[5], -1)
+else
+    redis.call('HINCRBY', KEYS[3], 'pending_tasks', -1)
+end
+return 'counted'
+"""
+
+
+# A task's permanent failure, decided and counted in one step (audit 0.5.6, C3).
+# KEYS: tasks:cancelled, tasks:failure_counted, the run's state, tasks:failed,
+# the task's state, tasks:completed. ARGV: task id, the dispatch counter, final
+# run statuses (comma).
+# -3: it completed (it ran twice, the other run finished) - the completion
+# stands (audit 0.5.6, E3); -2: cancelled meanwhile - the cancel stands; 0: counted before (a redelivery:
+# what follows is done again); 1: counted. "Counted" used to be marked before
+# the counters and the run's failure: a crash in between - the redelivery was
+# skipped as a duplicate, the run hung until the stall rule failed it.
+_COUNT_FAILURE = """
+local task = ARGV[1]
+if redis.call('SISMEMBER', KEYS[6], task) == 1 then
+    redis.call('SREM', KEYS[4], task)
+    return -3
+end
+if redis.call('SISMEMBER', KEYS[1], task) == 1 then
+    redis.call('SREM', KEYS[4], task)
+    redis.call('HSET', KEYS[5], 'status', 'cancelled')
+    return -2
+end
+if redis.call('SADD', KEYS[2], task) == 0 then return 0 end
+redis.call('HINCRBY', KEYS[3], 'failed_tasks', 1)
+local status = redis.call('HGET', KEYS[3], 'status') or ''
+local active = true
+for s in string.gmatch(ARGV[3], '[^,]+') do if s == status then active = false end end
+if active then redis.call('HINCRBY', KEYS[3], ARGV[2], -1) end
+redis.call('SADD', KEYS[4], task)
+return 1
+"""
+
+# A task resolved without running (skipped / blocked), recorded once with its
+# counters in one step (audit 0.5.6, C3 - marked first, a crash before the
+# counters left them wrong for good). KEYS: tasks:<outcome>, the task's state,
+# the run's state. ARGV: task id, outcome, reason ("" - its status is recorded
+# already), run id, the counter it leaves. 1: recorded; 0: it was already.
+_RESOLVE = """
+if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+if ARGV[3] ~= '' then
+    redis.call('HSET', KEYS[2], 'status', ARGV[2], ARGV[2] .. '_reason', ARGV[3], 'workflow_id', ARGV[4])
+end
+redis.call('HINCRBY', KEYS[3], ARGV[2] .. '_tasks', 1)
+redis.call('HINCRBY', KEYS[3], ARGV[5], -1)
+return 1
+"""
+
+# Write a run's state only while it has not ended (KEYS: state; ARGV: final
+# statuses (comma), then field/value pairs): a cancel or another final status
+# written since it was read is not overwritten (audit 0.5.6, C4). 1: written.
+_SET_IF_ACTIVE = """
+local status = redis.call('HGET', KEYS[1], 'status') or ''
+for s in string.gmatch(ARGV[1], '[^,]+') do if s == status then return 0 end end
+redis.call('HSET', KEYS[1], unpack(ARGV, 2))
 return 1
 """
 
@@ -550,13 +648,6 @@ class DependencyWorker(BaseWorker):
             task_id=task_id
         )
 
-        # Cancelled while its completion was on the way: the cancel was processed
-        # first and stands (see handle_task_cancellation)
-        if await self.redis.sismember(default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
-                                      task_id.encode()):
-            logger.info(f"Task {task_id} completed after it was cancelled - stays cancelled")
-            return
-
         # Count the completion once - the guard and the counters in one Lua
         # script: separate commands left a counted completion whose counters,
         # or whose dependents, a crash or an exception in between never
@@ -564,10 +655,16 @@ class DependencyWorker(BaseWorker):
         # the dependents never started, the run failed as a zombie.
         counter = run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id))
         first = await self.redis.eval(
-            _COUNT_COMPLETION, 2,
+            _COUNT_COMPLETION, 3,
             default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
             default_sharding.get_workflow_key("state", workflow_id).encode(),
+            default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
             task_id.encode(), counter, *[s.encode() for s in TERMINAL_WORKFLOW_STATUSES])
+        if first == -2:
+            # cancelled while its completion was on the way: the cancel was
+            # counted first and stands (see handle_task_cancellation)
+            logger.info(f"Task {task_id} completed after it was cancelled - stays cancelled")
+            return
         if first == -1:
             logger.info(f"Task {task_id} completed for {workflow_id}, which is gone (deleted or archived) - ignored")
             return
@@ -618,54 +715,45 @@ class DependencyWorker(BaseWorker):
         task_id = data.get('task_id')
         logger.info(f"Processing task failure: {task_id} from workflow {workflow_id}")
 
-        if await self.redis.sismember(default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
-                                      task_id.encode()):
-            # cancelled meanwhile: the cancel stands (the RetryWorker added it to tasks:failed)
-            await self.redis.srem(default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
-                                  task_id.encode())
-            await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status", b"cancelled")
-            return
-
         # Absorbed (a join rule or optional: true) - recorded before the failure
         # counts anywhere: a completion checked in between saw a failure nothing
         # absorbed and ended the run "failed" (messages are handled concurrently)
+        # (not for a task cancelled already - _COUNT_FAILURE below decides that in
+        # one step, this check only spares the mark)
         state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
         run_status = (await self.redis.hget(state_key, b"status") or b"unknown").decode()
-        absorbed = run_status not in TERMINAL_WORKFLOW_STATUSES and await self._absorbed(workflow_id, task_id)
+        cancelled = await self.redis.sismember(
+            default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(), task_id.encode())
+        absorbed = (not cancelled and run_status not in TERMINAL_WORKFLOW_STATUSES
+                    and await self._absorbed(workflow_id, task_id))
         if absorbed:
             await self.redis.sadd(default_sharding.get_workflow_key(run_progress.ABSORBED, workflow_id).encode(),
                                   task_id.encode())
 
-        # Count each failure once: a redelivered task:permanently_failed message
-        # (at-least-once streams) used to increment failed_tasks and decrement
-        # running_tasks again. tasks:failed cannot be the guard - the RetryWorker
-        # adds the task there before emitting; resume removes the task from both.
-        if not await self.redis.sadd(
-                default_sharding.get_workflow_key("tasks:failure_counted", workflow_id).encode(),
-                task_id.encode()):
-            logger.debug(f"Failure of {task_id} already counted, skipping duplicate")
-            return
-
-        # Update failed tasks count in consolidated state
-        await self.redis.hincrby(
-            default_sharding.get_workflow_key("state", workflow_id).encode(),
-            b"failed_tasks",
-            1
-        )
-
-        # It left its in-flight counter (only while the run is active - see completion)
-        if not await is_workflow_finished(self.redis, workflow_id):
-            await self.redis.hincrby(
-                default_sharding.get_workflow_key("state", workflow_id).encode(),
-                run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)),
-                -1
-            )
-
-        # Mark task as failed in the failed set
-        await self.redis.sadd(
+        # Count each failure once, in one step with its counters (_COUNT_FAILURE):
+        # a redelivered task:permanently_failed message (at-least-once streams)
+        # used to count it again; and marked before the counters, a crash in
+        # between was never counted. tasks:failed cannot be the guard - the
+        # RetryWorker adds the task there before emitting; resume removes it.
+        counted = await self.redis.eval(
+            _COUNT_FAILURE, 6,
+            default_sharding.get_workflow_key("tasks:cancelled", workflow_id).encode(),
+            default_sharding.get_workflow_key("tasks:failure_counted", workflow_id).encode(),
+            state_key,
             default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
-            task_id.encode()
-        )
+            default_sharding.get_task_key(task_id, workflow_id).encode(),
+            default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
+            task_id.encode(), run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)),
+            ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode())
+        if counted == -3:
+            logger.info(f"Task {task_id} failed after it completed - its completion stands")
+            return
+        if counted == -2:
+            # cancelled meanwhile: the cancel stands (the RetryWorker added it to tasks:failed)
+            logger.info(f"Task {task_id} failed after it was cancelled - stays cancelled")
+            return
+        if counted == 0:
+            logger.debug(f"Failure of {task_id} counted before - deciding what follows again")
 
         # HARD FAIL POLICY: Immediately fail the workflow on first task failure
         # Get current workflow status
@@ -697,20 +785,18 @@ class DependencyWorker(BaseWorker):
             blocked = await self._block_unstarted_tasks(workflow_id, task_id)
             blocked_count = len(blocked)
 
-            # Update workflow status to failed immediately
+            # The run fails now - unless it ended meanwhile (a cancel written
+            # since its status was read stands: audit 0.5.6, C4)
+            fields = {b"status": b"failed", b"completed_at": datetime.utcnow().isoformat().encode(),
+                      b"blocked_tasks": str(blocked_count).encode(), b"pending_tasks": b"0",
+                      b"running_tasks": b"0", b"scheduled_tasks": b"0", b"waiting_tasks": b"0"}
+            if not await self.redis.eval(
+                    _SET_IF_ACTIVE, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
+                    ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode(),
+                    *[x for kv in fields.items() for x in kv]):
+                logger.info(f"Workflow {workflow_id} ended meanwhile - not marked failed")
+                return
             await mark_finished(self.redis, workflow_id)
-            await self.redis.hset(
-                default_sharding.get_workflow_key("state", workflow_id).encode(),
-                mapping={
-                    b"status": b"failed",
-                    b"completed_at": datetime.utcnow().isoformat().encode(),
-                    b"blocked_tasks": str(blocked_count).encode(),
-                    b"pending_tasks": b"0",
-                    b"running_tasks": b"0",
-                    b"scheduled_tasks": b"0",
-                    b"waiting_tasks": b"0",
-                }
-            )
 
             # Emit workflow failed event
             await self.event_store.store_event(
@@ -939,18 +1025,13 @@ class DependencyWorker(BaseWorker):
         """Record that a task is skipped/blocked without running. False if it
         already was. `reason` None: its status was recorded already (validation).
         `dispatched`: it counts as running (an expanded map collector), not pending."""
-        state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
-        if not await self.redis.sadd(default_sharding.get_workflow_key(f"tasks:{outcome}", workflow_id).encode(),
-                                     task_id.encode()):
-            return False
-        if reason is not None:
-            await self.redis.hset(
-                default_sharding.get_task_key(task_id, workflow_id).encode(),
-                mapping={b"status": outcome.encode(), f"{outcome}_reason".encode(): reason.encode(),
-                         b"workflow_id": workflow_id.encode()})
-        await self.redis.hincrby(state_key, f"{outcome}_tasks".encode(), 1)
-        await self.redis.hincrby(state_key, b"running_tasks" if dispatched else b"pending_tasks", -1)
-        return True
+        return bool(await self.redis.eval(
+            _RESOLVE, 3,
+            default_sharding.get_workflow_key(f"tasks:{outcome}", workflow_id).encode(),
+            default_sharding.get_task_key(task_id, workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
+            task_id.encode(), outcome.encode(), (reason or "").encode(), workflow_id.encode(),
+            b"running_tasks" if dispatched else b"pending_tasks"))
 
     async def _decide(self, workflow_id: str, graph, candidates: List[str],
                       outcomes: Dict[str, str], trigger: Optional[str] = None) -> Tuple[List[str], List[str]]:
@@ -2004,46 +2085,39 @@ class DependencyWorker(BaseWorker):
         key = lambda name: default_sharding.get_workflow_key(name, workflow_id).encode()
         task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
 
-        # It finished before the cancel was processed: it keeps that outcome
-        # (the API set "cancelled" already - put the real status back)
-        for outcome in sorted(TASK_FINAL - {"cancelled"}):
-            if await self.redis.sismember(key(f"tasks:{outcome}"), task_id.encode()):
-                if outcome == "failed" and not await self.redis.sismember(key("tasks:failure_counted"),
-                                                                          task_id.encode()):
-                    break       # its failure is not processed yet: the cancel wins (see handle_task_failure)
-                await self.redis.hset(task_key, b"status", outcome.encode())
-                logger.info(f"Task {task_id} was {outcome} before its cancel was processed - stays {outcome}")
-                return
-
-        await self.redis.hset(task_key, mapping={b"status": b"cancelled", b"workflow_id": workflow_id.encode()})
-        await self.redis.hsetnx(task_key, b"cancelled_reason", reason.encode())
-        await self.redis.hsetnx(task_key, b"cancelled_at", datetime.utcnow().isoformat().encode())
-        if not await self.redis.sadd(key("tasks:cancelled"), task_id.encode()):
-            return                                  # processed already (redelivery, a second cancel)
-
-        # In the run's events like every other task outcome (a cancel by the
-        # API or of the whole run used to leave none)
-        await self.event_store.store_event(
-            event_type=EventType.TASK_CANCELLED,
-            workflow_id=workflow_id,
-            task_id=task_id,
-            level=EventLevel.IMPORTANT,
-            data={'reason': reason, 'status': 'cancelled'},
-        )
-
-        # Part of a cancelled (or otherwise finished) run: marking it is all
-        if await is_workflow_finished(self.redis, workflow_id):
+        # Decided and counted in one step (_CANCEL): it finished before the cancel
+        # was processed - it keeps that outcome (the API set "cancelled" already:
+        # the real status is put back); else marked and counted once
+        outcomes = sorted(TASK_FINAL - {"cancelled"})
+        counter = run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id))
+        decided = await self.redis.eval(
+            _CANCEL, 5 + len(outcomes),
+            key("tasks:cancelled"), task_key, key("state"), key("tasks:running"), key("tasks:failure_counted"),
+            *[key(f"tasks:{o}") for o in outcomes],
+            task_id.encode(), reason.encode(), datetime.utcnow().isoformat().encode(), workflow_id.encode(),
+            counter.encode() if isinstance(counter, str) else counter,
+            ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode(), *[o.encode() for o in outcomes])
+        decided = decided.decode() if isinstance(decided, bytes) else decided
+        if decided.startswith("was:"):
+            logger.info(f"Task {task_id} was {decided[4:]} before its cancel was processed - stays {decided[4:]}")
             return
 
-        state_key = key("state")
-        await self.redis.hincrby(state_key, b"cancelled_tasks", 1)
-        if await self.redis.sismember(key("tasks:running"), task_id.encode()):
-            # dispatched: it leaves the counter it was dispatched in
-            await self.redis.hincrby(
-                state_key, run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)), -1)
-        else:
-            await self.redis.hincrby(state_key, b"pending_tasks", -1)
-        logger.info(f"Task {task_id} cancelled ({reason}) - workflow {workflow_id} continues")
+        if decided != "again":
+            # In the run's events like every other task outcome (a cancel by the
+            # API or of the whole run used to leave none)
+            await self.event_store.store_event(
+                event_type=EventType.TASK_CANCELLED,
+                workflow_id=workflow_id,
+                task_id=task_id,
+                level=EventLevel.IMPORTANT,
+                data={'reason': reason, 'status': 'cancelled'},
+            )
+
+        # Part of a cancelled (or otherwise finished) run: marking it is all
+        if decided == "finished" or await is_workflow_finished(self.redis, workflow_id):
+            return
+        logger.info(f"Task {task_id} cancelled ({reason}) - workflow {workflow_id} continues"
+                    + (" (counted before - deciding what follows again)" if decided == "again" else ""))
 
         if await self._absorbed(workflow_id, task_id):
             await self.redis.sadd(key(run_progress.ABSORBED), task_id.encode())
