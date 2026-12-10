@@ -155,3 +155,42 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
 
     if provvalidate.available() is None or os.environ.get("GLEITZEIT_REQUIRE_PROV_VALIDATOR") == "1":
         assert provvalidate.validate(export.dumps(doc), "prov-json")["outcome"] == "valid"
+
+
+def test_the_crate_report_keeps_the_rules_promise(tmp_path):
+    """Audit 0.5.6, X1-X3 - the crate's report.json / report.md, not only
+    provenance.json: a path rule means a path in the value (X2), a result too
+    large to show is redacted before its preview is cut (X3), and the
+    definition's address is keyed - a plain SHA-256 next to the redacted
+    definition gives a redacted field away to whoever tries candidates (X1)."""
+    patient = "004711"
+    rules = {"fields": ["patient_id", "report.findings"]}
+    code = ("result = {'patient_id': inputs['patient_id'], "
+            "'report': {'findings': 'lesion at L' + str(2 + 2), 'status': 'final'}, 'pad': 'x' * 70000}")
+    # (the finding computed: written in the code it would be in the definition, where no field rule reaches)
+    definition = {"name": "large-case", "tasks": [
+        {"name": "case", "type": "python", "params": {"code": code, "inputs": {"patient_id": patient}}}]}
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow(definition)).workflow_id
+            assert (await finish(c, wf))[0] == "completed"
+            redacted = await c.export_run(wf, format="ro-crate", profile="redacted", redaction=rules, key=KEY)
+            full = await c.export_run(wf, format="ro-crate", profile="full")
+        return redacted, full
+
+    redacted, full = asyncio.run(go())
+
+    def files(data):
+        z = zipfile.ZipFile(io.BytesIO(data))
+        return {n: z.read(n).decode() for n in z.namelist() if n.endswith((".json", ".md"))}
+    plain_address = json.loads(files(full)["report.json"])["definition"]["address"]
+    assert plain_address.startswith("sha256:")
+    for name, text in files(redacted).items():
+        assert patient not in text, (name, "the patient id")                        # X3: not in a preview
+        assert "lesion at L4" not in text, (name, "report.findings")                  # X2: a path in the value
+        assert plain_address.split(":")[1] not in text, (name, "the definition's plain address")   # X1
+    report = json.loads(files(redacted)["report.json"])
+    assert report["definition"]["address"].startswith("hmac-sha256:")
+    assert "[REDACTED]" in report["result"]["preview"] and report["result"]["size"] > 64 * 1024
+    assert report["definition"]["as_submitted"]["tasks"][0]["params"]["inputs"]["patient_id"] == "[REDACTED]"

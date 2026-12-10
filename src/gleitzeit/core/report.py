@@ -58,9 +58,13 @@ def _value_loader(reader, archive):
     return value_of
 
 
-async def run_result_of(manifest: Dict[str, Any], reader=None, archive=None) -> Dict[str, Any]:
+async def run_result_of(manifest: Dict[str, Any], reader=None, archive=None,
+                        value_filter=None) -> Dict[str, Any]:
     """The run's result in full - what the report shows (it cuts a large one to a
-    preview): {"from", "reference", "available", "value" | "reason" / "missing"}."""
+    preview): {"from", "reference", "available", "value" | "reason" / "missing"}.
+    `value_filter`: applied to each task's result, from its root, before the
+    result's parts are taken from it (a redacted export: rules mean paths in a
+    task's result, as in its PROV)."""
     from .archive import ManifestRedis
     reader = reader or ManifestRedis(manifest)
     state = manifest.get("state") or {}
@@ -70,14 +74,24 @@ async def run_result_of(manifest: Dict[str, Any], reader=None, archive=None) -> 
                 "reason": "refused by validation" if state.get("error") else "not loaded yet"}
     by_name = {e["key"]: e["state"] for e in manifest.get("tasks") or []}
     spec = run_result.spec_of(definition)
-    result = await run_result.evaluate(spec["spec"], by_name, _value_loader(reader, archive))
+    loader = _value_loader(reader, archive)
+    if value_filter is not None:
+        plain_loader = loader
+
+        async def loader(v):
+            return value_filter(await plain_loader(v))
+    result = await run_result.evaluate(spec["spec"], by_name, loader)
     return {"from": spec["from"], "reference": spec["spec"], **result}
 
 
-async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> Dict[str, Any]:
+async def build_report(manifest: Dict[str, Any], reader=None, archive=None,
+                       value_filter=None) -> Dict[str, Any]:
     """The report of a run, from its manifest. `reader`: where blob values are read
     (live Redis; by default a read-only view of the manifest - blobs then come
-    from the archive)."""
+    from the archive). `value_filter`: applied to each task's result the run's
+    result is made of, before a large one is cut to a preview - a redacted
+    export filters whole values, not the first characters of a text
+    (core/crate.py)."""
     from . import commits, run_graph
     from .archive import ManifestRedis, backup_status
     wf = manifest["workflow_id"]
@@ -95,7 +109,7 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None) -> D
     entries = manifest.get("tasks") or []
 
     # the result (run_result_of), a large one cut to a preview - GET .../result has it in full
-    result = _sized(await run_result_of(manifest, reader, archive))
+    result = _sized(await run_result_of(manifest, reader, archive, value_filter))
 
     # the tasks and the outcome
     counts: Dict[str, int] = {}

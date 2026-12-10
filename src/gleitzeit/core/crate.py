@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional
 
 from . import export
 
+_NONE = object()                                  # "no value" - a result's value may be None
+
 PROFILES = {   # declared in conformsTo - each is checked by roc-validator in the tests
     "provenance": ("https://w3id.org/ro/wfrun/provenance/0.6", "Provenance Run Crate", "0.6"),
     "workflow": ("https://w3id.org/ro/wfrun/workflow/0.6", "Workflow Run Crate", "0.6"),
@@ -111,7 +113,11 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
         return red.value(v)[0] if red else v
     manifest, identity = await snapshot(redis, workflow_id)
     live = redis if identity["source"] == "redis" else None
-    report = await build_report(manifest, reader=live or ManifestRedis(manifest), archive=get_archive())
+    # a value is redacted as a whole, from its own root - as in provenance.json: a path
+    # rule (`report.findings`) means a path in the value, not in the report around
+    # it; and before a large result is cut to a preview (audit 0.5.6, X2, X3)
+    report = await build_report(manifest, reader=live or ManifestRedis(manifest), archive=get_archive(),
+                                value_filter=val)
     if red:                    # digests of what the export does not show in the clear: keyed (names.hidden)
         from . import files as run_files
         for f in report.get("files") or []:
@@ -121,7 +127,19 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                     f["sha256"] = names.hidden(f["sha256"])
         if (report.get("describes") or {}).get("head"):
             report["describes"]["head"] = names.hidden(report["describes"]["head"])
-    report = val(report)
+        # the definition's address is a plain SHA-256 of the definition as
+        # submitted - next to it redacted, it would give a redacted field away
+        # to whoever tries candidates (audit 0.5.6, X1)
+        definition_part = report.get("definition") or {}
+        if definition_part.get("address"):
+            definition_part["address"] = names.hidden(definition_part["address"])
+        submitted = definition_part.pop("as_submitted", None)
+        result_value = report["result"].pop("value") if "value" in (report.get("result") or {}) else _NONE
+        report = val(report)                      # the rest: name rules and patterns
+        if submitted is not None and isinstance(report.get("definition"), dict):
+            report["definition"]["as_submitted"] = val(submitted)     # from its own root, as workflow.json
+        if result_value is not _NONE and isinstance(report.get("result"), dict):
+            report["result"]["value"] = result_value                  # filtered in build_report
     state = manifest.get("state") or {}
     definition = manifest.get("definition") or {}
     tasks = definition.get("tasks") or []

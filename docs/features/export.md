@@ -72,8 +72,8 @@ experiment. There is no installation-wide key.
 
 **A digest of anything the export does not show in the clear is keyed** -
 in `metadata` all of them; in `redacted` a changed value's or file's recorded
-digest, a withheld file's, the definition's commit addresses, the history's
-head and the input fingerprints. A plain SHA-256 of a predictable content -
+digest, a withheld file's, the definition's commit addresses and its address
+in the crate's report, the history's head and the input fingerprints. A plain SHA-256 of a predictable content -
 a record number from a small range, a yes/no finding, a definition whose
 redacted part is the only unknown - can be found by trying. Only `full`,
 which shows everything, has plain digests. Whoever holds the key can check a
@@ -100,7 +100,11 @@ keep_binary_files: ["*.png"]                       # binary files are withheld o
 
 - A **field** rule matches a key of a value - by its name or its dotted
   path (`patient.address`; `*` and `?` as in file globs), at any depth: in
-  results, the definition, the report, JSON files.
+  results, the definition, the report, JSON files. A path is counted from the
+  value's own root - a task's result, the definition, a JSON file - also in
+  the crate's `report.json` / `report.md`, where the run's result and the
+  definition sit inside the report. A result too large to show in the report
+  in full is redacted before its preview is cut.
 - A **pattern** applies to every text: values, error texts, the
   definition's code and prompts, the report, text files, and the names of
   tasks, files, runs, workers and authors. **Text in code or a prompt is only

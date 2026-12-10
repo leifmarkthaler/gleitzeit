@@ -24,6 +24,16 @@ Fixes from the 0.5.6 code audit.
   differ, the replay waits for the signal again; when they come out the same,
   the approval is kept. The export's provenance names them as `used` by the
   signal task too.
+- **Fixed: the `redacted` RO-Crate's report kept what the rules hide.** The
+  crate's `report.json` / `report.md` (not `provenance.json`, which was
+  right): a result over 64 KB went out as a preview of its first 2,000
+  characters, unredacted - field rules never saw it; path rules
+  (`report.findings`) were counted from the report's root, so they never
+  matched a result or the definition in it; and the definition's address, a
+  plain SHA-256 of the definition, stood next to the redacted definition - a
+  redacted field (a 6-digit patient id) could be found by trying. Now each
+  task's result and the definition are redacted from their own root, before a
+  preview is cut, and the address is keyed.
 
 ## 0.5.6 (2026-12-10)
 
