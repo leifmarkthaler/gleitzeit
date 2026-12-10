@@ -113,7 +113,23 @@ origin of the task's URL: `Authorization` (bearer, basic) and an `api_key`
 header are not sent on when a redirect leads to another host, port or scheme.
 Cookies are not kept - not between requests, tasks or runs.
 
-Nothing restricts which hosts a task may call - run only workflows you trust.
+**Which hosts tasks may call** is open by default. A URL that comes from
+data - an upstream result, a model's answer, a redirect - can then point
+inward: `127.0.0.1`, Redis, a cloud's metadata address. Restrict it:
+
+```yaml
+handlers:
+  http:
+    config:
+      allow_hosts: [api.example.org, "*.ncbi.nlm.nih.gov"]   # only these (globs)
+      deny_hosts: [admin.example.org]                       # never these
+      deny_private: true      # no loopback / private / link-local / metadata addresses
+```
+
+Each host is checked before the request and at every redirect; with
+`deny_private` a name is refused when it resolves to such an address - also
+where the connection is made. A refused call fails the task with
+`[FORBIDDEN]`, not retried.
 
 ## Example: one request per page
 

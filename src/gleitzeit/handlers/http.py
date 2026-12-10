@@ -65,6 +65,85 @@ _HTTP_OPTIONAL = ['headers', 'params', 'json', 'data', 'timeout', 'auth', 'expec
 
 
 
+
+class _HostPolicy:
+    """Which hosts HTTP tasks may call - handlers.http.config (off by default):
+
+        allow_hosts: [api.example.org, "*.example.org"]   # only these (globs)
+        deny_hosts: [internal.example.org]                # never these
+        deny_private: true     # no loopback, private, link-local or metadata addresses
+
+    A URL from upstream data or a model, or a redirect, otherwise reaches
+    127.0.0.1, Redis or 169.254.169.254 from the worker (audit 0.5.6, S5)."""
+
+    def __init__(self, config: Dict[str, Any]):
+        self.allow = [str(h).lower() for h in (config.get('allow_hosts') or [])]
+        self.deny = [str(h).lower() for h in (config.get('deny_hosts') or [])]
+        self.deny_private = bool(config.get('deny_private'))
+
+    @property
+    def active(self) -> bool:
+        return bool(self.allow or self.deny or self.deny_private)
+
+    def check_host(self, host: Optional[str]) -> None:
+        import fnmatch
+        host = (host or "").lower().rstrip(".")
+        if any(fnmatch.fnmatchcase(host, h) for h in self.deny):
+            raise GleitzeitError(f"Host {host} is in handlers.http deny_hosts", code=ErrorCode.FORBIDDEN)
+        if self.allow and not any(fnmatch.fnmatchcase(host, h) for h in self.allow):
+            raise GleitzeitError(f"Host {host} is not in handlers.http allow_hosts", code=ErrorCode.FORBIDDEN)
+        if self.deny_private:
+            import ipaddress
+            try:
+                address = ipaddress.ip_address(host.strip("[]"))
+            except ValueError:
+                return                                   # a name: its addresses are checked when resolved
+            if not _public(address):
+                raise GleitzeitError(f"Address {host} is not public (handlers.http deny_private)",
+                                     code=ErrorCode.FORBIDDEN)
+
+    async def check_resolves(self, host: Optional[str], port: Optional[int]) -> None:
+        """deny_private: a name must resolve to a public address - refused here
+        with a clear message (the resolver refuses it again where the
+        connection is made: a name changed between the two lookups)."""
+        import ipaddress
+        import socket
+        if not self.deny_private or not host:
+            return
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+            return                                       # a literal: check_host decided
+        except ValueError:
+            pass
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(host, port or 0, type=socket.SOCK_STREAM)
+        except OSError:
+            return                                       # not resolvable: the request says so
+        if not any(_public(ipaddress.ip_address(i[4][0])) for i in infos):
+            raise GleitzeitError(f"{host} resolves to no public address (handlers.http deny_private)",
+                                 code=ErrorCode.FORBIDDEN)
+
+
+def _public(address) -> bool:
+    mapped = getattr(address, "ipv4_mapped", None)
+    address = mapped or address
+    return not (address.is_private or address.is_loopback or address.is_link_local or address.is_multicast
+                or address.is_reserved or address.is_unspecified)
+
+
+class _PublicResolver(aiohttp.ThreadedResolver):
+    """Resolves names to public addresses only (deny_private): a name that
+    points inward - or is made to, between two lookups - is refused where the
+    connection is made."""
+
+    async def resolve(self, host, port=0, family=0):
+        import ipaddress
+        results = await super().resolve(host, port, family)
+        public = [r for r in results if _public(ipaddress.ip_address(r["host"]))]
+        if not public:
+            raise OSError(f"{host} resolves to no public address (handlers.http deny_private)")
+        return public
+
 class _Redirected:
     """`async with` for a request whose redirects the handler follows itself."""
 
@@ -144,10 +223,12 @@ class HttpHandler(BaseHandler):
     async def initialize_session(self):
         """Initialize HTTP session if not exists"""
         if not self._session:
+            self._policy = _HostPolicy(self.config or {})
             connector = aiohttp.TCPConnector(
                 limit=100,
                 limit_per_host=30,
-                ttl_dns_cache=300
+                ttl_dns_cache=300,
+                **({"resolver": _PublicResolver()} if self._policy.deny_private else {}),
             )
 
             # a User-Agent of Gleitzeit's own (handlers.http.config.user_agent);
@@ -457,23 +538,35 @@ class HttpHandler(BaseHandler):
         API key in a header of its own they are followed here, and the key is
         not sent on to another origin: aiohttp drops `Authorization` there, not
         a header it does not know (audit 0.5.6, S5)."""
+        policy = getattr(self, '_policy', None)
+        if policy is not None and policy.active:        # every host, redirects too, is checked
+            return _Redirected(self, method, url, kwargs, secret_header)
         if not secret_header or kwargs.get('allow_redirects') is False:
             return self._session.request(method, url, **kwargs)
         return _Redirected(self, method, url, kwargs, secret_header)
 
     async def _follow(self, method: str, url: str, kwargs: Dict[str, Any],
-                      secret_header: str) -> aiohttp.ClientResponse:
+                      secret_header: Optional[str]) -> aiohttp.ClientResponse:
         from yarl import URL
-        kwargs = dict(kwargs, headers=dict(kwargs.get('headers') or {}))
+        follow = kwargs.get('allow_redirects', True) is not False
+        kwargs = {k: v for k, v in kwargs.items() if k != 'allow_redirects'}
+        kwargs['headers'] = dict(kwargs.get('headers') or {})
         current = URL(url)
+        policy = getattr(self, '_policy', None)
         for _ in range(10):
+            if policy is not None and policy.active:
+                policy.check_host(current.host)
+                await policy.check_resolves(current.host, current.port)
             response = await self._session.request(method, current, allow_redirects=False, **kwargs)
+            if not follow:
+                return response
             location = response.headers.get('Location')
             if response.status not in self.REDIRECTS or not location:
                 return response
             response.release()
             target = current.join(URL(location))
-            if (target.scheme, target.host, target.port) != (current.scheme, current.host, current.port):
+            if secret_header and (target.scheme, target.host, target.port) != \
+                    (current.scheme, current.host, current.port):
                 kwargs['headers'].pop(secret_header, None)
             if response.status == 303 or (response.status in (301, 302) and method not in ('GET', 'HEAD')):
                 method = 'GET'

@@ -136,6 +136,12 @@ it as data: `inputs: {x: "${fetch.body}"}` and `inputs['x']` in the code;
   origin. Response bodies are capped (`handlers.http` `max_response_mb`,
   default 100) - they were read whole, however large; and one HTTP session
   served every run with one cookie jar - cookies are no longer kept.
+- **New: which hosts HTTP tasks may call** (`handlers.http` `allow_hosts`,
+  `deny_hosts`, `deny_private`; off by default). A URL from data - an
+  upstream result, a model's answer, a redirect - could reach `127.0.0.1`,
+  Redis or a cloud's metadata address from the worker. Checked before each
+  request and at every redirect; `deny_private` also refuses a name that
+  resolves inward, where the connection is made.
 - **Fixed: a Python task (container mode especially) could stall or exhaust
   its worker through what it left behind.** The result file was read
   whatever it was: a link to `/dev/zero` filled the worker's memory, a FIFO

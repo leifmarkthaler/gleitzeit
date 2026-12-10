@@ -586,3 +586,49 @@ async def test_an_api_key_is_not_sent_to_another_origin_and_bodies_are_capped():
     assert seen["cookie"] is None                                   # no cookie carried along
     assert kept.status == TaskStatus.COMPLETED and seen["same"] == seen["ok"] == "secret"   # same origin: kept
     assert capped.status == TaskStatus.FAILED and "max_response_mb" in capped.error
+
+
+@pytest.mark.asyncio
+async def test_hosts_http_tasks_may_call_are_configurable():
+    """S5 / SSRF: off by default (a local server is reachable); with
+    handlers.http allow_hosts / deny_hosts / deny_private a task - or a
+    redirect it follows, or a name that resolves inward - is refused."""
+    from aiohttp import web
+
+    async def ok(request):
+        return web.json_response({"ok": True})
+
+    async def away(request):
+        raise web.HTTPFound(f"http://localhost:{request.url.port}/ok")      # another host name
+
+    app = web.Application()
+    app.router.add_get("/ok", ok)
+    app.router.add_get("/away", away)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+
+    async def call(config, url):
+        handler = HttpHandler(config=config)
+        try:
+            return await handler.execute(Task(id="t", workflow_id="w", name="t", type="http", protocol="http/v1",
+                                              method="http/get", params={"url": url}, config={}))
+        finally:
+            if handler._session:
+                await handler._session.close()
+    try:
+        assert (await call({}, f"http://127.0.0.1:{port}/ok")).status == TaskStatus.COMPLETED   # default: open
+        private = await call({"deny_private": True}, f"http://127.0.0.1:{port}/ok")
+        by_name = await call({"deny_private": True}, f"http://localhost:{port}/ok")          # resolved inward
+        allowed = await call({"allow_hosts": ["127.0.0.1"]}, f"http://127.0.0.1:{port}/ok")
+        redirected = await call({"allow_hosts": ["127.0.0.1"]}, f"http://127.0.0.1:{port}/away")
+        denied = await call({"deny_hosts": ["127.*"]}, f"http://127.0.0.1:{port}/ok")
+    finally:
+        await runner.cleanup()
+    assert private.status == TaskStatus.FAILED and "not public" in private.error
+    assert by_name.status == TaskStatus.FAILED and "public address" in by_name.error
+    assert allowed.status == TaskStatus.COMPLETED
+    assert redirected.status == TaskStatus.FAILED and "not in handlers.http allow_hosts" in redirected.error
+    assert denied.status == TaskStatus.FAILED and "deny_hosts" in denied.error

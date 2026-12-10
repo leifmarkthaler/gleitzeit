@@ -95,6 +95,10 @@ handlers:
 | `signal.config.signal_registry_ttl` | 3600 | how long a signal sent by a `signal/send` task waits for a task to wait for it (seconds) |
 | `kev.config.*` | | `base_url` (http://127.0.0.1:8009), `timeout` (600, per request), `max_concurrent`, `api_key_file` / `api_key` (or `KEV_API_KEY`) - see [handlers/kev.md](handlers/kev.md) |
 | `http.config.user_agent` | `gleitzeit/<version> (+project URL)` | the User-Agent HTTP tasks send unless their `headers` set one; PubMed and the scholarly sources send the default |
+| `http.config.max_response_mb` | `100` | the largest response body an HTTP task reads; a larger one fails the task |
+| `http.config.allow_hosts` | `[]` | hosts HTTP tasks may call (globs, `*.example.org`); empty = any - checked at every redirect too |
+| `http.config.deny_hosts` | `[]` | hosts HTTP tasks may never call (globs) |
+| `http.config.deny_private` | `false` | refuse loopback, private, link-local and cloud-metadata addresses - also when a name resolves to one (a local Ollama or service is then out of reach for HTTP tasks) |
 | `pubmed.config.*` | | `email`, `tool`, `timeout` (60, per request), `api_key_file` / `api_key` (or `NCBI_API_KEY`) - see [handlers/pubmed.md](handlers/pubmed.md) |
 | `openalex.config.*`, `arxiv.config.*`, `crossref.config.*` | | `timeout` (60, per request), `rate_limit` (requests per second, across all workers), `email` (OpenAlex, Crossref) - see [handlers/academic.md](handlers/academic.md) |
 | `academic.config.*` | | the same keys for all its sources, or per source (`openalex:`, ...); `pubmed:` for PubMed - see [handlers/academic.md](handlers/academic.md) |
