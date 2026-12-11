@@ -307,9 +307,10 @@ def markdown(report: Dict[str, Any]) -> str:
     ev = report.get("evidence") or {}
     if ev.get("seal"):
         lines += [f"Evidence: sealed (v{ev['version']}, `{ev['seal'][:23]}`, {ev.get('sealed_at', '')[:19]}"
-                  + (", retrospectively" if ev.get("retrospective") else "") + f") - {ev['state']}"
+                  + (", retrospectively" if ev.get("retrospective") else "") + ")"
+                  + (f" - {ev['state']}" if ev.get("state") else "")
                   + (f", checked {ev['checked_at'][:19]}" if ev.get("checked_at") else ""), ""]
-    elif ev:
+    elif ev.get("state"):
         lines += [f"Evidence: {ev['state']}", ""]
     if report["lineage"]["replays"]:
         lines += ["Replays: " + ", ".join(f"`{r}`" for r in report["lineage"]["replays"]), ""]

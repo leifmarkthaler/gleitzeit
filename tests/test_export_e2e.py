@@ -324,3 +324,43 @@ def test_identifying_run_ids_and_the_seal_are_keyed_outside_full():
     full_seals = [a for i, a in sorted(full["entity"].items()) if ".seal-" in i]
     assert full_seals[-1]["gz:evidenceRoot"] == root and full_seals[-1]["gz:seal"] == seal_hash
     assert evidence is not None and Rules(rules)
+
+
+def test_the_same_run_gives_the_same_crate_live_and_archived():
+    """V05 (adversarial audit): the crate's report carried the evidence state
+    as last checked (anchored live, verified once archive_now had checked it)
+    and when it was checked - two exports of one settled run with one key
+    differed. Both PROV and the crate must not depend on when they are made."""
+    from gleitzeit.core.archive import archive_now, get_archive
+    from gleitzeit.core.crate import crate_bytes
+    from gleitzeit.core.sharding import default_sharding
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = await _run(c)
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            for _ in range(200):                                   # settled: sealed first
+                if (await r.hget(default_sharding.get_workflow_key("state", wf).encode(), "evidence_state")
+                        or b"").decode() in ("anchored", "verified"):
+                    break
+                await asyncio.sleep(0.25)
+            out = {}
+            for profile in ("metadata", "full"):
+                out[profile] = await crate_bytes(r, wf, profile, KEY, published="2026-01-01T00:00:00+00:00",
+                                                 license="CC0")
+            await asyncio.sleep(1.1)
+            async with GleitzeitClient(API_URL) as c:
+                await c.get_workflow_history(wf, verify=True)          # someone checks it meanwhile
+            for profile in ("metadata", "full"):
+                again = await crate_bytes(r, wf, profile, KEY, published="2026-01-01T00:00:00+00:00",
+                                          license="CC0")
+                assert again == out[profile], f"{profile}: changed by a verification"
+            assert (await archive_now(r, get_archive(), [wf]))["archived"] == [wf]
+            for profile in ("metadata", "full"):
+                again = await crate_bytes(r, wf, profile, KEY, published="2026-01-01T00:00:00+00:00",
+                                          license="CC0")
+                assert again == out[profile], profile
+        finally:
+            await r.aclose()
+    asyncio.run(go())

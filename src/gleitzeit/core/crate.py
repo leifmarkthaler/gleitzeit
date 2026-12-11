@@ -73,7 +73,7 @@ def _reduced_report(report: Dict[str, Any], names) -> Dict[str, Any]:
                        "duration_s": t.get("duration_s"), "attempts": t.get("attempts")}
                       for t in report.get("tasks") or []],
             "evidence": {k: (report.get("evidence") or {}).get(k)
-                         for k in ("state", "version", "seal_pseudonym", "sealed_at")}}
+                         for k in ("version", "seal_pseudonym", "sealed_at")}}
 
 
 def _pseudonymous_report(report: Dict[str, Any], names) -> Dict[str, Any]:
@@ -93,7 +93,7 @@ def _report_md(r: Dict[str, Any]) -> str:
               for t in r["tasks"]]
     ev = r.get("evidence") or {}
     if ev.get("seal_pseudonym"):
-        lines += ["", f"Evidence: sealed v{ev.get('version')} - {ev.get('state')}; the seal keyed with the "
+        lines += ["", f"Evidence: sealed v{ev.get('version')}; the seal keyed with the "
                       f"export key `{ev['seal_pseudonym']}` (corresponds to the seal for whoever holds both; "
                       f"no evidence root to verify against)"]
     return "\n".join(lines) + "\n"
@@ -155,6 +155,11 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
             report["definition"]["as_submitted"] = val(submitted)     # from its own root, as workflow.json
         if result_value is not _NONE and isinstance(report.get("result"), dict):
             report["result"]["value"] = result_value                  # filtered in build_report
+    # what the seal is, not when it was last checked: the state and time of the
+    # latest verification changed the crate between two exports of one settled
+    # run (adversarial audit V05) - verify the run to know its state now
+    report["evidence"] = {k: v for k, v in (report.get("evidence") or {}).items()
+                          if k in ("version", "seal", "sealed_at", "retrospective")}
     if names.pseudonymous:
         report = _pseudonymous_report(report, names)
     state = manifest.get("state") or {}
