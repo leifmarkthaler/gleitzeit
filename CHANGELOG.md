@@ -29,6 +29,10 @@
   model. Each task records the defaults it ran with (`handler_defaults`); a
   replay reuses it only with the same ones - planned or checked by input
   (audit R4). Runs recorded before 0.5.8 are not compared on this.
+- **Fixed: a retried run could fail again at once.** A failure announced
+  before `retry` (POST /workflows/{id}/retry) but handled after it was
+  counted: the retried task was already pending again, and the run failed
+  without it having run. Such a failure is stale now and not counted.
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 

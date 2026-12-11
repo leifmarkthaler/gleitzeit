@@ -132,6 +132,7 @@ async def count_failure(r, task_id):
 
 async def test_a_failure_is_counted_once_with_its_counters(r):
     await r.hset(wkey("state"), mapping={b"status": b"running", b"running_tasks": 3, b"failed_tasks": 0})
+    await r.hset(tkey("f"), b"status", b"failed")               # what the RetryWorker wrote with it
     assert await count_failure(r, "f") == 1
     assert await count_failure(r, "f") == 0                     # redelivered: decided again, not counted
     assert await counters(r) == {"running_tasks": 2, "failed_tasks": 1}
@@ -147,6 +148,22 @@ async def test_a_failure_is_counted_once_with_its_counters(r):
     assert await count_failure(r, "y") == -3
     assert not await r.sismember(wkey("tasks:failed"), b"y")
     assert await counters(r) == {"running_tasks": 2, "failed_tasks": 1}
+
+
+async def test_a_failure_announced_before_a_retry_is_not_counted_after_it(r):
+    """retry_workflow resets the failed tasks to pending; a failure of one of
+    them announced before (task:permanently_failed) but handled after it was
+    counted and failed the retried run at once (found 2026-12-11)."""
+    await r.hset(wkey("state"), mapping={b"status": b"running", b"running_tasks": 1, b"failed_tasks": 0})
+    await r.hset(tkey("b"), b"status", b"pending")              # reset by the resume
+    assert await count_failure(r, "b") == -4
+    assert await counters(r) == {"running_tasks": 1, "failed_tasks": 0}
+    assert not await r.sismember(wkey("tasks:failure_counted"), b"b")
+
+    worker = SimpleNamespace(redis=r, _absorbed=AsyncMock(return_value=True))
+    await dw.DependencyWorker.handle_task_failure(worker, WF, {"task_id": "b"})   # stops before anything
+    assert not await r.sismember(wkey(dw.run_progress.ABSORBED), b"b")
+    assert await r.hget(wkey("state"), b"status") == b"running"
 
 
 async def test_a_late_failure_does_not_fail_a_completed_task(r):

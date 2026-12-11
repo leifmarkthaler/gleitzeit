@@ -167,6 +167,7 @@ if redis.call('SISMEMBER', KEYS[1], task) == 1 then
     redis.call('HSET', KEYS[5], 'status', 'cancelled')
     return -2
 end
+if redis.call('HGET', KEYS[5], 'status') ~= 'failed' then return -4 end
 if redis.call('SADD', KEYS[2], task) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[3], 'failed_tasks', 1)
 local status = redis.call('HGET', KEYS[3], 'status') or ''
@@ -720,6 +721,16 @@ class DependencyWorker(BaseWorker):
         task_id = data.get('task_id')
         logger.info(f"Processing task failure: {task_id} from workflow {workflow_id}")
 
+        # A failure announced before the run was retried, handled after it: the
+        # task is pending or running again - this failure is over. Counted, it
+        # failed the retried run at once (found 2026-12-11; checked again
+        # atomically in _COUNT_FAILURE: -4)
+        status = await self.redis.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
+        if status not in (b"failed", b"cancelled"):
+            logger.info(f"Failure of {task_id} is stale - the task is "
+                        f"{(status or b'gone').decode()} again (retried) - not counted")
+            return
+
         # Absorbed (a join rule or optional: true) - recorded before the failure
         # counts anywhere: a completion checked in between saw a failure nothing
         # absorbed and ended the run "failed" (messages are handled concurrently)
@@ -752,6 +763,9 @@ class DependencyWorker(BaseWorker):
             ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode())
         if counted == -3:
             logger.info(f"Task {task_id} failed after it completed - its completion stands")
+            return
+        if counted == -4:
+            logger.info(f"Failure of {task_id} is stale - the task was retried meanwhile - not counted")
             return
         if counted == -2:
             # cancelled meanwhile: the cancel stands (the RetryWorker added it to tasks:failed)
