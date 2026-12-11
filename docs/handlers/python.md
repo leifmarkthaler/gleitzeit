@@ -59,7 +59,9 @@ tasks:
 
 - The task's `timeout` (default `handlers.python.config.default_timeout`,
   else 300 s) kills the process and everything it started -
-  `[TASK_TIMEOUT]`, retried as configured.
+  `[TASK_TIMEOUT]`, retried as configured. When the task ends, processes it
+  started and did not wait for end with it (not one that left the process
+  group with `setsid`).
 - An exception in the code fails the task with `Python execution failed:
   <ExceptionType>: <message>` (the traceback in the error data) and is **not
   retried** - retries are for transient errors

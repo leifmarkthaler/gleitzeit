@@ -16,6 +16,7 @@ from typing import Optional
 import click
 
 from ..core.config_manager import ConfigurationManager
+from ..core.safe_url import safe_url
 
 logger = logging.getLogger(__name__)
 
@@ -232,13 +233,13 @@ async def serve_native_async(
     try:
         redis_client = redis.Redis.from_url(effective_redis_url, socket_connect_timeout=2)
         redis_client.ping()
-        click.echo(f"✅ Redis is running ({effective_redis_url})")
+        click.echo(f"✅ Redis is running ({safe_url(effective_redis_url)})")
         # Redis persistence is Gleitzeit's durability guarantee - say how durable it is
         from ..core import redis_persistence
         level, message = redis_persistence.describe(redis_client)
         click.echo({"ok": "✅ ", "note": "ℹ️  ", "warn": "⚠️  ", "unknown": "ℹ️  "}[level] + message)
     except Exception:
-        click.echo(f"❌ Redis is not reachable at {effective_redis_url}")
+        click.echo(f"❌ Redis is not reachable at {safe_url(effective_redis_url)}")
         click.echo("Please start Redis first:")
         click.echo("  brew services start redis  # macOS")
         click.echo("  sudo systemctl start redis  # Linux")

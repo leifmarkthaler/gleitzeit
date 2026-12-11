@@ -163,6 +163,35 @@ async def communicate_capped(process, stdin: Optional[bytes], keep: int):
         finally:
             process.stdin.close()
 
-    out, err, _ = await asyncio.gather(drain(process.stdout), drain(process.stderr), feed())
-    await process.wait()
+    reading = asyncio.gather(drain(process.stdout), drain(process.stderr), feed())
+    try:
+        # the task is over when its process is: what it left running in its
+        # group (`nohup x &`, a Popen not waited for) ends with it - it ran on
+        # unwatched, and one holding stdout kept the task waiting until its
+        # timeout (audit 0.5.6, E7). `setsid` leaves the group - not caught.
+        # (process.wait() returns only once the pipes are closed too - the
+        # exit code is there as soon as the process ended)
+        while process.returncode is None and not reading.done():
+            await asyncio.wait({reading}, timeout=0.1)
+        if process.returncode is None:          # its output closed first: it may still work
+            await process.wait()
+        end_group(process.pid)
+        out, err, _ = await reading
+        await process.wait()
+    except BaseException:
+        reading.cancel()
+        try:
+            await reading
+        except BaseException:
+            pass
+        raise
     return out, err
+
+
+def end_group(pid: int) -> None:
+    """Kill what is left of a finished task's process group."""
+    import signal
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass

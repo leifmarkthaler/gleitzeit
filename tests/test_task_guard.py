@@ -209,3 +209,37 @@ async def test_output_is_held_only_up_to_its_limit():
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     out, err = await communicate_capped(process, b"from stdin", 1000)
     assert len(out) == 1000 and out.endswith(b"END") and err == b"from stdin" and process.returncode == 0
+
+
+# --------------------------------------------------------------------------- audit 0.5.6, E7
+
+async def test_what_a_task_leaves_running_ends_with_it(tmp_path):
+    """A background process of a task (`nohup x &`, a Popen not waited for) ran
+    on unwatched once the task completed; one that kept stdout open held the
+    task until its timeout."""
+    import time
+    from gleitzeit.core.models import Task, TaskStatus
+    from gleitzeit.handlers.shell import ShellHandler
+    from gleitzeit.handlers.python import PythonHandler
+    pidfile = tmp_path / "pid"
+
+    def shell(script, timeout=20):
+        return Task(id="t", name="t", workflow_id="w", protocol="shell/v1", method="shell/exec",
+                    params={"command": "sh", "args": ["-c", script]}, timeout=timeout)
+
+    # detached from the output: the task completes, its background process ends
+    r = await ShellHandler({}).execute(shell(f"nohup sleep 60 >/dev/null 2>&1 & echo $! > {pidfile}; echo done"))
+    assert r.status == TaskStatus.COMPLETED and r.result["stdout"] == "done"
+    assert _dead(int(pidfile.read_text()))
+
+    # holding stdout: the task completes at once instead of at its timeout
+    started = time.monotonic()
+    r = await ShellHandler({}).execute(shell(f"sleep 60 & echo $! > {pidfile}; echo done"))
+    assert r.status == TaskStatus.COMPLETED and time.monotonic() - started < 10
+    assert _dead(int(pidfile.read_text()))
+
+    code = (f"import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+            f"open({str(pidfile)!r}, 'w').write(str(p.pid)); result = 1")
+    r = await PythonHandler({}).execute(Task(id="p", name="p", workflow_id="w", protocol="python/v1",
+                                             method="python/execute", params={"code": code}))
+    assert r.status == TaskStatus.COMPLETED and _dead(int(pidfile.read_text()))

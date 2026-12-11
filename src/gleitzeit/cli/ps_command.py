@@ -16,6 +16,7 @@ from typing import Dict, List, Any
 import redis.asyncio as aioredis
 from ..core.config_manager import ConfigurationManager
 from ..core.worker_registry import list_workers as list_registered, frozen_workers
+from ..core.safe_url import safe_url
 
 
 @click.command(name='ps')
@@ -53,7 +54,7 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
         redis = await aioredis.from_url(redis_url)
         await redis.ping()
     except Exception as e:
-        click.echo(f"❌ Failed to connect to Redis at {redis_url}: {e}")
+        click.echo(f"❌ Failed to connect to Redis at {safe_url(redis_url)}: {e}")
         return
 
     try:

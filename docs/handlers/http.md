@@ -64,7 +64,9 @@ Values can come from other tasks (`${login.access_token}`, a whole result
 callback URL). A reference that cannot be resolved fails the task with
 `[TASK_PARAMETER_ERROR]` instead of sending the `${...}` text. There is no
 `${env.*}`: credentials are literal values in the definition or come from an
-upstream task - either way they are stored in Redis and in the run's archive.
+upstream task - either way they are stored in Redis and in the run's archive,
+and they appear in its history, report and a `full` export. Use short-lived
+tokens (a login task, as above) rather than long-lived keys.
 
 **Two timeouts.** `params.timeout` (default 30 s) limits the request itself.
 The task's `timeout` (default 300 s) is not applied to the request; it is used

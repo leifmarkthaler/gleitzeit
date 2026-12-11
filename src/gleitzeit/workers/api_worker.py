@@ -15,6 +15,7 @@ import uvicorn
 
 from .base import BaseWorker, WorkerConfig
 from ..core.worker_registry import register as register_worker, unregister as unregister_worker
+from ..core.safe_url import safe_url
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ class APIWorker(BaseWorker):
         # This ensures the API uses the properly-initialized GleitzeitRedisCluster
         # from BaseWorker and gets config from gleitzeit.yaml
         set_worker_dependencies(self.redis, config, self.config.redis_url)
-        self.logger.info(f"Injected worker dependencies: Redis={type(self.redis)}, redis_url={self.config.redis_url}")
+        self.logger.info(f"Injected worker dependencies: Redis={type(self.redis)}, redis_url={safe_url(self.config.redis_url)}")
 
         # Create Uvicorn config
         config = uvicorn.Config(

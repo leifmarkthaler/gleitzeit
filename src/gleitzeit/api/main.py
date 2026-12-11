@@ -19,6 +19,7 @@ from ..core.sharding import default_sharding
 from ..core.api_token import ensure_token
 from .token_auth import require_token, set_api_token
 from .. import __version__
+from ..core.safe_url import safe_url
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,7 @@ def set_worker_dependencies(redis_instance, config: Dict[str, Any], redis_url: s
     _worker_redis = redis_instance
     _worker_config = config
     _redis_url = redis_url
-    logger.info(f"Worker dependencies injected: Redis={type(redis_instance)}, redis_url={redis_url}")
+    logger.info(f"Worker dependencies injected: Redis={type(redis_instance)}, redis_url={safe_url(redis_url)}")
 
 
 @asynccontextmanager

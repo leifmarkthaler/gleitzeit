@@ -20,6 +20,26 @@ from ..core.errors import GleitzeitError, ErrorCode
 logger = logging.getLogger(__name__)
 
 
+_SECRET_NAMES = {"api_key", "apikey", "token", "access_token", "password", "secret", "authorization",
+                 "access_key", "secret_key", "private_key", "auth", "credentials"}
+
+
+def _secret_name(key) -> bool:
+    k = str(key).lower()
+    return k in _SECRET_NAMES or k.endswith(("_secret", "_password", "_token", "_api_key"))
+
+
+def _without_secrets(value):
+    """A configuration with its credentials masked, at any depth - names of
+    environment variables and files that hold them (api_key_env,
+    api_key_file) stay."""
+    if isinstance(value, dict):
+        return {k: ("***" if _secret_name(k) and v else _without_secrets(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_secrets(v) for v in value]
+    return value
+
+
 class BaseHandler(ABC):
     """
     Base handler interface - works with Task objects.
@@ -285,7 +305,9 @@ class BaseHandler(ABC):
             'protocol': self.get_capabilities().get('protocol', 'unknown'),
             'created_at': self.created_at.isoformat(),
             'metadata': self.metadata,
-            'config': {k: v for k, v in self.config.items() if not k.endswith('_secret')}  # Exclude secrets
+            # stored in Redis (handler:registry:*): no credentials - an endpoint's
+            # api_key was kept there in the clear (audit 0.5.6, S8)
+            'config': _without_secrets(self.config)
         }
 
     def __repr__(self) -> str:

@@ -44,6 +44,17 @@
 - **Fixed: a failure message delivered twice could use up a retry.** Delivered
   again after its retry had started, it counted one attempt more; the retry
   worker remembers which failure scheduled a retry (audit E8).
+- **Fixed: processes a task left running outlived it.** A background process
+  of a shell or Python task (`nohup x &`, a `Popen` not waited for) ran on
+  unwatched after the task completed; one holding the task's output kept the
+  task waiting until its timeout. They end with the task now (not one started
+  with `setsid`) (audit E7).
+- **Security: no passwords in logs or the handler registry.** A Redis URL with
+  a password was logged at INFO; an endpoint's `api_key` was kept in Redis
+  (`handler:registry:*`) in the clear. Both are masked now (audit S8).
+- **Fixed: `GLEITZEIT_ALLOWED_PATHS` compared text prefixes** - `/data` allowed
+  `/data-x` and `/database`. It allows the directory and what is inside it
+  (audit S9).
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 

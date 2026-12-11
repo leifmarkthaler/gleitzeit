@@ -106,9 +106,11 @@ class FileValidator:
         # Check allowed path prefixes
         if self.config.ALLOWED_PATH_PREFIXES:
             abs_path = path.resolve()
+            # a directory and what is inside it - `/data` allowed `/data-x` and
+            # `/database` as text prefixes (audit 0.5.6, S9)
             allowed = any(
-                str(abs_path).startswith(prefix)
-                for prefix in self.config.ALLOWED_PATH_PREFIXES
+                abs_path == root or abs_path.is_relative_to(root)
+                for root in (Path(p.strip()).resolve() for p in self.config.ALLOWED_PATH_PREFIXES if p.strip())
             )
             if not allowed:
                 raise GleitzeitError(

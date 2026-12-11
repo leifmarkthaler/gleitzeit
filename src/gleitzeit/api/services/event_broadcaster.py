@@ -9,6 +9,7 @@ import asyncio
 import logging
 from typing import Set, Dict, List, Optional
 from fastapi import WebSocket
+from ...core.safe_url import safe_url
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +44,7 @@ class EventBroadcaster:
         """Subscribe to Redis pub/sub channel"""
         import redis.asyncio as aioredis
 
-        logger.info(f"Starting EventBroadcaster with redis_url={self.redis_url}")
+        logger.info(f"Starting EventBroadcaster with redis_url={safe_url(self.redis_url)}")
 
         # Create dedicated Redis connection for pubsub
         # This avoids connection reuse issues with the worker's Redis instance
