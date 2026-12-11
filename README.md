@@ -294,6 +294,18 @@ The suite's runs (label `test`) are deleted from Redis when it ends
 (`--keep-test-runs` keeps them); `python scripts/clean_test_runs.py` deletes
 all of them.
 
+## Reference applications
+
+### Planspiel — Reproducible World Simulation and Counterfactual Experiments
+
+<img src="https://raw.githubusercontent.com/leifmarkthaler/planspiel/v0.2.2/docs/images/planspiel.svg" alt="Planspiel" width="48">
+
+[Planspiel](https://github.com/leifmarkthaler/planspiel) is a scientific simulation framework built on Gleitzeit for evaluating dynamic environments, interventions and decision-making strategies.
+
+It uses Gleitzeit for distributed experiment execution, persistent simulation workflows, counterfactual branching, replay and verifiable provenance.
+
+Planspiel demonstrates how Gleitzeit can serve as the execution infrastructure for reproducible scientific research, where not only the results but also the processes that produced them must remain inspectable and verifiable.
+
 ## License
 
 [MIT](LICENSE).
