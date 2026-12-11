@@ -17,6 +17,15 @@ orchestration ecosystem's issue history).
   only checked that a path stays inside the archive), `{` / `:` broke the key
   layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
   archive refuses an id that is not one path segment (audit A02).
+- **Fixed: a run resumed while it was being archived lost its live data.** The
+  archiver had checked the failed run; a `retry` before it finished archived
+  the old state as verified and then deleted the resumed run from Redis. A
+  resume is refused while the run is being archived, and the archiver checks
+  again that the run is the one it verified (audit V04).
+- **Fixed: a map whose items ran with other handler defaults was reused
+  whole** in a planned replay - the map itself records no defaults. Its items
+  count: the map runs again, items with unchanged defaults are reused (audit
+  R01).
 - **Fixed: results and failures are tied to their attempt.** A worker frozen
   until its attempt was handed on, whose task had finished meanwhile,
   completed the task with that stale result (the stop on resume only caught a

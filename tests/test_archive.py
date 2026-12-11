@@ -359,3 +359,27 @@ def test_a_submitted_run_id_is_checked():
         assert RUN_ID.match(good)
     for bad in ("../runs/victim", "a/b", "{shard:0}x", "a:b", "-x", "", "x" * 129, "a b"):
         assert not RUN_ID.match(bad)
+
+
+async def test_a_run_resumed_after_its_check_is_not_archived(r, archive):
+    """V04 (adversarial audit): archive_now verified a failed run, it was
+    resumed (retry_workflow) before archive_run - the old manifest was archived
+    as verified and the resumed run's live data deleted from Redis. A resume
+    while the run is being archived is refused, and archive_run refuses a run
+    that is no longer the one it was given."""
+    from gleitzeit.core.workflow_state import ResumeError, request_resume
+    wf, _, _ = await make_run(r, wf="workflow-arch-resumed", status="failed")
+    await r.hset(sh.get_workflow_key("state", wf), b"status", b"failed")
+    await r.sadd(sh.get_workflow_key("tasks:failed", wf), f"{wf}-t1")
+    manifest = await A.build_manifest(r, wf)                       # what was verified
+    await r.hset(sh.get_workflow_key("state", wf), b"status", b"running")   # resumed meanwhile
+    with pytest.raises(A.RunChanged):
+        await A.archive_run(r, archive, wf, manifest=manifest)
+    assert await r.exists(sh.get_workflow_key("state", wf))        # its live data stays
+    assert await archive.get_run(wf) is None
+
+    await r.hset(sh.get_workflow_key("state", wf), b"status", b"failed")
+    lock = f"{{shard:{sh.get_shard(wf)}}}:archive:lock:{wf}".encode()
+    await r.set(lock, b"archive")                                  # an archiver is at it
+    with pytest.raises(ResumeError, match="archived"):
+        await request_resume(r, wf)

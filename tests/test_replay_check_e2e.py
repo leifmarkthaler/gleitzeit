@@ -349,5 +349,9 @@ def test_a_task_run_with_other_handler_defaults_is_not_reused():
 
     planned, p_rec, c_rec = asyncio.run(go())
     assert "b" in planned["rerun"] and "b" not in planned["reused"] and "a" in planned["reused"]
+    # a map whose item ran with other defaults is not reused whole (adversarial audit R01):
+    # it runs again, its item with the same defaults is reused, the other runs
+    assert "m" in planned["rerun"] and "m" not in planned["reused"]
+    assert "reused_from" not in p_rec["m[0]"] and "reused_from" in p_rec["m[1]"]
     assert "reused_from" not in p_rec["b"] and "reused_from" in p_rec["a"]
     assert "reused_from" not in c_rec["m[0]"] and "reused_from" in c_rec["m[1]"]

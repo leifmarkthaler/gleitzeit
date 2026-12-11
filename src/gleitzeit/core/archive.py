@@ -675,6 +675,11 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
     }
 
 
+class RunChanged(RuntimeError):
+    """The run is not the one that was checked any more (resumed, or finished
+    again) - it is not archived; the next round checks it anew."""
+
+
 async def archive_run(redis, archive: Archive, workflow_id: str,
                       manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Write a run (blobs, then manifest) to the archive, verify, remove it from
@@ -700,6 +705,15 @@ async def archive_run(redis, archive: Archive, workflow_id: str,
     from .evidence import seal_bytes
     for obj in manifest.get("seals") or []:              # anchored, if the backup had not yet
         await archive.put_seal(workflow_id, obj["envelope"]["version"], seal_bytes(obj))
+    # the run still as checked: finished, the same finish (a failed run resumed
+    # between the check and here had its old manifest archived as verified and
+    # its live, resumed data deleted - adversarial audit V04)
+    status, generation = await redis.hmget(default_sharding.get_workflow_key("state", workflow_id).encode(),
+                                           [b"status", b"finish_generation"])
+    checked = manifest.get("state") or {}
+    from .statuses import workflow_finished
+    if not workflow_finished(_text(status)) or _text(generation) != str(checked.get("finish_generation") or ""):
+        raise RunChanged(f"{workflow_id} changed since it was checked (status {_text(status)}) - not archived")
     await archive.put_run(manifest)
     if (await archive.get_run(workflow_id) or {}).get("workflow_id") != workflow_id:
         raise RuntimeError(f"archived manifest of {workflow_id} could not be read back")
@@ -798,6 +812,8 @@ async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: s
                 continue
             await archive_run(redis, archive, wf, manifest=manifest)
             out["archived"].append(wf)
+        except RunChanged as e:
+            out["skipped"][wf] = str(e)
         except Exception as e:
             logger.error(f"Archiving {wf} failed (it stays in Redis): {e}", exc_info=True)
             out["failed"][wf] = str(e)

@@ -77,6 +77,11 @@ async def request_resume(redis, workflow_id: str, task_ids=None) -> list:
         raise LookupError(f"Workflow {workflow_id} not found")
     if status != "failed":
         raise ResumeError(f"Only failed workflows can be retried (this one is {status})")
+    # not while an archiver is at it: it checked the run as it is now and deletes
+    # it from Redis afterwards (adversarial audit V04)
+    if await redis.exists(f"{{shard:{default_sharding.get_shard(workflow_id)}}}:archive:lock:{workflow_id}".encode()):
+        raise ResumeError("The run is being archived right now - retry it in a moment (from the archive "
+                          "it can be replayed)")
 
     raw = await redis.smembers(default_sharding.get_workflow_key("tasks:failed", workflow_id).encode())
     failed = {m.decode() if isinstance(m, bytes) else m for m in raw}

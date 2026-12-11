@@ -381,21 +381,35 @@ async def replay_workflow(
             completed -= replay.with_gaps(graph.tasks, status_of)
     # a task that would run with other handler defaults now (gleitzeit.yaml:
     # default_model, default_options, the Python mode) is not reused - it runs
-    # (audit 0.5.6, R4; core/handler_defaults.py)
+    # (audit 0.5.6, R4; core/handler_defaults.py). Every task of the run's graph
+    # counts - also a map's or loop's items: the collector records no defaults
+    # of its own, and a map of model calls was reused whole after default_model
+    # changed (adversarial audit R01) - it runs again (its unchanged items are
+    # then checked one by one)
+    from ...core.archive import ManifestRedis
+    source = ManifestRedis(manifest) if manifest else redis
+    whole = await run_graph.load(source, workflow_id, cached=False)
+    by_id = {t["id"]: t for t in (whole.tasks if whole else original.get("tasks", []))}
     if manifest:
-        recorded = {t["key"]: t["state"].get("handler_defaults") for t in manifest["tasks"]}
+        recorded = {t["task_id"]: t["state"].get("handler_defaults") for t in manifest["tasks"]}
     else:
         recorded = {}
-        for t in original.get("tasks", []):
-            recorded[t.get("key", t["id"])] = await redis.hget(
-                default_sharding.get_task_key(t["id"], workflow_id).encode(), handler_defaults.FIELD)
-    for t in original.get("tasks", []):
-        key = t.get("key", t["id"])
-        then = recorded.get(key)
-        if key in completed and then is not None:
-            then = then if isinstance(then, bytes) else str(then).encode()
-            if await handler_defaults.difference(redis, t.get("protocol"), t.get("params"), then):
-                completed.discard(key)
+        for task_id in by_id:
+            recorded[task_id] = await redis.hget(
+                default_sharding.get_task_key(task_id, workflow_id).encode(), handler_defaults.FIELD)
+    for task_id, t in by_id.items():
+        then = recorded.get(task_id)
+        if then is None:
+            continue
+        then = then if isinstance(then, bytes) else str(then).encode()
+        if not await handler_defaults.difference(redis, t.get("protocol"), t.get("params"), then):
+            continue
+        top = t                                     # the definition's task it belongs to
+        seen = set()
+        while top.get("template") and top["template"] in by_id and top["template"] not in seen:
+            seen.add(top["template"])
+            top = by_id[top["template"]]
+        completed.discard(top.get("key", top["id"]))
     try:
         p = replay.plan(original, loaded, completed, request.from_task)
     except ValueError as e:
