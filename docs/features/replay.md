@@ -109,7 +109,8 @@ names the run it was taken from when that is another one.
 
 **`replay: always`** on a task: it runs in every replay - for a step whose
 output depends on something outside its recorded input (live data, the
-time, a path opened in code); its dependents are checked by input.
+time, a path opened in code); its dependents are checked by input. On a map
+with a body it holds for every item's tasks (and loops inside an item).
 **`from_task`** forces a task and everything after it to run - when the world
 changed and the recorded input cannot show it. A plain replay (no change, no
 `from_task`) runs everything, map items included - e.g. to measure how much

@@ -288,3 +288,21 @@ def test_an_approval_holds_only_for_what_was_approved():
     assert waiting["approve"] == "waiting" and waiting["publish"] != "completed", waiting
     assert rec["approve"]["replay_decision"].startswith("checked-ran"), rec["approve"]
     assert status == "completed" and tasks["publish"]["result"] == "published: NEW TEXT"
+
+
+def test_replay_always_on_a_map_with_a_body_runs_its_items():
+    """`replay: always` on a map with a body was kept on the map only: its items
+    were checked by input and reused - items fetching live data among them
+    (audit 0.5.6, R2). The map's items run again; a one-task map's did already."""
+    def definition(other="result = 1"):
+        return {"name": "replay-map-always", "tasks": [
+            {"name": "fetch_all", "map": [1, 2], "replay": "always", "tasks": [
+                py("fetch", "import time; result = time.time()")]},          # stands for live data
+            py("other", other),
+        ]}
+    _, plan, status, tasks, rec = asyncio.run(original_and_replay(
+        {"workflow": definition("result = 2")}, original=definition()))
+    assert "fetch_all" in plan["rerun"] and status == "completed"
+    items = [k for k in rec if k.startswith("fetch[")]
+    assert sorted(items) == ["fetch[0]", "fetch[1]"]
+    assert all("reused_from" not in rec[k] for k in items), {k: rec[k].get("reused_from") for k in items}

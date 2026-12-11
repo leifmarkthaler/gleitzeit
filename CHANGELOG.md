@@ -14,6 +14,10 @@
   attempt had been declared lost and retried elsewhere; resumed, it ran it to
   the end next to the retry. It stops such an attempt now and reports nothing
   for it.
+- **Fixed: `replay: always` on a map with a body did not reach its items.**
+  The map ran again, but its items were checked by input and reused - items
+  fetching live data among them. The items (and loops inside an item) run in
+  every replay now (audit R2).
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 

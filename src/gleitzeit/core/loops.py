@@ -179,6 +179,8 @@ def iteration_tasks(collector: Dict[str, Any], iteration: int,
             # skipped branch in the body (routing) no longer skips the loop
             "item_final": t["key"] == final,
         })
+        if collector.get("replay") == "always":     # a loop inside a `replay: always` map's item
+            task["replay"] = "always"
         made.append(task)
     return made
 
