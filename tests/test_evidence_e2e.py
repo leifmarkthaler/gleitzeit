@@ -449,3 +449,29 @@ def test_the_seal_binds_the_definition_that_ran_and_its_history():
     cut = out["cut"]
     assert not cut["verified"]
     assert any("history does not end where the latest seal says" in p for p in cut["problems"]), cut
+
+
+def test_deleted_or_cut_seals_are_found_without_an_archive_too():
+    """V03 (adversarial audit): without the archive to compare with, a run whose
+    seals were deleted read as "not sealed yet", and one cut back to an earlier
+    seal verified - though its state still names the seal it had."""
+    async def go():
+        from gleitzeit.core import evidence
+        from gleitzeit.core.archive import build_manifest
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                wf = await _sealed_run(c, r, [py("a", "result = 1")])
+                await r.delete(sh.get_workflow_key("seals", wf).encode())
+                deleted = await evidence.verify(await build_manifest(r, wf, events=False), live=r, archive=None)
+                wf = await _sealed_run(c, r, [py("a", "result = 2")])
+                # a second seal recorded in the state, the list holding only the first
+                await r.hset(sh.get_workflow_key("state", wf).encode(), mapping={
+                    "evidence_version": "2", "evidence_seal": "sha256:" + "ab" * 32})
+                cut = await evidence.verify(await build_manifest(r, wf, events=False), live=r, archive=None)
+                return deleted, cut
+            finally:
+                await r.aclose()
+    deleted, cut = asyncio.run(go())
+    assert deleted["verified"] is False and "seal" in deleted["problems"][0]
+    assert cut["verified"] is False and any("seal 2" in p for p in cut["problems"]), cut

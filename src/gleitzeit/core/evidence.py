@@ -391,10 +391,22 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
     # a seal the archive has beyond the run's own: its seals were deleted (or the latest ones)
     missing = (archive is not None and hasattr(archive, "get_seal")
                and await archive.get_seal(wf, len(all_seals) + 1) is not None)
+    # the run's state names the seal it had (evidence_version, evidence_seal):
+    # without an archive to compare with, seals deleted read as "not sealed
+    # yet" and a list cut back to an earlier seal verified (adversarial audit V03)
+    try:
+        recorded = int(state.get("evidence_version") or 0)
+    except (TypeError, ValueError):
+        recorded = 0
+    cut = recorded > len(all_seals) or bool(
+        all_seals and state.get("evidence_seal") and recorded == len(all_seals)
+        and state.get("evidence_seal") != all_seals[-1]["seal"])
     if not all_seals:
-        if missing:
+        if missing or cut:
+            where = "in the archive" if missing else "named by the run's state"
             out.update(verified=False, chain_verified=False, anchored=False, changed=[],
-                       problems=["seal 1 is in the archive, but the run has no seal - its seals were deleted"])
+                       problems=[f"seal {max(recorded, 1)} is {where}, but the run has no seal - "
+                                 f"its seals were deleted"])
         else:
             out.update(verified=None, reason="not sealed yet" if state.get("status") else "no run")
         return out
@@ -420,6 +432,9 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
                 anchored.append(True)
     if missing:
         chain_problems.append(f"seal {len(all_seals) + 1} is in the archive, not with the run - it was deleted")
+    elif cut:
+        chain_problems.append(f"seal {recorded} is named by the run's state, not with the run - "
+                              f"its seals were cut back or replaced")
     latest = all_seals[-1]
     out.update(sealed_at=latest["envelope"].get("sealed_at"), seal=latest["seal"],
                chain_verified=not chain_problems, anchored=bool(anchored) and all(anchored))

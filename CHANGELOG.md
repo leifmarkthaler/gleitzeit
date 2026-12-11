@@ -17,6 +17,10 @@ orchestration ecosystem's issue history).
   only checked that a path stays inside the archive), `{` / `:` broke the key
   layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
   archive refuses an id that is not one path segment (audit A02).
+- **Fixed: deleted or cut-back seals were missed without an archive.** A run
+  whose seals were deleted read as "not sealed yet", one cut back to an
+  earlier seal verified - though its state names the seal it had. Verification
+  compares with that too now (audit V03).
 - **Fixed: a crate changed when someone verified the run** - its report carried
   the evidence state as last checked and when; two exports of one settled
   run with one key differed. The crate's report keeps what the seal is
