@@ -137,9 +137,16 @@ async def test_ui_same_origin_changes_pass(ui_session):
 @pytest.mark.ui
 async def test_ui_login_redirect_stays_local(token):
     async with aiohttp.ClientSession() as s:
-        async with s.post(f"{UI_URL}/login", data={"token": token, "next": "//evil.example/x"},
+        # browsers read `/\\` as `//`: never a Location another host can be read from
+        # (adversarial audit, UI - the backslash arrives percent-encoded: a local path)
+        for target in ("//evil.example/x", "/\\evil.example/x", "/\t/evil.example", "https://evil.example"):
+            async with s.post(f"{UI_URL}/login", data={"token": token, "next": target},
+                              headers={"Origin": UI_URL}, allow_redirects=False) as r:
+                location = r.headers["Location"]
+                assert location.startswith("/") and location[1:2] not in ("/", "\\", "\t"), (target, location)
+        async with s.post(f"{UI_URL}/login", data={"token": token, "next": "/runs?x=1"},
                           headers={"Origin": UI_URL}, allow_redirects=False) as r:
-            assert r.headers["Location"] == "/"
+            assert r.headers["Location"] == "/runs?x=1"
 
 
 @pytest.mark.ui

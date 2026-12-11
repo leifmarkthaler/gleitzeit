@@ -17,6 +17,11 @@ orchestration ecosystem's issue history).
   only checked that a path stays inside the archive), `{` / `:` broke the key
   layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
   archive refuses an id that is not one path segment (audit A02).
+- **Fixed: one WebSocket client could cost the others their events.** A
+  client disconnecting during a broadcast aborted it for all others ("set
+  changed size during iteration"); a slow client held every other one and the
+  event listener. Events go to a snapshot of the clients, concurrently, each
+  within 5 s; a client that fails or is too slow is dropped (audit E11).
 - **Fixed: a run resumed while it was being archived lost its live data.** The
   archiver had checked the failed run; a `retry` before it finished archived
   the old state as verified and then deleted the resumed run from Redis. A

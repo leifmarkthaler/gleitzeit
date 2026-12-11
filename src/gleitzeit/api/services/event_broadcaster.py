@@ -120,37 +120,34 @@ class EventBroadcaster:
         except Exception as e:
             logger.error(f"Fatal error in Redis listener: {e}")
 
+    SEND_TIMEOUT = 5.0     # seconds a client may take for one event before it is dropped
+
     async def broadcast_event(self, event: dict):
-        """Broadcast event to subscribed WebSocket clients"""
-        if not self.active_connections:
+        """Broadcast event to subscribed WebSocket clients - to a snapshot of
+        them, concurrently, each within SEND_TIMEOUT: iterating the live set
+        while a client's route removed it raised "set changed size" and the
+        event was lost for every other client; one slow client held all others
+        and the Redis listener (adversarial audit E11)."""
+        targets = []
+        for websocket in list(self.active_connections):
+            filters = self.subscription_filters.get(websocket, set())
+            if filters and not (event.get('workflow_id') in filters or event.get('task_id') in filters):
+                continue
+            targets.append(websocket)
+        if not targets:
             return
 
-        disconnected = set()
-
-        for websocket in self.active_connections:
+        async def send(websocket):
             try:
-                # Check if client has filters
-                filters = self.subscription_filters.get(websocket, set())
+                await asyncio.wait_for(websocket.send_json(event), self.SEND_TIMEOUT)
+                return None
+            except Exception as e:                      # gone, broken or too slow
+                logger.warning(f"Dropping a WebSocket client: {type(e).__name__}: {e}")
+                return websocket
 
-                # If client has filters, check if event matches
-                if filters:
-                    workflow_id = event.get('workflow_id')
-                    task_id = event.get('task_id')
-
-                    # Only send if event matches filter
-                    if not (workflow_id in filters or task_id in filters):
-                        continue
-
-                # Send event to client
-                await websocket.send_json(event)
-
-            except Exception as e:
-                logger.error(f"Error sending event to WebSocket: {e}")
-                disconnected.add(websocket)
-
-        # Clean up disconnected clients
-        for ws in disconnected:
-            await self.remove_client(ws)
+        for gone in await asyncio.gather(*(send(w) for w in targets)):
+            if gone is not None and gone in self.active_connections:
+                await self.remove_client(gone)
 
     async def add_client(self, websocket: WebSocket, filters: Optional[List[str]] = None):
         """Add WebSocket client with optional workflow/task filters"""
