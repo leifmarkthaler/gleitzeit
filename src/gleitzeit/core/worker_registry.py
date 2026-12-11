@@ -172,10 +172,17 @@ def stopped_children() -> List[int]:
     are stopped by a signal - a task that makes no progress until its timeout."""
     try:
         import psutil
-        return sorted(c.pid for c in psutil.Process().children(recursive=True)
-                      if c.status() == psutil.STATUS_STOPPED)
+        children = psutil.Process().children(recursive=True)
     except Exception:
         return []
+    stopped = []
+    for child in children:
+        try:                                   # each on its own: one that ended meanwhile hid all the others
+            if child.status() == psutil.STATUS_STOPPED:
+                stopped.append(child.pid)
+        except Exception:
+            continue
+    return sorted(stopped)
 
 
 async def frozen_workers(redis, live: Optional[List[Dict[str, str]]] = None) -> List[Dict[str, str]]:
