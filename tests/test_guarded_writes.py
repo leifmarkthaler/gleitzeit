@@ -64,7 +64,7 @@ async def test_a_result_never_overwrites_a_completion_or_a_cancel(r):
     stream = sh.get_stream_key("task:completed", WF).encode()
     for before in ("completed", "cancelled"):
         await r.hset(tkey(before), mapping={b"status": before.encode(), b"result": b"first"})
-        written = await r.eval(_COMPLETE, 2, tkey(before), stream, 2, b"status", b"completed",
+        written = await r.eval(_COMPLETE, 2, tkey(before), stream, b"", 2, b"status", b"completed",
                                b"result", b"second", b"task_id", before.encode())
         assert written == 0 and await r.hget(tkey(before), b"result") == b"first"
     assert await r.xlen(stream) == 0                              # announced nothing
@@ -317,3 +317,44 @@ async def test_a_redelivered_failure_does_not_use_up_a_retry(r):
     assert await r.hget(tkey("t"), b"retry_count") == b"1" and await status(r, "t") == "running"
     await RetryWorker._schedule_retry(worker, "t", WF, 0.0, 2, "boom again", message_id="2-0")  # its own failure
     assert await r.hget(tkey("t"), b"retry_count") == b"2"
+
+
+# --------------------------------------------------------------------------- adversarial audit E01-E03
+
+async def complete_attempt(r, task_id, execution_id):
+    fields = {b"status": b"completed", b"result": b"1"}
+    return await r.eval(_COMPLETE, 2, tkey(task_id), sh.get_stream_key("task:completed", WF).encode(),
+                        execution_id.encode(), len(fields), *[x for kv in fields.items() for x in kv],
+                        b"task_id", task_id.encode())
+
+
+async def test_a_result_of_an_attempt_handed_on_is_not_accepted(r):
+    """E03: a worker frozen until its attempt was handed on, whose handler had
+    finished meanwhile, completed the task with its stale result - the stop
+    check runs only while a handler is still running."""
+    await r.hset(tkey("t"), mapping={b"status": b"running", b"execution_id": b"new"})
+    assert await complete_attempt(r, "t", "old") == -1                  # given away: nothing written
+    assert await status(r, "t") == "running" and await r.hget(tkey("t"), b"result") is None
+    await r.hset(tkey("u"), mapping={b"status": b"running", b"execution_id": b"e", b"lost_execution_id": b"e"})
+    assert await complete_attempt(r, "u", "e") == -1                    # declared lost: its retry decides
+    await r.hset(tkey("v"), mapping={b"status": b"running", b"execution_id": b"e"})
+    assert await complete_attempt(r, "v", "e") == 1 and await status(r, "v") == "completed"
+
+
+async def test_one_failed_attempt_uses_one_retry_and_a_stale_one_none(r):
+    """E01: the reconciliation's lost report and the worker's own failure of the
+    same attempt are two messages - two retries were used. E02: a failure of
+    an attempt from before retry_workflow (the task pending again) scheduled a
+    second run next to the one the resume started."""
+    from gleitzeit.workers.retry_worker import RetryWorker
+    worker = SimpleNamespace(redis=r)
+    await r.hset(tkey("t"), mapping={b"status": b"running", b"retry_count": b"0", b"execution_id": b"a1"})
+    await RetryWorker._schedule_retry(worker, "t", WF, 0.0, 1, "lost", message_id="1-0", execution_id="a1")
+    await r.hset(tkey("t"), b"status", b"running")              # (the timer not fired yet in reality)
+    await r.delete(sh.get_timer_key("metadata", WF, "t").encode())
+    await RetryWorker._schedule_retry(worker, "t", WF, 0.0, 2, "boom", message_id="2-0", execution_id="a1")
+    assert await r.hget(tkey("t"), b"retry_count") == b"1"      # one attempt, one retry
+
+    await r.hset(tkey("p"), mapping={b"status": b"pending", b"retry_count": b"0", b"execution_id": b"old"})
+    await RetryWorker._schedule_retry(worker, "p", WF, 0.0, 1, "stale", message_id="3-0", execution_id="old")
+    assert await status(r, "p") == "pending" and await r.hget(tkey("p"), b"retry_count") == b"0"

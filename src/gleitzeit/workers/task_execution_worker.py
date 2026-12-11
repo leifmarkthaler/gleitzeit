@@ -23,7 +23,8 @@ from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core import json_answer
 from ..core import handler_defaults
 from ..core import files as run_files
-from ..core.task_record import discard_attempt, finish_attempt, get_attempts, note_attempt, start_attempt
+from ..core.task_record import (CURRENT_EXECUTION, discard_attempt, finish_attempt, get_attempts,
+                                note_attempt, start_attempt)
 from ..core.timers import schedule_timer
 from ..core.workflow_state import is_workflow_finished
 # Retry is now handled by RetryWorker - no local retry imports needed
@@ -40,11 +41,21 @@ logger = logging.getLogger(__name__)
 _COMPLETE = """
 local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' or status == 'cancelled' then return 0 end
-local n = tonumber(ARGV[1])
-redis.call('HSET', KEYS[1], unpack(ARGV, 2, 1 + 2 * n))
-redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2 + 2 * n))
+if ARGV[1] ~= '' then
+  local current = redis.call('HGET', KEYS[1], 'execution_id')
+  if (current and current ~= ARGV[1]) or redis.call('HGET', KEYS[1], 'lost_execution_id') == ARGV[1] then
+    return -1
+  end
+end
+local n = tonumber(ARGV[2])
+redis.call('HSET', KEYS[1], unpack(ARGV, 3, 2 + 2 * n))
+redis.call('XADD', KEYS[2], '*', unpack(ARGV, 3 + 2 * n))
 return 1
 """
+# ARGV[1]: the attempt that completed ("" unknown) - a result of an attempt that
+# was handed on (declared lost, or started again elsewhere) is not accepted: a
+# worker frozen past its heartbeat whose handler had finished meanwhile
+# completed the task with it (adversarial audit E03). -1: given away.
 
 # KEYS: the task's state hash. ARGV: field/value pairs. Marks the task running -
 # unless it completed or was cancelled since it was checked: between that check
@@ -919,7 +930,14 @@ class TaskExecutionWorker(BaseWorker):
             _COMPLETE, 2,
             default_sharding.get_task_key(task_id, workflow_id).encode(),
             default_sharding.get_stream_key("task:completed", workflow_id).encode(),
+            (CURRENT_EXECUTION.get() or "").encode(),
             len(fields), *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv])
+        if written == -1:
+            logger.warning(f"Task {task_id}: attempt {CURRENT_EXECUTION.get()} was handed on before its result "
+                           f"arrived - not accepted; the task's current attempt decides")
+            await discard_attempt(self.redis, workflow_id, task_id,
+                                  "completed after it was handed on (lost or started again elsewhere) - not counted")
+            return
         if not written:
             logger.warning(f"Task {task_id} completed a second time, or after it was cancelled - "
                            f"its first outcome stands")
@@ -1188,6 +1206,9 @@ class TaskExecutionWorker(BaseWorker):
                 b"error_type": error_type.encode(),
                 b"worker_id": self.config.worker_id.encode(),
                 b"timestamp": datetime.utcnow().isoformat().encode(),
+                # which attempt failed: one retry per attempt, and none for an
+                # attempt that is not the task's current one (audit E01, E02)
+                b"execution_id": (CURRENT_EXECUTION.get() or "").encode(),
                 # The exact task message, so a retry runs with the same inputs
                 **({b"task": task_payload.encode() if isinstance(task_payload, str) else task_payload}
                    if task_payload else {})

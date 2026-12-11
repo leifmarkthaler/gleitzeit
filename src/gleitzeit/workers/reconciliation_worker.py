@@ -468,6 +468,7 @@ class WorkflowReconciliationWorker(BaseWorker):
                 b"task_id": task_id.encode(),
                 b"error": error.encode(),
                 b"error_type": b"TaskLost",
+                b"execution_id": execution_id or b"",          # the attempt: one retry for it (E01)
                 b"task": json.dumps(payload).encode(),
                 b"worker_id": self.config.worker_id.encode(),
                 b"timestamp": now.isoformat().encode(),

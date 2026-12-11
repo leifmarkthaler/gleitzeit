@@ -32,7 +32,12 @@ logger = logging.getLogger(__name__)
 # field/value pairs, then the timer's field/value pairs. 1: scheduled; 0: the
 # task completed meanwhile; -1: a retry is scheduled already, or this failure
 # message scheduled one before (redelivered after its retry started: it counted
-# one attempt more - audit 0.5.6, E8).
+# one attempt more - audit 0.5.6, E8). ARGV[5]: the attempt that failed ("" if
+# the message does not say): the message counts once per attempt (the
+# reconciliation's lost report and the worker's own failure of one attempt used
+# two retries - adversarial audit E01), and -2 for an attempt that is not the
+# task's current one or a task pending again after retry_workflow (a second run
+# was scheduled next to the resume's - E02).
 # A task failed for good - unless it completed or was cancelled meanwhile (it
 # ran twice: a redelivery, a lost-task retry, and the other run finished). The
 # status check, the mark, tasks:failed and task:permanently_failed in one step:
@@ -56,10 +61,14 @@ local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' then return 0 end
 if status == 'scheduled' and redis.call('HGET', KEYS[1], 'timer_type') == 'retry'
    and redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+if ARGV[5] ~= '' then
+  if redis.call('HGET', KEYS[1], 'execution_id') ~= ARGV[5] then return -2 end
+  if status == 'pending' or status == 'queued' then return -2 end
+end
 if ARGV[4] ~= '' and redis.call('SADD', KEYS[5], ARGV[4]) == 0 then return -1 end
 local n = tonumber(ARGV[3])
-redis.call('HSET', KEYS[1], unpack(ARGV, 5, 4 + 2 * n))
-redis.call('HSET', KEYS[2], unpack(ARGV, 5 + 2 * n))
+redis.call('HSET', KEYS[1], unpack(ARGV, 6, 5 + 2 * n))
+redis.call('HSET', KEYS[2], unpack(ARGV, 6 + 2 * n))
 redis.call('ZADD', KEYS[3], tonumber(ARGV[2]), KEYS[2])
 redis.call('SADD', KEYS[4], ARGV[1])
 return 1
@@ -217,6 +226,14 @@ class RetryWorker(BaseWorker):
             if task_data.get(b"status") == b"completed":
                 logger.info(f"Not retrying {task_id}: it completed meanwhile")
                 return True
+            # a failure of an attempt that is not the task's current one (started
+            # again, or pending again after retry_workflow): over - neither a retry
+            # nor a permanent failure (adversarial audit E02)
+            failed_attempt = data.get('execution_id') or ""
+            if failed_attempt and (task_data.get(b"execution_id", b"").decode() != failed_attempt
+                                   or task_data.get(b"status") in (b"pending", b"queued")):
+                logger.info(f"Not retrying {task_id}: the failure is of an earlier attempt ({failed_attempt})")
+                return True
 
             # The task's own `retry:` settings from the workflow definition
             task_def = await run_graph.task(self.redis, workflow_id, task_id)
@@ -257,7 +274,8 @@ class RetryWorker(BaseWorker):
                     current_attempt + 1,
                     error_msg,
                     task_payload=data.get('task'),
-                    message_id=message_id
+                    message_id=message_id,
+                    execution_id=data.get('execution_id') or None
                 )
 
             else:
@@ -292,7 +310,8 @@ class RetryWorker(BaseWorker):
         next_attempt: int,
         error_msg: str,
         task_payload: Optional[str] = None,
-        message_id: Optional[str] = None
+        message_id: Optional[str] = None,
+        execution_id: Optional[str] = None
     ) -> None:
         """Schedule a task retry via a retry timer.
 
@@ -333,11 +352,14 @@ class RetryWorker(BaseWorker):
             default_sharding.get_timer_key("pending", workflow_id).encode(),
             default_sharding.get_workflow_key(RETRY_SEEN, workflow_id).encode(),
             task_id.encode(), str(wake_time).encode(), len(task_fields),
-            f"{task_id}:{_text(message_id)}".encode() if message_id else b"",
+            (f"{task_id}:attempt:{execution_id}" if execution_id
+             else f"{task_id}:{_text(message_id)}" if message_id else "").encode(),
+            (execution_id or "").encode(),
             *[x for kv in task_fields.items() for x in kv], *[x for kv in timer.items() for x in kv])
         if scheduled != 1:
-            logger.info(f"Retry of {task_id} not scheduled: "
-                        f"{'it completed meanwhile' if scheduled == 0 else 'already scheduled'}")
+            logger.info(f"Retry of {task_id} not scheduled: " + {
+                0: "it completed meanwhile", -1: "already scheduled for this failure",
+                -2: "the failure is of an earlier attempt (the task was retried or resumed)"}.get(scheduled, "?"))
             return
 
         # Emit retry scheduled event

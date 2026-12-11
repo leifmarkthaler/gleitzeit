@@ -17,6 +17,15 @@ orchestration ecosystem's issue history).
   only checked that a path stays inside the archive), `{` / `:` broke the key
   layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
   archive refuses an id that is not one path segment (audit A02).
+- **Fixed: results and failures are tied to their attempt.** A worker frozen
+  until its attempt was handed on, whose task had finished meanwhile,
+  completed the task with that stale result (the stop on resume only caught a
+  task still running). A lost-attempt report and the worker's own failure of
+  the same attempt used two retries. A failure of an attempt from before
+  `retry_workflow` scheduled a second run next to the resume's. The completion
+  and the retry decision now compare the attempt (`execution_id`): a result of
+  an attempt handed on is discarded (recorded as such), one failure per
+  attempt counts, a failure of an earlier attempt is over (audit E01-E03).
 - **Fixed: a cancel or timeout could wait forever.** A process a task started
   that left the process group (`setsid`) and kept its output open made the
   worker wait for it without end - past the task's timeout. Its output is
