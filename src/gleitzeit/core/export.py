@@ -118,6 +118,73 @@ class _Names:
     def _hmac(self, d: str) -> str:
         return "hmac-sha256:" + hmac.new(self.key, d.encode(), hashlib.sha256).hexdigest()
 
+    # ---- run ids and evidence (audit 0.5.6, X5, X6) - keyed in `metadata` and
+    # `redacted`, as they are in `full`
+
+    @property
+    def pseudonymous(self) -> bool:
+        return self.profile != "full"
+
+    def run(self, run_id: Optional[str]) -> Optional[str]:
+        """A run's id: a user-chosen one (`patient-4711-ct`) appeared in the
+        clear. The same run gets the same pseudonym wherever it is referred to -
+        also from another run - under the same key."""
+        if not run_id or not self.pseudonymous:
+            return run_id
+        mac = hmac.new(self.key, f"run_id:{run_id}".encode(), hashlib.sha256).digest()
+        return "run-" + base64.b32encode(mac[:10]).decode().lower()
+
+    def evidence(self, kind: str, value: Optional[str]) -> Optional[str]:
+        """A seal or evidence root: in `metadata` / `redacted` keyed, separated by
+        kind - plain, the root over plain value digests let anyone test guesses
+        of a low-entropy result (yes/no) offline. A pseudonym is not a root: it
+        shows correspondence to whoever holds the key and the seal, it verifies
+        nothing by itself."""
+        if value is None or not self.pseudonymous:
+            return value
+        return "hmac-sha256:" + hmac.new(self.key, f"{kind}:{value}".encode(), hashlib.sha256).hexdigest()
+
+    def know_runs(self, ids) -> None:
+        """Run ids the export may mention (the run, its original, its replays,
+        the runs it reused results from) - scrub() replaces them anywhere."""
+        known = getattr(self, "_runs", set())
+        known.update(i for i in ids if i)
+        self._runs = known
+        self._pattern = None
+
+    def scrub(self, value: Any) -> Any:
+        """Every known run id in keys and texts at any depth -> its pseudonym
+        (README, reports, error texts, identifiers built from it). Whole ids
+        only: not inside a longer word."""
+        if not self.pseudonymous or not getattr(self, "_runs", None):
+            return value
+        if self._pattern is None:
+            alternatives = "|".join(re.escape(i) for i in sorted(self._runs, key=len, reverse=True))
+            self._pattern = re.compile(rf"(?<![A-Za-z0-9_-])(?:{alternatives})(?![A-Za-z0-9_-])")
+        sub = lambda text: self._pattern.sub(lambda m: self.run(m.group(0)), text)
+        if isinstance(value, str):
+            return sub(value)
+        if isinstance(value, dict):
+            return {(sub(k) if isinstance(k, str) else k): self.scrub(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [self.scrub(v) for v in value]
+        return value
+
+
+def run_ids_of(manifest: Dict[str, Any]) -> List[str]:
+    """The run ids a run's records mention: itself, the run it replays, its
+    replays, the runs results were reused from (or via)."""
+    state = manifest.get("state") or {}
+    lineage = manifest.get("lineage") or {}
+    ids = [manifest.get("workflow_id"), state.get("replay_of"), lineage.get("replay_of")]
+    ids += list(lineage.get("replays") or [])
+    for entry in manifest.get("tasks") or []:
+        st = entry.get("state") or {}
+        for field in ("reused_from", "reused_via"):
+            if st.get(field):
+                ids.append(str(st[field]).partition("/")[0])
+    return sorted({i for i in ids if i})
+
 
 def _local(text: str) -> str:
     """A safe identifier local part: letters, digits, '-' and '.' only."""
@@ -172,11 +239,14 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
     from .redaction import Redactor
     red = Redactor(rules) if rules is not None else None
     names = _Names(profile, key or secrets.token_bytes(32), red)
+    names.know_runs(run_ids_of(manifest))
     full = profile in ("full", "redacted")
     wf = manifest["workflow_id"]
+    rid = names.run(wf)                       # the run's id as exported (keyed outside `full`: X6)
     state = manifest.get("state") or {}
     g = Graph()
-    run = f"run:{_local(wf)}"
+    g.names = names
+    run = f"run:{_local(rid)}"
     g.redaction = f"{run}.redaction" if red else None     # the activity that generated what was changed
     g.redactor = red
     view = ManifestRedis(manifest, blobs=reader)
@@ -198,7 +268,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
     for i, address in enumerate(chain):
         commit = objects.get(address) or {}
         cause = commit.get("cause") or {}
-        ent = g.node("entity", _content_id("run", f"{wf}.version-{i}"),
+        ent = g.node("entity", _content_id("run", f"{rid}.version-{i}"),
                      **{"prov:type": "prov:Plan" if i == 0 else "gz:GraphVersion", "gz:commit": names.hidden(address),
                         "gz:version": i, "gz:cause": cause.get("kind"), "gz:time": commit.get("time")})
         if previous:
@@ -209,13 +279,13 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                             **{"gz:checked": False})          # a name the caller gave (no identities yet)
             g.rel("wasAttributedTo", **{"prov:entity": ent, "prov:agent": author})
         previous = ent
-    plan = _content_id("run", f"{wf}.version-0") if chain else None
+    plan = _content_id("run", f"{rid}.version-0") if chain else None
     g.rel("wasAssociatedWith", **{"prov:activity": run, "prov:agent": engine, "prov:plan": plan})
     if state.get("replay_of"):
-        original = f"run:{_local(state['replay_of'])}"
+        original = f"run:{_local(names.run(state['replay_of']))}"
         g.node("activity", original, **{"prov:type": "gz:Run"})
         g.rel("wasInformedBy", **{"prov:informed": run, "prov:informant": original})
-        g.node("activity", run, **{"gz:replayOf": state["replay_of"],
+        g.node("activity", run, **{"gz:replayOf": names.run(state["replay_of"]),
                                    "gz:fromVersion": int(state["replay_from_version"]) if state.get(
                                        "replay_from_version") else None})
 
@@ -228,7 +298,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
         st = entry.get("state") or {}
         tkey = key_of[task_id]
         attempts = entry.get("attempts") or []
-        base = f"run:{_local(wf)}.task-{_local(task_id)}"
+        base = f"run:{_local(rid)}.task-{_local(task_id)}"
         status = st.get("status") or "pending"
         if st.get("reused_from"):                             # a replay: the original's result itself
             orig_run, _, orig_task = st["reused_from"].partition("/")
@@ -239,11 +309,12 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                     if e["task_id"] == orig_task:
                         done = [a for a in e.get("attempts") or [] if a.get("status") == "completed"]
                         orig_attempt = done[-1]["attempt"] if done else None
-            oa = f"run:{_local(orig_run)}.task-{_local(orig_task)}" + (f".attempt-{orig_attempt}" if orig_attempt else "")
+            oa = f"run:{_local(names.run(orig_run))}.task-{_local(orig_task)}" + (
+                f".attempt-{orig_attempt}" if orig_attempt else "")
             res = g.node("entity", f"{oa}.result", **{"prov:type": "gz:Result", "gz:task": names.task(tkey),
-                                                      "gz:reusedBy": wf,
+                                                      "gz:reusedBy": rid,
                                                       "gz:attempt": orig_attempt if orig_attempt else "gz:unknown"})
-            g.node("activity", oa, **{"prov:type": "gz:Attempt", "gz:run": orig_run})
+            g.node("activity", oa, **{"prov:type": "gz:Attempt", "gz:run": names.run(orig_run)})
             g.rel("wasGeneratedBy", **{"prov:entity": res, "prov:activity": oa})
             if "result" in st:
                 _content(g, names, res, st.get("result"), full)
@@ -347,8 +418,16 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                 g.rel("wasDerivedFrom", **{"prov:generatedEntity": rr, "prov:usedEntity": result_of[k]})
     for obj in manifest.get("seals") or []:
         env = obj.get("envelope") or {}
+        if names.pseudonymous:
+            # keyed and named as such (X5): not a root anyone can verify - it shows
+            # correspondence to whoever holds the export key and the seal
+            evidence_fields = {"gz:sealPseudonym": names.evidence("seal", obj.get("seal")),
+                               "gz:evidenceRootPseudonym": names.evidence("evidence_root", env.get("evidence_root")),
+                               "gz:pseudonymised": True}
+        else:
+            evidence_fields = {"gz:seal": obj.get("seal"), "gz:evidenceRoot": env.get("evidence_root")}
         g.node("entity", f"{run}.seal-{env.get('version')}", **{
-            "prov:type": "gz:EvidenceSeal", "gz:seal": obj.get("seal"), "gz:evidenceRoot": env.get("evidence_root"),
+            "prov:type": "gz:EvidenceSeal", **evidence_fields,
             "gz:graphHead": names.hidden(env.get("graph_head")), "gz:sealedAt": env.get("sealed_at"),
             "gz:retrospective": env.get("retrospective", False), "gz:sealSchema": env.get("seal_schema"),
             "gz:canonicalization": env.get("canonicalization"), "gz:merkle": env.get("merkle")})
@@ -479,7 +558,7 @@ async def export_run(redis, workflow_id: str, profile: str = "metadata",
             except Exception:
                 originals[origin] = {}
     g, _ = await prov_graph(manifest, profile, key, reader=live, originals=originals, rules=rules)
-    return to_prov_json(g)
+    return g.names.scrub(to_prov_json(g))          # run ids anywhere else (texts, errors): X6
 
 
 async def _in_redis(redis, workflow_id: str) -> bool:

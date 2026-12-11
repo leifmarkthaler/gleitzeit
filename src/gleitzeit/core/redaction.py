@@ -15,10 +15,12 @@ Rules (a YAML or JSON object):
     keep_binary_files: ["*.png"]                             # see below
 
 A field rule matches a key by its name or its dotted path (`a.b.c`, list
-positions left out), with `*` and `?` as in file globs. Patterns are regular
-expressions; they also apply to task, file, run, worker and author names -
-not to keys of a value. A text file (UTF-8) gets the patterns - and, if it is
-JSON, the field rules. A **binary file is withheld** unless `keep_binary_files`
+positions left out), with `*` and `?` as in file globs, case-insensitively;
+also inside JSON written as text (a model's answer). Patterns are regular
+expressions; they apply to every text and number (as its text), to task,
+file, run, worker and author names and to error texts - not to keys of a
+value. A text file (UTF-8) gets the patterns - and the field rules if it is
+JSON, JSON Lines (`.jsonl`) or a CSV with a header (columns by name). A **binary file is withheld** unless `keep_binary_files`
 names it: what the rules cannot read is not shipped.
 
 Redaction does not pretend to be the original: a changed value or file
@@ -85,7 +87,23 @@ class Rules:
 
 
 def _matches(rules: List[str], key: str, path: str) -> bool:
-    return any(fnmatch.fnmatchcase(key, r) or fnmatch.fnmatchcase(path, r) for r in rules)
+    """Case-insensitive: `patient_id` matches `Patient_ID` and `PATIENT_ID` - a
+    case-sensitive rule missed them (audit 0.5.6, X4)."""
+    key, path = key.lower(), path.lower()
+    return any(fnmatch.fnmatchcase(key, r.lower()) or fnmatch.fnmatchcase(path, r.lower()) for r in rules)
+
+
+def _embedded_json(s: str) -> Any:
+    """A JSON object or list written as text (a model's `response`, a stored
+    payload) - None if the text is not one."""
+    t = s.strip()
+    if len(t) < 2 or t[0] not in "{[" or t[-1] not in "}]":
+        return None
+    try:
+        value = json.loads(t)
+    except ValueError:
+        return None
+    return value if isinstance(value, (dict, list)) else None
 
 
 class Redactor:
@@ -128,8 +146,47 @@ class Redactor:
         if isinstance(v, list):
             return [self._walk(x, path) for x in v]
         if isinstance(v, str):
+            # JSON inside a text gets the field rules too (X4): a model's answer
+            # `{"patient_id": ...}` was matched by patterns only
+            inner = _embedded_json(v) if (self.rules.fields or self.rules.remove_fields) else None
+            if inner is not None:
+                walked = self._walk(inner, path)
+                if walked != inner:
+                    return json.dumps(walked, ensure_ascii=False)
             return self.text(v, count=False)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and self.rules.patterns:
+            # a number gets the patterns as its text (X4): 1234567890 passed `\b\d{10}\b`
+            shown = self.text(str(v), count=False)
+            return v if shown == str(v) else shown
         return v
+
+    def _csv(self, text: str) -> str:
+        """A CSV with a header: a column named by `remove_fields` left out, one
+        named by `fields` replaced; every cell gets the patterns."""
+        import csv
+        import io
+        try:
+            rows = list(csv.reader(io.StringIO(text)))
+        except csv.Error:
+            return self.text(text, count=False)
+        if not rows:
+            return text
+        header = rows[0]
+        drop = {i for i, h in enumerate(header) if _matches(self.rules.remove_fields, h, h)}
+        hide = {i for i, h in enumerate(header) if _matches(self.rules.fields, h, h)}
+        out = io.StringIO()
+        writer = csv.writer(out, lineterminator="\n")
+        for n, row in enumerate(rows):
+            cells = []
+            for i, cell in enumerate(row):
+                if i in drop:
+                    continue
+                cells.append(cell if n == 0 else (self.rules.replacement if i in hide
+                                                  else self.text(cell, count=False)))
+            writer.writerow(cells)
+        result = out.getvalue()
+        return text if result.rstrip("\n") == text.rstrip("\n").replace("\r\n", "\n") and not (drop or hide) \
+            else result
 
     def file(self, name: str, content: Optional[bytes], sha256: Optional[str]) -> Tuple[Optional[bytes], str]:
         """(the content as exported or None, `kept` | `redacted` | `withheld`)."""
@@ -157,7 +214,18 @@ class Redactor:
                 return content, "kept"
             return None, "withheld"                      # cannot be read - not shipped
         out = text
-        if name.lower().endswith(".json"):
+        if name.lower().endswith(".jsonl"):                 # one JSON value per line (X4)
+            lines = []
+            for line in text.split("\n"):
+                try:
+                    lines.append(json.dumps(self._walk(json.loads(line), []), ensure_ascii=False)
+                                 if line.strip() else line)
+                except ValueError:
+                    lines.append(self.text(line, count=False))
+            out = "\n".join(lines)
+        elif name.lower().endswith(".csv"):                # columns by their header (X4)
+            out = self._csv(text)
+        elif name.lower().endswith(".json"):
             try:
                 value = self._walk(json.loads(text), [])
                 out = json.dumps(value, ensure_ascii=False, indent=1)

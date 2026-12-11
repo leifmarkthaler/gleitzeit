@@ -119,7 +119,8 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
     recorded_id = export._content_id("value", recorded)
     assert any(a["prov:generatedEntity"] == eid and a["prov:usedEntity"] == recorded_id
                for a in doc["wasDerivedFrom"].values())
-    redaction = f"run:{wf}.redaction"
+    redaction = f"run:{export._Names('redacted', KEY).run(wf)}.redaction"   # the run id keyed (X6)
+    assert wf not in text
     assert any(a["prov:entity"] == eid and a["prov:activity"] == redaction for a in doc["wasGeneratedBy"].values())
     assert doc["activity"][redaction]["gz:rulesDigest"] == Rules(RULES).digest
     assert any(a["prov:generalEntity"] == recorded_id for a in doc["specializationOf"].values())  # the truth
@@ -196,3 +197,22 @@ def test_the_crate_report_keeps_the_rules_promise(tmp_path):
     assert report["definition"]["address"].startswith("hmac-sha256:")
     assert "[REDACTED]" in report["result"]["preview"] and report["result"]["size"] > 64 * 1024
     assert report["definition"]["as_submitted"]["tasks"][0]["params"]["inputs"]["patient_id"] == "[REDACTED]"
+
+
+def test_field_rules_are_hard_to_miss():
+    """X4: field rules were case-sensitive, did not reach JSON written as text
+    (a model's answer), JSON Lines or CSV files; numbers bypassed patterns."""
+    from gleitzeit.core.redaction import Redactor
+    red = Redactor(Rules({"fields": ["patient_id"], "remove_fields": ["notes"], "patterns": [r"\b\d{10}\b"]}))
+    out, changed = red.value({"Patient_ID": 7, "PATIENT_ID": 8, "phone": 1234567890, "flag": True,
+                              "response": '{"patient_id": "P-1", "Notes": "x", "ok": 1}', "plain": "{not json"})
+    assert changed and out["Patient_ID"] == out["PATIENT_ID"] == "[REDACTED]"
+    assert out["phone"] == "[REDACTED]" and out["flag"] is True and out["plain"] == "{not json"
+    assert json.loads(out["response"]) == {"patient_id": "[REDACTED]", "ok": 1}
+    jsonl, how = red.file("rows.jsonl", b'{"Patient_ID": 1, "a": 2}\n{"a": 3}\n', "sha256:1")
+    assert how == "redacted" and [json.loads(l) for l in jsonl.decode().splitlines()] == [
+        {"Patient_ID": "[REDACTED]", "a": 2}, {"a": 3}]
+    csv_out, how = red.file("t.csv", b"patient_id,notes,score\nP-1,private,3\n", "sha256:2")
+    assert how == "redacted" and csv_out.decode() == "patient_id,score\n[REDACTED],3\n"
+    same, how = red.file("u.csv", b"a,b\n1,2\n", "sha256:3")
+    assert how == "kept" and same == b"a,b\n1,2\n"

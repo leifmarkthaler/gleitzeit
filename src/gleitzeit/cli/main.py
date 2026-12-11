@@ -708,8 +708,18 @@ def export_cmd(workflow_id, fmt, profile, key_file, license_, out, do_validate, 
         data = asyncio.run(act())
     except Exception as e:
         raise click.ClickException(str(getattr(e, "message", "") or e).removeprefix("Client error: "))
-    if fmt == "ro-crate" and not out:
-        out = f"{workflow_id}.{profile}.crate.zip"           # a zip does not go to a terminal
+    if fmt == "ro-crate" and not out:                        # a zip does not go to a terminal
+        shown = workflow_id
+        if profile != "full":                                # the run's id as the crate names it (keyed)
+            import io
+            import zipfile
+            try:
+                meta = json.loads(zipfile.ZipFile(io.BytesIO(data)).read("ro-crate-metadata.json"))
+                root = next(e for e in meta["@graph"] if e.get("@id") == "./")
+                shown = root["identifier"].rsplit(":", 1)[-1]
+            except Exception:
+                shown = "run"
+        out = f"{shown}.{profile}.crate.zip"
     code = 0
     if do_validate:                                          # the exported document - after its profile
         if fmt == "ro-crate":

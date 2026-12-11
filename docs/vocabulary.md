@@ -65,8 +65,11 @@ A term here keeps its meaning; a new meaning gets a new term.
 
 | Term | Meaning |
 |---|---|
-| `gz:seal` | the seal's hash |
-| `gz:evidenceRoot` | the Merkle root of the run's records |
+| `gz:seal` | the seal's hash (`full` only) |
+| `gz:evidenceRoot` | the Merkle root of the run's records (`full` only) |
+| `gz:sealPseudonym` | `metadata`, `redacted`: the seal keyed with the export key - shows correspondence to whoever holds the key and the seal; not verifiable by itself |
+| `gz:evidenceRootPseudonym` | `metadata`, `redacted`: the evidence root keyed with the export key - not a root to verify against |
+| `gz:pseudonymised` | `true`: the seal's values are keyed pseudonyms, not the seal |
 | `gz:graphHead` | the history's head the seal is bound to (keyed unless `full`) |
 | `gz:sealedAt` | when the run was sealed |
 | `gz:retrospective` | `true`: sealed after the fact (unchanged since then, not since the run ended) |

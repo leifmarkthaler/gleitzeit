@@ -67,6 +67,20 @@
   `_input_dir` / `_input_files` were trusted (container mode would mount the
   folder, an HTTP task upload the path); they are dropped before a task runs
   (audit S7 - blocked by the loader's parameter check before, now in depth).
+- **Security: run ids and the seal are keyed in `metadata` and `redacted`
+  exports.** A run id you chose (`patient-4711-ct`) appeared in the clear -
+  in identifiers, replay relations, the crate's name, README and reports, the
+  download's file name; it is replaced by a keyed pseudonym (the export key),
+  the same wherever the run is named under one key (audit X6). The seal and
+  evidence root were exported plain - for a low-entropy result (yes/no) an
+  offline oracle; they are HMACs under the export key now
+  (`gz:sealPseudonym`, `gz:evidenceRootPseudonym`), marked as pseudonyms, not
+  roots to verify against (audit X5). `full` is unchanged. The docs now say
+  plainly that a pseudonymous export is not an anonymous one.
+- **Fixed: field rules of the `redacted` profile were easy to miss** - they
+  were case-sensitive (`patient_id` missed `Patient_ID`), did not reach JSON
+  written as text (a model's answer), JSON Lines or CSV files; numbers
+  bypassed patterns. All covered now (audit X4).
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 

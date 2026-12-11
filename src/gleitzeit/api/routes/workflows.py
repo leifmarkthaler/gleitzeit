@@ -484,13 +484,17 @@ async def _export(redis, workflow_id: str, fmt: str, profile: str, key: Optional
                             detail=f"format must be one of {', '.join(list(export.FORMATS) + ['ro-crate'])}")
     if profile == "redacted" and redaction is None:
         raise HTTPException(status_code=422, detail="the redacted profile needs rules: POST with `redaction`")
+    import secrets
+    key = key or secrets.token_bytes(32)          # one key for the document and its file name
+    # the download's name: the run id keyed outside `full`, like inside (audit 0.5.6, X6)
+    shown = export._Names(profile, key).run(workflow_id) if profile in export.PROFILES else workflow_id
     try:
         rules = Rules(redaction) if redaction is not None else None
         if fmt == "ro-crate":
             from ...core.crate import crate_bytes
             body = await crate_bytes(redis, workflow_id, profile, key, license=license, rules=rules)
             return Response(content=body, media_type="application/zip", headers={
-                "Content-Disposition": f'attachment; filename="{workflow_id}.{profile}.crate.zip"'})
+                "Content-Disposition": f'attachment; filename="{shown}.{profile}.crate.zip"'})
         doc = await export.export_run(redis, workflow_id, profile, key, rules)
         body = export.serialize(doc, fmt)
     except LookupError as e:
@@ -501,7 +505,7 @@ async def _export(redis, workflow_id: str, fmt: str, profile: str, key: Optional
         raise HTTPException(status_code=501, detail=str(e))
     _, _, media, ending = export.FORMATS[fmt]
     return Response(content=body, media_type=media, headers={
-        "Content-Disposition": f'attachment; filename="{workflow_id}.{profile}.{ending}"'})
+        "Content-Disposition": f'attachment; filename="{shown}.{profile}.{ending}"'})
 
 
 @router.get("/{workflow_id}/export")

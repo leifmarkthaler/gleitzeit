@@ -245,3 +245,82 @@ def test_a_run_as_a_provenance_run_crate(tmp_path):
     entities = {e["@id"]: e for e in crate["@graph"]}
     assert entities[path]["@type"] == "File" and {"@id": path} in [
         e.get("object") for e in crate["@graph"] if e.get("@type") == "CreateAction"]
+
+
+# --------------------------------------------------------------------------- audit 0.5.6, X5 / X6
+
+def test_identifying_run_ids_and_the_seal_are_keyed_outside_full():
+    """A user-chosen run id (`patient-...-ct`) appeared in the clear in
+    `metadata` and `redacted` exports (X6); the seal and evidence root were
+    exported plain - for a low-entropy result an offline oracle (X5). Both are
+    keyed with the export key now; `full` is unchanged."""
+    import base64
+    import io
+    import uuid
+    import zipfile
+    from gleitzeit.core import evidence
+    from gleitzeit.core.archive import build_manifest
+    from gleitzeit.core.redaction import Rules
+    secret_id = f"patient-{uuid.uuid4().hex[:8]}-ct"
+    other_key = b"another key, also 32 bytes long!"
+    rules = {"fields": ["nothing_here"]}
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            await c.submit_workflow({"name": "triage", "tasks": [py("urgent", "result = 'yes'")]},
+                                    workflow_id=secret_id)
+            assert (await finish(c, secret_id))[0] == "completed"
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                for _ in range(40):                                   # sealed in the background
+                    if (await build_manifest(r, secret_id, events=False)).get("seals"):
+                        break
+                    await asyncio.sleep(0.25)
+                manifest = await build_manifest(r, secret_id, events=False)
+            finally:
+                await r.aclose()
+            replay = await c.replay_workflow(secret_id)
+            assert (await finish(c, replay["workflow_id"]))[0] == "completed"
+            out = {}
+            for profile, extra in (("metadata", {}), ("redacted", {"redaction": rules}), ("full", {})):
+                out[profile] = json.loads(await c.export_run(secret_id, profile=profile, key=KEY, **extra))
+                out[profile + "-crate"] = await c.export_run(secret_id, format="ro-crate", profile=profile,
+                                                             key=KEY, **extra)
+            out["other-key"] = json.loads(await c.export_run(secret_id, profile="metadata", key=other_key))
+            out["again"] = json.loads(await c.export_run(secret_id, profile="metadata", key=KEY))
+            out["replay"] = json.loads(await c.export_run(replay["workflow_id"], profile="metadata", key=KEY))
+            return manifest, replay["workflow_id"], out
+
+    manifest, replay_id, out = asyncio.run(go())
+    seal = manifest["seals"][-1]
+    root, seal_hash = seal["envelope"]["evidence_root"], seal["seal"]
+    names, others = export._Names("metadata", KEY), export._Names("metadata", other_key)
+    pseudonym = names.run(secret_id)
+    key_texts = (KEY.decode(), base64.b64encode(KEY).decode(), KEY.hex(), other_key.decode())
+
+    for profile in ("metadata", "redacted"):
+        text = json.dumps(out[profile])
+        crate = zipfile.ZipFile(io.BytesIO(out[profile + "-crate"]))
+        everything = [text] + [n for n in crate.namelist()] + [crate.read(n).decode("utf-8", "replace")
+                                                              for n in crate.namelist()]
+        for part in everything:
+            assert secret_id not in part, profile                          # absent throughout
+            assert root not in part and seal_hash not in part, profile     # no unkeyed root or seal
+            assert not any(k in part for k in key_texts), profile          # the key is not in the artifact
+        assert f"run:{pseudonym}" in out[profile]["activity"]              # the same run, the same pseudonym
+        seals = [a for i, a in sorted(out[profile]["entity"].items()) if ".seal-" in i]
+        assert seals[-1]["gz:evidenceRootPseudonym"] == names.evidence("evidence_root", root)
+        assert seals[-1]["gz:sealPseudonym"] == names.evidence("seal", seal_hash)
+        assert "gz:evidenceRoot" not in seals[-1] and "gz:seal" not in seals[-1]
+
+    assert out["again"] == out["metadata"]                                 # same key: identical
+    assert f"run:{others.run(secret_id)}" in out["other-key"]["activity"]  # another key: another pseudonym
+    assert others.run(secret_id) != pseudonym
+    # the replay names its original by the same pseudonym (consistent across runs)
+    assert out["replay"]["activity"][f"run:{names.run(replay_id)}"]["gz:replayOf"] == pseudonym
+
+    full = out["full"]                                                     # unchanged: plain, verifiable
+    assert f"run:{secret_id}" in full["activity"]
+    full_seals = [a for i, a in sorted(full["entity"].items()) if ".seal-" in i]
+    assert full_seals[-1]["gz:evidenceRoot"] == root and full_seals[-1]["gz:seal"] == seal_hash
+    assert evidence is not None and Rules(rules)

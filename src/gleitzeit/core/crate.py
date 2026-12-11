@@ -72,7 +72,18 @@ def _reduced_report(report: Dict[str, Any], names) -> Dict[str, Any]:
             "tasks": [{"name": names.task(t["name"]), "type": t.get("type"), "status": t.get("status"),
                        "duration_s": t.get("duration_s"), "attempts": t.get("attempts")}
                       for t in report.get("tasks") or []],
-            "evidence": {k: (report.get("evidence") or {}).get(k) for k in ("state", "version", "seal", "sealed_at")}}
+            "evidence": {k: (report.get("evidence") or {}).get(k)
+                         for k in ("state", "version", "seal_pseudonym", "sealed_at")}}
+
+
+def _pseudonymous_report(report: Dict[str, Any], names) -> Dict[str, Any]:
+    """The report outside `full`: the seal keyed and named as such (X5), every
+    run id (the run, its original, its replays, where results came from)
+    pseudonymised (X6)."""
+    evidence_part = dict(report.get("evidence") or {})
+    if evidence_part.get("seal"):
+        evidence_part["seal_pseudonym"] = names.evidence("seal", evidence_part.pop("seal"))
+    return names.scrub({**report, "evidence": evidence_part})
 
 
 def _report_md(r: Dict[str, Any]) -> str:
@@ -81,8 +92,10 @@ def _report_md(r: Dict[str, Any]) -> str:
     lines += [f"| {t['name']} | {t.get('type') or ''} | {t.get('status')} | {t.get('attempts') or ''} |"
               for t in r["tasks"]]
     ev = r.get("evidence") or {}
-    if ev.get("seal"):
-        lines += ["", f"Evidence: sealed v{ev.get('version')} `{ev['seal']}` - {ev.get('state')}"]
+    if ev.get("seal_pseudonym"):
+        lines += ["", f"Evidence: sealed v{ev.get('version')} - {ev.get('state')}; the seal keyed with the "
+                      f"export key `{ev['seal_pseudonym']}` (corresponds to the seal for whoever holds both; "
+                      f"no evidence root to verify against)"]
     return "\n".join(lines) + "\n"
 
 
@@ -113,6 +126,8 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
         return red.value(v)[0] if red else v
     manifest, identity = await snapshot(redis, workflow_id)
     live = redis if identity["source"] == "redis" else None
+    names.know_runs(export.run_ids_of(manifest))
+    rid = names.run(workflow_id)                  # keyed outside `full` (audit 0.5.6, X6)
     # a value is redacted as a whole, from its own root - as in provenance.json: a path
     # rule (`report.findings`) means a path in the value, not in the report around
     # it; and before a large result is cut to a preview (audit 0.5.6, X2, X3)
@@ -140,6 +155,8 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
             report["definition"]["as_submitted"] = val(submitted)     # from its own root, as workflow.json
         if result_value is not _NONE and isinstance(report.get("result"), dict):
             report["result"]["value"] = result_value                  # filtered in build_report
+    if names.pseudonymous:
+        report = _pseudonymous_report(report, names)
     state = manifest.get("state") or {}
     definition = manifest.get("definition") or {}
     tasks = definition.get("tasks") or []
@@ -152,7 +169,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     # the files of the crate
     files["provenance.json"] = export.dumps(doc)
     if full:
-        files["workflow.json"] = json.dumps(val(definition), indent=1, sort_keys=True, ensure_ascii=False, default=str).encode()
+        files["workflow.json"] = json.dumps(names.scrub(val(definition)), indent=1, sort_keys=True, ensure_ascii=False, default=str).encode()
         files["report.json"] = json.dumps(report, indent=1, sort_keys=True, ensure_ascii=False, default=str).encode()
         files["report.md"] = markdown(report).encode()
     else:
@@ -171,7 +188,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     order = {t["id"]: i for i, t in enumerate(tasks)}
     steps = [f"#step-{t['id']}" for t in tasks]
     graph.append({"@id": "workflow.json", "url": home, "contentSize": str(len(files["workflow.json"])), "@type": ["File", "SoftwareSourceCode", "ComputationalWorkflow", "HowTo"],
-                  "name": names.other("run", manifest.get("name") or state.get("name") or workflow_id),
+                  "name": names.other("run", manifest.get("name") or state.get("name")) or rid,
                   "encodingFormat": "application/json",
                   "programmingLanguage": _ref("#gleitzeit-workflow"), "version": str(len(
                       (manifest.get("graph") or {}).get("commits") or []) - 1 if (manifest.get("graph") or {}).get("commits") else 0),
@@ -195,12 +212,12 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     graph.append({"@id": "urn:gleitzeit:engine", "@type": "SoftwareApplication", "name": f"Gleitzeit {__version__}",
                   "version": __version__, "url": home})
     run_end = state.get("completed_at") or state.get("failed_at") or state.get("cancelled_at")
-    run_action = {"@id": "#run", "@type": "CreateAction", "name": f"Run {workflow_id}",
+    run_action = {"@id": "#run", "@type": "CreateAction", "name": f"Run {rid}",
                   "description": f"The run of the workflow - status {state.get('status')}",
                   "instrument": _ref("workflow.json"), "startTime": _iso(state.get("started_at")),
                   "endTime": _iso(run_end), "actionStatus": _status(state.get("status"))}
     if state.get("replay_of"):
-        run_action["isBasedOn"] = _ref(f"urn:gleitzeit:run:{state['replay_of']}")
+        run_action["isBasedOn"] = _ref(f"urn:gleitzeit:run:{names.run(state['replay_of'])}")
     outcome = report.get("result") or {}
     if outcome.get("available") and "value" in outcome:      # the run's result (result:)
         from . import evidence as _ev
@@ -279,15 +296,15 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                    if (r.get("task"), r.get("name")) in file_entities]
         if objects:
             action["object"] = _one(objects)
-    graph.append({"@id": "#organize", "@type": "OrganizeAction", "name": f"Gleitzeit ran {workflow_id}",
+    graph.append({"@id": "#organize", "@type": "OrganizeAction", "name": f"Gleitzeit ran {rid}",
                   "instrument": _ref("urn:gleitzeit:engine"), "object": _one([_ref(c["@id"]) for c in controls]),
                   "result": _ref("#run"), "startTime": _iso(state.get("started_at")), "endTime": _iso(run_end),
                   "actionStatus": _status(state.get("status"))})
     graph += [run_action] + controls + attempt_actions + data + ([run_result_entity] if run_result_entity else [])
-    graph = [{k: v for k, v in e.items() if v is not None} for e in graph]
+    graph = [{k: v for k, v in e.items() if v is not None} for e in names.scrub(graph)]
 
     # the documents and the root
-    files["README.md"] = (f"# Gleitzeit run {workflow_id}\n\nA Workflow Run RO-Crate (Provenance Run Crate 0.6) "
+    files["README.md"] = (f"# Gleitzeit run {rid}\n\nA Workflow Run RO-Crate (Provenance Run Crate 0.6) "
                           f"exported by Gleitzeit, profile `{profile}`.\n\n- `ro-crate-metadata.json` - this crate\n"
                           f"- `provenance.json` - the run as W3C PROV (PROV-JSON)\n- `report.md`, `report.json` - "
                           f"Gleitzeit's report\n- `workflow.json` - the workflow\n\n{CAVEAT}\n").encode()
@@ -302,7 +319,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     profile_entities = [{"@id": iri, "@type": ["CreativeWork", "Profile"], "name": n, "version": v}
                         for iri, n, v in PROFILES.values()]
     root = {"@id": "./", "@type": "Dataset",
-            "name": f"Gleitzeit run {workflow_id}",
+            "name": f"Gleitzeit run {rid}",
             "description": f"A Gleitzeit run (profile {profile}). {CAVEAT}" + (
                 f" Redacted under rules {rules.digest}: changed values and files carry their recorded "
                 f"digests in provenance.json; withheld files are not in the crate." if rules else ""),
@@ -314,7 +331,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
             "hasPart": [_ref(n) for n in sorted(files)],
             "mentions": [_ref("#run"), _ref("#organize")] + [_ref(c["@id"]) for c in controls]
                         + [_ref(a["@id"]) for a in attempt_actions],
-            "identifier": f"urn:gleitzeit:run:{workflow_id}"}
+            "identifier": f"urn:gleitzeit:run:{rid}"}
     meta = {"@context": CONTEXT, "@graph": [
         {"@id": "ro-crate-metadata.json", "@type": "CreativeWork", "name": "RO-Crate metadata", "about": _ref("./"),
          "conformsTo": _ref("https://w3id.org/ro/crate/1.3")},

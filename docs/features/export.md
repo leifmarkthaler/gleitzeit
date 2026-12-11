@@ -61,6 +61,25 @@ the depositor sets the terms".
 Identifiers never contain a name - they are built from the task's id. A
 predictable value (a yes/no finding) cannot be guessed from a keyed digest.
 
+**Run ids and the seal are keyed outside `full`** (since 0.5.8). A run id you
+chose (`patient-4711-ct`) is replaced by a keyed pseudonym (`run-...`)
+everywhere in `metadata` and `redacted` - the run's identifiers, its replay
+relations (`gz:replayOf`, `gz:reusedBy`), the crate's name, identifier and
+README, the reports, the download's file name. The same run gets the same
+pseudonym wherever it is named, also from another run's export under the same
+key. The seal and the evidence root are exported as `gz:sealPseudonym` and
+`gz:evidenceRootPseudonym`: HMACs under the export key, one per kind. They
+are **not** roots to verify against - with the key and the seal you can show
+that an export corresponds to a sealed run, nothing more; verifying the run's
+evidence needs the run itself (or a `full` export). The key is never part of
+the export.
+
+**Pseudonymous is not anonymous.** The pseudonyms hide names, ids and
+content; the structure stays - the number of tasks, their types and order,
+the times, durations and statuses, which may be enough to tell whose run it
+is to someone who knows the context. Treat a `metadata` or `redacted` export
+as personal data where the run's subject is a person.
+
 **The key.** By default a fresh key per export: the pseudonyms and keyed
 digests of two exports differ, and cannot be matched to each other. **The
 exports themselves can still be linked** - the run's and tasks' ids, the
@@ -99,19 +118,23 @@ keep_binary_files: ["*.png"]                       # binary files are withheld o
 ```
 
 - A **field** rule matches a key of a value - by its name or its dotted
-  path (`patient.address`; `*` and `?` as in file globs), at any depth: in
-  results, the definition, the report, JSON files. A path is counted from the
+  path (`patient.address`; `*` and `?` as in file globs), case-insensitively
+  (`mrn` matches `MRN`): in results, the definition, the report, JSON files,
+  JSON Lines files, the columns of a CSV file with a header, and JSON written
+  as text inside a value (a model's answer `{"mrn": ...}`). Keys themselves
+  are never changed - a key that is itself sensitive needs `remove_fields`. A path is counted from the
   value's own root - a task's result, the definition, a JSON file - also in
   the crate's `report.json` / `report.md`, where the run's result and the
   definition sit inside the report. A result too large to show in the report
   in full is redacted before its preview is cut.
-- A **pattern** applies to every text: values, error texts, the
-  definition's code and prompts, the report, text files, and the names of
-  tasks, files, runs, workers and authors. **Text in code or a prompt is only
+- A **pattern** applies to every text: values, numbers (as their text -
+  `1234567890` matches `\b\d{10}\b`), error texts, the definition's code and
+  prompts, the report, text files, and the names of tasks, files, runs,
+  workers and authors. Error texts and check texts get the patterns only. **Text in code or a prompt is only
   reached by a pattern** - a field rule matches keys, not what a program
   writes.
-- **Files:** a text file (UTF-8) gets the patterns, a JSON file also the
-  field rules. A binary file (an image, a PDF) is withheld unless
+- **Files:** a text file (UTF-8) gets the patterns; a JSON or JSON Lines
+  file also the field rules, a CSV file with a header its columns by name. A binary file (an image, a PDF) is withheld unless
   `keep_binary_files` names it - what the rules cannot read is not shipped.
 
 **Redaction does not pretend to be the original.** A changed value or file is
@@ -149,7 +172,8 @@ leaves the house - `gleitzeit export ... --profile redacted` and read it.
   and one content; a replay's **reused** result is the original run's result
   entity itself, with the attempt that produced it;
 - the files written, the run's result, and the **evidence seals**
-  ([evidence.md](evidence.md)) - seal, Merkle root, the rules.
+  ([evidence.md](evidence.md)) - seal, Merkle root, the rules (`full`; keyed
+  pseudonyms otherwise, see above).
 
 Missing records are said, not invented: a run from before attempts were
 recorded has `gz:unknown` there, and nothing is inferred from what its
