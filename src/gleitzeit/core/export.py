@@ -154,13 +154,16 @@ class _Names:
 
     def scrub(self, value: Any) -> Any:
         """Every known run id in keys and texts at any depth -> its pseudonym
-        (README, reports, error texts, identifiers built from it). Whole ids
-        only: not inside a longer word."""
+        (README, reports, error texts, identifiers built from it, file names
+        built from it). A whole id between any non-alphanumeric characters -
+        `_` and `-` included (`<id>_scan.png`, `<id>-v2` kept it in the clear:
+        adversarial audit A06); not inside a word (`x<id>x`). Free text is best
+        effort: an id written differently (encoded, split) is not found."""
         if not self.pseudonymous or not getattr(self, "_runs", None):
             return value
         if self._pattern is None:
             alternatives = "|".join(re.escape(i) for i in sorted(self._runs, key=len, reverse=True))
-            self._pattern = re.compile(rf"(?<![A-Za-z0-9_-])(?:{alternatives})(?![A-Za-z0-9_-])")
+            self._pattern = re.compile(rf"(?<![A-Za-z0-9])(?:{alternatives})(?![A-Za-z0-9])")
         sub = lambda text: self._pattern.sub(lambda m: self.run(m.group(0)), text)
         if isinstance(value, str):
             return sub(value)

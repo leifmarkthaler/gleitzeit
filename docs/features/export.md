@@ -65,7 +65,9 @@ predictable value (a yes/no finding) cannot be guessed from a keyed digest.
 chose (`patient-4711-ct`) is replaced by a keyed pseudonym (`run-...`)
 everywhere in `metadata` and `redacted` - the run's identifiers, its replay
 relations (`gz:replayOf`, `gz:reusedBy`), the crate's name, identifier and
-README, the reports, the download's file name. The same run gets the same
+README, the reports, the download's file name - and inside other text where
+it stands on its own or joined by `_` / `-` (`<id>_scan.png`); free text is
+best effort (an id written differently is not found). The same run gets the same
 pseudonym wherever it is named, also from another run's export under the same
 key. The seal and the evidence root are exported as `gz:sealPseudonym` and
 `gz:evidenceRootPseudonym`: HMACs under the export key, one per kind. They

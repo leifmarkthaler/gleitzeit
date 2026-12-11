@@ -15,9 +15,9 @@ recorded before 0.5.8 have no record: not compared.
 """
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-DEFAULTS_KEY = b"{shard:0}:handler:defaults"      # protocol -> spec (JSON)
+DEFAULTS_KEY = b"{shard:0}:handler:defaults"      # "<protocol>|<worker id>" -> spec (JSON)
 FIELD = b"handler_defaults"                       # on the task hash: what it applied (JSON)
 
 
@@ -35,14 +35,29 @@ def encode(values: Dict[str, Any]) -> bytes:
     return json.dumps(values, sort_keys=True, separators=(",", ":"), default=str).encode()
 
 
-async def publish(redis, protocol: str, spec: Optional[Dict[str, Any]]) -> None:
+async def publish(redis, protocol: str, spec: Optional[Dict[str, Any]], worker_id: str = "") -> None:
+    """Per worker: workers of one protocol may be configured differently (one
+    machine's default_model is not another's) - one entry per protocol let the
+    worker started last speak for all (adversarial audit R02)."""
     if spec:
-        await redis.hset(DEFAULTS_KEY, protocol.encode(), encode(spec))
+        await redis.hset(DEFAULTS_KEY, f"{protocol}|{worker_id}".encode(), encode(spec))
 
 
-async def current(redis, protocol: Optional[str]) -> Optional[Dict[str, Any]]:
-    raw = await redis.hget(DEFAULTS_KEY, (protocol or "").encode())
-    return json.loads(raw) if raw else None
+async def current(redis, protocol: Optional[str]) -> List[Dict[str, Any]]:
+    """The specs of the live workers for a protocol (one per distinct
+    configuration) - those a task of it may run on now."""
+    from .worker_registry import is_alive, worker_type_of
+    prefix = f"{protocol or ''}|"
+    specs = {}
+    for field, raw in (await redis.hgetall(DEFAULTS_KEY)).items():
+        name = field.decode() if isinstance(field, bytes) else field
+        if not name.startswith(prefix):
+            continue
+        worker = name[len(prefix):]
+        if worker and not await is_alive(redis, worker_type_of(worker), worker):
+            continue                                  # its worker is gone - not where a task runs now
+        specs[raw if isinstance(raw, bytes) else raw.encode()] = json.loads(raw)
+    return list(specs.values())
 
 
 async def difference(redis, protocol: Optional[str], params: Optional[Dict[str, Any]],
@@ -52,10 +67,14 @@ async def difference(redis, protocol: Optional[str], params: Optional[Dict[str, 
     if recorded is None:
         return None
     then = json.loads(recorded) if recorded else {}
-    spec = await current(redis, protocol)
-    if spec is None:
+    specs = await current(redis, protocol)
+    if not specs:
         return "its handler's current defaults are not known" if then else None
-    now = applied(spec, params)
+    nows = {encode(applied(spec, params)) for spec in specs}
+    if len(nows) > 1:
+        # the task would get other defaults depending on the worker it lands on
+        return "workers of its protocol run with different handler defaults - not reused"
+    now = json.loads(nows.pop())
     if now == then:
         return None
     keys = sorted(k for k in set(now) | set(then) if now.get(k) != then.get(k))

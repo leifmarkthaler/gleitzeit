@@ -27,12 +27,35 @@ async def test_a_changed_default_is_a_difference():
     try:
         then = hd.encode({"model": "qwen3"})
         assert await hd.difference(r, "llm/v1", {}, then) == "its handler's current defaults are not known"
-        await hd.publish(r, "llm/v1", {"if_unset": {"model": "qwen3"}})
+        await hd.publish(r, "llm/v1", {"if_unset": {"model": "qwen3"}}, worker_id="")
         assert await hd.difference(r, "llm/v1", {}, then) is None
         assert await hd.difference(r, "llm/v1", {}, None) is None                  # recorded before 0.5.8
-        await hd.publish(r, "llm/v1", {"if_unset": {"model": "llama3"}})          # gleitzeit.yaml changed
+        await hd.publish(r, "llm/v1", {"if_unset": {"model": "llama3"}}, worker_id="")          # gleitzeit.yaml changed
         assert "model" in await hd.difference(r, "llm/v1", {}, then)
         assert await hd.difference(r, "llm/v1", {"model": "qwen3"}, hd.encode({})) is None   # set by the task
+    finally:
+        await r.flushdb()
+        await r.aclose()
+
+
+@pytest.mark.redis
+async def test_workers_with_different_defaults_for_one_protocol_allow_no_reuse():
+    """R02 (adversarial audit): defaults were published per protocol - the
+    worker started last overwrote the others. A task recorded on worker A
+    (model a) was reused because A had published last, though a rerun could go
+    to worker B (model b). With live workers disagreeing, nothing is reused."""
+    from gleitzeit.core import worker_registry as wr
+    r = aioredis.from_url(REDIS_URL, db=TEST_DB)
+    await r.flushdb()
+    try:
+        for wid in ("task_execution-0@a", "task_execution-1@b"):
+            await wr.register(r, "task_execution", wid, {"worker_id": wid, "worker_type": "task_execution"})
+        await hd.publish(r, "llm/v1", {"if_unset": {"model": "b"}}, worker_id="task_execution-1@b")
+        await hd.publish(r, "llm/v1", {"if_unset": {"model": "a"}}, worker_id="task_execution-0@a")
+        why = await hd.difference(r, "llm/v1", {}, hd.encode({"model": "a"}))
+        assert why and "differ" in why
+        await wr.unregister(r, "task_execution", "task_execution-1@b")           # B is gone: A decides
+        assert await hd.difference(r, "llm/v1", {}, hd.encode({"model": "a"})) is None
     finally:
         await r.flushdb()
         await r.aclose()

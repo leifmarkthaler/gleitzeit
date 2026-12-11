@@ -242,7 +242,8 @@ class TaskExecutionWorker(BaseWorker):
             # what of its configuration decides results - a replay compares it
             # with what a task applied (core/handler_defaults.py)
             try:
-                await handler_defaults.publish(self.redis, protocol, handler.replay_defaults())
+                await handler_defaults.publish(self.redis, protocol, handler.replay_defaults(),
+                                               worker_id=self.config.worker_id)
             except Exception as e:
                 logger.warning(f"Could not publish the defaults of {protocol}: {e}")
 

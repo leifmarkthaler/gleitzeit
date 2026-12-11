@@ -94,7 +94,9 @@ a task did not set itself count too - an Ollama task's `default_model` and
 `default_options`, a vLLM task's `default_model`, an OpenAI-compatible task's
 default endpoint, the Python mode and container image: a task that ran with
 other ones is not reused, also when its reuse was planned (recorded since
-0.5.8; runs recorded earlier are not compared on this). So:
+0.5.8; runs recorded earlier are not compared on this) - nor when the live
+workers of its protocol are configured differently, so that a rerun could get
+other defaults depending on the worker (since 0.5.9). So:
 
 - a validation that decides as before: what follows is reused (no model asked
   again); one that decides differently skips it, or the other branch runs;

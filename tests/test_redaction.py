@@ -216,3 +216,19 @@ def test_field_rules_are_hard_to_miss():
     assert how == "redacted" and csv_out.decode() == "patient_id,score\n[REDACTED],3\n"
     same, how = red.file("u.csv", b"a,b\n1,2\n", "sha256:3")
     assert how == "kept" and same == b"a,b\n1,2\n"
+
+
+def test_a_run_id_inside_other_text_is_replaced_too():
+    """A06 (adversarial audit): scrub() took `_` and `-` for parts of a word -
+    an id embedded as `patient-4711-ct_scan.png` (a file a task named after
+    ${workflow.id}) or `...-ct-v2` stayed in the clear. Whole ids between any
+    non-alphanumeric characters are replaced; inside a word they are not."""
+    from gleitzeit.core.export import _Names
+    names = _Names("metadata", b"k" * 32)
+    names.know_runs(["patient-4711-ct"])
+    p = names.run("patient-4711-ct")
+    out = names.scrub({"patient-4711-ct_scan.png": "see patient-4711-ct-v2, (patient-4711-ct).",
+                       "x": ["id=patient-4711-ct;", "xpatient-4711-ctx", "patient-4711-ct"]})
+    assert out == {f"{p}_scan.png": f"see {p}-v2, ({p}).",
+                   "x": [f"id={p};", "xpatient-4711-ctx", p]}
+    assert _Names("full", b"k" * 32).scrub({"a": "patient-4711-ct"}) == {"a": "patient-4711-ct"}

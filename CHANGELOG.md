@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (0.5.9)
+
+From an adversarial audit of 0.5.8 (failure cases taken from another
+orchestration ecosystem's issue history).
+
+- **Fixed: workers configured differently decided reuse for each other.**
+  Handler defaults were published per protocol - the worker started last
+  spoke for all; a task recorded on one worker was reused though a rerun could
+  land on a worker with another `default_model`. Each worker publishes its own;
+  where the live workers of a protocol would give a task different defaults,
+  it is not reused (audit R02).
+- **Fixed: a run id inside other text stayed in the clear in `metadata` /
+  `redacted` exports** when it was joined with `_` or `-`
+  (`<id>_scan.png`, `<id>-v2` - a file a task named after `${workflow.id}`).
+  Replaced now; inside a word it is not. Free text stays best effort (audit A06).
+
 ## 0.5.8 (2026-12-11)
 
 - **Fixed: a frozen process counted as running.** A worker stopped by a
