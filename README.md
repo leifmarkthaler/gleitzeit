@@ -306,6 +306,8 @@ It uses Gleitzeit for distributed experiment execution, persistent simulation wo
 
 Planspiel demonstrates how Gleitzeit can serve as the execution infrastructure for reproducible scientific research, where not only the results but also the processes that produced them must remain inspectable and verifiable.
 
+An example of a domain-specific application built on Gleitzeit: [Two ways to write a scenario](https://github.com/leifmarkthaler/planspiel/blob/v0.4.0/docs/scenarios.md) shows Planspiel worlds written declaratively and procedurally - Planspiel defines what a world is and how it evolves, Gleitzeit records how each experiment was executed and reproduced.
+
 ## License
 
 [MIT](LICENSE).
