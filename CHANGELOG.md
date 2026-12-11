@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.5.8)
+## 0.5.8 (2026-12-11)
 
 - **Fixed: a frozen process counted as running.** A worker stopped by a
   signal (`SIGSTOP`, a suspended job) still existed, so `serve` counted it as
