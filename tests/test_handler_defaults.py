@@ -59,3 +59,16 @@ async def test_workers_with_different_defaults_for_one_protocol_allow_no_reuse()
     finally:
         await r.flushdb()
         await r.aclose()
+
+
+def test_an_empty_endpoint_records_the_default_it_gets():
+    """R03 (adversarial audit): `endpoint: null` or "" sends an OpenAI-compatible
+    task to the default endpoint (`params.get('endpoint') or default`) - the
+    record said no default applied, so a changed default endpoint was reused."""
+    from gleitzeit.handlers.openai_compatible import OpenAICompatibleHandler
+    h = OpenAICompatibleHandler({"endpoints": {"a": {"base_url": "http://a"}, "b": {"base_url": "http://b"}},
+                                 "default": "a"})
+    spec = h.replay_defaults()
+    for params in ({}, {"endpoint": None}, {"endpoint": ""}):
+        assert hd.applied(spec, params) == {"endpoint": ["a", "http://a"]}, params
+    assert hd.applied(spec, {"endpoint": "b"}) == {}

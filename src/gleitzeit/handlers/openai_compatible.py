@@ -88,7 +88,7 @@ class OpenAICompatibleHandler(BaseHandler):
         if not self.default_endpoint:
             return None
         url = (self.endpoints.get(self.default_endpoint) or {}).get("base_url")
-        return {"if_unset": {"endpoint": [self.default_endpoint, url]}}
+        return {"if_empty": {"endpoint": [self.default_endpoint, url]}}    # `endpoint or default` (_endpoint)
 
     def attach_redis(self, redis) -> None:
         """The worker's Redis: an endpoint's max_concurrent holds across all workers."""

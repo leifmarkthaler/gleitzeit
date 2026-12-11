@@ -8,6 +8,7 @@ though running it again would have used another model.
 
 Each handler says which of its settings count (`BaseHandler.replay_defaults`):
 `if_unset` - applies when the task's params do not have that key;
+`if_empty` - also when the key is there but null or empty;
 `always` - applies to every task. The task worker publishes them per protocol
 (DEFAULTS_KEY) and records on each task what it applied (`handler_defaults`).
 A replay reuses a task only if what would apply now is what applied then. Runs
@@ -27,6 +28,9 @@ def applied(spec: Optional[Dict[str, Any]], params: Optional[Dict[str, Any]]) ->
         return {}
     params = params if isinstance(params, dict) else {}
     out = {k: v for k, v in (spec.get("if_unset") or {}).items() if k not in params}
+    # `if_empty`: also for a key given as null / "" - for a handler that reads
+    # `params.get(k) or default` (adversarial audit R03)
+    out.update({k: v for k, v in (spec.get("if_empty") or {}).items() if not params.get(k)})
     out.update(spec.get("always") or {})
     return out
 
