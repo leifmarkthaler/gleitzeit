@@ -296,11 +296,9 @@ all of them.
 
 ## Reference applications
 
-### Planspiel — Reproducible World Simulation and Counterfactual Experiments
-
 <img src="https://raw.githubusercontent.com/leifmarkthaler/planspiel/v0.4.0/docs/images/planspiel.svg" alt="Planspiel" width="48">
 
-[Planspiel](https://github.com/leifmarkthaler/planspiel) is a scientific simulation framework built on Gleitzeit for evaluating dynamic environments, interventions and decision-making strategies. It uses Gleitzeit for experiment execution, counterfactual branching, replay and verifiable provenance.
+[Planspiel](https://github.com/leifmarkthaler/planspiel) is a reproducible world simulation framework built on Gleitzeit for evaluating dynamic environments, interventions and decision-making strategies. It uses Gleitzeit for experiment execution, counterfactual branching, replay and verifiable provenance.
 
 ## License
 
