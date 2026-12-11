@@ -83,6 +83,13 @@ class OpenAICompatibleHandler(BaseHandler):
         self._breakers: Dict[str, CircuitBreaker] = {}
         self.slots = Slots()           # an endpoint's max_concurrent, across all workers
 
+    def replay_defaults(self):
+        # which endpoint a task without `endpoint` goes to - and where that is
+        if not self.default_endpoint:
+            return None
+        url = (self.endpoints.get(self.default_endpoint) or {}).get("base_url")
+        return {"if_unset": {"endpoint": [self.default_endpoint, url]}}
+
     def attach_redis(self, redis) -> None:
         """The worker's Redis: an endpoint's max_concurrent holds across all workers."""
         self.slots.attach_redis(redis)

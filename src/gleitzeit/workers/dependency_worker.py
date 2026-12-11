@@ -14,6 +14,7 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core import handler_defaults
 from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
 from ..core.replay import plan_key
@@ -577,9 +578,9 @@ class DependencyWorker(BaseWorker):
             task_id = by_key.get(key)
             if not task_id:
                 continue
-            result, source_files, source_inputs, source_origin = await self.redis.hmget(
+            result, source_files, source_inputs, source_origin, source_defaults = await self.redis.hmget(
                 default_sharding.get_task_key(source_task_id, original).encode(),
-                b"result", b"files", b"input_files", b"reused_from")
+                b"result", b"files", b"input_files", b"reused_from", handler_defaults.FIELD)
             if result is None and key in carried:
                 result = json.dumps(carried[key]).encode()
                 source_origin = carried_origins.get(key, "").encode() or None
@@ -594,7 +595,8 @@ class DependencyWorker(BaseWorker):
             if why:
                 without[key] = why
                 continue
-            found[key] = (task_id, source_task_id, result, value, source_files, source_inputs, source_origin)
+            found[key] = (task_id, source_task_id, result, value, source_files, source_inputs, source_origin,
+                          source_defaults)
         if without:
             # they and what reuses below them are decided by input instead (and run: no evidence)
             moved, stack = set(), list(without)
@@ -613,7 +615,8 @@ class DependencyWorker(BaseWorker):
 
         reused = set()
         now = datetime.utcnow().isoformat().encode()
-        for key, (task_id, source_task_id, result, value, source_files, source_inputs, source_origin) in found.items():
+        for key, (task_id, source_task_id, result, value, source_files, source_inputs, source_origin,
+                  source_defaults) in found.items():
             # large results: copy the blobs into this run (it must not depend on
             # the original staying in Redis)
             if value is not None and contains_ref(value):
@@ -628,6 +631,8 @@ class DependencyWorker(BaseWorker):
                 # its files too - records by hash, the contents are shared (core/files.py)
                 **({b"files": source_files} if source_files else {}),
                 **({b"input_files": source_inputs} if source_inputs else {}),
+                # what it ran with - a replay of this run compares it (core/handler_defaults.py)
+                **({handler_defaults.FIELD: source_defaults} if source_defaults is not None else {}),
             })
             await self.redis.sadd(default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
                                   task_id.encode())
@@ -1562,8 +1567,8 @@ class DependencyWorker(BaseWorker):
         if not source_id:
             return "not in the original"
         source_key = default_sharding.get_task_key(source_id, original).encode()
-        status, result, source_files, source_inputs, source_origin = await reader.hmget(
-            source_key, [b"status", b"result", b"files", b"input_files", b"reused_from"])
+        status, result, source_files, source_inputs, source_origin, source_defaults = await reader.hmget(
+            source_key, [b"status", b"result", b"files", b"input_files", b"reused_from", handler_defaults.FIELD])
         if status != b"completed" or result is None:
             return "the original did not complete"
         source_task = source.task(source_id) or {}
@@ -1577,6 +1582,10 @@ class DependencyWorker(BaseWorker):
         if _same_input(source_input, protocol) != _same_input(resolved.get("params", {}), protocol):
             from ..core.fingerprint import first_difference
             return f"input differs at {first_difference(source_input, resolved.get('params', {}), protocol)}"
+        # the handler defaults it would run with (gleitzeit.yaml) too (audit 0.5.6, R4)
+        why = await handler_defaults.difference(self.redis, protocol, resolved.get("params"), source_defaults)
+        if why:
+            return why
         # the files it reads (files:) and the images it looks at (images:) must be
         # the same too - by their content
         params_ = resolved.get("params") or {}
@@ -1607,7 +1616,8 @@ class DependencyWorker(BaseWorker):
         fields = {b"status": b"completed", b"result": result, b"completed_at": now,
                   b"workflow_id": workflow_id.encode(), **_provenance(original, source_id, source_origin),
                   **({b"files": source_files} if source_files else {}),           # its files: records by hash
-                  **({b"input_files": source_inputs} if source_inputs else {})}
+                  **({b"input_files": source_inputs} if source_inputs else {}),
+                  **({handler_defaults.FIELD: source_defaults} if source_defaults is not None else {})}
         message = {b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"result": result,
                    b"worker_id": self.config.worker_id.encode(), b"timestamp": now}
         claimed = await self.redis.eval(

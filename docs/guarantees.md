@@ -31,6 +31,9 @@ point links to the page with the details.
   code or a URL fetched by a task is not recorded; `replay: always` keeps such
   a task from being reused wrongly in a replay - it does not make that input
   auditable. Every input that matters for a result should be a declared one.
+  Handler defaults from gleitzeit.yaml (a default model, default options, the
+  Python mode) are recorded with each task and compared by a replay - not
+  everything else on the machine (the Python version, installed packages).
 - **The same answer from a model again.** A replay asks a model again only
   where its input changed (or with `from_task` / `replay: always`); then its
   answer can differ even with the same prompt and settings. What

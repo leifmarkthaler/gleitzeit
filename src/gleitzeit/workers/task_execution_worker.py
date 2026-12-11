@@ -21,6 +21,7 @@ from ..core.models import Task, TaskResult, TaskStatus
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core import json_answer
+from ..core import handler_defaults
 from ..core import files as run_files
 from ..core.task_record import discard_attempt, finish_attempt, get_attempts, note_attempt, start_attempt
 from ..core.timers import schedule_timer
@@ -238,6 +239,12 @@ class TaskExecutionWorker(BaseWorker):
             await self.redis.expire(handler_key.encode(), 86400)
 
             logger.info(f"Registered handler {handler.handler_id[:8]} for protocol {protocol}")
+            # what of its configuration decides results - a replay compares it
+            # with what a task applied (core/handler_defaults.py)
+            try:
+                await handler_defaults.publish(self.redis, protocol, handler.replay_defaults())
+            except Exception as e:
+                logger.warning(f"Could not publish the defaults of {protocol}: {e}")
 
     def get_base_streams(self) -> List[str]:
         """Subscribe to sharded task:ready streams"""
@@ -421,6 +428,15 @@ class TaskExecutionWorker(BaseWorker):
             # with the fingerprint of the parameters - the files it reads are added
             # once they are resolved (_execute_with_outputs)
             self._attempt_inputs[execution_id] = (evidence_params, task.protocol)
+            # the handler settings it runs with that it did not set itself (a
+            # default model, the Python mode): inputs too, compared by a replay
+            try:
+                defaults = handler_defaults.applied(handler.replay_defaults(), task.params)
+            except Exception as e:
+                logger.warning(f"Task {task_id}: its handler defaults are not recorded: {e}")
+            else:
+                await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
+                                      handler_defaults.FIELD, handler_defaults.encode(defaults))
             await start_attempt(self.redis, workflow_id, task_id, self.config.worker_id, execution_id,
                                 input_fingerprint=input_fingerprint.fingerprint(evidence_params, task.protocol))
 

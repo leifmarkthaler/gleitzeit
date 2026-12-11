@@ -33,6 +33,12 @@ class OllamaHandler(BaseHandler):
     - Provides model management capabilities
     """
 
+    def replay_defaults(self):
+        spec = {"model": self.default_model}
+        if self.default_options:
+            spec["options"] = self.default_options
+        return {"if_unset": spec}
+
     @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
         """Get Ollama handler capabilities"""

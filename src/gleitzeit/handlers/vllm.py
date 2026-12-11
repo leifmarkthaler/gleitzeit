@@ -33,6 +33,9 @@ class VllmHandler(BaseHandler):
     - Provides model information capabilities
     """
 
+    def replay_defaults(self):
+        return {"if_unset": {"model": self.default_model}} if self.default_model else None
+
     @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
         """Get vLLM handler capabilities"""

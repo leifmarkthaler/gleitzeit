@@ -306,3 +306,48 @@ def test_replay_always_on_a_map_with_a_body_runs_its_items():
     items = [k for k in rec if k.startswith("fetch[")]
     assert sorted(items) == ["fetch[0]", "fetch[1]"]
     assert all("reused_from" not in rec[k] for k in items), {k: rec[k].get("reused_from") for k in items}
+
+
+def test_a_task_run_with_other_handler_defaults_is_not_reused():
+    """Handler defaults from gleitzeit.yaml (default_model, default_options, the
+    Python mode) decide a result too: a task that ran with others is not reused -
+    planned (a task of the definition) or checked by input (a map item) (audit
+    0.5.6, R4). The original's record is changed as if gleitzeit.yaml had been
+    different then."""
+    from gleitzeit.core import handler_defaults
+
+    def definition(a_code="result = [1, 2]", c_code="result = 'c'"):
+        return {"name": "replay-defaults", "tasks": [
+            py("a", a_code), py("b", "result = len(inputs['a'])", deps=["a"]), py("c", c_code),
+            {"name": "m", "type": "python", "depends_on": ["a"], "map": "${a}",
+             "params": {"code": "result = inputs['x'] * 10", "inputs": {"x": "${item}"}}}]}
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            wf = (await c.submit_workflow(definition())).workflow_id
+            assert (await finish(c, wf))[0] == "completed"
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                then = {}
+                for t in await c.get_workflow_tasks(wf):
+                    t = t if isinstance(t, dict) else t.__dict__
+                    key = sh.get_task_key(t["task_id"], wf).encode()
+                    then[t["name"]] = await r.hget(key, handler_defaults.FIELD)
+                    if t["name"] in ("b", "m[0]"):
+                        await r.hset(key, handler_defaults.FIELD,
+                                     handler_defaults.encode({"mode": "container", "image": "gleitzeit:old"}))
+            finally:
+                await r.aclose()
+            assert json.loads(then["a"]) == {"mode": "subprocess"}          # recorded when it ran
+            # c changes: a, b and m are planned for reuse - b ran with other defaults
+            planned = await c.replay_workflow(wf, workflow=definition(c_code="result = 'c2'"))
+            assert (await finish(c, planned["workflow_id"]))[0] == "completed"
+            # a's code changes, its output not: m's items are checked one by one
+            checked = await c.replay_workflow(wf, workflow=definition(a_code="result = [1, 2]  # same"))
+            assert (await finish(c, checked["workflow_id"]))[0] == "completed"
+            return planned, await records(planned["workflow_id"]), await records(checked["workflow_id"])
+
+    planned, p_rec, c_rec = asyncio.run(go())
+    assert "b" in planned["rerun"] and "b" not in planned["reused"] and "a" in planned["reused"]
+    assert "reused_from" not in p_rec["b"] and "reused_from" in p_rec["a"]
+    assert "reused_from" not in c_rec["m[0]"] and "reused_from" in c_rec["m[1]"]

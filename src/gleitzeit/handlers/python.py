@@ -106,6 +106,12 @@ class PythonHandler(BaseHandler):
         self.default_timeout = self.config.get('default_timeout', 300)
         logger.info(f"Python handler: execution mode '{self.mode}'")
 
+    def replay_defaults(self):
+        mode = {"mode": self.mode}
+        if self.mode == "container":
+            mode["image"] = str(self.container.get("image"))
+        return {"always": mode}
+
     @classmethod
     def get_capabilities(cls) -> Dict[str, Any]:
         """Get Python handler capabilities"""

@@ -35,6 +35,12 @@ class BaseHandler(ABC):
     - Know about workflows or other tasks
     """
 
+    def replay_defaults(self) -> Optional[Dict[str, Any]]:
+        """The settings from gleitzeit.yaml that decide a task's result where the
+        task does not set them - core/handler_defaults.py: {"if_unset": {param:
+        value}, "always": {name: value}}. None: none."""
+        return None
+
     def __init__(self, config: Dict[str, Any] = None):
         """
         Initialize handler with optional configuration.

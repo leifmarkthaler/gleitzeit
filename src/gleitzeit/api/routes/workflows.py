@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, R
 from pydantic import BaseModel, Field
 
 from ...core.sharding import default_sharding
+from ...core import handler_defaults
 from ...core import replay
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
 from ...core.run_index import archived_index_key, list_runs, live_index_key
@@ -371,6 +372,23 @@ async def replay_workflow(
                 raw = await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status")
                 status_of[t["id"]] = raw.decode() if raw else None
             completed -= replay.with_gaps(graph.tasks, status_of)
+    # a task that would run with other handler defaults now (gleitzeit.yaml:
+    # default_model, default_options, the Python mode) is not reused - it runs
+    # (audit 0.5.6, R4; core/handler_defaults.py)
+    if manifest:
+        recorded = {t["key"]: t["state"].get("handler_defaults") for t in manifest["tasks"]}
+    else:
+        recorded = {}
+        for t in original.get("tasks", []):
+            recorded[t.get("key", t["id"])] = await redis.hget(
+                default_sharding.get_task_key(t["id"], workflow_id).encode(), handler_defaults.FIELD)
+    for t in original.get("tasks", []):
+        key = t.get("key", t["id"])
+        then = recorded.get(key)
+        if key in completed and then is not None:
+            then = then if isinstance(then, bytes) else str(then).encode()
+            if await handler_defaults.difference(redis, t.get("protocol"), t.get("params"), then):
+                completed.discard(key)
     try:
         p = replay.plan(original, loaded, completed, request.from_task)
     except ValueError as e:

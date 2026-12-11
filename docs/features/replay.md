@@ -89,7 +89,12 @@ replay's answer lists them):
 "The same recorded input" is the task's parameters as its handler receives
 them - references and the dependencies' results filled in - and the files it
 reads, by content (`core/fingerprint.py`; the same as
-[`gleitzeit diff`](diff.md) compares). So:
+[`gleitzeit diff`](diff.md) compares). The handler settings from gleitzeit.yaml
+a task did not set itself count too - an Ollama task's `default_model` and
+`default_options`, a vLLM task's `default_model`, an OpenAI-compatible task's
+default endpoint, the Python mode and container image: a task that ran with
+other ones is not reused, also when its reuse was planned (recorded since
+0.5.8; runs recorded earlier are not compared on this). So:
 
 - a validation that decides as before: what follows is reused (no model asked
   again); one that decides differently skips it, or the other branch runs;

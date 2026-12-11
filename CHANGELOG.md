@@ -22,6 +22,13 @@
   that completed with failed items (`join: all_done`) runs again in a replay
   so only the gaps run - but once the original was archived it was reused
   whole, `None` for its failed items (audit R3).
+- **Fixed: a replay reused a task after its handler defaults changed.** A
+  task without its own `model` / `options` runs with `default_model` /
+  `default_options` from gleitzeit.yaml (Python tasks: the mode and container
+  image) - a replay reused it though running it again would have used another
+  model. Each task records the defaults it ran with (`handler_defaults`); a
+  replay reuses it only with the same ones - planned or checked by input
+  (audit R4). Runs recorded before 0.5.8 are not compared on this.
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 
