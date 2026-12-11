@@ -18,6 +18,10 @@
   The map ran again, but its items were checked by input and reused - items
   fetching live data among them. The items (and loops inside an item) run in
   every replay now (audit R2).
+- **Fixed: a replay of an archived run reused a map with gaps whole.** A map
+  that completed with failed items (`join: all_done`) runs again in a replay
+  so only the gaps run - but once the original was archived it was reused
+  whole, `None` for its failed items (audit R3).
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 

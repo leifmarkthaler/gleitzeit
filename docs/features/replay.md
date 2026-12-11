@@ -82,7 +82,7 @@ replay's answer lists them):
 
 | Group | Which tasks | What happens |
 |---|---|---|
-| `rerun` - scheduled to run | the task given as `from_task` and **everything after it**; changed and new tasks; tasks that did not complete in the original; validation tasks (routers, gates); tasks marked `replay: always`. Without `from_task` and without changes: everything (a plain replay) | runs (a validation may still skip it) |
+| `rerun` - scheduled to run | the task given as `from_task` and **everything after it**; changed and new tasks; tasks that did not complete in the original - a map or loop that completed with failed items (a tolerant join such as `all_done`) counts as not completed, also when the original is archived; validation tasks (routers, gates); tasks marked `replay: always`. Without `from_task` and without changes: everything (a plain replay) | runs (a validation may still skip it) |
 | `check` - may run | downstream of a changed / new / validation / `replay: always` task (not below `from_task`) | when it is ready: **reused** if the original completed it with the same definition and the same recorded input, else it runs |
 | `reused` - planned reuse | everything else | the original's result at once - if it and what it refers to (large values, files) can still be read; else it is checked, and runs |
 

@@ -350,6 +350,13 @@ async def replay_workflow(
                 archived_results[t["key"]] = t["state"].get("result")
                 if t["state"].get("reused_from"):                 # it was reused there too: who produced it
                     archived_origins[t["key"]] = t["state"]["reused_from"]
+        # a map / loop with gaps runs again also once the run is archived - it
+        # was reused whole, None for its failed items (audit 0.5.6, R3)
+        from ...core.archive import ManifestRedis
+        graph = await run_graph.load(ManifestRedis(manifest), workflow_id, cached=False)
+        if graph:
+            status_of = {t["task_id"]: t["state"].get("status") for t in manifest["tasks"]}
+            completed -= replay.with_gaps(graph.tasks, status_of)
     else:
         for t in original.get("tasks", []):
             if await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status") == b"completed":

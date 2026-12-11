@@ -349,3 +349,39 @@ async def test_a_replay_fills_the_gaps_of_a_tolerant_map(tmp_path):
     assert status == "completed" and again["summary"]["result"] == ["a!", "b!", "c!"]
     assert runs(log) == ["work"]                                               # only item b ran
     assert "reused_from" in again["work[0]"] and "reused_from" in again["work[2]"]
+
+
+async def test_the_gaps_of_a_tolerant_map_are_filled_also_when_the_original_is_archived(tmp_path):
+    """The same once the original run is archived: the archived branch counted
+    the map as completed and reused it whole - None stayed for the failed item
+    (audit 0.5.6, R3)."""
+    import redis.asyncio as aioredis
+    from conftest import REDIS_URL
+    from gleitzeit.core.archive import archive_now, get_archive
+    from test_map_e2e import body_map
+    log, fixed = tmp_path / "log", tmp_path / "fixed"
+
+    def workflow(summary_code):
+        return {"name": "replay-gaps-archived", "tasks": [
+            py("items", "result = ['a', 'b', 'c']"),
+            body_map("papers", "${items}", [
+                {"name": "work", "type": "shell", "params": {"command": "sh", "args": [
+                    "-c", f"echo work >> {log}; if [ \"$0\" = b ] && [ ! -e {fixed} ]; then exit 3; fi; printf '%s!' \"$0\"",
+                    "${item}"]}},
+            ], deps=["items"], join="all_done"),
+            py("summary", summary_code, deps=["papers"]),
+        ]}
+    async with GleitzeitClient(API_URL) as c:
+        wf, status, tasks = await submit_and_finish(c, workflow("result = [p and p['stdout'] for p in inputs['papers']]"))
+        assert tasks["summary"]["result"] == ["a!", None, "c!"]
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            assert (await archive_now(r, get_archive(), [wf]))["archived"] == [wf]
+        finally:
+            await r.aclose()
+        fixed.write_text("")
+        log.write_text("")
+        replay = await c.replay_workflow(wf, workflow=workflow("result = [p and p['stdout'] for p in inputs['papers'] if p]"))
+        assert "papers" in replay["rerun"], replay
+        status, again = await wait_replay(c, replay)
+    assert status == "completed" and again["summary"]["result"] == ["a!", "b!", "c!"]
