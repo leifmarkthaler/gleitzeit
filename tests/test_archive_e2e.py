@@ -90,3 +90,33 @@ async def test_delete_removes_every_key_of_a_run():
     in_index = await r.hget(b"{shard:0}:index:workflow_shards", wf)
     await r.aclose()
     assert left == [] and in_index is None
+
+
+async def test_the_archived_manifest_is_the_one_whose_evidence_was_verified(monkeypatch):
+    """archive_now verified one manifest and stored another, built later - what
+    changed in between went into the archive unverified (audit 0.5.6, V8)."""
+    from gleitzeit.core import archive as A
+    built = []
+    real = A.build_manifest
+
+    async def counting(redis, workflow_id, events=True):
+        manifest = await real(redis, workflow_id, events=events)
+        built.append(manifest)
+        return manifest
+    monkeypatch.setattr(A, "build_manifest", counting)
+    async with GleitzeitClient(API_URL) as c:
+        wf = (await c.submit_workflow({"name": "verified-archive", "tasks": [py("a", "result = 1")]})).workflow_id
+        assert (await finish(c, wf))[0] == "completed"
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            for _ in range(40):                                         # its seal is written in the background
+                if await r.hget(A.default_sharding.get_workflow_key("state", wf).encode(), b"sealed_generation"):
+                    break
+                import asyncio
+                await asyncio.sleep(0.25)
+            out = await A.archive_now(r, get_archive(), [wf])
+        finally:
+            await r.aclose()
+    assert out["archived"] == [wf], out
+    stored = await get_archive().get_run(wf)
+    assert len(built) == 1 and stored["tasks"] == built[0]["tasks"]

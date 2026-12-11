@@ -1300,6 +1300,14 @@ class DependencyWorker(BaseWorker):
             # passed it and together went over it (audit 0.5.6, C5) - the commit
             # only lands on the HEAD it was checked against
             graph = await run_graph.load(self.redis, workflow_id)
+            # committed already - by the worker this expansion was taken over
+            # from: it was slow, not dead (no heartbeat for 60 s), and finished
+            # after all. Instance names are fixed (`fetch[0]`, `step#2`), their ids
+            # not: committed again, every item ran twice (audit 0.5.6, C6)
+            if graph and any(graph.id_of(t.get("key") or "") for t in made):
+                logger.warning(f"Workflow {workflow_id}: the {cause['kind']} of {collector_id} was committed "
+                               f"by another worker meanwhile - not again")
+                return [], []
             if graph and len(graph.tasks) + len(made) > mapping.MAX_RUN_TASKS:
                 await self._fail_collector(
                     workflow_id, collector_id,

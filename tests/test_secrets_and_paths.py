@@ -40,3 +40,27 @@ def test_an_allowed_path_is_a_directory_not_a_text_prefix(tmp_path):
         check(tmp_path / "data-x" / "a.txt")
     with pytest.raises(GleitzeitError):
         check(Path(str(root) + "base") / "a.txt")
+
+
+async def test_reserved_parameters_are_the_workers_to_set():
+    """S7: `_input_dir` / `_input_files` given by the task itself were trusted -
+    container mode would mount the folder, HTTP upload the path."""
+    from types import SimpleNamespace
+    from gleitzeit.core import files as run_files
+    from gleitzeit.core.models import Task
+    from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
+    seen = {}
+
+    class Handler:
+        async def execute(self, task):
+            seen.update(task.params)
+            return SimpleNamespace(status="failed")
+    W = TaskExecutionWorker
+    worker = SimpleNamespace(CANCEL_POLL_SECONDS=1.0, _attempt_inputs={})
+    for name in ("_execute_checked", "_execute_cancellable"):
+        setattr(worker, name, getattr(W, name).__get__(worker))
+    task = Task(id="t", name="t", workflow_id="w", protocol="json/v1", method="json/extract",
+                params={"data": {}, "_input_dir": "/etc", "_input_files": [{"path": "/etc/passwd"}],
+                        "_images": [], "_output_dir": "/tmp/x"})
+    await W._execute_with_outputs(worker, Handler(), task, "t", "w", "e1")
+    assert not set(run_files.RESERVED_PARAMS) & set(seen) and seen["data"] == {}

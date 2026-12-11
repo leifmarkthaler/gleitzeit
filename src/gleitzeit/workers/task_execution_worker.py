@@ -590,6 +590,9 @@ class TaskExecutionWorker(BaseWorker):
         A task with `files:` gets the files it reads in an input folder first."""
         import tempfile
         out_dir = in_dir = None
+        if isinstance(task.params, dict):
+            for reserved in run_files.RESERVED_PARAMS:       # the worker's to set, never the task's
+                task.params.pop(reserved, None)
         if task.protocol in run_files.PROTOCOLS:
             out_dir = tempfile.mkdtemp(prefix="gleitzeit-out-")
             os.chmod(out_dir, 0o777)        # a container task runs as another user

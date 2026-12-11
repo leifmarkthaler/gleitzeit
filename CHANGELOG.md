@@ -55,6 +55,18 @@
 - **Fixed: `GLEITZEIT_ALLOWED_PATHS` compared text prefixes** - `/data` allowed
   `/data-x` and `/database`. It allows the directory and what is inside it
   (audit S9).
+- **Fixed: a map expansion taken over from a slow worker ran every item
+  twice.** A worker busy with a large expansion missed its heartbeat and was
+  taken for dead; when it finished, both expansions were committed (same
+  names, other ids). An expansion whose instances exist already is not
+  committed again (audit C6).
+- **Fixed: archiving verified one manifest and stored another**, built later -
+  what changed in between was archived unverified. The verified one is stored
+  (audit V8).
+- **Security: reserved parameters are the worker's to set.** A task's own
+  `_input_dir` / `_input_files` were trusted (container mode would mount the
+  folder, an HTTP task upload the path); they are dropped before a task runs
+  (audit S7 - blocked by the loader's parameter check before, now in depth).
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 

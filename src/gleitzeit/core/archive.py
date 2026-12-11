@@ -665,12 +665,16 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
     }
 
 
-async def archive_run(redis, archive: Archive, workflow_id: str) -> Dict[str, Any]:
+async def archive_run(redis, archive: Archive, workflow_id: str,
+                      manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Write a run (blobs, then manifest) to the archive, verify, remove it from
-    Redis. Safe to repeat: if it fails halfway, the run is still in Redis."""
+    Redis. Safe to repeat: if it fails halfway, the run is still in Redis.
+    `manifest`: the one whose evidence was verified - stored as it is (one was
+    verified and a fresh one stored: audit 0.5.6, V8)."""
     from .blobs import blob_key
     from . import objects
-    manifest = await build_manifest(redis, workflow_id)
+    if manifest is None:
+        manifest = await build_manifest(redis, workflow_id)
     for digest in manifest["blobs"]:
         data = await redis.get(blob_key(workflow_id, digest))
         if data is not None:
@@ -736,25 +740,25 @@ async def finished_runs(redis, after: Optional[float] = None, before: Optional[f
     return ids[:limit] if limit else ids
 
 
-async def _evidence_before_archiving(redis, archive: "Archive", workflow_id: str) -> Optional[str]:
+async def _evidence_before_archiving(redis, archive: "Archive", workflow_id: str):
     """A run leaves Redis only sealed and verified (deep) - never evidence lost
-    to a failed check (docs/design/evidence.md, failure policy). None: go on;
-    else why it stays."""
+    to a failed check (docs/design/evidence.md, failure policy). (None, the
+    verified manifest): go on - archive that one; else (why it stays, None)."""
     from . import evidence
     state = default_sharding.get_workflow_key("state", workflow_id).encode()
     sealed, generation = await redis.hmget(state, [b"sealed_generation", b"finish_generation"])
     if sealed is None or sealed != (generation or b"0"):
         result = await evidence.seal(redis, workflow_id, retrospective=True, archive=archive)   # a late seal
         if result["outcome"] not in ("sealed", "already"):
-            return f"not sealed ({result['outcome']})"
-    manifest = await build_manifest(redis, workflow_id, events=False)
+            return f"not sealed ({result['outcome']})", None
+    manifest = await build_manifest(redis, workflow_id)
     check = await evidence.verify(manifest, live=redis, archive=archive, deep=True)
     await evidence.record_outcome(redis, workflow_id, check)
     if check.get("verified") is False:
         logger.error(f"{workflow_id} is not archived: its evidence does not match its seal "
                      f"(changed: {', '.join(check.get('changed') or [])}; {'; '.join(check.get('problems') or [])})")
-        return "evidence does not match its seal - kept in Redis"
-    return None
+        return "evidence does not match its seal - kept in Redis", None
+    return None, manifest
 
 
 async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: str = "archive") -> Dict[str, Any]:
@@ -778,11 +782,11 @@ async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: s
             out["skipped"][wf] = "being archived by another worker"
             continue
         try:
-            why = await _evidence_before_archiving(redis, archive, wf)
+            why, manifest = await _evidence_before_archiving(redis, archive, wf)
             if why:
                 out["skipped"][wf] = why
                 continue
-            await archive_run(redis, archive, wf)
+            await archive_run(redis, archive, wf, manifest=manifest)
             out["archived"].append(wf)
         except Exception as e:
             logger.error(f"Archiving {wf} failed (it stays in Redis): {e}", exc_info=True)

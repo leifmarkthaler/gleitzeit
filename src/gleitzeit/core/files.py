@@ -49,6 +49,9 @@ IMAGES_INTERNAL = "_images"                             # how the worker hands t
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 BODY_FILE_PARAM = "body_file"                           # HTTP: one file as the request body
 INPUT_RECORDS = "_input_files"                          # the files read, with their paths (for HTTP)
+# set only by the worker: a task's own value is dropped before it runs (audit 0.5.6,
+# S7 - container mode would mount a given _input_dir, HTTP upload a given path)
+RESERVED_PARAMS = (OUTPUT_PARAM, INPUT_PARAM, IMAGES_INTERNAL, INPUT_RECORDS)
 READ_PARAMS = (FILES_PARAM, IMAGES_PARAM, BODY_FILE_PARAM)   # params that name files of the run
 
 

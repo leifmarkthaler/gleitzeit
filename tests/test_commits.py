@@ -244,3 +244,24 @@ async def test_maps_expanding_at_once_stay_within_the_run_limit(r, monkeypatch):
                            for m in ("m1", "m2")])
     graph = await run_graph.load(r, wf, cached=False)
     assert len(graph.tasks) <= 8 and len(failed) == 1 and "at most 8" in failed[0][1]
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_an_expansion_taken_over_from_a_slow_worker_is_not_committed_twice(r):
+    """A worker slow at an expansion (no heartbeat for 60 s) was taken for dead;
+    the other expanded too, and when the first one finished, both commits stood -
+    other ids, same names: every item ran twice (audit 0.5.6, C6)."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gleitzeit.workers.dependency_worker import DependencyWorker
+    wf, _ = await _run(r)
+    worker = SimpleNamespace(redis=r, COMMIT_ATTEMPTS=100, _fail_collector=AsyncMock(),
+                             _decide=AsyncMock(return_value=(["x"], [])), _task_outcomes=AsyncMock(return_value={}))
+    first = [task(f"slow-{i}", f"m[{i}]") for i in range(3)]
+    second = [task(f"fast-{i}", f"m[{i}]") for i in range(3)]          # the same items, new ids
+    await DependencyWorker._commit_instances(worker, wf, "m", second, {"kind": "map", "task": "m"})
+    assert await DependencyWorker._commit_instances(worker, wf, "m", first, {"kind": "map", "task": "m"}) == ([], [])
+    graph = await run_graph.load(r, wf, cached=False)
+    assert sorted(t["key"] for t in graph.tasks) == ["a", "m[0]", "m[1]", "m[2]"]
+    assert graph.id_of("m[0]") == "fast-0"
