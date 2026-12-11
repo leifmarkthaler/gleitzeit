@@ -17,6 +17,13 @@ orchestration ecosystem's issue history).
   only checked that a path stays inside the archive), `{` / `:` broke the key
   layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
   archive refuses an id that is not one path segment (audit A02).
+- **Security: the redaction rules' digest is keyed.** The rules can name what
+  they hide; their plain SHA-256 in a `redacted` export let whoever guesses
+  them (a list of names) confirm it offline. It is keyed with the export key
+  now (audit A08).
+- **Fixed: `endpoint: null` / `""` was not recorded as the default endpoint**
+  (OpenAI-compatible tasks go to the default then) - a changed default
+  endpoint was reused in a replay (audit R03).
 - **Fixed: one WebSocket client could cost the others their events.** A
   client disconnecting during a broadcast aborted it for all others ("set
   changed size during iteration"); a slow client held every other one and the

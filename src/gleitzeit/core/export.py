@@ -439,13 +439,15 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
                                                          "gz:keyedDigests": names.keyed})
     if red:                                  # the rules by their digest only - they can name what they hide
         g.node("activity", g.redaction, **{
-            "prov:type": "gz:Redaction", "gz:exportProfile": profile, "gz:rulesDigest": red.rules.digest,
+            "prov:type": "gz:Redaction", "gz:exportProfile": profile, "gz:rulesDigest": names.evidence("rules", red.rules.digest),
             "gz:valuesTransformed": red.changed["values"], "gz:textsTransformed": red.changed["texts"],
             "gz:filesTransformed": red.changed["files_redacted"], "gz:filesWithheld": red.changed["files_withheld"]})
         g.rel("wasAssociatedWith", **{"prov:activity": g.redaction, "prov:agent": engine})
         g.rel("wasGeneratedBy", **{"prov:entity": export_entity, "prov:activity": g.redaction})
-        g.node("entity", export_entity, **{"gz:rulesDigest": red.rules.digest})
-        facts["redaction"] = dict(red.changed, rules=red.rules.digest)
+        # keyed (adversarial audit A08): the rules can name what they hide - a plain
+        # digest let whoever guesses them (a list of names) confirm it offline
+        g.node("entity", export_entity, **{"gz:rulesDigest": names.evidence("rules", red.rules.digest)})
+        facts["redaction"] = dict(red.changed, rules=names.evidence("rules", red.rules.digest))
     return g, facts
 
 

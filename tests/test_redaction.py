@@ -122,7 +122,10 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
     redaction = f"run:{export._Names('redacted', KEY).run(wf)}.redaction"   # the run id keyed (X6)
     assert wf not in text
     assert any(a["prov:entity"] == eid and a["prov:activity"] == redaction for a in doc["wasGeneratedBy"].values())
-    assert doc["activity"][redaction]["gz:rulesDigest"] == Rules(RULES).digest
+    # keyed (adversarial audit A08): the rules can name what they hide - no plain digest to test guesses against
+    assert doc["activity"][redaction]["gz:rulesDigest"] == export._Names("redacted", KEY).evidence(
+        "rules", Rules(RULES).digest)
+    assert Rules(RULES).digest not in text
     assert any(a["prov:generalEntity"] == recorded_id for a in doc["specializationOf"].values())  # the truth
     assert "gz:valueJson" not in doc["entity"][recorded_id]
     untouched = export._content_id("value", evidence.value_digest(42))

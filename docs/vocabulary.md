@@ -83,7 +83,7 @@ A term here keeps its meaning; a new meaning gets a new term.
 |---|---|
 | `gz:exportProfile` | `metadata`, `redacted` or `full` |
 | `gz:keyedDigests` | `true`: every digest is an HMAC under the export's key |
-| `gz:rulesDigest` | the digest of the redaction rules - the rules themselves are not exported |
+| `gz:rulesDigest` | the digest of the redaction rules, keyed with the export key - the rules themselves are not exported |
 | `gz:transformed` | `true`: this content is not what was recorded - the redaction made it |
 | `gz:recordedDigest` | the digest of what Gleitzeit recorded (keyed) - what integrity claims refer to |
 | `gz:exportedDigest` | the digest of what is in the export |

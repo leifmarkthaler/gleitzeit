@@ -148,7 +148,10 @@ result still specialises its recorded content - integrity claims refer to
 that. A withheld file keeps its recorded digest, marked `gz:withheld`.
 
 The rules themselves are not exported - they can name what they hide. Their
-digest is (`gz:rulesDigest`), with counts of what was changed. Rules are
+digest is (`gz:rulesDigest`), keyed with the export key like the seal (a
+plain digest let whoever guesses the rules - a list of names - confirm the
+guess), with counts of what was changed. With the key and the rules file you
+can show which rules an export was made with. Rules are
 checked before anything is exported: unknown keys or a broken pattern are an
 error, not an empty redaction. Over the API: `POST .../export` with
 `redaction` in the body.

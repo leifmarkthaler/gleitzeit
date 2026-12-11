@@ -263,7 +263,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                               "encodingFormat": rec.get("mime") or "application/octet-stream",
                               "sha256": hashlib.sha256(content).hexdigest()}
                     if outcome == "redacted":     # not the recorded file - said so, with its recorded digest
-                        entity["description"] = (f"Redacted for export (rules {rules.digest}); the recorded "
+                        entity["description"] = (f"Redacted for export (rules {names.evidence('rules', rules.digest)}); the recorded "
                                                  f"file, keyed: {names.hidden(rec['sha256'])}")
                     data.append(entity)
                     written.append(_ref(path))
@@ -321,7 +321,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     root = {"@id": "./", "@type": "Dataset",
             "name": f"Gleitzeit run {rid}",
             "description": f"A Gleitzeit run (profile {profile}). {CAVEAT}" + (
-                f" Redacted under rules {rules.digest}: changed values and files carry their recorded "
+                f" Redacted under rules {names.evidence('rules', rules.digest)}: changed values and files carry their recorded "
                 f"digests in provenance.json; withheld files are not in the crate." if rules else ""),
             "datePublished": published,
             # the depositor's decision about their data, not Gleitzeit's - said so unless given
