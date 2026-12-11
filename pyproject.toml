@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gleitzeit"
-version = "0.5.6"
+version = "0.5.7"
 description = "Auditable agentic workflow engine"
 readme = "README.md"
 requires-python = ">=3.11"

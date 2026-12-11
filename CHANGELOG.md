@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.5.7)
+## 0.5.7 (2026-12-11)
 
 Fixes from the 0.5.6 code audit.
 
