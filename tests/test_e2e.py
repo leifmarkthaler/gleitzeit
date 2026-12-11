@@ -214,7 +214,14 @@ async def test_retry_workflow_retries_all_failed_tasks(tmp_path):
             py("c", "result = inputs['a'] + inputs['b']", deps=["a", "b"]),
         ]})).workflow_id
         await _wait_status(c, wf, "failed")
-        await asyncio.sleep(1)  # let the second failure be recorded too
+        # the run fails at the first failure: wait for the second one as well
+        # (a fixed second was too short on the slower CI runner)
+        for _ in range(120):
+            statuses = {t["name"]: t["status"] for t in await c.get_workflow_tasks(wf)}
+            if statuses.get("a") == statuses.get("b") == "failed":
+                break
+            await asyncio.sleep(0.25)
+        assert statuses.get("a") == statuses.get("b") == "failed", statuses
         marker.write_text("x")
         response = await c.retry_workflow(wf)
         await _resumed(c, wf)
