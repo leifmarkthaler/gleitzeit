@@ -64,3 +64,14 @@ async def test_reserved_parameters_are_the_workers_to_set():
                         "_images": [], "_output_dir": "/tmp/x"})
     await W._execute_with_outputs(worker, Handler(), task, "t", "w", "e1")
     assert not set(run_files.RESERVED_PARAMS) & set(seen) and seen["data"] == {}
+
+
+def test_credentials_in_a_url_are_masked_wherever_they_sit():
+    """A07 (adversarial audit): only a password was masked - a token as the user
+    (`https://TOKEN@host`) or in the query (`?api_key=...`, a signed URL's
+    `X-Amz-Signature`) stayed in logs and in an HTTP task's error text."""
+    assert "tok123" not in safe_url("https://tok123@api.example.org/v1")
+    shown = safe_url("https://h.example/x?api_key=abc123&page=2&X-Amz-Signature=sig456&token=t789")
+    assert not any(s in shown for s in ("abc123", "sig456", "t789")) and "page=2" in shown
+    assert safe_url("https://h.example/x?q=plain") == "https://h.example/x?q=plain"
+    assert safe_url("redis://localhost:6379/0") == "redis://localhost:6379/0"

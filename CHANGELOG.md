@@ -17,6 +17,10 @@ orchestration ecosystem's issue history).
   only checked that a path stays inside the archive), `{` / `:` broke the key
   layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
   archive refuses an id that is not one path segment (audit A02).
+- **Security: credentials in a URL are masked wherever they sit** - also a
+  token given as the user (`https://TOKEN@host`) and query parameters that
+  carry a secret (`api_key`, `token`, a signed URL's signature), in logs and
+  in an HTTP task's error texts (audit A07).
 - **Security: the redaction rules' digest is keyed.** The rules can name what
   they hide; their plain SHA-256 in a `redacted` export let whoever guesses
   them (a list of names) confirm it offline. It is keyed with the export key

@@ -20,6 +20,7 @@ from .registry import HandlerRegistry
 from ..core import files as run_files
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.errors import GleitzeitError, ErrorCode
+from ..core.safe_url import safe_url
 
 logger = logging.getLogger(__name__)
 
@@ -284,7 +285,7 @@ class HttpHandler(BaseHandler):
                     return self.create_result(
                         task=task,
                         status=TaskStatus.FAILED,
-                        error=f"HTTP {response.status} from {response.url}: {body}",
+                        error=f"HTTP {response.status} from {safe_url(response.url)}: {body}",
                         metadata={'status_code': response.status, 'url': str(response.url)},
                         duration_seconds=asyncio.get_event_loop().time() - start_time
                     )
@@ -573,7 +574,7 @@ class HttpHandler(BaseHandler):
                 kwargs.pop('data', None)
                 kwargs.pop('json', None)
             current = target
-        raise GleitzeitError(f"More than 10 redirects from {url}", code=ErrorCode.PROVIDER_ERROR)
+        raise GleitzeitError(f"More than 10 redirects from {safe_url(url)}", code=ErrorCode.PROVIDER_ERROR)
 
     async def _read_capped(self, response: aiohttp.ClientResponse) -> None:
         """Read the body - at most handlers.http max_response_mb (default 100):
@@ -609,7 +610,7 @@ class HttpHandler(BaseHandler):
                 content = await response.text()
                 raise GleitzeitError(
                     # "HTTP <status>": the retry rules decide by it (4xx is not retried)
-                    f"HTTP {response.status} from {params.get('url')}: not an expected status {expected}",
+                    f"HTTP {response.status} from {safe_url(params.get('url'))}: not an expected status {expected}",
                     code=ErrorCode.PROVIDER_ERROR,
                     data={
                         'expected': expected,
