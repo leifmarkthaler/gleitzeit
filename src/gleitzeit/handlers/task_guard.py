@@ -134,22 +134,30 @@ def cannot_start(stderr: str) -> Optional[str]:
     return first[0][len(CANNOT_START):] if first and first[0].startswith(CANNOT_START) else None
 
 
+# how long the output is still read once the task's process has ended: what is
+# left holding its pipes has left the process group (`setsid`) - it is not
+# waited for (adversarial audit E10: a cancel or timeout waited for it forever)
+OUTPUT_GRACE_SECONDS = 2.0
+
+
 async def communicate_capped(process, stdin: Optional[bytes], keep: int):
     """(stdout, stderr) of a process - only the last `keep` bytes of each are
     held, however much it writes: `communicate()` buffered everything on the
     host before it was trimmed, and a container's memory limit did not protect
     the worker from a task that wrote without end (audit 0.5.6, S3)."""
-    async def drain(stream) -> bytes:
-        kept = bytearray()
+    kept = {"out": bytearray(), "err": bytearray()}   # what arrived - kept if reading is cut short
+
+    async def drain(stream, name):
         if stream is None:
-            return b""
+            return
         while True:
             chunk = await stream.read(65536)
             if not chunk:
-                return bytes(kept)
-            kept += chunk
-            if len(kept) > keep:
-                del kept[:len(kept) - keep]
+                return
+            buf = kept[name]
+            buf += chunk
+            if len(buf) > keep:
+                del buf[:len(buf) - keep]
 
     async def feed():
         if process.stdin is None:
@@ -163,7 +171,7 @@ async def communicate_capped(process, stdin: Optional[bytes], keep: int):
         finally:
             process.stdin.close()
 
-    reading = asyncio.gather(drain(process.stdout), drain(process.stderr), feed())
+    reading = asyncio.gather(drain(process.stdout, "out"), drain(process.stderr, "err"), feed())
     try:
         # the task is over when its process is: what it left running in its
         # group (`nohup x &`, a Popen not waited for) ends with it - it ran on
@@ -173,19 +181,45 @@ async def communicate_capped(process, stdin: Optional[bytes], keep: int):
         # exit code is there as soon as the process ended)
         while process.returncode is None and not reading.done():
             await asyncio.wait({reading}, timeout=0.1)
-        if process.returncode is None:          # its output closed first: it may still work
-            await process.wait()
+        while process.returncode is None:       # its output closed first: it may still work
+            await asyncio.sleep(0.1)
         end_group(process.pid)
-        out, err, _ = await reading
-        await process.wait()
+        await finish(process, reading)
     except BaseException:
+        await finish(process, reading, cancelled=True)
+        raise
+    return bytes(kept["out"]), bytes(kept["err"])
+
+
+async def finish(process, reading=None, cancelled: bool = False) -> None:
+    """Done with a process whose group was ended: the rest of its output for
+    a moment, then its pipes are closed - one that left the group may hold them
+    open for as long as it likes."""
+    if reading is not None and not cancelled:
+        await asyncio.wait({reading}, timeout=OUTPUT_GRACE_SECONDS)
+    if reading is not None and not reading.done():
         reading.cancel()
         try:
             await reading
         except BaseException:
             pass
-        raise
-    return out, err
+    transport = getattr(process, "_transport", None)
+    if transport is not None and process.returncode is not None:
+        transport.close()                        # the pipes: process.wait() can return now
+    try:
+        await asyncio.wait_for(process.wait(), OUTPUT_GRACE_SECONDS)
+    except asyncio.TimeoutError:
+        pass
+
+
+async def kill(process) -> None:
+    """A timeout or cancel: the whole group, bounded - the handlers' _kill."""
+    end_group(process.pid)
+    for _ in range(int(OUTPUT_GRACE_SECONDS * 20)):
+        if process.returncode is not None:
+            break
+        await asyncio.sleep(0.05)
+    await finish(process)
 
 
 def end_group(pid: int) -> None:

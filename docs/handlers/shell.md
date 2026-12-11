@@ -57,7 +57,8 @@ The task's `timeout` (default `handlers.shell.config.default_timeout`, else
 300 s) kills the program and everything it started. When the program exits,
 what it left running ends with it (`nohup x &`, a background job) - a task's
 processes do not outlive it; one that leaves the process group (`setsid`) is
-not caught. `params.timeout` is accepted but has no effect.
+not caught - but it cannot hold the task: its output is read for at most
+2 s after the program exits. `params.timeout` is accepted but has no effect.
 
 ## Result
 

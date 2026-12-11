@@ -61,7 +61,8 @@ tasks:
   else 300 s) kills the process and everything it started -
   `[TASK_TIMEOUT]`, retried as configured. When the task ends, processes it
   started and did not wait for end with it (not one that left the process
-  group with `setsid`).
+  group with `setsid` - which cannot hold the task either: its output is read
+  for at most 2 s after the task's process ended).
 - An exception in the code fails the task with `Python execution failed:
   <ExceptionType>: <message>` (the traceback in the error data) and is **not
   retried** - retries are for transient errors

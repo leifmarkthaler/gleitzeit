@@ -243,3 +243,30 @@ async def test_what_a_task_leaves_running_ends_with_it(tmp_path):
     r = await PythonHandler({}).execute(Task(id="p", name="p", workflow_id="w", protocol="python/v1",
                                              method="python/execute", params={"code": code}))
     assert r.status == TaskStatus.COMPLETED and _dead(int(pidfile.read_text()))
+
+
+async def test_a_process_that_left_the_group_cannot_hold_the_task(tmp_path):
+    """E10 (adversarial audit): a child that left the process group (setsid)
+    and kept stdout open made a timeout or cancel wait for it forever -
+    process.wait() returns only once the pipes are closed. Bounded now; that
+    child itself is not ended (it is outside the group - documented)."""
+    import time
+    from gleitzeit.core.models import Task, TaskStatus
+    from gleitzeit.handlers.shell import ShellHandler
+    pidfile = tmp_path / "pid"
+    escape = (f"python3 -c \"import os, time; open('{pidfile}', 'w').write(str(os.getpid())); "
+              f"os.setsid(); time.sleep(60)\" &")
+    try:
+        for script, timeout, status in ((escape + " sleep 60", 2, TaskStatus.FAILED),      # timeout
+                                        (escape + " echo done", 30, TaskStatus.COMPLETED)):  # completes
+            started = time.monotonic()
+            task = Task(id="t", name="t", workflow_id="w", protocol="shell/v1", method="shell/exec",
+                        params={"command": "sh", "args": ["-c", script]}, timeout=timeout)
+            r = await asyncio.wait_for(ShellHandler({}).execute(task), 20)
+            assert r.status == status and time.monotonic() - started < timeout + 5
+    finally:
+        if pidfile.exists():
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass

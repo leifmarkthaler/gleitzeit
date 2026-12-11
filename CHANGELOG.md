@@ -17,6 +17,11 @@ orchestration ecosystem's issue history).
   only checked that a path stays inside the archive), `{` / `:` broke the key
   layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
   archive refuses an id that is not one path segment (audit A02).
+- **Fixed: a cancel or timeout could wait forever.** A process a task started
+  that left the process group (`setsid`) and kept its output open made the
+  worker wait for it without end - past the task's timeout. Its output is
+  read for at most 2 s after the task's own process ended, then the pipes are
+  closed; that process itself is outside the group and not ended (audit E10).
 - **Fixed: a run id inside other text stayed in the clear in `metadata` /
   `redacted` exports** when it was joined with `_` or `-`
   (`<id>_scan.png`, `<id>-v2` - a file a task named after `${workflow.id}`).

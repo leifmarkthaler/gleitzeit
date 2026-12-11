@@ -345,11 +345,7 @@ class PythonHandler(BaseHandler):
 
     @staticmethod
     async def _kill(process, cleanup) -> None:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
-        await process.wait()
+        await task_guard.kill(process)           # bounded: a setsid child may hold the pipes
         if cleanup:
             await cleanup()
 
