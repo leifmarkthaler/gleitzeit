@@ -1116,7 +1116,7 @@ async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") ->
         pipe.hget(default_sharding.get_task_key(task_id, workflow_id).encode(), b"status")
     open_tasks = sum(1 for status in await pipe.execute()
                      if not status or status.decode() not in TASK_FINAL)
-    await mark_finished(redis, workflow_id)
+    await mark_finished(redis, workflow_id, status="cancelled")
     await redis.delete(default_sharding.get_workflow_key("paused:parked", workflow_id).encode())
     await redis.hset(
         state_key.encode(),

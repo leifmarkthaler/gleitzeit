@@ -33,6 +33,17 @@
   before `retry` (POST /workflows/{id}/retry) but handled after it was
   counted: the retried task was already pending again, and the run failed
   without it having run. Such a failure is stale now and not counted.
+- **Fixed: maps expanding at the same time could exceed the run's task limit**
+  (`GLEITZEIT_MAX_TASKS_PER_WORKFLOW`). Each passed the check before its commit
+  and together they went over it; the limit is checked against the history
+  each commit builds on now. Many expansions at once no longer fail as "busy"
+  (more attempts, not in lockstep) (audit C5).
+- **Fixed: finished runs stayed in the index of running runs** - `/metrics`
+  counted them as running (`gleitzeit_runs{status="running"}`) and every
+  reconciliation cycle checked them again (audit C7).
+- **Fixed: a failure message delivered twice could use up a retry.** Delivered
+  again after its retry had started, it counted one attempt more; the retry
+  worker remembers which failure scheduled a retry (audit E8).
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 

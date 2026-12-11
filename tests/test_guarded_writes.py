@@ -296,7 +296,24 @@ async def test_a_map_over_the_commit_limit_fails_and_says_why(r, monkeypatch):
         failed[collector_id] = error
     monkeypatch.setattr(commits, "commit_nodes", at_the_limit)
     monkeypatch.setattr(commits, "ensure_definition_commit", head)
-    worker = SimpleNamespace(redis=r, _fail_collector=fail_collector)
+    worker = SimpleNamespace(redis=r, _fail_collector=fail_collector, COMMIT_ATTEMPTS=100)
     out = await dw.DependencyWorker._commit_instances(worker, WF, "each", [{"id": "each[0]"}],
                                                       {"kind": "map", "task": "each"})
     assert out == ([], []) and "limit 200" in failed["each"]
+
+
+async def test_a_redelivered_failure_does_not_use_up_a_retry(r):
+    """E8: the guard against a second retry held only while the first was
+    still scheduled - redelivered after the retry had started, the same failure
+    message counted one attempt more."""
+    from gleitzeit.workers.retry_worker import RetryWorker
+    worker = SimpleNamespace(redis=r)
+    await r.hset(tkey("t"), mapping={b"status": b"failed", b"retry_count": b"0"})
+    await RetryWorker._schedule_retry(worker, "t", WF, 0.0, 1, "boom", message_id="1-0")
+    assert await r.hget(tkey("t"), b"retry_count") == b"1"
+    await r.hset(tkey("t"), b"status", b"running")              # the retry runs; the timer is gone
+    await r.delete(sh.get_timer_key("metadata", WF, "t").encode())
+    await RetryWorker._schedule_retry(worker, "t", WF, 0.0, 2, "boom", message_id="1-0")   # redelivered
+    assert await r.hget(tkey("t"), b"retry_count") == b"1" and await status(r, "t") == "running"
+    await RetryWorker._schedule_retry(worker, "t", WF, 0.0, 2, "boom again", message_id="2-0")  # its own failure
+    assert await r.hget(tkey("t"), b"retry_count") == b"2"

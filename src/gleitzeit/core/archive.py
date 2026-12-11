@@ -419,12 +419,30 @@ def finished_index_key(shard: int) -> bytes:
     return f"{{shard:{shard}}}:workflows:finished".encode()
 
 
-async def mark_finished(redis, workflow_id: str, when: Optional[float] = None) -> None:
+# the status indexes of runs that have not finished
+ACTIVE_INDEXES = ("submitted", "running", "waiting", "scheduled", "paused")
+
+
+async def mark_finished(redis, workflow_id: str, when: Optional[float] = None,
+                        status: Optional[str] = None) -> None:
     """Record that a run reached a final status (for the archiver) - and compute
     its checks once, in the background (core/run_checks.record: the lists show
     them; nothing in finishing the run waits for it)."""
     shard = default_sharding.get_shard(workflow_id)
     await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when or time.time()})
+    # out of the indexes of active runs, into its final status's: a finished run
+    # stayed in by_status:running - counted as running by /metrics and checked
+    # by every reconciliation cycle (audit 0.5.6, C7)
+    # (`status`: given by a caller that writes it after this call)
+    if status is None:
+        status = _text(await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status"))
+    async with redis.pipeline(transaction=True) as tx:      # all on the run's shard
+        for active in ACTIVE_INDEXES:
+            tx.zrem(f"{{shard:{shard}}}:workflows:by_status:{active}".encode(), workflow_id.encode())
+        if status and status not in ACTIVE_INDEXES:
+            tx.zadd(f"{{shard:{shard}}}:workflows:by_status:{status}".encode(),
+                    {workflow_id.encode(): when or time.time()})
+        await tx.execute()
     # a new finish generation - a sealer of an earlier one (the run was resumed
     # meanwhile) cannot commit; the seal: once it has settled (core/evidence.py)
     state = default_sharding.get_workflow_key("state", workflow_id).encode()
@@ -509,7 +527,7 @@ WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "s
                       # map / loop once-guards (dependency_worker._once)
                       "tasks:expanded", "tasks:loop_steps", "tasks:collected",
                       "tasks:expanded:holders", "tasks:loop_steps:holders", "tasks:collected:holders",
-                      "tasks:limited", "seals")
+                      "tasks:limited", "seals", "retry_seen")
 
 
 async def run_keys(redis, workflow_id: str, definition: Optional[Dict[str, Any]] = None) -> List[str]:

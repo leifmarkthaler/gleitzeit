@@ -6,6 +6,7 @@ Resolves task dependencies within workflow shards for maximum locality.
 
 import time
 import asyncio
+import random
 import json
 import logging
 import re
@@ -263,6 +264,8 @@ class DependencyWorker(BaseWorker):
     - Emits ready tasks to same shard
     - Maintains dependency graphs in Redis
     """
+    COMMIT_ATTEMPTS = 100      # a commit on a moved HEAD is tried again (many maps expanding at once)
+
 
     def __init__(self, config: WorkerConfig):
         super().__init__(config)
@@ -1290,16 +1293,23 @@ class DependencyWorker(BaseWorker):
         """Commit a collector's new instances (a new version of the graph; the
         collector's dependency-index entry: all its instances), then decide
         them - their dependencies may be met already."""
-        graph = await run_graph.load(self.redis, workflow_id)
-        if graph and len(graph.tasks) + len(made) > mapping.MAX_RUN_TASKS:
-            await self._fail_collector(workflow_id, collector_id,
-                                       f"{cause['kind']} {cause.get('task')} would add {len(made)} tasks - the run "
-                                       f"would have {len(graph.tasks) + len(made)}, at most {mapping.MAX_RUN_TASKS}")
-            return [], []
-        all_instances = (graph.instances(collector_id) if graph else []) + [
-            t["id"] for t in made if t.get("item_final", True)]
-        for _ in range(20):                                   # HEAD moved: commit on top of it
+        for attempt in range(self.COMMIT_ATTEMPTS):          # HEAD moved: commit on top of it
             parent = await commits.ensure_definition_commit(self.redis, workflow_id)
+            # the run's size limit, checked against the graph this commit builds on:
+            # checked once before the loop, maps expanding at the same time each
+            # passed it and together went over it (audit 0.5.6, C5) - the commit
+            # only lands on the HEAD it was checked against
+            graph = await run_graph.load(self.redis, workflow_id)
+            if graph and len(graph.tasks) + len(made) > mapping.MAX_RUN_TASKS:
+                await self._fail_collector(
+                    workflow_id, collector_id,
+                    f"{cause['kind']} {cause.get('task')} would add {len(made)} tasks - the run "
+                    f"would have {len(graph.tasks) + len(made)}, at most {mapping.MAX_RUN_TASKS}")
+                return [], []
+            all_instances = (graph.instances(collector_id) if graph else []) + [
+                t["id"] for t in made if t.get("item_final", True)]
+            if attempt:
+                await asyncio.sleep(random.uniform(0, 0.02))  # many maps at once: not in lockstep
             try:
                 await commits.commit_nodes(self.redis, workflow_id, parent, made, cause,
                                            index_updates={collector_id: all_instances})
@@ -2212,7 +2222,7 @@ class DependencyWorker(BaseWorker):
 
         # Workflow status (in the workflow state - this used to go to a legacy
         # workflow:status key nothing reads; a cancel via the API sets it already)
-        await mark_finished(self.redis, workflow_id)
+        await mark_finished(self.redis, workflow_id, status="cancelled")
         await self.redis.hset(
             default_sharding.get_workflow_key("state", workflow_id).encode(),
             mapping={

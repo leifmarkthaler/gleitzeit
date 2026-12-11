@@ -218,3 +218,29 @@ async def test_archiving_writes_the_history_and_the_ref(r, archive):
     await archive_run(r, archive, wf)
     assert (await archive.get_ref(wf))["head"] == v1 and await archive.get_object(v1) is not None
     assert await r.exists(commits.objects_key(wf)) == 0               # gone from Redis
+
+
+@pytest.mark.redis
+@pytest.mark.asyncio
+async def test_maps_expanding_at_once_stay_within_the_run_limit(r, monkeypatch):
+    """The limit was checked once before the commit loop: two maps expanding at
+    the same time each passed it and together went over it (audit 0.5.6, C5).
+    Checked against the HEAD each commit builds on, one of them fails."""
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from gleitzeit.core import mapping
+    from gleitzeit.workers.dependency_worker import DependencyWorker
+    wf, _ = await _run(r)
+    monkeypatch.setattr(mapping, "MAX_RUN_TASKS", 8)                  # 1 task + 2 x 4 would be 9
+    failed = []
+
+    async def fail(workflow_id, collector_id, error):
+        failed.append((collector_id, error))
+    worker = SimpleNamespace(redis=r, COMMIT_ATTEMPTS=100, _fail_collector=fail,
+                             _decide=AsyncMock(return_value=([], [])), _task_outcomes=AsyncMock(return_value={}))
+    made = {m: [task(f"{m}-{i}", f"{m}[{i}]") for i in range(4)] for m in ("m1", "m2")}
+    await asyncio.gather(*[DependencyWorker._commit_instances(worker, wf, m, made[m], {"kind": "map", "task": m})
+                           for m in ("m1", "m2")])
+    graph = await run_graph.load(r, wf, cached=False)
+    assert len(graph.tasks) <= 8 and len(failed) == 1 and "at most 8" in failed[0][1]

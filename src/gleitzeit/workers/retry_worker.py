@@ -27,9 +27,12 @@ from ..core import run_graph
 logger = logging.getLogger(__name__)
 
 # KEYS: the task's state hash, its timer metadata, the shard's due index, the
-# run's pending-timer set. ARGV: task id, wake time, n, n task field/value pairs,
-# then the timer's field/value pairs. 1: scheduled; 0: the task completed
-# meanwhile; -1: a retry is scheduled already (a redelivered failure).
+# run's pending-timer set, the run's handled failure messages. ARGV: task id,
+# wake time, n, the failure message (task:stream id - "" if unknown), n task
+# field/value pairs, then the timer's field/value pairs. 1: scheduled; 0: the
+# task completed meanwhile; -1: a retry is scheduled already, or this failure
+# message scheduled one before (redelivered after its retry started: it counted
+# one attempt more - audit 0.5.6, E8).
 # A task failed for good - unless it completed or was cancelled meanwhile (it
 # ran twice: a redelivery, a lost-task retry, and the other run finished). The
 # status check, the mark, tasks:failed and task:permanently_failed in one step:
@@ -53,13 +56,21 @@ local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' then return 0 end
 if status == 'scheduled' and redis.call('HGET', KEYS[1], 'timer_type') == 'retry'
    and redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+if ARGV[4] ~= '' and redis.call('SADD', KEYS[5], ARGV[4]) == 0 then return -1 end
 local n = tonumber(ARGV[3])
-redis.call('HSET', KEYS[1], unpack(ARGV, 4, 3 + 2 * n))
-redis.call('HSET', KEYS[2], unpack(ARGV, 4 + 2 * n))
+redis.call('HSET', KEYS[1], unpack(ARGV, 5, 4 + 2 * n))
+redis.call('HSET', KEYS[2], unpack(ARGV, 5 + 2 * n))
 redis.call('ZADD', KEYS[3], tonumber(ARGV[2]), KEYS[2])
 redis.call('SADD', KEYS[4], ARGV[1])
 return 1
 """
+
+
+RETRY_SEEN = "retry_seen"      # the failure messages that scheduled a retry (task id:stream id)
+
+
+def _text(value) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
 
 
 class RetryWorker(BaseWorker):
@@ -143,7 +154,7 @@ class RetryWorker(BaseWorker):
         """
         try:
             if "task:failed" in stream:
-                return await self._handle_task_failure(data)
+                return await self._handle_task_failure(data, message_id=msg_id)
 
             else:
                 logger.warning(f"Unknown stream type: {stream}")
@@ -160,7 +171,7 @@ class RetryWorker(BaseWorker):
             )
             return False  # Don't ACK, retry later
 
-    async def _handle_task_failure(self, data: Dict[str, str]) -> bool:
+    async def _handle_task_failure(self, data: Dict[str, str], message_id: Optional[str] = None) -> bool:
         """
         Handle a task failure and determine if retry is needed.
 
@@ -245,7 +256,8 @@ class RetryWorker(BaseWorker):
                     metadata['delay'],
                     current_attempt + 1,
                     error_msg,
-                    task_payload=data.get('task')
+                    task_payload=data.get('task'),
+                    message_id=message_id
                 )
 
             else:
@@ -279,7 +291,8 @@ class RetryWorker(BaseWorker):
         delay: float,
         next_attempt: int,
         error_msg: str,
-        task_payload: Optional[str] = None
+        task_payload: Optional[str] = None,
+        message_id: Optional[str] = None
     ) -> None:
         """Schedule a task retry via a retry timer.
 
@@ -314,11 +327,13 @@ class RetryWorker(BaseWorker):
         # slot with the task): not for a task that completed meanwhile, and not
         # twice - a redelivered failure message used to count one more attempt.
         scheduled = await self.redis.eval(
-            _SCHEDULE_RETRY, 4, task_key,
+            _SCHEDULE_RETRY, 5, task_key,
             default_sharding.get_timer_key("metadata", workflow_id, task_id).encode(),
             due_index_key(shard).encode(),
             default_sharding.get_timer_key("pending", workflow_id).encode(),
+            default_sharding.get_workflow_key(RETRY_SEEN, workflow_id).encode(),
             task_id.encode(), str(wake_time).encode(), len(task_fields),
+            f"{task_id}:{_text(message_id)}".encode() if message_id else b"",
             *[x for kv in task_fields.items() for x in kv], *[x for kv in timer.items() for x in kv])
         if scheduled != 1:
             logger.info(f"Retry of {task_id} not scheduled: "

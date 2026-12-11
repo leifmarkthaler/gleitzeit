@@ -314,3 +314,24 @@ async def test_archive_now_takes_finished_runs_only(r, archive):
     assert (await archive.get_run(done))["workflow_id"] == done
     assert await r.exists(sh.get_workflow_key("state", taken))                            # untouched
     assert (await A.archive_now(r, archive, [done]))["skipped"] == {done: "already archived"}
+
+
+async def test_a_finished_run_leaves_the_indexes_of_active_runs(r):
+    """It stayed in by_status:running - /metrics counted it as running and
+    every reconciliation cycle checked it again (audit 0.5.6, C7)."""
+    wf = "workflow-index-1"
+    shard = sh.get_shard(wf)
+
+    def index(status):
+        return f"{{shard:{shard}}}:workflows:by_status:{status}".encode()
+    await r.zadd(index("running"), {wf: 1})
+    await r.hset(sh.get_workflow_key("state", wf).encode(), b"status", b"completed_with_failures")
+    await A.mark_finished(r, wf)
+    assert await r.zscore(index("running"), wf) is None
+    assert await r.zscore(index("completed_with_failures"), wf) is not None
+
+    await r.zadd(index("paused"), {wf: 1})                       # a paused run cancelled: status written after
+    await r.hset(sh.get_workflow_key("state", wf).encode(), b"status", b"paused")
+    await A.mark_finished(r, wf, status="cancelled")
+    assert await r.zscore(index("paused"), wf) is None and await r.zscore(index("cancelled"), wf) is not None
+    assert await r.zscore(index("running"), wf) is None

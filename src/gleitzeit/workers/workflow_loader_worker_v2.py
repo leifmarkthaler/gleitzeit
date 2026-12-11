@@ -351,7 +351,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 workflow_description = str(raw_workflow.get('description', ''))[:1000]  # Limit length
 
             # Save to consolidated state for failed validation
-            await mark_finished(self.redis, workflow_id)
+            await mark_finished(self.redis, workflow_id, status="failed")
             await self.redis.hset(
                 default_sharding.get_workflow_key("state", workflow_id).encode(),
                 mapping={
