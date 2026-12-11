@@ -447,9 +447,10 @@ class AsyncProcessManager:
                 returncode = info.process.returncode
 
                 if returncode is None:
-                    # Still running
+                    # Still there - or stopped by a signal (frozen): it runs
+                    # nothing, and counted as running while it did (2026-12-11)
                     status[name] = {
-                        'status': 'running',
+                        'status': 'frozen' if self._stopped(info.pid) else 'running',
                         'pid': info.pid,
                         'uptime': (datetime.now() - info.started_at).total_seconds(),
                         'port': info.port
@@ -471,6 +472,14 @@ class AsyncProcessManager:
                     del self.processes[name]
 
         return status
+
+    @staticmethod
+    def _stopped(pid: int) -> bool:
+        try:
+            import psutil
+            return psutil.Process(pid).status() == psutil.STATUS_STOPPED
+        except Exception:
+            return False
 
     async def restart_process(self, name: str) -> bool:
         """Restart a process"""
@@ -1023,7 +1032,20 @@ class AsyncServiceManager:
         (when to try next, the wait after a failed try) for workers to bring back."""
         restarts: Dict[str, List[float]] = state["restarts"]
         down: Dict[str, Any] = state["down"]
+        frozen = state.setdefault("frozen", set())
         status = await self.process_manager.monitor_processes()
+        for name, info in status.items():
+            # reported, not restarted or resumed: whoever stopped it meant it -
+            # its tasks go to other workers once its registry entry expires
+            if info.get('status') == 'frozen' and name not in frozen:
+                frozen.add(name)
+                logger.warning(f"Worker {name} (PID {info.get('pid')}) is frozen - stopped by a signal, it runs "
+                               f"nothing. Resume it with `kill -CONT {info.get('pid')}`; its running tasks are "
+                               f"handed to other workers about a minute after its last heartbeat.")
+            elif info.get('status') != 'frozen' and name in frozen:
+                frozen.discard(name)
+                if info.get('status') == 'running':
+                    logger.info(f"Worker {name} resumed")
         for name, info in status.items():
             if info.get('status') != 'dead' or name in down:
                 continue

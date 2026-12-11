@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from ...core.worker_commands import find_worker
 from ..dependencies import get_redis
-from ...core.worker_registry import list_workers as list_registered
+from ...core.worker_registry import list_workers as list_registered, frozen_workers
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,9 @@ class WorkerInfo(BaseModel):
     worker_type: str = Field(..., description="Worker type (e.g., 'timer', 'task_execution')")
     pid: Optional[str] = Field(None, description="Process ID")
     host: Optional[str] = Field(None, description="Host the worker runs on")
-    state: Optional[str] = Field(None, description="Worker state")
+    state: Optional[str] = Field(None, description="running, stopping, or frozen (its process is stopped by a signal - "
+                                                    "seen on the API's own machine)")
+    frozen_task_processes: Optional[str] = Field(None, description="PIDs of its task processes stopped by a signal")
     shards: Optional[str] = Field(None, description="Assigned shards")
     started_at: Optional[str] = Field(None, description="Start timestamp")
     mode: Optional[str] = Field(None, description="Deployment mode (docker/native)")
@@ -45,7 +47,9 @@ def _info(data: dict) -> WorkerInfo:
         worker_type=data.get('worker_type', 'unknown'),
         pid=data.get('pid'),
         host=data.get('host'),
-        state=data.get('state', 'unknown'),
+        # the registry writes `status` - `state` was always "unknown"
+        state=data.get('state') or data.get('status') or 'unknown',
+        frozen_task_processes=data.get('frozen_task_processes') or None,
         shards=data.get('shards', '[]'),
         started_at=data.get('started_at'),
         mode=data.get('mode', 'unknown'),
@@ -55,7 +59,11 @@ def _info(data: dict) -> WorkerInfo:
 @router.get("/", response_model=WorkerListResponse)
 async def list_workers(redis: aioredis.Redis = Depends(get_redis)):
     """List all registered workers."""
-    workers = [_info(w) for w in await list_registered(redis)]
+    live = await list_registered(redis)
+    frozen = {w.get("worker_id"): w for w in await frozen_workers(redis, live)}
+    entries = [frozen.get(w.get("worker_id"), w) for w in live]
+    entries += [w for w in frozen.values() if w.get("registered") == "no"]
+    workers = [_info(w) for w in entries]
     return WorkerListResponse(workers=workers, total=len(workers))
 
 

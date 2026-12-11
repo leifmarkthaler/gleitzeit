@@ -90,7 +90,7 @@ Tasks are addressed by their internal `task_id` (from
 
 | Method and path | What it does |
 |---|---|
-| `GET /workers/` | Registered workers: `worker_id`, `worker_type`, `host`, `pid`, `shards`, `started_at`. |
+| `GET /workers/` | Registered workers: `worker_id`, `worker_type`, `host`, `pid`, `shards`, `started_at`, `state` (`running`, `stopping`, or `frozen`: stopped by a signal - also listed after its entry expired), `frozen_task_processes` (PIDs of its stopped task processes). |
 | `GET /workers/{worker_id}` | One worker by exact id. |
 | `POST /system/workers/{worker_id}/stop` | Stop one worker cleanly; `serve` does not restart it. Query: `reason`. A short id (`timer-0`) works while only one machine has it. The API and UI cannot be stopped this way. |
 | `POST /system/workers/{worker_id}/restart` | Restart one worker (`serve` starts it again). |

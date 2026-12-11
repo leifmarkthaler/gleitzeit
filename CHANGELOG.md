@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased (0.5.8)
+
+- **Fixed: a frozen process counted as running.** A worker stopped by a
+  signal (`SIGSTOP`, a suspended job) still existed, so `serve` counted it as
+  running; once its heartbeat entry expired it vanished from `gleitzeit ps`
+  while it made no progress - nothing said why (found when a benchmark's
+  workers sat stopped for over an hour). It shows as `frozen` now in `ps`,
+  `worker list` and `GET /workers/` (also after its entry expired), and
+  `serve` logs it. A stopped task process is named by its worker (`task
+  frozen`). Reported only - not resumed or restarted.
+- **Fixed: a frozen worker, resumed, ran on a task handed to another.** Its
+  attempt had been declared lost and retried elsewhere; resumed, it ran it to
+  the end next to the retry. It stops such an attempt now and reports nothing
+  for it.
+- `GET /workers/` gives each worker's `state` - it was always `unknown` (the
+  registry calls it `status`).
+
 ## 0.5.7 (2026-12-11)
 
 Fixes from the 0.5.6 code audit.

@@ -21,7 +21,7 @@ from .pending_recovery import PendingRecoveryMixin
 from ..core.concurrency import WORKER_SLOT, release_stale
 from ..core.logging_mixin import LoggingMixin
 from ..core.worker_commands import EXIT_STOPPED
-from ..core.worker_registry import register as register_worker, unregister as unregister_worker
+from ..core.worker_registry import register as register_worker, unregister as unregister_worker, stopped_children
 
 logger = logging.getLogger(__name__)
 
@@ -573,6 +573,17 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
             "host": socket.gethostname(),
             "pid": os.getpid()
         }
+        # task processes stopped by a signal: they make no progress until their
+        # timeout - reported, not resumed (whoever stopped them meant it)
+        # (always written: the entry is a hash refreshed in place, a field left
+        # out would keep its old value)
+        frozen = stopped_children()
+        worker_info["frozen_task_processes"] = ",".join(map(str, frozen))
+        if frozen != getattr(self, "_frozen_children", []):
+            if frozen:
+                self.logger.warning(f"Task process(es) stopped by a signal (frozen): PID {', '.join(map(str, frozen))} "
+                                    f"- they run nothing until resumed (kill -CONT) or their timeout")
+            self._frozen_children = frozen
 
         # Registry entry (60s TTL) + alive index, see core/worker_registry.py
         await register_worker(self.redis, self.config.worker_type, self.config.worker_id, worker_info)

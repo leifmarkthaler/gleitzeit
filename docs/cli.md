@@ -270,7 +270,9 @@ with `gleitzeit stop`, not here.
 
 The running processes of every machine sharing the Redis - each worker, the
 Redis monitor and the Loki exporter keep an entry in the worker registry by
-heartbeat (60 s).
+heartbeat (60 s). A worker of this machine stopped by a signal shows as
+`frozen` (also after its entry expired), one whose task process is stopped as
+`task frozen` ([frozen processes](features/recovery.md#frozen-processes)).
 
 ```bash
 gleitzeit ps --format json

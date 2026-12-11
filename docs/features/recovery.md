@@ -99,6 +99,29 @@ If the result still arrives later, it is dropped.
 The reconciliation worker also corrects run states and counters that disagree
 with the states of their tasks.
 
+## Frozen processes
+
+A process stopped by a signal (`SIGSTOP`, `kill -STOP`, a suspended terminal
+job, a debugger) still exists but runs nothing. Gleitzeit **reports** it and
+leaves it as it is - whoever stopped it meant it; resume it with
+`kill -CONT <pid>`:
+
+- **a frozen worker** shows as `frozen` in `gleitzeit ps`, `gleitzeit worker
+  list` and `GET /workers/` (`state`) - also after its registry entry expired
+  (the registry keeps each worker's last entry for a day; a worker stopped on
+  purpose removes it). `serve` logs it once and does not restart it. Seen on
+  the machine the process runs on (the check reads the process state).
+- **its running tasks** are handed on like those of a dead worker: once its
+  registry entry has expired (60 s after its last heartbeat) the attempt is
+  lost and retried elsewhere (above). Its task processes are not stopped by
+  the signal and may still finish - their result is dropped.
+- **resumed later**, the worker stops an attempt that was handed on meanwhile
+  (declared lost, or started again elsewhere) and reports nothing for it; it
+  used to run it to the end next to its retry.
+- **a frozen task process** (only the task's own process stopped): its worker
+  names it in its heartbeat - `ps` shows the worker as `task frozen` with the
+  PIDs - and logs it once. The task ends at its timeout unless resumed.
+
 ## Supervision
 
 `gleitzeit serve` starts the worker processes and restarts a crashed one with

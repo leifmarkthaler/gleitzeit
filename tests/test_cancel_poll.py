@@ -6,7 +6,9 @@ import asyncio
 import logging
 from types import SimpleNamespace
 
-from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
+import pytest
+
+from gleitzeit.workers.task_execution_worker import AttemptGivenAway, TaskExecutionWorker
 
 
 def watcher(answers):
@@ -14,12 +16,12 @@ def watcher(answers):
     exception is raised)."""
     answers = list(answers)
 
-    async def was_cancelled(task_id, workflow_id):
+    async def stop_reason(task_id, workflow_id, execution_id=None):
         answer = answers.pop(0) if len(answers) > 1 else answers[0]
         if isinstance(answer, Exception):
             raise answer
-        return answer
-    return SimpleNamespace(CANCEL_POLL_SECONDS=0.05, _was_cancelled=was_cancelled,
+        return {True: "cancelled", False: None}.get(answer, answer)
+    return SimpleNamespace(CANCEL_POLL_SECONDS=0.05, _stop_reason=stop_reason,
                            logger=logging.getLogger("test"))
 
 
@@ -61,10 +63,9 @@ async def test_a_cancel_after_a_failed_check_still_stops_it():
 async def test_whatever_ends_the_watch_stops_the_handler():
     handler = Handler(5)
 
-    async def broken(task_id, workflow_id):
+    async def broken(task_id, workflow_id, execution_id=None):
         raise RuntimeError("not a Redis error")
-    worker = SimpleNamespace(CANCEL_POLL_SECONDS=0.05, _was_cancelled=broken, logger=logging.getLogger("test"))
-    worker._was_cancelled = broken
+    worker = SimpleNamespace(CANCEL_POLL_SECONDS=0.05, _stop_reason=broken, logger=logging.getLogger("test"))
     task = asyncio.ensure_future(run(worker, handler))
     await asyncio.sleep(0.2)
     task.cancel()                                   # the worker stopping
@@ -73,4 +74,14 @@ async def test_whatever_ends_the_watch_stops_the_handler():
     except asyncio.CancelledError:
         pass
     await asyncio.sleep(0.05)
+    assert handler.stopped and not handler.finished
+
+
+async def test_an_attempt_given_away_is_stopped_and_reports_nothing():
+    """A worker frozen (SIGSTOP) past its registry entry's TTL: its attempt was
+    declared lost and retried elsewhere. Resumed, it stops the handler instead
+    of running it to the end next to the retry."""
+    handler = Handler(5)
+    with pytest.raises(AttemptGivenAway):
+        await run(watcher([None, "given_away"]), handler)
     assert handler.stopped and not handler.finished

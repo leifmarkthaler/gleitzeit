@@ -20,6 +20,15 @@ from typing import Any, Dict, List, Optional
 ALIVE_INDEX = "{shard:0}:workers:alive"
 HEARTBEAT_TTL = 60  # seconds; the registry entry expires this long after the last heartbeat
 
+# The last entry of every worker, kept a day after its last heartbeat: a worker
+# whose entry expired is gone for the registry - but its process may still be
+# there, stopped by a signal (SIGSTOP, a debugger, a suspended terminal job).
+# Such a worker counted as "running" in serve and vanished from `ps` after 60 s
+# while it made no progress (found 2026-12-11: a benchmark's workers sat stopped
+# for over an hour). The last entry is how `ps` finds it again (frozen_workers).
+SEEN_INDEX = "{shard:0}:workers:seen"
+SEEN_TTL = 24 * 3600
+
 
 def node_id() -> str:
     """This machine's name in worker ids: GLEITZEIT_NODE_ID, else the host name.
@@ -50,6 +59,10 @@ def registry_key(worker_type: str, worker_id: str) -> str:
     return f"{{shard:0}}:worker:registry:{worker_type}:{worker_id}"
 
 
+def seen_key(worker_type: str, worker_id: str) -> str:
+    return f"{{shard:0}}:worker:seen:{worker_type}:{worker_id}"
+
+
 def _text(value) -> str:
     return value.decode() if isinstance(value, bytes) else ("" if value is None else str(value))
 
@@ -57,10 +70,17 @@ def _text(value) -> str:
 async def register(redis, worker_type: str, worker_id: str, info: Dict[str, Any]) -> None:
     """Write/refresh a worker's entry and index it (call on every heartbeat)."""
     key = registry_key(worker_type, worker_id).encode()
+    seen = seen_key(worker_type, worker_id).encode()
+    now = time.time()
+    fields = {str(k).encode(): _text(v).encode() for k, v in info.items()}
     async with redis.pipeline(transaction=True) as tx:   # all on {shard:0}
-        tx.hset(key, mapping={str(k).encode(): _text(v).encode() for k, v in info.items()})
+        tx.hset(key, mapping=fields)
         tx.expire(key, HEARTBEAT_TTL)
-        tx.zadd(ALIVE_INDEX.encode(), {key: time.time()})
+        tx.zadd(ALIVE_INDEX.encode(), {key: now})
+        tx.delete(seen)                                   # the last entry: this one
+        tx.hset(seen, mapping={**fields, b"seen_at": str(now).encode()})
+        tx.expire(seen, SEEN_TTL)
+        tx.zadd(SEEN_INDEX.encode(), {seen: now})
         await tx.execute()
 
 
@@ -79,9 +99,11 @@ async def heartbeat(redis, worker_type: str, worker_id: str, started_at: str) ->
 
 async def unregister(redis, worker_type: str, worker_id: str) -> None:
     key = registry_key(worker_type, worker_id).encode()
-    async with redis.pipeline(transaction=True) as tx:
-        tx.delete(key)
+    seen = seen_key(worker_type, worker_id).encode()
+    async with redis.pipeline(transaction=True) as tx:   # stopped on purpose: not missing
+        tx.delete(key, seen)
         tx.zrem(ALIVE_INDEX.encode(), key)
+        tx.zrem(SEEN_INDEX.encode(), seen)
         await tx.execute()
 
 
@@ -119,3 +141,66 @@ def list_workers_sync(client) -> List[Dict[str, str]]:
         entry["key"] = _text(key)
         workers.append(entry)
     return sorted(workers, key=lambda w: w.get("worker_id", ""))
+
+
+FROZEN = "frozen"
+
+
+def process_state(info: Dict[str, str]) -> Optional[str]:
+    """What a worker's process is doing, seen from this machine: "frozen"
+    (stopped by a signal - it exists but runs nothing), "running", "gone", or
+    None when it cannot be told (another host, no pid, no psutil)."""
+    import socket
+    if not info.get("pid") or info.get("host") != socket.gethostname():
+        return None
+    try:
+        import psutil
+        proc = psutil.Process(int(info["pid"]))
+        if proc.status() == psutil.STATUS_ZOMBIE:
+            return "gone"
+        if "gleitzeit" not in " ".join(proc.cmdline()):     # the pid was reused
+            return "gone"
+        return FROZEN if proc.status() == psutil.STATUS_STOPPED else "running"
+    except (ImportError, ValueError):
+        return None
+    except Exception:                                       # NoSuchProcess, AccessDenied
+        return "gone"
+
+
+def stopped_children() -> List[int]:
+    """The processes this process started (task processes, at any depth) that
+    are stopped by a signal - a task that makes no progress until its timeout."""
+    try:
+        import psutil
+        return sorted(c.pid for c in psutil.Process().children(recursive=True)
+                      if c.status() == psutil.STATUS_STOPPED)
+    except Exception:
+        return []
+
+
+async def frozen_workers(redis, live: Optional[List[Dict[str, str]]] = None) -> List[Dict[str, str]]:
+    """Workers of this machine whose process is stopped: live ones (their entry
+    has not expired yet) and those whose entry expired while the process is
+    still there. Each with `state: frozen`, `registered` (yes: its entry has
+    not expired yet) and, for an expired one, `seen_at` (its last heartbeat, epoch)."""
+    index = SEEN_INDEX.encode()
+    await redis.zremrangebyscore(index, "-inf", time.time() - SEEN_TTL)
+    live = await list_workers(redis) if live is None else live
+    live_ids = {w.get("worker_id") for w in live}
+    candidates = list(live)
+    for key in await redis.zrange(index, 0, -1):
+        data = await redis.hgetall(key)
+        if not data:
+            await redis.zrem(index, key)
+            continue
+        entry = {_text(k): _text(v) for k, v in data.items()}
+        if entry.get("worker_id") not in live_ids:
+            entry["key"] = _text(key)
+            candidates.append(entry)
+    frozen = []
+    for entry in candidates:
+        if process_state(entry) == FROZEN:
+            frozen.append({**entry, "state": FROZEN,
+                           "registered": "yes" if entry.get("worker_id") in live_ids else "no"})
+    return sorted(frozen, key=lambda w: w.get("worker_id", ""))
+

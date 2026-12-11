@@ -59,6 +59,11 @@ return ''
 """
 
 
+class AttemptGivenAway(Exception):
+    """The running attempt is no longer this worker's (declared lost, or the
+    task started again elsewhere) - stop it, report nothing."""
+
+
 class TaskExecutionWorker(BaseWorker):
     """
     Task execution worker using handler architecture.
@@ -456,7 +461,14 @@ class TaskExecutionWorker(BaseWorker):
                     task=task, status=TaskStatus.FAILED,
                     error="[TASK_PARAMETER_ERROR] Cannot resolve " + "; ".join(unresolved))
             else:
-                result = await self._execute_with_outputs(handler, task, task_id, workflow_id, execution_id)
+                try:
+                    result = await self._execute_with_outputs(handler, task, task_id, workflow_id, execution_id)
+                except AttemptGivenAway:
+                    # recorded as lost by the reconciliation, retried elsewhere:
+                    # stopped instead of running on next to the retry
+                    logger.warning(f"Task {task_id}: attempt {execution_id} was given away while this worker "
+                                   f"was not heard from (frozen?) - stopped; the task runs on elsewhere")
+                    return True
                 if result is None:
                     # cancelled while it ran: stopped, recorded, nothing to report
                     logger.info(f"Task {task_id} was cancelled while running - stopped")
@@ -503,8 +515,25 @@ class TaskExecutionWorker(BaseWorker):
         state = await self.redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
         return state is not None and state.decode() == "cancelled"
 
-    async def _execute_cancellable(self, handler, task, task_id: str, workflow_id: str):
-        """Run the handler; stop it if the task or its run gets cancelled.
+    async def _stop_reason(self, task_id: str, workflow_id: str, execution_id: Optional[str] = None) -> Optional[str]:
+        """Why the running attempt should stop: "cancelled" (_was_cancelled);
+        "given_away" - the attempt is no longer this one's: declared lost, or
+        another attempt started (this worker was frozen - stopped by a signal -
+        long enough for its registry entry to expire, and was resumed); None: go on."""
+        if await self._was_cancelled(task_id, workflow_id):
+            return "cancelled"
+        if execution_id:
+            current, lost = await self.redis.hmget(
+                default_sharding.get_task_key(task_id, workflow_id).encode(), [b"execution_id", b"lost_execution_id"])
+            mine = execution_id.encode()
+            if lost == mine or (current is not None and current != mine):
+                return "given_away"
+        return None
+
+    async def _execute_cancellable(self, handler, task, task_id: str, workflow_id: str,
+                                   execution_id: Optional[str] = None):
+        """Run the handler; stop it if the task or its run gets cancelled, or
+        the attempt was given away (AttemptGivenAway).
 
         Returns the handler's result, or None if it was cancelled (python and
         shell handlers kill their process then, as on a timeout). A cancel used
@@ -517,16 +546,18 @@ class TaskExecutionWorker(BaseWorker):
                 if done:
                     return run.result()
                 try:
-                    cancelled = await self._was_cancelled(task_id, workflow_id)
+                    reason = await self._stop_reason(task_id, workflow_id, execution_id)
                 except Exception as e:          # Redis unreachable for a moment: ask again
                     self.logger.warning(f"Cancel check for task {task_id} failed, the task keeps running: {e}")
-                    cancelled = False
-                if cancelled:
+                    reason = None
+                if reason:
                     run.cancel()
                     try:
                         await run
                     except BaseException:       # CancelledError or the handler's own error
                         pass
+                    if reason == "given_away":
+                        raise AttemptGivenAway(execution_id)
                     return None
         except BaseException:
             # the worker stopping (CancelledError) or anything else ending this
@@ -626,12 +657,12 @@ class TaskExecutionWorker(BaseWorker):
         None if the task was cancelled."""
         retries = json_answer.retries(task.params)
         if retries is None:
-            return await self._execute_cancellable(handler, task, task_id, workflow_id)
+            return await self._execute_cancellable(handler, task, task_id, workflow_id, execution_id)
         base = json_answer.without_options(task.params)
         params = base
         for attempt in range(retries + 1):
             task.params = params
-            result = await self._execute_cancellable(handler, task, task_id, workflow_id)
+            result = await self._execute_cancellable(handler, task, task_id, workflow_id, execution_id)
             if result is None or result.status != TaskStatus.COMPLETED:
                 return result
             text = None

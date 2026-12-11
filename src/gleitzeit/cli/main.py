@@ -159,8 +159,10 @@ def worker_list(ctx):
     async def list_workers():
         redis = await aioredis.from_url(ctx.obj['redis_url'])
 
-        from ..core.worker_registry import list_workers as list_registered
+        from ..core.worker_registry import list_workers as list_registered, frozen_workers
         workers = await list_registered(redis)
+        frozen = {w.get("worker_id"): w for w in await frozen_workers(redis, workers)}
+        workers += [w for w in frozen.values() if w.get("registered") == "no"]
         if not workers:
             click.echo("No workers found")
             await redis.aclose()
@@ -174,6 +176,11 @@ def worker_list(ctx):
             click.echo(f"    Host: {data.get('host', '?')}  PID: {data.get('pid', '?')}")
             click.echo(f"    Shards: {data.get('shards', '[]')}")
             click.echo(f"    Started: {data.get('started_at', '')}")
+            if data.get('worker_id') in frozen:
+                click.echo(f"    Status: frozen - stopped by a signal, runs nothing "
+                           f"(resume: kill -CONT {data.get('pid', '?')})")
+            elif data.get('frozen_task_processes'):
+                click.echo(f"    Status: running - task process(es) frozen: PID {data['frozen_task_processes']}")
 
         await redis.aclose()
 

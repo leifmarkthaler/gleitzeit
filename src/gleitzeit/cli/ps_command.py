@@ -15,7 +15,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Any
 import redis.asyncio as aioredis
 from ..core.config_manager import ConfigurationManager
-from ..core.worker_registry import list_workers as list_registered
+from ..core.worker_registry import list_workers as list_registered, frozen_workers
 
 
 @click.command(name='ps')
@@ -62,8 +62,12 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
         service_count = 0
         healthy_services = 0
 
-        # Live workers, from the registry index (see core/worker_registry.py)
-        for worker_info in await list_registered(redis):
+        # Live workers, from the registry index (see core/worker_registry.py) -
+        # and this machine's workers stopped by a signal (frozen): their entry
+        # may have expired already, their process is still there
+        live = await list_registered(redis)
+        frozen = {w.get("worker_id"): w for w in await frozen_workers(redis, live)}
+        for worker_info in live + [w for w in frozen.values() if w.get("registered") == "no"]:
             key = worker_info.pop("key").encode()
             worker_type = worker_info.get("worker_type", "unknown")
             service_count += 1
@@ -82,11 +86,18 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
             except:
                 worker_info['uptime_seconds'] = 0
 
+            health = 'healthy' if is_healthy else 'stale'
+            if worker_info.get('worker_id') in frozen:
+                # stopped by a signal (SIGSTOP, a suspended job): runs nothing
+                # until resumed - `kill -CONT <pid>` - or stopped for good
+                is_healthy, health = False, 'frozen'
+            elif worker_info.get('frozen_task_processes'):
+                health = 'task frozen'          # a task process of it is stopped
             if is_healthy:
                 healthy_services += 1
 
             # Add consistent fields for display
-            worker_info['health_status'] = 'healthy' if is_healthy else 'stale'
+            worker_info['health_status'] = health
             worker_info['service_type'] = f"worker_{worker_type}"
             worker_info['worker_type'] = worker_type
             # Use mode from worker_info if present, otherwise default to 'native'
@@ -97,8 +108,8 @@ async def show_redis_services(all: bool, output_format: str, group_services: boo
             if 'port' not in worker_info:
                 worker_info['port'] = 'N/A'
 
-            # Only show healthy workers unless --all is specified
-            if all or worker_info['health_status'] == 'healthy':
+            # Only show healthy workers unless --all is specified (frozen ones always)
+            if all or worker_info['health_status'] in ('healthy', 'frozen', 'task frozen'):
                 services.append(worker_info)
 
         # Also check for Docker containers when --all is specified
@@ -185,6 +196,14 @@ def show_services_table(services: List[Dict[str, Any]], output_format: str, grou
     stale_count = total_count - healthy_count if total_count > len(services) else 0
     click.echo()
     click.echo(f"   Summary: {healthy_count} healthy, {stale_count} stale | Total registered: {total_count}")
+    frozen = [s for s in services if s.get('health_status') == 'frozen']
+    for s in frozen:
+        click.echo(f"   ⚠️  {s.get('worker_id')} (PID {s.get('pid')}) is frozen - stopped by a signal, it runs "
+                   f"nothing; resume it with `kill -CONT {s.get('pid')}`")
+    for s in services:
+        if s.get('health_status') == 'task frozen':
+            click.echo(f"   ⚠️  {s.get('worker_id')}: task process(es) stopped by a signal - PID "
+                       f"{s.get('frozen_task_processes')} (they end at their timeout unless resumed)")
 
     # Show deployment modes
     modes = list(set(s.get('mode', 'unknown') for s in services))
