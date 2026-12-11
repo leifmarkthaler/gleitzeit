@@ -217,8 +217,9 @@ failed for good, cancelled, skipped, blocked) the DependencyWorker evaluates
 the join rule of each dependent (core/joins.py `evaluate`): ready, wait, skip,
 block or cancel. Skipped, blocked and cancelled tasks are decided in turn for
 their own dependents. A failure is *absorbed* when every dependent tolerates
-it or the task is `optional` with no dependents (set `tasks:absorbed`); a
-failure nothing absorbs ends the run `failed` at once. `cancel_remaining`
+it or the task is `optional` with no dependents (set `tasks:absorbed`) -
+for a task of the definition, only the definition's dependents count (an
+added task tolerates failures of added tasks only); a failure nothing absorbs ends the run `failed` at once. `cancel_remaining`
 cancels the dependencies still open once a quorum is met. Validation gates
 (`validation/gate`) skip the tasks their rules disable. Ready tasks are
 admitted and dispatched; each counts in the in-flight counter that fits it

@@ -123,6 +123,14 @@ it as data: `inputs: {x: "${fetch.body}"}` and `inputs['x']` in the code;
   them once its join fired - a task an agent writes stopped a running
   analysis. Refused now (422); an added task may cancel only tasks added with
   it.
+- **Changed: an added task no longer decides that the definition's tasks may
+  fail.** A tolerant join (`all_done`, `any_succeeded`, ...) added on a
+  definition task that had no dependents absorbed its failure: the run ended
+  `completed_with_failures` instead of `failed`, the outcome the definition
+  set. An added task now tolerates failures of added tasks only (and of their
+  map / loop instances); a failure of the definition's own tasks counts as the
+  definition says, and the added task is blocked. An agent's added subtasks
+  with its own tolerant summary end `completed_with_failures` as before.
 - **Fixed: an add retried after an error was never started.** The tasks were
   committed, then indexing or announcing them failed; the client's retry
   found them "already" there and returned - nothing decided them, the run

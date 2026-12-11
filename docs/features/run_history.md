@@ -42,9 +42,12 @@ The answer has the new `version`, its `commit`, the added `tasks` (`name`,
   work as usual - with one exception: an added task may not
   `cancel_remaining` on tasks the run has already (it would stop work the
   definition started; 422). A tolerant join (`all_done`, `any_succeeded`,
-  ...) on an existing task tolerates that task's failure like any dependent
-  does: a run whose only failure an added task tolerates ends
-  `completed_with_failures`, not `failed`.
+  ...) tolerates failures of **added** tasks only: an agent's added subtasks
+  may fail and its added summary still runs (the run ends
+  `completed_with_failures`). A failure of the definition's own tasks counts
+  as the definition says - what may fail is the definition's to decide, not
+  an addition's - so a run whose definition task failed ends `failed` and the
+  added task is blocked.
 - A task whose dependencies are already complete **runs at once**; the others
   run when their join rules allow.
 - The whole graph is validated as it will be: task types and parameters,

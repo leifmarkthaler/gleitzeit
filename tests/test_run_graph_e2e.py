@@ -263,3 +263,36 @@ async def test_an_add_retried_after_an_error_is_still_decided():
         status, result = await finish(c, wf)
     assert retried["already"] == ["late"]
     assert status == "completed" and result["late"]["result"] == 2
+
+
+@pytest.mark.asyncio
+async def test_an_added_tolerant_task_does_not_absorb_a_failure_of_the_definition():
+    """What the definition's own tasks may fail is the definition's to say: an
+    added `all_done` task on a definition leaf that then failed ended the run
+    completed_with_failures instead of failed (audit 0.5.6, A1). The agent's own
+    pattern - its added subtasks may fail, its added summary tolerates them -
+    still ends completed_with_failures."""
+    slow_fail = "import time; time.sleep(3); raise RuntimeError('x failed')"
+    async with GleitzeitClient(API_URL) as c:
+        own = (await c.submit_workflow({"name": "absorb-definition", "tasks": [
+            py("x", slow_fail, retry={"max_attempts": 1}),
+        ]})).workflow_id
+        agent = (await c.submit_workflow({"name": "absorb-added", "tasks": [
+            py("hold", "import time; time.sleep(3); result = 1"),
+        ]})).workflow_id
+        for wf in (own, agent):
+            for _ in range(40):
+                if (await c.get_workflow_status(wf)).status == "running":
+                    break
+                await asyncio.sleep(0.25)
+        await c.add_tasks(own, [py("summary", "result = 'done'", ["x"], join="all_done")])
+        await c.add_tasks(agent, [
+            py("sub", "raise RuntimeError('sub failed')", retry={"max_attempts": 1}),
+            py("sum", "result = 'done'", ["sub"], join="all_done"),
+        ])
+        status_own, tasks_own = await finish(c, own, timeout=30)
+        status_agent, tasks_agent = await finish(c, agent, timeout=30)
+    assert status_own == "failed"
+    assert tasks_own["x"]["status"] == "failed" and tasks_own["summary"]["status"] != "completed"
+    assert status_agent == "completed_with_failures"
+    assert tasks_agent["sub"]["status"] == "failed" and tasks_agent["sum"]["result"] == "done"

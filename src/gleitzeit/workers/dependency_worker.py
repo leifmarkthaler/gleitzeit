@@ -989,9 +989,31 @@ class DependencyWorker(BaseWorker):
         if self._inside_tolerant_item(graph, task_id):
             return True                     # the map tolerates a failed item: it stays in the item
         dependents = graph.dependents(task_id)
+        if not self._added(graph, task_id):
+            # what the definition's own tasks may fail is the definition's to say:
+            # a tolerant task added to the run (an agent, anyone with the token)
+            # absorbed a failure the definition did not allow - its leaf failed,
+            # the run ended completed_with_failures (audit 0.5.6, A1). An added
+            # task tolerates failures of added tasks only.
+            dependents = [d for d in dependents if not self._added(graph, d)]
         if dependents:
             return all(joins.tolerates_failure((graph.task(d) or {}).get("join")) for d in dependents)
         return (graph.task(task_id) or {}).get("optional") is True
+
+    @staticmethod
+    def _added(graph, task_id: str) -> bool:
+        """Added to the run after it started - or an instance of a map / loop
+        that was (instances name their collector in `template`)."""
+        seen = set()
+        while task_id and task_id not in seen:
+            seen.add(task_id)
+            task = graph.task(task_id) or {}
+            if task.get("origin") == "added":
+                return True
+            if task.get("origin") not in ("map", "loop"):
+                return False
+            task_id = task.get("template")
+        return False
 
     @staticmethod
     def _inside_tolerant_item(graph, task_id: str) -> bool:
