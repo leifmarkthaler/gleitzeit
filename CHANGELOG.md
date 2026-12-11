@@ -11,6 +11,12 @@ orchestration ecosystem's issue history).
   land on a worker with another `default_model`. Each worker publishes its own;
   where the live workers of a protocol would give a task different defaults,
   it is not reused (audit R02).
+- **Security: a run id you choose is checked.** `POST /workflows` took any
+  `workflow_id`; it becomes part of Redis keys and archive paths -
+  `../runs/<other run>` replaced another run's archived manifest (the store
+  only checked that a path stays inside the archive), `{` / `:` broke the key
+  layout. Ids are 1-128 letters, digits, `_ . -` now (422 otherwise), and the
+  archive refuses an id that is not one path segment (audit A02).
 - **Fixed: a run id inside other text stayed in the clear in `metadata` /
   `redacted` exports** when it was joined with `_` or `-`
   (`<id>_scan.png`, `<id>-v2` - a file a task named after `${workflow.id}`).

@@ -335,3 +335,27 @@ async def test_a_finished_run_leaves_the_indexes_of_active_runs(r):
     await A.mark_finished(r, wf, status="cancelled")
     assert await r.zscore(index("paused"), wf) is None and await r.zscore(index("cancelled"), wf) is not None
     assert await r.zscore(index("running"), wf) is None
+
+
+def test_a_run_id_cannot_reach_another_runs_archive_entry(tmp_path):
+    """Adversarial audit A02: the archive's object keys were built from the run
+    id as given - the store only checked that a path stays inside the archive,
+    so `../runs/<victim>` replaced another run's archived manifest."""
+    store = A.FileSystemStore(str(tmp_path))
+    for bad in ("../runs/victim", "a/b", "..", "x\\\\y", ""):
+        with pytest.raises(ValueError):
+            A.run_object(bad)
+        with pytest.raises(ValueError):
+            A.seal_object(bad, 1)
+    assert A.run_object("patient-4711-ct") == "runs/patient-4711-ct.json"
+    assert store._path(A.run_object("workflow-1")).name == "workflow-1.json"
+
+
+def test_a_submitted_run_id_is_checked():
+    """A02: POST /workflows took any workflow_id - also `../runs/<victim>` or one
+    with `}` / `:` that breaks the Redis key layout."""
+    from gleitzeit.api.routes.workflows import RUN_ID
+    for good in ("workflow-1b2c", "patient-4711-ct", "Run_7.v2"):
+        assert RUN_ID.match(good)
+    for bad in ("../runs/victim", "a/b", "{shard:0}x", "a:b", "-x", "", "x" * 129, "a b"):
+        assert not RUN_ID.match(bad)

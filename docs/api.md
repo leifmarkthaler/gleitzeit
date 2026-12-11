@@ -36,7 +36,7 @@ answer then has `"archived": true`.
 
 | Method and path | What it does |
 |---|---|
-| `POST /workflows/submit` | Submit a workflow. Body: `workflow` (the definition, see [workflows.md](workflows.md)), optional `workflow_id` (409 if it is used, live or archived), optional `metadata`, optional `labels` (up to 10, e.g. `["test"]` - kept with the run, in the run list and the report, inherited by replays; the client adds those in `GLEITZEIT_LABELS`). Answers `workflow_id`, `status: submitted`. The definition is validated by the loader afterwards; an invalid one ends the run `failed`. |
+| `POST /workflows/submit` | Submit a workflow. Body: `workflow` (the definition, see [workflows.md](workflows.md)), optional `workflow_id` (1-128 letters, digits, `_ . -`, starting with a letter or digit - 422 otherwise; 409 if it is used, live or archived), optional `metadata`, optional `labels` (up to 10, e.g. `["test"]` - kept with the run, in the run list and the report, inherited by replays; the client adds those in `GLEITZEIT_LABELS`). Answers `workflow_id`, `status: submitted`. The definition is validated by the loader afterwards; an invalid one ends the run `failed`. |
 | `POST /workflows/validate` | Validate a definition without running it. Body: `{"workflow": {...}}`. Answers `valid`, `errors`, `warnings` (and a `summary` when valid). |
 | `GET /workflows/list` | Runs, newest first, live and archived. Query: `limit` (max 1000, default 100), `offset`, `status`, `exclude_label` (repeatable: runs with that label left out before paging). Answers `workflows`, `workflow_ids`, `total`. |
 | `POST /workflows/` | Several runs by id. Body: `{"workflow_ids": [...]}` (at most 100). |

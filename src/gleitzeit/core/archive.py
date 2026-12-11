@@ -209,8 +209,18 @@ class S3Store(ObjectStore):
 
 # --------------------------------------------------------------------------- archive
 
+def _id(workflow_id: str) -> str:
+    """A run id as part of an object key: one path segment, nothing that walks -
+    the store only checked that a path stays inside the archive, so
+    `../runs/<victim>` replaced another run's entry (adversarial audit A02)."""
+    if not workflow_id or "/" in workflow_id or "\\" in workflow_id or workflow_id in (".", "..") \
+            or ".." in workflow_id.split("/"):
+        raise ValueError(f"invalid run id for the archive: {workflow_id!r}")
+    return workflow_id
+
+
 def run_object(workflow_id: str) -> str:
-    return f"runs/{workflow_id}.json"
+    return f"runs/{_id(workflow_id)}.json"
 
 
 def _digest_parts(digest: str) -> Tuple[str, str]:
@@ -234,11 +244,11 @@ def graph_object(address: str) -> str:
 
 
 def seal_object(workflow_id: str, version: int) -> str:
-    return f"seals/{workflow_id}/{version}.json"
+    return f"seals/{_id(workflow_id)}/{version}.json"
 
 
 def snapshot_object(workflow_id: str, version: int) -> str:
-    return f"seals/{workflow_id}/{version}/manifest.json"
+    return f"seals/{_id(workflow_id)}/{version}/manifest.json"
 
 
 def ref_object(workflow_id: str) -> str:

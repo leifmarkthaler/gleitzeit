@@ -175,6 +175,10 @@ class DuplicateWorkflowId(Exception):
 
 
 LABEL = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
+# a run id you choose: it becomes part of Redis keys and archive paths -
+# `../runs/<other>` reached another run's archive entry, `{` / `:` broke the key
+# layout (adversarial audit A02)
+RUN_ID = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
 def _labels(labels: Optional[List[str]]) -> List[str]:
@@ -253,6 +257,9 @@ async def submit_workflow(
     3. Processed by DependencyWorker to create tasks
     4. Tasks executed by TaskExecutionWorker
     """
+    if request.workflow_id is not None and not RUN_ID.match(request.workflow_id):
+        raise HTTPException(status_code=422, detail="workflow_id: 1-128 letters, digits, `_ . -`, "
+                                                    "starting with a letter or digit (or omit it)")
     workflow_id = request.workflow_id or str(uuid.uuid4())
     labels = _labels(request.labels)
     try:
