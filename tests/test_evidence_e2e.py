@@ -2,6 +2,7 @@
 `gleitzeit serve`."""
 
 import asyncio
+import json
 
 import pytest
 import redis.asyncio as aioredis
@@ -519,3 +520,86 @@ def test_an_older_seal_says_which_checks_it_does_not_have():
     assert legacy["verified"] and legacy["seal_schema"] == 1                # verifies as it was made
     assert any("schema 1" in x for x in legacy["limitations"])              # and says what it lacks
     assert any("history" in x for x in legacy["limitations"])
+
+
+def test_replays_leave_the_original_evidence_as_it_was():
+    """R08 (adversarial audit): replays - modified definitions, from a task, from
+    a version - change nothing of the original: its graph head, evidence root
+    and seal stay, and it still verifies."""
+    async def go():
+        from gleitzeit.core import evidence
+        from gleitzeit.core.archive import build_manifest
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                tasks = [py("a", "result = 1"), py("b", "result = inputs['a'] + 1", deps=["a"])]
+                wf = await _sealed_run(c, r, tasks, name="original-r08")
+                before = await build_manifest(r, wf, events=False)
+                seal = before["seals"][-1]
+                head = (before.get("graph") or {}).get("commits", [None])[-1]
+                for request in ({"workflow": {"name": "x", "tasks": [py("a", "result = 5"), tasks[1]]}},
+                                {"from_task": "b"}, {}):
+                    replay = await c.replay_workflow(wf, **request)
+                    assert (await finish(c, replay["workflow_id"]))[0] == "completed"
+                after = await build_manifest(r, wf, events=False)
+                check = await evidence.verify(after, live=r, archive=None)
+                return seal, head, after, check
+            finally:
+                await r.aclose()
+    seal, head, after, check = asyncio.run(go())
+    assert after["seals"][-1] == seal and len(after["seals"]) == 1
+    assert after["graph"]["commits"][-1] == head
+    assert check["verified"] is True and check["seal"] == seal["seal"]
+    assert len(after["lineage"]["replays"]) == 3
+
+
+def test_evidence_and_structure_are_verified_independently():
+    """V01 (adversarial audit): a changed result fails the evidence check while
+    the run's history (its structure) still verifies - the two answers are
+    separate."""
+    async def go():
+        from gleitzeit.core import commits, evidence
+        from gleitzeit.core.archive import build_manifest
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                wf = await _sealed_run(c, r, [py("a", "result = 1"), py("b", "result = 2", deps=["a"])],
+                                       name="v01")
+                await r.hset(await _task_key(r, wf, "b"), "result", "99")       # content changed
+                manifest = await build_manifest(r, wf, events=False)
+                return (await evidence.verify(manifest, live=r, archive=None),
+                        await commits.verify_chain(r, wf))
+            finally:
+                await r.aclose()
+    check, chain_problems = asyncio.run(go())
+    assert check["verified"] is False and "b" in check["changed"]
+    assert check["chain_verified"] is True                                       # the seals themselves fine
+    assert chain_problems == []                                                  # the history verifies
+
+
+def test_seals_rewritten_with_their_record_escape_detection_without_an_archive():
+    """V03 negative control (documented limitation, docs/guarantees.md): whoever
+    can write Redis can replace the seals and the run's record of them
+    consistently; without an independently kept archive copy verification does
+    not find it. Kept as a test so the documentation stays true."""
+    async def go():
+        from gleitzeit.core import evidence
+        from gleitzeit.core.archive import build_manifest
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                wf = await _sealed_run(c, r, [py("a", "result = 1")], name="v03-limit")
+                await r.hset(await _task_key(r, wf, "a"), "result", "42")       # the change to hide
+                manifest = await build_manifest(r, wf, events=False)
+                run_rec, task_recs = await evidence.records_of(manifest, blobs=r)
+                root, leaves = evidence.root_of(run_rec, task_recs)
+                env = {**manifest["seals"][0]["envelope"], "evidence_root": root}
+                forged = {**manifest["seals"][0], "envelope": env, "seal": evidence.seal_hash(env), "leaves": leaves}
+                await r.delete(sh.get_workflow_key("seals", wf))
+                await r.rpush(sh.get_workflow_key("seals", wf), json.dumps(forged))
+                await r.hset(sh.get_workflow_key("state", wf), "evidence_seal", forged["seal"])
+                return await evidence.verify(await build_manifest(r, wf, events=False), live=r, archive=None)
+            finally:
+                await r.aclose()
+    check = asyncio.run(go())
+    assert check["verified"] is True                    # not found: the limit the documentation states
