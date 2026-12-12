@@ -41,6 +41,16 @@ def stopped(pid, timeout=5.0):
     return False
 
 
+def _seen(pid):
+    """What psutil reports of a process - for an assertion's message."""
+    try:
+        import psutil
+        p = psutil.Process(pid)
+        return {"pid": pid, "status": p.status(), "cmdline": p.cmdline()}
+    except Exception as e:
+        return {"pid": pid, "error": repr(e)}
+
+
 @pytest.fixture
 def process():
     """A long-running process whose command line names gleitzeit (what a worker's does)."""
@@ -97,13 +107,20 @@ async def test_an_entry_of_another_machine_or_a_reused_pid_is_not_judged(r, proc
     await wr.register(r, "task_execution", WORKER, {
         "worker_type": "task_execution", "worker_id": WORKER, "host": "elsewhere", "pid": process.pid})
     os.kill(process.pid, signal.SIGSTOP)
-    assert stopped(process.pid)
-    assert await wr.frozen_workers(r) == []                       # another host: cannot be told
+    assert stopped(process.pid), _seen(process.pid)
+    frozen = await wr.frozen_workers(r)
+    # another host: cannot be told. Seen failing once in four full runs (independent
+    # review), not reproduced in 150 runs alone and 30 under parallel load; the
+    # entries it judged are in the message - a foreign entry in this test
+    # database, or a host name that changed between two calls, would show there
+    assert frozen == [], (frozen, socket.gethostname(), await r.zrange(wr.SEEN_INDEX, 0, -1))
     other = subprocess.Popen(["sleep", "60"])                     # no gleitzeit in its command line
     try:
         os.kill(other.pid, signal.SIGSTOP)
-        assert stopped(other.pid)
-        assert wr.process_state({"host": socket.gethostname(), "pid": str(other.pid)}) == "gone"
+        assert stopped(other.pid), _seen(other.pid)
+        host = socket.gethostname()
+        state = wr.process_state({"host": host, "pid": str(other.pid)})
+        assert state == "gone", (state, host, socket.gethostname(), _seen(other.pid))
     finally:
         os.kill(other.pid, signal.SIGCONT)
         other.kill()
