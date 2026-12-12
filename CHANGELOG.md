@@ -2,8 +2,80 @@
 
 ## Unreleased (0.5.9)
 
+A reliability and hardening release: a new archive protocol, run-scoped writes
+that respect it, identifiers checked to their end, and the fixes of an
+adversarial audit of 0.5.8 and of an independent review.
+
+**The archival protocol changed** (docs/features/archive.md):
+
+- **A run leaves Redis through one fenced, atomic decision.** An archiver
+  takes a lease with a fencing token (renewed while it works, never past
+  `archive.max_archive_seconds`), stores the run's manifest under its own
+  digest (`manifests/sha256/<hex>.json` - written once, never changed),
+  commits in one Lua script (still the holder, the fence current, the run
+  finished with the generation it checked, no resume requested), then creates
+  the run's pointer `archived/<id>.json` **once** and reads it back, and only
+  then purges the run from Redis - idempotently, its state last. An archiver
+  that lost its lease (a pause, a partition) deletes nothing and cannot
+  replace the archived manifest, also when it resumes later; a conflicting
+  pointer stops all deletion. Interrupted archiving is completed by the next
+  pass (`recover`). Before, the lock was a fixed 5 minutes and nothing
+  checked it before the deletion; the manifest `runs/<id>.json` could be
+  overwritten by a stale archiver.
+- **Resume and archiving exclude each other atomically**; a resume starts a
+  new finish generation and holds archiving off until it is taken up.
+- **Every write to a run checks, in its own script, that the run exists and
+  is not archived** (`core/run_guard.py`): late task results, failures and
+  retries, timers, signals, attempt records, seals, events, log lines, the
+  DependencyWorker's and the loader's bookkeeping. After the commit nothing of
+  the run changes; after the purge nothing of it is created again (orphan keys
+  were). Only the claim of a new run creates its state. Refused writes are
+  logged and counted.
+- **A run id is never used again.** A chosen id is checked against Redis, the
+  archive pointer and the retired markers (in that order) and claimed
+  atomically. Archive retention and `DELETE /workflows/{id}` leave a **retired
+  marker** - a keyed digest (HMAC) of the id, pseudonymised, not anonymous -
+  before the run goes. Keys: `archive.retired_id_keys`; `gleitzeit retired
+  rotate-key` / `remove --reason` (recorded).
+- **Garbage collection** keeps manifests Redis committed and the archive has
+  not published yet - however long that takes; reads its roots again before
+  deleting a manifest; sweeps nothing without Redis; `gc_grace_seconds` must
+  exceed `max_archive_seconds` (refused at startup otherwise).
+- **Storage must support create-only writes** (`If-None-Match: *` on S3),
+  checked once against the store: RustFS 1.0.6 does; **Garage v1.1.0 and
+  v2.1.0 overwrite and are refused** - archiving does not run on them (runs
+  stay in Redis, an error is logged). AWS S3 and MinIO were not tested here;
+  the check decides.
+- **Compatibility:** archives written by earlier versions (`runs/<id>.json`)
+  are read and verified unchanged and are never rewritten; their run ids are
+  taken. Tests use archives made by the released 0.5.6 (seal schema 1) and
+  0.5.8 (schema 2). New settings: `archive.lease_seconds` (300),
+  `max_archive_seconds` (1800), `gc_grace_seconds` (3600), `retired_id_keys`.
+- **Not covered:** Redis failover with asynchronous replication - the fencing
+  assumes one primary (docs/guarantees.md).
+
+**Also:**
+
+- **Security: task code reached another Gleitzeit's API.** A python task
+  calling `GleitzeitClient()` used `localhost:8000`, whatever port its own
+  serve had: with `--port-offset` (or any other port) it called the server
+  running there. serve now gives its workers its API address
+  (`GLEITZEIT_API_URL`), passed to task processes - no credentials.
+- **Fixed: a signal task cancelled (or completed) while its handler ran was
+  registered as waiting afterwards** - the cancel was lost and the task waited
+  forever (audit E04, registration).
+- **Tests run only against a Redis designated for tests** (key
+  `gleitzeit:test-instance`) and only against an API named in
+  `GLEITZEIT_API_URL` - no default to `localhost:8000`. Fifteen test files
+  named `localhost:6379` or `:8000` themselves; one wrote worker entries into
+  that Redis's database 0. `scripts/test_stack.sh` runs the suite in Docker
+  (serve and tests in one container, Redis and RustFS beside it).
+- Documented: `THREAT_MODEL.md`; what deleted-seal detection covers and what
+  not; failover, trust boundary, earlier digests, signal semantics, retired-id
+  privacy (docs/guarantees.md).
+
 From an adversarial audit of 0.5.8 (failure cases taken from another
-orchestration ecosystem's issue history).
+orchestration ecosystem's issue history):
 
 - **Security: identifiers are checked to their end.** Run ids, labels, signal
   names and task methods were checked with a pattern ending in `$` applied with

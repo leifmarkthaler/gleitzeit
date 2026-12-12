@@ -16,9 +16,42 @@ point links to the page with the details.
 | A run in standard formats | **exported** as W3C PROV or a Workflow Run RO-Crate, reconstructed from the records; formal PROV validation on request | [export](features/export.md) |
 | A task that fails for a transient reason | **retried** (by its `retry`), every attempt recorded | [retries](features/retries.md) |
 | Work in flight when a worker or machine dies | **taken over** by another worker; delivery is at least once | [recovery](features/recovery.md) |
+| Leaving Redis for the archive | **one fenced decision**: an archiver that lost its lease deletes nothing and cannot replace the run's archived manifest; interrupted archiving is completed later; writes that arrive after the archival commit change nothing and recreate nothing (single Redis primary - see below) | [archive](features/archive.md#the-archive-protocol-059) |
+| A run id | **never used for another run**: live, archived or retired, it stays taken | [archive](features/archive.md#a-run-id-is-never-used-again) |
 
 ## Not guaranteed
 
+- **Deleted or cut-back seals.** Verification notices when a run's seals are
+  missing or older than the run's own record of its latest seal, and when an
+  independently retained archive holds a seal the run no longer has. This
+  detects accidental or partial loss. It does not protect against an attacker
+  with unrestricted write access to Gleitzeit's Redis, who can modify both the
+  seals and the run's record of them consistently. Detection of deliberate
+  deletion or rollback requires an independently retained reference to the
+  expected seal or seal history. Digital signatures can authenticate retained
+  seals but do not, by themselves, establish that the latest seal is still
+  present.
+- **Redis failover.** The archive protocol's fencing assumes one Redis
+  primary. With asynchronous replication a promoted replica can miss the
+  latest lease, fence or commit - two archivers, or a fence going backwards,
+  are then possible. `WAIT` reduces the chance of losing an acknowledged write;
+  it does not make Redis a consensus system. Failover-safe fencing is not
+  claimed.
+- **Whoever can write Redis, and the workers.** Trusted workers and anything
+  with unrestricted write access to Redis are inside the trust boundary: they
+  can change records before they are sealed, or bypass the checks of the
+  scripts. The checks keep late and stale writers of Gleitzeit itself in line,
+  not a hostile one.
+- **Digests of earlier versions.** Values that are not canonical JSON were
+  digested with Python's JSON encoder (`json-` prefix) before 0.5.9 and are
+  checked the same way; a verifier in another language may not reproduce them.
+- **Signals.** One signal completes every task waiting for it at that moment;
+  a task that starts waiting later waits for the next signal (or takes one sent
+  earlier that nobody took yet). One per waiting item of a map or loop is not
+  offered.
+- **Retired run ids.** Their markers are keyed digests: pseudonymised, not
+  anonymous - whoever holds the key can test candidate ids. Removing a marker
+  (an administrator's decision, recorded) makes the id usable again.
 - **What the seal does not cover.** A run is sealed once it has finished and
   settled - while it runs, its records are not sealed yet. A change made
   before sealing, or a replacement of the records *together with* the

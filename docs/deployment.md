@@ -19,7 +19,7 @@ until it is healthy and prints the URLs and the token.
 
 ```bash
 sh scripts/install-docker.sh [DIRECTORY]        # default ./gleitzeit
-# GLEITZEIT_VERSION=0.5.8 pins a version, GLEITZEIT_WHEEL=path installs a local wheel
+# GLEITZEIT_VERSION=0.5.9 pins a version, GLEITZEIT_WHEEL=path installs a local wheel
 ```
 
 The setup is three containers:
@@ -69,11 +69,20 @@ What every setup needs:
    private network. Run it with `appendonly yes` so a Redis restart loses
    nothing (`serve` reports the persistence it finds). Gleitzeit runs on one
    Redis node; Redis Cluster support is planned for a later release (the keys
-   of a run are laid out for it already).
+   of a run are laid out for it already: every script keeps its keys in one
+   hash slot, tested). **Replication and failover:** the archive protocol's
+   fencing assumes one primary - a replica promoted after an asynchronous
+   failover can miss the latest lease or commit, so two archivers could act
+   on one run. Fencing is not failover-safe; `WAIT` after writes narrows the
+   window but is no guarantee ([guarantees](guarantees.md#not-guaranteed)).
 2. **One shared archive.** Every machine's archive worker moves finished runs
    into the archive, and every machine must reach the same one - use the `s3`
-   backend (RustFS, MinIO, AWS S3, ...) or a directory all machines share. See
-   [features/archive.md](features/archive.md).
+   backend or a directory all machines share. The store must support
+   create-only writes (`If-None-Match: *`): RustFS does; Garage up to v2.1.0
+   does not and is refused for archiving. See
+   [features/archive.md](features/archive.md#backends).
+   Every API process also needs the same retired-run-id keys
+   (`archive.retired_id_keys`).
 3. **The API token** for clients on other machines. Workers don't need it (they
    talk to Redis, not the API). See [authentication.md](authentication.md).
 4. **The same handlers everywhere.** A task runs on whichever machine takes it:

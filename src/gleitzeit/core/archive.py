@@ -5,10 +5,12 @@ Redis holds what is running and what finished recently. After
 `archive.keep_in_redis_days` (separately for completed and failed runs) the
 ArchiveWorker writes a run to the archive and then removes it from Redis:
 
-    runs/<workflow id>.json          the run manifest (immutable): state,
-                                     definition, every task (status, result or
-                                     blob reference, attempts, reused_from),
+    manifests/sha256/<hex>.json      the run manifest, by its digest (written once):
+                                     state, definition, every task (status, result
+                                     or blob reference, attempts, reused_from),
                                      events, lineage (replay_of, plan, replays)
+    archived/<workflow id>.json      the run's pointer to its manifest (created once)
+    runs/<workflow id>.json          a manifest written before 0.5.9 (read as before)
     blobs/sha256/<ab>/<rest>         large values, content-addressed - stored once
                                      across all runs (like git objects)
     lineage/<workflow id>/<replay>   replays started after the original was archived
@@ -20,7 +22,10 @@ for `archive.keep_in_archive_days` (0 = forever); blobs no manifest references
 any more are then removed (mark and sweep, like git gc).
 
 Backends: a directory (default, no setup) or any S3-compatible store (RustFS,
-MinIO, AWS S3, Garage, ...).
+MinIO, AWS S3, ...) that supports create-only writes (If-None-Match) - checked
+at startup; Garage up to v2.1.0 does not and is refused. The 0.5.9 archive
+protocol (manifests by digest, create-only pointers, fenced commit):
+core/archive_protocol.py.
 """
 
 import uuid
@@ -143,7 +148,8 @@ class FileSystemStore(ObjectStore):
 
 
 class S3Store(ObjectStore):
-    """Any S3-compatible store (RustFS, MinIO, AWS S3, Garage). Needs boto3."""
+    """An S3-compatible store with conditional writes (RustFS, AWS S3, MinIO; not
+    Garage up to v2.1.0 - refused by Archive.verify_create_only). Needs boto3."""
 
     def __init__(self, endpoint: Optional[str], bucket: str, region: str = "us-east-1",
                  access_key: Optional[str] = None, secret_key: Optional[str] = None):

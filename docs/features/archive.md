@@ -8,27 +8,30 @@ replayable there. Redis stays small and its cost bounded; the history is kept.
 
 The `ArchiveWorker` runs every `archive.interval_seconds`. Every `gleitzeit
 serve` starts one (also with `--workers-only`); several are safe - each run is
-archived under a lock by one of them. Each pass:
+archived by one of them, under a fenced lease. Each pass:
 
-1. **Archive runs** that finished longer ago than `keep_in_redis_days`
+1. **Complete interrupted archiving**: runs an archiver committed and did not
+   finish (it died, was paused, lost Redis) are published and purged now.
+2. **Archive runs** that finished longer ago than `keep_in_redis_days`
    (`completed` - also used for `completed_with_skips` and
-   `completed_with_failures` - or `failed`, also used for `cancelled`). For each run it
-   writes the large values (blobs) and an immutable **run manifest**, reads the
-   manifest back, and only then removes every key of the run from Redis
-   (`core/archive.delete_run` - also used by `DELETE /workflows/{id}`). If
-   anything fails, the run simply stays in Redis and is tried again.
-2. **Trim the work streams** (`task:ready`, `task:completed`, `task:failed`, ...,
+   `completed_with_failures` - or `failed`, also used for `cancelled`) through
+   the [archive protocol](#the-archive-protocol-059) below. If anything fails
+   before the commit, the run simply stays in Redis and is tried again.
+3. **Trim the work streams** (`task:ready`, `task:completed`, `task:failed`, ...,
    `objects:outbox` - the queue of the history backup): entries older
    than `keep_stream_entries_days`, but only up to the oldest entry any consumer
    group still needs (pending or not yet delivered) - no message is lost.
-3. **Clean up the archive** once a day: manifests older than
-   `keep_in_archive_days` are removed (0 = keep forever), then blobs and
-   history objects no remaining manifest or live run refers to (mark and sweep).
-   In two passes: a pass records what is unreferenced (`gc/pending.json` in
-   the archive), the next (a day later, at least an hour) deletes what is still
-   unreferenced - so the data of a run being archived at that moment (written
-   before its manifest) is never deleted. Files of runs (`files/`) are not
-   cleaned up - they stay when their runs are removed.
+4. **Clean up the archive** once a day: runs archived longer ago than
+   `keep_in_archive_days` are retired (0 = keep forever: their id gets a
+   retired marker first, then their pointer goes - see [run ids](#a-run-id-is-never-used-again)),
+   then manifests, blobs and history objects nothing refers to any more (mark
+   and sweep). In two passes at least `gc_grace_seconds` apart: a pass records
+   what is unreferenced (`gc/pending.json` in the archive), the next deletes
+   what is still unreferenced - a manifest only after its run's pointer and
+   Redis record are read again just before. Manifests that Redis has committed
+   and the archive has not published yet are kept however long that takes; a
+   pass that cannot read Redis sweeps nothing. Files of runs (`files/`) are
+   not cleaned up - they stay when their runs are removed.
 
 Finished runs are found through the index `{shard:N}:workflows:finished`
 (sorted by finish time) - no keyspace scan. Runs from before the index existed
@@ -38,7 +41,7 @@ are added once when the worker starts.
 
 Runs can also be archived before their `keep_in_redis_days` are over - after a
 large batch of runs, for example, to free Redis at once. The same steps as the
-worker (write, read back, then remove from Redis; under the run's lock); only
+worker (the archive protocol below); only
 finished runs, a running one is skipped with its reason.
 
 ```
@@ -56,13 +59,82 @@ UTC) / `older_than_hours` / `status`, or `all_finished`; `dry_run`; at most
 `client.archive_workflow(id)`, `client.archive_workflows(...)`; on the server
 `core.archive.archive_now(redis, archive, ids)` and `finished_runs(...)`.
 
+## The archive protocol (0.5.9)
+
+A run leaves Redis only through one fenced, atomic decision - and an archiver
+that has lost its ownership can neither make that decision nor delete
+anything, even when it resumes later (a paused VM, a long garbage collection,
+a network partition). `core/archive_protocol.py`:
+
+| Phase | What happens |
+|---|---|
+| acquire | a lease (`lease_seconds`) and a **fencing token** - a counter per run that only increases; renewed every third of the lease while the archiver holds it, never past `max_archive_seconds` |
+| check | sealed and deep-verified ([evidence](#evidence)) |
+| stage | blobs (re-hashed), history objects, seals, task index; the **manifest under its own digest** (`manifests/sha256/<hex>.json`) - content-addressed, so a second archiver of the same run state writes the same bytes, and a stale one can leave an unused manifest but never change one |
+| **commit** | one Lua script on the run's hash slot: still the holder, the fence still current, the run finished with the finish generation that was checked, no resume requested, not committed yet - then the transition to archived (the run's state records fence and manifest digest) is the first write; what follows is derived from it and repaired by recovery |
+| publish | the run's **pointer** `archived/<id>.json`, created **once** (create-only) from the committed digest and read back. The same digest: done (or a repeat). Another: an integrity error - nothing is deleted, an administrator decides |
+| purge | only for a committed run whose pointer and manifest read back and match; idempotent - any worker repeats it after an interruption; the run's state goes last |
+
+A resume (`retry_workflow`) is decided in one script too: refused while an
+archiver holds the run or after it was committed, and it starts a new finish
+generation - an archiver that checked the old one cannot commit.
+
+**Writes after archiving.** Every write to a run - a late task result, a
+failure or its retry, a timer, a signal, an attempt record, a seal, an event,
+a log line, the DependencyWorker's and the loader's bookkeeping - checks in the
+same script that the run's state exists and is not committed to the archive
+(`core/run_guard.py`). After the commit nothing of the run changes; after the
+purge nothing of it is created again. A refused write is logged and counted
+(`{shard:0}:runs:late_writes`). Eligible states: any run that exists and is
+not archived, unless a write says more (a status change only from the status
+it read, a resume only of a failed run, a task completion only of a task not
+completed or cancelled). Only creating a run (its claim) makes its state.
+
+**After a crash.** At any point, a later pass (or `recover`) completes a
+committed run, and an uncommitted one is archived again from the start. Tests
+crash after every phase, during the purge, during the commit script, with
+outages longer than the garbage-collection grace period, and from an empty
+Redis (`tests/test_archive_protocol.py`, `tests/test_run_guard.py`).
+
+**Not covered**: Redis failover with asynchronous replication - a promoted
+replica can miss the latest lease, fence or commit; see
+[guarantees](../guarantees.md#not-guaranteed).
+
+## A run id is never used again
+
+A run id names a run for good (exports, replays, papers). It is visible in at
+least one record at every moment: the run's state in Redis, then its archive
+pointer, then - after archive retention, or `DELETE /workflows/{id}` - a
+**retired marker**. Each is created and read back before the one before it
+goes. A chosen `workflow_id` is checked in that order and then claimed
+atomically; two submissions of one id: one wins.
+
+Retired markers (`retired/<key id>/<digest>.json`) hold a keyed digest of the
+id (HMAC-SHA256), not the id - a chosen id can identify someone. That is
+pseudonymisation, not anonymisation: whoever holds the key can test candidate
+ids against the markers. The keys are in `archive.retired_id_keys` (default
+`~/.gleitzeit/retired-id-keys.json`, mode 0600, created with the first marker;
+`GLEITZEIT_RETIRED_ID_KEYS` overrides); every API process needs the same
+file. `gleitzeit retired rotate-key` adds a key - the old ones are kept and
+still checked (the plain ids are gone, nothing can be re-keyed). Without the
+key of a key id the archive has markers for, a chosen id cannot be checked and
+is refused (503); generated ids need no check. `gleitzeit retired remove
+<id> --reason ...` makes an id usable again - recorded in the archive
+(`audit/retired-removed/`); an old export naming it can then be confused with a
+new run.
+
 ## Layout (like git objects)
 
 ```
-runs/<workflow id>.json          run manifest: state, definition, every task
-                                 (status, result or blob reference, attempts,
-                                 reused_from), events, lineage (replay_of, plan,
-                                 replays at archive time)
+manifests/sha256/<hex>.json      run manifest, by its digest (0.5.9): state,
+                                 definition, every task (status, result or blob
+                                 reference, attempts, reused_from), events,
+                                 lineage, seals - written once, never changed
+archived/<workflow id>.json      the run's pointer (0.5.9): its manifest's digest,
+                                 finish generation, fence, archived_at - created once
+runs/<workflow id>.json          a manifest written before 0.5.9 (read as before)
+retired/<key id>/<digest>.json   a retired run id (keyed digest), retired/keys/<key id>
+audit/retired-removed/...        administrative removals of retired ids
 blobs/sha256/<ab>/<rest>         large values, content-addressed: stored once
                                  across all runs
 tasks/<task id>                  which run a task belongs to
@@ -78,7 +150,14 @@ run is still running - see [run_history.md](run_history.md#backup-and-verificati
 
 Manifests are never changed after they are written. There is no separate API
 or CLI to browse the archive: archived runs are read through the normal
-endpoints below.
+endpoints below. Everything needed to read and verify an archived run is in
+the archive - it is readable after Redis is gone entirely
+(`archive.archived_ids()`, `get_run`, `evidence.verify(..., live=None)`).
+
+**Archives from earlier versions** (`runs/<id>.json`) are read and verified
+as they were written; nothing rewrites them, and their run ids are taken.
+Tests use archives made by the released 0.5.6 and 0.5.8
+(`tests/fixtures/archives`).
 
 ## Evidence
 
@@ -119,7 +198,21 @@ counters - no keyspace scan.
 | `archive.backend` | Where | Setup |
 |---|---|---|
 | `filesystem` (default) | `archive.path` (default `~/.gleitzeit/archive`) | none |
-| `s3` | any S3-compatible store: RustFS, MinIO, AWS S3, Garage | `pip install 'gleitzeit[s3]'`, endpoint + bucket + credentials |
+| `s3` | an S3-compatible store with **conditional writes** (below) | `pip install 'gleitzeit[s3]'`, endpoint + bucket + credentials |
+
+**Create-only writes.** The archive's own records (pointers, retired markers)
+are written only if absent: exclusive create on the filesystem, `PUT` with
+`If-None-Match: *` on S3. Before archiving, Gleitzeit checks the store once (a
+second create of one key must be refused and keep the first content); a store
+that overwrites is **refused** for archiving - its runs stay in Redis, an
+error is logged - never silently overwritten. Checked for 0.5.9:
+
+| Store | Create-only | |
+|---|---|---|
+| filesystem | yes | tested |
+| RustFS 1.0.6 | yes | tested (`tests/test_archive_s3_protocol.py`) |
+| Garage v1.1.0, v2.1.0 | **no** (overwrites) | refused - archiving does not run on it |
+| AWS S3, MinIO | supported by their documentation; not tested here | the check at startup decides |
 
 S3 credentials come from `GLEITZEIT_S3_ACCESS_KEY` / `GLEITZEIT_S3_SECRET_KEY`
 or `archive.s3.access_key` / `archive.s3.secret_key` (the environment wins;
@@ -151,6 +244,10 @@ archive:
   keep_run_summaries_days: 365     # 0 = keep forever
   keep_stream_entries_days: 1
   interval_seconds: 60
+  lease_seconds: 300               # an archiver's lease, renewed every third of it
+  max_archive_seconds: 1800        # the longest it may work on one run
+  gc_grace_seconds: 3600           # > max_archive_seconds (refused at startup otherwise)
+  retired_id_keys: ~/.gleitzeit/retired-id-keys.json
 ```
 
 ### What an archived run keeps in Redis

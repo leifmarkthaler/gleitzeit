@@ -1,4 +1,4 @@
-<img src="https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.8/docs/images/gleitzeit.svg" alt="Gleitzeit" width="56">
+<img src="https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.9/docs/images/gleitzeit.svg" alt="Gleitzeit" width="56">
 
 # Gleitzeit
 
@@ -11,7 +11,7 @@ Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
 transparency.
 
-**Version** 0.5.8 · **Python** 3.11+, with Redis · **License** [MIT](LICENSE)
+**Version** 0.5.9 · **Python** 3.11+, with Redis · **License** [MIT](LICENSE)
 
 ---
 
@@ -54,7 +54,8 @@ to its predecessor. `gleitzeit diff` compares two runs task by task and names
 where they began to differ.
 
 Completed runs are archived to the filesystem or S3-compatible object storage,
-where they remain accessible, inspectable and replayable.
+where they remain accessible, inspectable and replayable - each through one
+fenced decision, and readable without Redis. A run id is never used twice.
 
 ### Standard exports
 
@@ -151,7 +152,7 @@ Docker only (Gleitzeit, Redis and an S3 archive in containers; prints the
 URLs and the API token):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.5.8/scripts/install-docker.sh | sh
+curl -fsSL https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.5.9/scripts/install-docker.sh | sh
 ```
 
 ## Quick start
@@ -244,22 +245,22 @@ what each run recorded:
 
 The latest results, one opened as a JSON tree - a research run's PubMed papers:
 
-![The results page of the web UI: the latest runs, a research run's result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.8/docs/images/ui-results.png)
+![The results page of the web UI: the latest runs, a research run's result opened as an expandable JSON tree](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.9/docs/images/ui-results.png)
 
 A run's history - each version of its graph, why it was made, its hash (a
 literature search agent, each search round a new version):
 
-![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.8/docs/images/ui-history.png)
+![A run's history in the web UI: each graph version with its cause, tasks, time and commit hash, verified](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.9/docs/images/ui-history.png)
 
 The model calls of its agents, round by round - a supervisor delegating to
 specialist agents:
 
-![The agents of a run in the web UI: a supervisor's agent loop, each round with the specialist it asked and the answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.8/docs/images/ui-agents.png)
+![The agents of a run in the web UI: a supervisor's agent loop, each round with the specialist it asked and the answer](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.9/docs/images/ui-agents.png)
 
 The files of a run - the papers' full texts, stored by their SHA-256, with
 the task that wrote and the task that read each one:
 
-![The files of a research run in the web UI: full texts as JSON and XML, the task that wrote and the task that read each, type and size](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.8/docs/images/ui-files.png)
+![The files of a research run in the web UI: full texts as JSON and XML, the task that wrote and the task that read each, type and size](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/0.5.9/docs/images/ui-files.png)
 
 ## Documentation
 
@@ -286,13 +287,15 @@ allow-list: [configuration](docs/configuration.md)).
 
 ```bash
 pip install -e ".[test]"
-pytest                               # 8 processes; tests needing Redis or a running server are skipped without them
-pytest -n 0                          # one process (pdb, -s)
+scripts/test_stack.sh                # the whole suite in Docker: its own Redis and Gleitzeit
+scripts/test_stack.sh tests/test_x.py -k name
+pytest -m "not redis and not api"    # unit tests only, no services
 ```
 
-The suite's runs (label `test`) are deleted from Redis when it ends
-(`--keep-test-runs` keeps them); `python scripts/clean_test_runs.py` deletes
-all of them.
+The suite never uses your own Redis or server: it refuses a Redis without the
+key `gleitzeit:test-instance` (set it only on a Redis you started for tests)
+and reaches an API only when `GLEITZEIT_API_URL` names one. The suite's runs
+(label `test`) are deleted when it ends (`--keep-test-runs` keeps them).
 
 ## Reference applications
 

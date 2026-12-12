@@ -48,7 +48,7 @@ for v in GLEITZEIT_CRASH_TESTS GLEITZEIT_UI_TESTS; do
   eval "val=\${$v:-}"; [ -n "$val" ] && PASS="$PASS -e $v=$val"
 done
 docker run --name "$ID-tests" --network "$ID" --label "$LABEL" $S3 $PASS \
-  -e REDIS_URL="redis://$ID-redis:6379" \
+  -e REDIS_URL="redis://$ID-redis:6379" -e GLEITZEIT_REQUIRE_TEST_REDIS=1 \
   -e GLEITZEIT_API_URL=http://127.0.0.1:8000 -e GLEITZEIT_UI_URL=http://127.0.0.1:8004 \
   gleitzeit:test-stack sh -c "
     gleitzeit serve --api-host 127.0.0.1 --ui-host 127.0.0.1 > /tmp/serve.log 2>&1 &

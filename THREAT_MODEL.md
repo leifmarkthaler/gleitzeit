@@ -1,0 +1,79 @@
+# Threat model (Gleitzeit 0.5.9)
+
+What Gleitzeit protects, against whom, and where its protection ends. It
+describes the code as it is; planned changes are named as such. Details and
+tests are linked; [docs/guarantees.md](docs/guarantees.md) is the short form.
+
+## What is protected
+
+| Asset | Where | Protected for |
+|---|---|---|
+| Run records (state, tasks, attempts, results, files) | Redis while live, the archive after | integrity checkable after the run finished (evidence seal) |
+| Run history (definition, commits) | Redis, backed up to the archive while it runs | integrity checkable (hash chain + archived ref) |
+| Evidence seals | Redis and the archive (written once) | integrity; deletion of the latest seal detectable only against an independent copy |
+| Archived runs | the archive (manifests by digest, create-only pointers) | not replaced; readable without Redis |
+| Run ids | Redis, archive pointers, retired markers | never reused |
+| The API | HTTP | access with one installation-wide token |
+| Exports (PROV, RO-Crate) | files handed out | `metadata` / `redacted` profiles pseudonymise run ids and keyed digests |
+
+## Trust boundaries
+
+**Inside** - trusted completely:
+
+- **Redis** and anything that can write to it. Whoever writes Redis can change
+  live records before they are sealed, rewrite seals together with the run's
+  record of them, or bypass the checks of Gleitzeit's scripts.
+- **Workers** and the machines they run on. A worker holds the Redis
+  credentials. Task code in `subprocess` mode runs as the worker's user and can
+  read what the worker can read (its HOME, the API token file); use
+  `container` mode for code you do not trust.
+- **The archive's storage administrator.** A filesystem or an S3 bucket
+  without object lock can be rewritten by whoever administers it.
+
+**Outside** - not trusted:
+
+- **API clients** - they need the token; requests are validated (identifiers,
+  definitions, file paths, URLs of HTTP tasks against the configured policy).
+- **Workflow definitions and task results** - treated as data: never
+  evaluated as code by the engine, values with Gleitzeit's internal shapes
+  (blob references) refused from task output.
+- **Recipients of exports** - see the export profiles.
+
+## Threats and what answers them
+
+| Threat | Answer | Limits |
+|---|---|---|
+| A late or stale writer (a frozen worker, a retry, a timer, a signal) changes a run after it was archived, or recreates it | every run-scoped write checks in its own script that the run exists and is not archived (`core/run_guard.py`); results bound to their attempt (`execution_id`) | trusted code only; a writer that bypasses the scripts is inside the boundary |
+| An archiver that lost its lease deletes a run it no longer owns, or replaces the archived manifest | fenced lease, one atomic commit, content-addressed manifests, create-only pointer, purge only after read-back ([archive](docs/features/archive.md#the-archive-protocol-059)) | single Redis primary; failover not covered |
+| A run is resumed while it is being archived | resume and archival commit are atomic and exclusive; resume starts a new finish generation | - |
+| Garbage collection deletes data of a run being archived | committed manifests are roots; two passes past a grace longer than the longest archiving; roots read again before each deletion; nothing swept without Redis | relies on the archive's `list` being complete |
+| An object store silently overwrites the archive's records | create-only checked against the store at startup; a store that overwrites is refused | the check is once per process |
+| A run id is reused (a new run mistaken for an old one in exports, replays) | claimed atomically after reading live state, pointer and retired marker in lifecycle order; retention retires before it removes | administrative removal of a marker frees the id (recorded) |
+| Records changed after the run finished | evidence seal (Merkle root over per-task records, bound to the history head), checked on request and before archiving; anchored in the archive | changes before sealing; consistent rewrite of records, seals and the archive copy |
+| Seals deleted or cut back | noticed against the run's own record of its latest seal and against the archive | not against an attacker with Redis write access (see guarantees) |
+| A path or id walks out of its folder (`../`) | run ids validated (`fullmatch`, ASCII, no control characters), archive object names checked, digests validated, file paths confined | - |
+| Identifiers with a trailing newline, other scripts' digits | `fullmatch`, ASCII classes; an AST test keeps `$` + `.match()` out of the source | - |
+| Secrets leak into logs, errors, exports | URLs masked (user, password, secret query parameters), redaction profiles, keyed digests in exports | free text written by tasks is not scanned |
+| A request without the token | every route but health, docs and icons refuses (tested route by route) | one token for the installation - no users, no roles (0.6.0) |
+| Cross-site actions in the web UI | login cookie, CSRF check of the origin | session cookie is not server-side yet (0.6.0) |
+| Tests run against a developer's Redis or server | the suite refuses a Redis not designated for tests and has no default server address; `scripts/test_stack.sh` | - |
+
+## Not in scope (0.5.9)
+
+- Authentication of people and services, permissions, groups - planned for
+  0.6.0 with Grundwerk; today one token stands for every caller, and `author` /
+  `sender` are names the caller gives.
+- Signatures on seals and trusted timestamps (who sealed, when at the latest) -
+  designed, not implemented.
+- Confidentiality of data at rest in Redis or the archive - use the storage's
+  encryption.
+- Denial of service by a token holder (large workflows are bounded, not
+  prevented).
+- Redis Sentinel / Cluster failover guarantees.
+
+## Reporting a vulnerability
+
+SECURITY.md (where to report privately, which versions are supported) follows
+with the 0.5.9 release - its address and support policy are the maintainer's
+to set. Until then, please do not open a public issue for a vulnerability;
+contact the maintainer through the GitHub profile of the repository owner.

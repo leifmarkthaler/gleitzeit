@@ -33,6 +33,7 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       GLEITZEIT_TEST_INSTALLED: "1"          # conftest.py: test the installed package, not src/
+      GLEITZEIT_REQUIRE_TEST_REDIS: "1"      # conftest.py: an undesignated Redis fails the run, never skips it
     steps:
       - uses: actions/checkout@v4
 

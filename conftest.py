@@ -11,8 +11,10 @@ and without a running Gleitzeit:
 
 Only a Redis designated for tests is used: database 0 must hold the key
 `gleitzeit:test-instance` (scripts/test_stack.sh sets it on the Redis it
-starts; CI sets it on its service). A reachable Redis without it stops the
-session before any test runs - a developer's own Redis is never written to.
+starts; CI sets it on its service). Tests that need Redis or a server are
+skipped, with that reason, against any other Redis - a developer's own Redis
+is only asked whether it carries the key, never written to. With
+GLEITZEIT_REQUIRE_TEST_REDIS=1 (CI, the stack) such a run stops instead.
 Port numbers alone do not tell a test server from a real one; the API is used
 only when GLEITZEIT_API_URL names it.
     @pytest.mark.slow    long-running (stress) tests, only with --run-slow
@@ -69,11 +71,23 @@ def pytest_sessionstart(session):
     global _SESSION_START
     from datetime import datetime
     _SESSION_START = datetime.utcnow()
-    designated = _redis_designated()
-    if designated is False:
-        pytest.exit(f"The Redis at {REDIS_URL} is not designated for tests (no key {DESIGNATION_KEY!r} in "
-                    f"database 0) - refusing to run. Use scripts/test_stack.sh, or SET that key on a Redis "
-                    f"you started for tests.", returncode=4)
+
+
+NOT_DESIGNATED = (f"the Redis at {REDIS_URL} is not designated for tests (no key {DESIGNATION_KEY!r} "
+                  f"in database 0) - use scripts/test_stack.sh, or SET that key on a Redis you started for tests")
+
+
+def pytest_collection_finish(session):
+    """Where a run must not pass by skipping (CI, the test stack:
+    GLEITZEIT_REQUIRE_TEST_REDIS=1), a Redis that is not designated stops it."""
+    if os.environ.get("GLEITZEIT_REQUIRE_TEST_REDIS") == "1" and _redis_designated() is not True \
+            and any({"redis", "api", "ui"} & set(item.keywords) for item in session.items):
+        pytest.exit(NOT_DESIGNATED, returncode=4)
+
+
+@lru_cache(maxsize=None)
+def _redis_designated_cached():
+    return _redis_designated()
 
 
 def _redis_designated():
@@ -156,6 +170,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="needs a test Gleitzeit API (GLEITZEIT_API_URL; scripts/test_stack.sh)"))
         if ({"redis", "api", "ui"} & set(item.keywords)) and not _redis_available():
             item.add_marker(pytest.mark.skip(reason=f"needs Redis at {REDIS_URL}"))
+        elif ({"redis", "api", "ui"} & set(item.keywords)) and _redis_designated_cached() is False:
+            item.add_marker(pytest.mark.skip(reason=NOT_DESIGNATED))     # never touched
 
 
 async def open_run(redis, *workflow_ids, status: str = "running", **fields):

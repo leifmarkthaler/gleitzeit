@@ -98,6 +98,20 @@ GET /workflows/{id}/history?verify=true&deep=true  # also re-hash every value an
 The History tab of a run shows the outcome; the report names the seal.
 Archived runs verify from their manifest - the same check.
 
+**Deleted or cut-back seals.** Verification notices when a run's seals are
+missing or older than the run's own record of its latest seal, and when an
+independently retained archive holds a seal the run no longer has.
+
+This detects accidental or partial loss. It does not protect against an
+attacker with unrestricted write access to Gleitzeit's Redis, who can modify
+both the seals and the run's record of them consistently.
+
+Detection of deliberate deletion or rollback requires an independently
+retained reference to the expected seal or seal history. Digital signatures
+can authenticate retained seals but do not, by themselves, establish that the
+latest seal is still present. (A test keeps this limit visible:
+`test_seals_rewritten_with_their_record_escape_detection_without_an_archive`.)
+
 A run whose seals were deleted is **never sealed again** - a new seal would
 replace the evidence. When the archive holds a seal the run lacks, or a
 different one under the same version, the run is marked `mismatch` with the
