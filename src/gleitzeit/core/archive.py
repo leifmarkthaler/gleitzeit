@@ -41,6 +41,12 @@ from . import run_graph
 logger = logging.getLogger(__name__)
 
 FORMAT = 1
+GC_GRACE_SECONDS = 3600          # default; longer than the longest archiving (archive.max_archive_seconds)
+
+# Fields the archive protocol writes into a run's state (the commit's tombstone) -
+# not part of the run's manifest, so a manifest rebuilt after the commit has the
+# same bytes as the one committed
+ARCHIVE_STATE_FIELDS = ("archived_fence", "archived_manifest", "archived_generation", "archived_at")
 from .statuses import WORKFLOW_ALL as ALL_STATUSES, WORKFLOW_FINAL_ORDERED as TERMINAL  # noqa: E402
 
 
@@ -54,6 +60,11 @@ class ObjectStore:
     async def exists(self, key: str) -> bool: ...
     async def delete(self, key: str) -> None: ...
     async def list(self, prefix: str) -> List[str]: ...
+    # Create `key` only if it does not exist: True if this call created it,
+    # False if it existed (its content untouched). The archive's authority
+    # (archive pointers, retired run ids) relies on it - a store that cannot
+    # do it is refused for archiving (verify_create_only), never overwritten.
+    async def create(self, key: str, data: bytes) -> bool: ...
     # stats: {"count", "bytes", "capped"} of the objects under a prefix - at most
     # `cap` objects looked at (the System page's Storage tab)
     async def stats(self, prefix: str, cap: int = 100000) -> Dict[str, Any]: ...
@@ -77,6 +88,21 @@ class FileSystemStore(ObjectStore):
             tmp.write_bytes(data)
             os.replace(tmp, path)            # atomic: readers never see half a file
         await asyncio.to_thread(write)
+
+    async def create(self, key: str, data: bytes) -> bool:
+        def write():
+            path = self._path(key)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(path.name + f".tmp{os.getpid()}-{uuid.uuid4().hex[:8]}")
+            tmp.write_bytes(data)
+            try:
+                os.link(tmp, path)           # fails if `path` exists - exclusive, and complete when visible
+                return True
+            except FileExistsError:
+                return False
+            finally:
+                tmp.unlink(missing_ok=True)
+        return await asyncio.to_thread(write)
 
     async def get(self, key: str) -> Optional[bytes]:
         def read():
@@ -148,6 +174,27 @@ class S3Store(ObjectStore):
     async def put(self, key: str, data: bytes) -> None:
         await self._ensure_bucket()
         await asyncio.to_thread(self.client.put_object, Bucket=self.bucket, Key=key, Body=data)
+
+    async def create(self, key: str, data: bytes) -> bool:
+        """A conditional PUT (If-None-Match: *): 412 when the key exists. A store
+        that ignores the header overwrites - verify_create_only finds that and
+        the archive refuses such a store."""
+        await self._ensure_bucket()
+        from botocore.exceptions import ClientError
+
+        def put():
+            try:
+                self.client.put_object(Bucket=self.bucket, Key=key, Body=data, IfNoneMatch="*")
+                return True
+            except ClientError as e:
+                code = str(e.response.get("Error", {}).get("Code", ""))
+                status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                if status == 412 or code in ("PreconditionFailed", "412"):
+                    return False
+                if status == 409 or code == "ConditionalRequestConflict":   # a concurrent create won
+                    return False
+                raise
+        return await asyncio.to_thread(put)
 
     async def get(self, key: str) -> Optional[bytes]:
         await self._ensure_bucket()
@@ -254,6 +301,42 @@ def snapshot_object(workflow_id: str, version: int) -> str:
     return f"seals/{_id(workflow_id)}/{version}/manifest.json"
 
 
+def manifest_object(digest: str) -> str:
+    """A run manifest by its content (0.5.9): written once, never replaced - a
+    stale archiver can leave an unused one, never change the one a run's
+    pointer names."""
+    _, hexdigest = _digest_parts(digest)
+    return f"manifests/sha256/{hexdigest}.json"
+
+
+def pointer_object(workflow_id: str) -> str:
+    """A run's archive pointer (0.5.9): created once, naming its authoritative
+    manifest - the archive's own record that the run was archived, readable
+    without Redis."""
+    return f"archived/{_id(workflow_id)}.json"
+
+
+def canonical_bytes(value: Any) -> bytes:
+    """Deterministic JSON: the same content gives the same bytes (and digest)."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode()
+
+
+def digest_of_bytes(data: bytes) -> str:
+    import hashlib
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+class ArchiveIntegrityError(RuntimeError):
+    """The archive contradicts what Redis committed (a pointer naming another
+    manifest, a manifest that does not match its digest) - destructive steps
+    stop; an administrator has to look (split brain, e.g. after a failover)."""
+
+
+class CreateOnlyUnsupported(RuntimeError):
+    """The storage did not keep an existing object when asked to create it -
+    the archive's create-only records cannot be relied on there."""
+
+
 def ref_object(workflow_id: str) -> str:
     """A run's ref: its HEAD commit - an external copy of the chain head."""
     return f"refs/runs/{workflow_id}.json"
@@ -268,10 +351,99 @@ class Archive:
     def __init__(self, store: ObjectStore, settings: Optional[Dict[str, Any]] = None):
         self.store = store
         self.settings = settings or {}
+        self._create_only: Optional[bool] = None
 
     async def get_run(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+        """A run's manifest: through its pointer (0.5.9 archives), else the
+        manifest an earlier version wrote under runs/<id>.json. `archived_at`
+        comes from the pointer (the manifest itself holds no time of archiving:
+        two archivers of one run state write the same bytes)."""
+        pointer = await self.get_pointer(workflow_id)
+        if pointer:
+            manifest = await self.get_manifest(pointer["manifest"])
+            if manifest is None:
+                raise ArchiveIntegrityError(f"{workflow_id}: its pointer names manifest {pointer['manifest'][:23]}..., "
+                                            f"which is missing or does not match its digest")
+            return {**manifest, "archived_at": pointer.get("archived_at")}
         data = await self.store.get(run_object(workflow_id))
         return json.loads(data) if data else None
+
+    # ---- create-only records (0.5.9 archive protocol)
+
+    async def verify_create_only(self) -> bool:
+        """Probe the storage once: a second create of one key must be refused
+        and leave the first content. Cached; False means the archive protocol
+        refuses this storage (no fallback to overwriting)."""
+        if self._create_only is None:
+            key = f"probe/create-only-{uuid.uuid4().hex}"
+            try:
+                first = await self.store.create(key, b"first")
+                second = await self.store.create(key, b"second")
+                kept = await self.store.get(key)
+                self._create_only = bool(first) and second is False and kept == b"first"
+            except Exception as e:
+                logger.error(f"Archive storage: create-only writes could not be checked: {e}")
+                self._create_only = False
+            finally:
+                try:
+                    await self.store.delete(key)
+                except Exception:
+                    pass
+            if not self._create_only:
+                logger.error("Archive storage does not keep an existing object on a create-only write - "
+                             "archiving runs is refused on it (see docs/features/archive.md)")
+        return self._create_only
+
+    async def put_manifest(self, data: bytes) -> str:
+        """Store manifest bytes under their digest (written once; the same bytes
+        again change nothing) and read them back. Returns the digest."""
+        digest = digest_of_bytes(data)
+        key = manifest_object(digest)
+        await self.store.create(key, data)
+        if await self.store.get(key) != data:
+            raise ArchiveIntegrityError(f"manifest {digest[:23]}... does not read back as written")
+        return digest
+
+    async def get_manifest(self, digest: str) -> Optional[Dict[str, Any]]:
+        """A manifest by digest - None if missing or not matching its digest."""
+        data = await self.store.get(manifest_object(digest))
+        if data is None or digest_of_bytes(data) != digest:
+            return None
+        return json.loads(data)
+
+    async def has_manifest(self, digest: str) -> bool:
+        data = await self.store.get(manifest_object(digest))
+        return data is not None and digest_of_bytes(data) == digest
+
+    async def get_pointer(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+        data = await self.store.get(pointer_object(workflow_id))
+        return json.loads(data) if data else None
+
+    async def create_pointer(self, workflow_id: str, record: Dict[str, Any]) -> Dict[str, Any]:
+        """Create the run's pointer, or find the one there. Returns the pointer
+        as read back: the caller compares its manifest with the committed one
+        (the same: done or recovered; another: ArchiveIntegrityError)."""
+        if not await self.verify_create_only():
+            raise CreateOnlyUnsupported("the archive storage does not support create-only writes")
+        await self.store.create(pointer_object(workflow_id), canonical_bytes(record))
+        pointer = await self.get_pointer(workflow_id)
+        if not pointer:
+            raise ArchiveIntegrityError(f"{workflow_id}: its pointer does not read back")
+        return pointer
+
+    async def archived_ids(self) -> List[str]:
+        """Every archived run: 0.5.9 pointers and earlier runs/<id>.json manifests."""
+        ids = {k[len("archived/"):-len(".json")] for k in await self.store.list("archived/") if k.endswith(".json")}
+        ids |= {k[len("runs/"):-len(".json")] for k in await self.store.list("runs/") if k.endswith(".json")}
+        return sorted(ids)
+
+    async def is_archived(self, workflow_id: str) -> bool:
+        """The run id is in the archive - a pointer or an earlier manifest."""
+        try:
+            return (await self.store.exists(pointer_object(workflow_id))
+                    or await self.store.exists(run_object(workflow_id)))
+        except ValueError:
+            return False                       # not a valid archive id: never archived under it
 
     async def get_blob(self, digest: str) -> Optional[bytes]:
         return await self.store.get(blob_object(digest))
@@ -399,7 +571,28 @@ def archive_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     # what archived runs keep in Redis for lists (core/run_index.trim_summaries); 0 = forever
     settings["keep_task_summaries_days"] = float(settings.get("keep_task_summaries_days", 30) or 0)
     settings["keep_run_summaries_days"] = float(settings.get("keep_run_summaries_days", 365) or 0)
+    # the archive protocol's timing (0.5.9): an archiver's lease (renewed every
+    # third of it while it works), the longest it may work on one run, and the
+    # grace period before garbage collection removes an unreferenced object -
+    # longer than the longest archiving, or a run still being archived could
+    # lose objects it wrote first (refused at startup otherwise)
+    settings["lease_seconds"] = float(settings.get("lease_seconds", 300))
+    settings["max_archive_seconds"] = float(settings.get("max_archive_seconds", 1800))
+    settings["gc_grace_seconds"] = float(settings.get("gc_grace_seconds", GC_GRACE_SECONDS))
+    check_timing(settings)
     return settings
+
+
+def check_timing(settings: Dict[str, Any]) -> None:
+    """Refuse timing that breaks the archive protocol's assumptions."""
+    lease, longest, grace = settings["lease_seconds"], settings["max_archive_seconds"], settings["gc_grace_seconds"]
+    if lease < 3:
+        raise ValueError(f"archive.lease_seconds must be at least 3 (is {lease:g})")
+    if longest < lease:
+        raise ValueError(f"archive.max_archive_seconds ({longest:g}) must be at least archive.lease_seconds ({lease:g})")
+    if grace <= longest:
+        raise ValueError(f"archive.gc_grace_seconds ({grace:g}) must be longer than archive.max_archive_seconds "
+                         f"({longest:g}) - garbage collection could remove objects of a run still being archived")
 
 
 def get_archive(config: Optional[Dict[str, Any]] = None) -> Optional[Archive]:
@@ -644,6 +837,8 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
     from .task_record import get_attempts
     shard = default_sharding.get_shard(workflow_id)
     state = _decode_hash(await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode()))
+    for field in ARCHIVE_STATE_FIELDS:
+        state.pop(field, None)
     from . import commits
     definition = await _definition(redis, workflow_id)
     tasks = []
@@ -665,7 +860,8 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
         "status": state.get("status"),
         "submitted_at": state.get("submitted_at"),
         "completed_at": state.get("completed_at") or state.get("failed_at") or state.get("cancelled_at"),
-        "archived_at": datetime.utcnow().isoformat(),
+        # no "archived_at": the time of archiving is the pointer's - the manifest
+        # is content-addressed, the same run state gives the same bytes (0.5.9)
         "state": state,
         "definition": definition,
         "tasks": tasks,
@@ -691,46 +887,27 @@ class RunChanged(RuntimeError):
 
 async def archive_run(redis, archive: Archive, workflow_id: str,
                       manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Write a run (blobs, then manifest) to the archive, verify, remove it from
-    Redis. Safe to repeat: if it fails halfway, the run is still in Redis.
-    `manifest`: the one whose evidence was verified - stored as it is (one was
-    verified and a fresh one stored: audit 0.5.6, V8)."""
-    from .blobs import blob_key
-    from . import objects
-    if manifest is None:
-        manifest = await build_manifest(redis, workflow_id)
-    for digest in manifest["blobs"]:
-        data = await redis.get(blob_key(workflow_id, digest))
-        if data is not None:
-            await archive.put_blob(digest, data)
-    # the history's objects and ref - also those the backup had not copied yet
-    graph = manifest.get("graph") or {}
-    for address, value in (graph.get("objects") or {}).items():
-        await archive.put_object(address, objects.canonical(value))
-    if graph.get("commits"):
-        await archive.put_ref(workflow_id, graph["commits"][-1], len(graph["commits"]) - 1, redis=redis)
-    for task in manifest["tasks"]:
-        await archive.put_task_index(task["task_id"], workflow_id)
-    from .evidence import seal_bytes
-    for obj in manifest.get("seals") or []:              # anchored, if the backup had not yet
-        await archive.put_seal(workflow_id, obj["envelope"]["version"], seal_bytes(obj))
-    # the run still as checked: finished, the same finish (a failed run resumed
-    # between the check and here had its old manifest archived as verified and
-    # its live, resumed data deleted - adversarial audit V04)
-    status, generation = await redis.hmget(default_sharding.get_workflow_key("state", workflow_id).encode(),
-                                           [b"status", b"finish_generation"])
-    checked = manifest.get("state") or {}
-    from .statuses import workflow_finished
-    if not workflow_finished(_text(status)) or _text(generation) != str(checked.get("finish_generation") or ""):
-        raise RunChanged(f"{workflow_id} changed since it was checked (status {_text(status)}) - not archived")
-    await archive.put_run(manifest)
-    if (await archive.get_run(workflow_id) or {}).get("workflow_id") != workflow_id:
-        raise RuntimeError(f"archived manifest of {workflow_id} could not be read back")
-    await index_archived(redis, manifest)        # listed as archived before it leaves Redis
-    deleted = await delete_run(redis, workflow_id)
-    logger.info(f"Archived {workflow_id} ({len(manifest['tasks'])} tasks, {len(manifest['blobs'])} blobs, "
-                f"{deleted} keys removed from Redis)")
-    return manifest
+    """Archive one run through the archive protocol (core/archive_protocol.py):
+    stage, fenced commit, pointer, purge. `manifest`: the one whose evidence was
+    verified - committed as it is (audit 0.5.6, V8). Raises RunChanged if the
+    run is not the one that was checked any more, RuntimeError if it was not
+    archived for another reason; returns the manifest."""
+    from . import archive_protocol
+
+    async def checked(redis_, archive_, wf):
+        return None, manifest if manifest is not None else await build_manifest(redis_, wf)
+    out = await archive_protocol.archive_one(redis, archive, workflow_id, protocol_settings(archive), verify=checked)
+    if out["outcome"] != "archived":
+        if "changed" in out.get("why", ""):
+            raise RunChanged(f"{workflow_id} changed since it was checked - not archived")
+        raise RuntimeError(f"{workflow_id} not archived: {out.get('why')}")
+    return await archive.get_run(workflow_id)
+
+
+def protocol_settings(archive: "Archive") -> Dict[str, Any]:
+    """The archive's settings with the protocol's timing filled in."""
+    base = archive_settings({"archive": {}})
+    return {**base, **{k: v for k, v in (archive.settings or {}).items() if v is not None}}
 
 
 async def runs_due(redis, settings: Dict[str, Any], now: Optional[float] = None, limit: int = 100) -> List[str]:
@@ -796,91 +973,122 @@ async def _evidence_before_archiving(redis, archive: "Archive", workflow_id: str
 
 async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: str = "archive") -> Dict[str, Any]:
     """Archive these runs now, whatever keep_in_redis_days says - as the
-    ArchiveWorker does when their time is over: under the run's lock, only
-    finished runs. Returns {"archived": [ids], "skipped": {id: why},
-    "failed": {id: error}}; a run that fails stays in Redis."""
+    ArchiveWorker does when their time is over: through the archive protocol
+    (core/archive_protocol.py), only finished runs. Returns {"archived": [ids],
+    "skipped": {id: why}, "failed": {id: error}}; a run that fails stays in Redis."""
+    from . import archive_protocol
     from .statuses import workflow_finished
+    settings = protocol_settings(archive)
     out: Dict[str, Any] = {"archived": [], "skipped": {}, "failed": {}}
     for wf in workflow_ids:
         status = _text(await redis.hget(default_sharding.get_workflow_key("state", wf).encode(), b"status"))
         if not status:
-            archived = (await archive.get_run(wf) or {}).get("workflow_id") == wf
+            try:
+                archived = await archive.is_archived(wf)
+            except Exception:
+                archived = False
             out["skipped"][wf] = "already archived" if archived else "not found"
             continue
         if not workflow_finished(status):
             out["skipped"][wf] = f"not finished ({status})"
             continue
-        lock = f"{{shard:{default_sharding.get_shard(wf)}}}:archive:lock:{wf}".encode()
-        # this archiver's own token: it releases its lock only, not the next
-        # one's when it was slower than the lock (adversarial audit E12)
-        token = f"{owner}:{uuid.uuid4().hex}".encode()
-        if not await redis.set(lock, token, nx=True, ex=300):
-            out["skipped"][wf] = "being archived by another worker"
-            continue
         try:
-            why, manifest = await _evidence_before_archiving(redis, archive, wf)
-            if why:
-                out["skipped"][wf] = why
-                continue
-            if await redis.get(lock) != token:        # ran out: another may be at it
-                out["skipped"][wf] = "its archive lock ran out while it was checked - left to the next try"
-                continue
-            await archive_run(redis, archive, wf, manifest=manifest)
-            out["archived"].append(wf)
-        except RunChanged as e:
-            out["skipped"][wf] = str(e)
+            result = await archive_protocol.archive_one(redis, archive, wf, settings, owner=owner)
         except Exception as e:
             logger.error(f"Archiving {wf} failed (it stays in Redis): {e}", exc_info=True)
             out["failed"][wf] = str(e)
-        finally:
-            await redis.eval(_RELEASE_OWN, 1, lock, token)
+            continue
+        if result["outcome"] == "archived":
+            out["archived"].append(wf)
+        elif result["outcome"] == "skipped":
+            out["skipped"][wf] = result["why"]
+        else:
+            out["failed"][wf] = result["why"]
     return out
 
 
-# Delete a lock only while it is still the caller's.
-_RELEASE_OWN = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
-return 0
-"""
-
-
 GC_PENDING = "gc/pending.json"
-GC_GRACE_SECONDS = 3600          # far longer than archiving a run takes (its lock: 5 minutes)
 
 
-async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=None) -> Dict[str, int]:
-    """Drop manifests older than keep_in_archive_days, then blobs and objects no
-    remaining manifest or live run's ref refers to (mark and sweep).
+async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=None, hooks=None) -> Dict[str, int]:
+    """Retention, then mark and sweep (0.5.9 archive protocol).
 
-    The sweep takes two passes: a pass records what is unreferenced, a later
-    one (at least GC_GRACE_SECONDS later) deletes what is *still*
-    unreferenced. A run being archived writes its blobs and objects first and
-    its manifest last (a backup: objects, then the ref) - a pass that marked in
-    between saw them unreferenced and deleted them, and the run was archived
-    without its data. By the next pass its manifest is there."""
+    1. Retention (keep_in_archive_days): a run archived longer ago gets its
+       retired marker (core/retired_ids.py; created and read back) BEFORE its
+       pointer is removed - its id is never free (criteria R3, G3). Its
+       manifest is left to the sweep.
+    2. Roots: manifests named by archive pointers, manifests named by Redis
+       tombstones (committed, not yet published - protected however long that
+       takes, independent of any grace period: G1), runs/<id>.json manifests of
+       earlier versions. Without Redis (`redis` None or unreadable) no manifest,
+       blob or object is swept: what Redis has committed is unknown.
+    3. Referenced blobs and objects: those of every manifest still present, and
+       the history of live runs (their backed-up refs) - a blob goes only after
+       every manifest naming it is gone.
+    4. Sweep in two passes: a pass records what is unreferenced; one at least
+       gc_grace_seconds later deletes what is still unreferenced - a manifest
+       only after its roots are read again immediately before (G1 b)."""
+    from . import retired_ids
+    from .archive_protocol import committed_runs, tombstone
+    hooks = hooks or {}
+    now = now or time.time()
+    grace = archive.settings.get("gc_grace_seconds", GC_GRACE_SECONDS)
     days = archive.settings.get("keep_in_archive_days", 0)
-    if not days:
-        return {"runs": 0, "blobs": 0}
-    cutoff = (now or time.time()) - days * 86400
-    removed_runs, referenced, archived_runs = 0, set(), set()
-    for key in await archive.store.list("runs/"):
-        manifest = json.loads(await archive.store.get(key) or b"{}")
-        archived = _timestamp(manifest.get("archived_at")) or 0
-        if archived and archived < cutoff:
+    removed_runs = 0
+
+    # 1. retention
+    if days:
+        cutoff = now - days * 86400
+        for wf in await archive.archived_ids():
+            manifest = await archive.get_run(wf) or {}
+            pointer = await archive.get_pointer(wf)
+            archived = _timestamp((pointer or {}).get("archived_at") or manifest.get("archived_at")) or 0
+            if not archived or archived >= cutoff:
+                continue
+            await retired_ids.retire(archive, wf, (pointer or {}).get("archived_at") or manifest.get("archived_at"))
+            if "retired" in hooks:
+                await hooks["retired"](wf)
             for task in manifest.get("tasks", []):
                 await archive.store.delete(f"tasks/{task['task_id']}")
-            for marker in await archive.store.list(f"lineage/{manifest.get('workflow_id')}/"):
+            for marker in await archive.store.list(f"lineage/{wf}/"):
                 await archive.store.delete(marker)
-            await archive.store.delete(ref_object(manifest.get("workflow_id", "")))
-            await archive.store.delete(key)
+            await archive.store.delete(ref_object(wf))
+            await archive.store.delete(pointer_object(wf))
+            await archive.store.delete(run_object(wf))
             if redis is not None:
-                await unindex_archived(redis, manifest.get("workflow_id", ""))
+                await unindex_archived(redis, wf)
             removed_runs += 1
+
+    # 2. roots - Redis's committed runs first: unreadable, no sweep at all
+    if redis is None:
+        logger.warning("Archive GC: no Redis to read committed runs from - nothing swept")
+        return {"runs": removed_runs, "blobs": 0, "manifests": 0}
+    try:
+        committed = {wf: (await tombstone(redis, wf) or {}).get("manifest") for wf in await committed_runs(redis)}
+    except Exception as e:
+        logger.warning(f"Archive GC: committed runs cannot be read from Redis ({e}) - nothing swept")
+        return {"runs": removed_runs, "blobs": 0, "manifests": 0}
+
+    async def roots() -> set:
+        names = {d for d in committed.values() if d}
+        for wf in await archive.store.list("archived/"):
+            pointer = json.loads(await archive.store.get(wf) or b"{}")
+            if pointer.get("manifest"):
+                names.add(pointer["manifest"])
+        return {manifest_object(d) for d in names}
+
+    # 3. mark
+    referenced, manifests = set(), []
+    for key in await archive.store.list("manifests/") + await archive.store.list("runs/"):
+        data = await archive.store.get(key)
+        if data is None:
             continue
+        manifest = json.loads(data)
         referenced.update(manifest.get("blobs", []))
         referenced.update((manifest.get("graph") or {}).get("objects", {}).keys())
-        archived_runs.add(manifest.get("workflow_id"))
-    # live runs (not archived yet): everything reachable from their backed-up ref
+        if key.startswith("manifests/"):
+            manifests.append((key, manifest.get("workflow_id")))
+    archived_runs = set(await archive.archived_ids())
     for key in await archive.store.list("refs/runs/"):
         workflow_id = key[len("refs/runs/"):-len(".json")]
         if workflow_id in archived_runs:
@@ -897,23 +1105,43 @@ async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=N
             if commit.get("definition"):
                 referenced.add(commit["definition"])
             address = commit.get("parent")
-    unreferenced = set()
+    marked_roots = await roots()
+    unreferenced = {key for key, _ in manifests if key not in marked_roots}
     for key in await archive.store.list("blobs/") + await archive.store.list("objects/"):
         _, algo, ab, rest = key.split("/", 3)
         if f"{algo}:{ab}{rest}" not in referenced:
             unreferenced.add(key)
-    now = now or time.time()
+    if "marked" in hooks:
+        await hooks["marked"](unreferenced)
+
+    # 4. sweep: still unreferenced after the grace period
     pending = json.loads(await archive.store.get(GC_PENDING) or b"{}")
-    removed_blobs = 0
-    if now - float(pending.get("since", now)) >= GC_GRACE_SECONDS:
-        for key in unreferenced & set(pending.get("keys", [])):
-            await archive.store.delete(key)
-            removed_blobs += 1
+    removed_blobs = removed_manifests = 0
+    if now - float(pending.get("since", now)) >= grace:
+        owner = dict(manifests)
+        for key in sorted(unreferenced & set(pending.get("keys", []))):
+            if key.startswith("manifests/"):
+                wf = owner.get(key)
+                # the roots again, right before: a commit or a pointer since the mark
+                fresh = {d for d in [(await tombstone(redis, wf) or {}).get("manifest") if wf else None] if d}
+                pointer = await archive.get_pointer(wf) if wf else None
+                if pointer and pointer.get("manifest"):
+                    fresh.add(pointer["manifest"])
+                if key in {manifest_object(d) for d in fresh}:
+                    unreferenced.discard(key)
+                    continue
+                if "before_delete" in hooks:
+                    await hooks["before_delete"](key)
+                await archive.store.delete(key)
+                removed_manifests += 1
+            else:
+                await archive.store.delete(key)
+                removed_blobs += 1
             unreferenced.discard(key)
         pending = {}
     if not pending:                     # the next pass deletes these if still unreferenced
         await archive.store.put(GC_PENDING, json.dumps({"since": now, "keys": sorted(unreferenced)}).encode())
-    return {"runs": removed_runs, "blobs": removed_blobs}
+    return {"runs": removed_runs, "blobs": removed_blobs, "manifests": removed_manifests}
 
 
 # --------------------------------------------------------------------------- reading archived runs

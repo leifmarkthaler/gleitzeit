@@ -170,8 +170,8 @@ async def validate_workflow(
     }
 
 
-class DuplicateWorkflowId(Exception):
-    """A run with this workflow id exists already (live or archived)."""
+from ...core.run_ids import DuplicateWorkflowId  # noqa: E402 (raised by the claim)
+from ...core.retired_ids import RetiredKeysUnavailable  # noqa: E402
 
 
 # Checked with fullmatch: `$` also matches before a final newline, so `.match()`
@@ -207,7 +207,8 @@ async def labels_of(redis, workflow_id: str) -> List[str]:
 
 
 async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
-                   metadata: Optional[Dict[str, Any]] = None, labels: Optional[List[str]] = None) -> str:
+                   metadata: Optional[Dict[str, Any]] = None, labels: Optional[List[str]] = None,
+                   chosen: bool = False) -> str:
     """Hand a workflow to the WorkflowLoader. Returns the stream it went to.
 
     Raises DuplicateWorkflowId if the id is taken: a second submission with the
@@ -216,9 +217,9 @@ async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
     now = datetime.utcnow().isoformat().encode()
     state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
     shard = default_sharding.get_shard(workflow_id)
-    if await redis.zscore(archived_index_key(shard), workflow_id.encode()) is not None \
-            or not await redis.hsetnx(state_key, b"workflow_id", workflow_id.encode()):
-        raise DuplicateWorkflowId(workflow_id)
+    # an id ever used is never used again - live, archived or retired (core/run_ids.py)
+    from ...core.run_ids import claim, get_claim_archive
+    await claim(redis, workflow_id, chosen, get_claim_archive() if chosen else None)
     stream_key = default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id)
     # One transaction (all keys are on the workflow's shard): the state never
     # says "submitted" without the stream entry the loader needs (a crash in
@@ -265,7 +266,10 @@ async def submit_workflow(
     workflow_id = request.workflow_id or str(uuid.uuid4())
     labels = _labels(request.labels)
     try:
-        stream_key = await _enqueue(redis, request.workflow, workflow_id, request.metadata, labels)
+        stream_key = await _enqueue(redis, request.workflow, workflow_id, request.metadata, labels,
+                                    chosen=request.workflow_id is not None)
+    except RetiredKeysUnavailable as e:
+        raise HTTPException(status_code=503, detail=f"{e} (or omit workflow_id: a generated id needs no check)")
     except DuplicateWorkflowId:
         raise HTTPException(status_code=409, detail=f"Workflow id {workflow_id} is already used "
                                                     "(choose another id, or omit it)")

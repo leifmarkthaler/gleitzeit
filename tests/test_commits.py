@@ -202,8 +202,8 @@ async def test_garbage_collection_keeps_live_histories(r, archive):
     wf, v0 = await _run(r)
     await backup_commit(r, archive, wf, v0, 0)
     await archive.store.put("objects/sha256/00/orphan", b"{}")
-    await collect_garbage(archive, time.time(), None)                   # records the orphan
-    await collect_garbage(archive, time.time() + 7200, None)            # deletes it (two-pass sweep)
+    await collect_garbage(archive, time.time(), r)                      # records the orphan
+    await collect_garbage(archive, time.time() + 7200, r)               # deletes it (two-pass sweep)
     assert await archive.get_object(v0) is not None                   # reachable from the live run's ref
     assert not await archive.store.exists("objects/sha256/00/orphan")
 

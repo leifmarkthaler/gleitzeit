@@ -894,6 +894,7 @@ class DependencyWorker(BaseWorker):
             return
         if await get_workflow_status(self.redis, workflow_id) != "failed":
             logger.info(f"Not resuming {workflow_id}: it is not failed")
+            await self._resume_handled(workflow_id, data)
             return
 
         def key(name):
@@ -907,6 +908,7 @@ class DependencyWorker(BaseWorker):
         retry = (failed & requested) if requested else failed
         if not retry:
             logger.info(f"Not resuming {workflow_id}: none of {sorted(requested)} failed")
+            await self._resume_handled(workflow_id, data)
             return
 
         graph = await run_graph.dependency_map(self.redis, workflow_id)
@@ -958,6 +960,7 @@ class DependencyWorker(BaseWorker):
             b"failed_tasks": str(len(failed - retry)).encode(),
             b"blocked_tasks": str(len(blocked - unblock)).encode(),
         })
+        await self._resume_handled(workflow_id, data)          # running now: no archiver commits it
         shard = default_sharding.get_shard(workflow_id)
         await self.redis.zrem(f"{{shard:{shard}}}:workflows:by_status:failed".encode(), workflow_id.encode())
         await self.redis.zadd(f"{{shard:{shard}}}:workflows:by_status:running".encode(),
@@ -992,6 +995,14 @@ class DependencyWorker(BaseWorker):
         )
         logger.info(f"Resumed workflow {workflow_id}: retrying {sorted(retry)}, "
                     f"unblocked {len(unblock)}, dispatched {len(dispatched)}")
+
+    async def _resume_handled(self, workflow_id: str, data: Dict) -> None:
+        """Clear the run's resume request (core/workflow_state.request_resume):
+        it kept archivers from committing the run until it was taken up."""
+        from ..core.workflow_state import CLEAR_RESUME_REQUEST
+        if data.get("request"):
+            await self.redis.eval(CLEAR_RESUME_REQUEST, 1, default_sharding.get_workflow_key("state", workflow_id),
+                                  data["request"])
 
     # ---------------------------------------------------------------- readiness
     # One rule and one admission for every dispatch path (after a completion,

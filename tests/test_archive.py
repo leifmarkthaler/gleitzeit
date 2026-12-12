@@ -146,33 +146,41 @@ async def test_trim_keeps_what_a_group_still_needs(r):
     assert [e[0] for e in await r.xrange(key)] == ids[3:]
 
 
-async def test_garbage_collection(r, archive):
+async def test_garbage_collection(r, archive, tmp_path, monkeypatch):
+    """Retention: the run's id is retired, its pointer goes; its manifest is
+    unreferenced and swept by a later pass; its blob after that (each sweep
+    two-pass, gc_grace_seconds apart)."""
+    monkeypatch.setenv("GLEITZEIT_RETIRED_ID_KEYS", str(tmp_path / "keys.json"))
     wf, ref, _ = await make_run(r)
     await A.archive_run(r, archive, wf)
     archive.settings["keep_in_archive_days"] = 1
-    assert await A.collect_garbage(archive, time.time()) == {"runs": 0, "blobs": 0}
-    # the manifest goes at once; its blob is deleted by the next pass (two-pass sweep)
-    assert await A.collect_garbage(archive, time.time() + 2 * 86400) == {"runs": 1, "blobs": 0}
+    grace = archive.settings["gc_grace_seconds"]
+    now = time.time()
+    assert await A.collect_garbage(archive, now, r) == {"runs": 0, "blobs": 0, "manifests": 0}
+    later = now + 2 * 86400
+    assert (await A.collect_garbage(archive, later, r))["runs"] == 1
     assert await archive.get_run(wf) is None and await archive.get_blob(ref["$blob"]) is not None
-    assert await A.collect_garbage(archive, time.time() + 3 * 86400) == {"runs": 0, "blobs": 1}
+    assert (await A.collect_garbage(archive, later + grace, r))["manifests"] == 1   # marked, then swept
+    await A.collect_garbage(archive, later + 2 * grace, r)                           # its blob: marked
+    assert (await A.collect_garbage(archive, later + 3 * grace, r))["blobs"] == 1
     assert await archive.get_blob(ref["$blob"]) is None
 
 
 async def test_gc_never_deletes_the_data_of_a_run_being_archived(r, archive):
-    """archive_run writes the blobs first and the manifest last. A GC pass that
+    """The archiver writes the blobs first and the manifest later. A GC pass that
     marked in between saw the blobs unreferenced and deleted them - the run was
     archived without its data. Now a pass only records them; the next deletes
     what is still unreferenced, and by then the manifest is there."""
     wf, ref, _ = await make_run(r, wf="workflow-gc-race")
     archive.settings["keep_in_archive_days"] = 1
     manifest = await A.build_manifest(r, wf)
-    for digest in manifest["blobs"]:                           # archive_run, halfway: blobs written...
+    for digest in manifest["blobs"]:                           # halfway: blobs written...
         await archive.put_blob(digest, await r.get(blobs.blob_key(wf, digest)))
     now = time.time()
-    await A.collect_garbage(archive, now)                      # ...a GC pass marks now
-    await archive.put_run(manifest)                            # ...then the manifest
-    assert await A.collect_garbage(archive, now + 2 * 3600) == {"runs": 0, "blobs": 0}
-    assert await archive.get_blob(ref["$blob"]) is not None
+    await A.collect_garbage(archive, now, r)                   # ...a GC pass marks now
+    await archive.put_manifest(A.canonical_bytes(manifest))    # ...then the manifest
+    out = await A.collect_garbage(archive, now + archive.settings["gc_grace_seconds"], r)
+    assert out["blobs"] == 0 and await archive.get_blob(ref["$blob"]) is not None
 
 
 async def test_gc_keeps_a_blob_a_new_run_refers_to(r, archive):
@@ -186,20 +194,20 @@ async def test_gc_keeps_a_blob_a_new_run_refers_to(r, archive):
     digest = manifest["blobs"][0]
     await archive.put_blob(digest, await r.get(blobs.blob_key(wf, digest)))   # an orphan, say
     now = time.time()
-    await A.collect_garbage(archive, now)                      # recorded as unreferenced
+    await A.collect_garbage(archive, now, r)                   # recorded as unreferenced
     await A.archive_run(r, archive, wf)                        # a new run refers to it (not rewritten)
-    assert await A.collect_garbage(archive, now + 2 * 3600) == {"runs": 0, "blobs": 0}
-    assert await archive.get_blob(ref["$blob"]) is not None
+    out = await A.collect_garbage(archive, now + archive.settings["gc_grace_seconds"], r)
+    assert out["blobs"] == 0 and await archive.get_blob(ref["$blob"]) is not None
 
 
 async def test_gc_waits_the_grace_period(r, archive):
     archive.settings["keep_in_archive_days"] = 1
     await archive.store.put("objects/sha256/00/orphan", b"{}")
     now = time.time()
-    await A.collect_garbage(archive, now)
-    assert (await A.collect_garbage(archive, now + 60))["blobs"] == 0         # too soon
+    await A.collect_garbage(archive, now, r)
+    assert (await A.collect_garbage(archive, now + 60, r))["blobs"] == 0         # too soon
     assert await archive.store.exists("objects/sha256/00/orphan")
-    assert (await A.collect_garbage(archive, now + A.GC_GRACE_SECONDS))["blobs"] == 1
+    assert (await A.collect_garbage(archive, now + archive.settings["gc_grace_seconds"], r))["blobs"] == 1
     assert not await archive.store.exists("objects/sha256/00/orphan")
 
 
@@ -401,7 +409,7 @@ async def test_an_archiver_whose_lock_ran_out_frees_no_other_lock(r, archive, mo
     monkeypatch.setattr(A, "_evidence_before_archiving", slow)
     out = await A.archive_now(r, archive, [wf], owner="slow-worker")
     assert await r.get(lock) == b"the-next-archiver"              # not freed by the slow one
-    assert out["archived"] == [] and "lock" in out["skipped"][wf]
+    assert out["archived"] == [] and "lease" in out["skipped"][wf]
     assert await r.exists(sh.get_workflow_key("state", wf))       # its live data stays
 
 

@@ -60,10 +60,7 @@ async def scan(redis, archive=None, limit: Optional[int] = None) -> Dict[str, An
         if limit and report["checked"]["live"] >= limit:
             break
     if archive is not None:
-        for name in await archive.store.list("runs/"):
-            if not name.endswith(".json"):
-                continue
-            workflow_id = name[len("runs/"):-len(".json")]
+        for workflow_id in await archive.archived_ids():       # pointers and earlier manifests
             report["checked"]["archived"] += 1
             problems = run_id_problems(workflow_id)
             if problems:

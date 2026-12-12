@@ -633,7 +633,8 @@ async def system_storage(redis: aioredis.Redis = Depends(get_redis)):
     if archive is not None:
         a.update(await _archive_reachable(archive))
         if a.get("reachable"):
-            for name, prefix in (("manifests", "runs/"), ("blobs", "blobs/"), ("objects", "objects/")):
+            for name, prefix in (("manifests", "manifests/"), ("pointers", "archived/"),
+                                 ("manifests_before_0_5_9", "runs/"), ("blobs", "blobs/"), ("objects", "objects/")):
                 try:
                     a[name] = await archive.store.stats(prefix)
                 except Exception as e:

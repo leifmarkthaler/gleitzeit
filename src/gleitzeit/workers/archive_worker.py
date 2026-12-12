@@ -173,6 +173,13 @@ class ArchiveWorker(BaseWorker):
         now = now or time.time()
         archived = 0
         if archive is not None:
+            # runs an archiver committed and did not finish (it died, was paused,
+            # lost Redis): published and purged now - safe to repeat
+            from ..core.archive_protocol import recover
+            recovered = await recover(self.redis, archive)
+            if recovered["completed"] or recovered["failed"]:
+                logger.info(f"Archive recovery: {len(recovered['completed'])} run(s) completed, "
+                            f"{len(recovered['failed'])} not: {recovered['failed']}")
             due = await runs_due(self.redis, self.settings, now)
             archived = len((await archive_now(self.redis, archive, due, owner=self.config.worker_id))["archived"])
         try:                                     # runs finished unsealed (before 0.5.5, not settled in time)
@@ -198,8 +205,9 @@ class ArchiveWorker(BaseWorker):
         if archive is not None and now - self._last_gc > 86400:
             self._last_gc = now
             gc = await collect_garbage(archive, now, self.redis)
-            if gc["runs"] or gc["blobs"]:
-                logger.info(f"Archive clean-up: {gc['runs']} run(s), {gc['blobs']} blob(s) removed")
+            if gc["runs"] or gc["blobs"] or gc.get("manifests"):
+                logger.info(f"Archive clean-up: {gc['runs']} run(s) retired, {gc['blobs']} blob(s) and "
+                            f"{gc.get('manifests', 0)} unused manifest(s) removed")
         if archived or trimmed:
             logger.info(f"Archived {archived} run(s), trimmed {trimmed} stream entries")
         return {"archived": archived, "trimmed": trimmed}

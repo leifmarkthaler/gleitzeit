@@ -291,10 +291,7 @@ async def backfill_archived(redis, archive, run_days: float = 0) -> int:
         return 0
     added = 0
     cutoff = time.time() - run_days * 86400 if run_days else None
-    for key in await archive.store.list("runs/"):
-        wf = key[len("runs/"):-len(".json")] if key.endswith(".json") else None
-        if not wf:
-            continue
+    for wf in await archive.archived_ids():          # pointers (0.5.9) and earlier runs/<id>.json
         shard = default_sharding.get_shard(wf)
         if await redis.hexists(summaries_key(shard), wf.encode()):
             continue
