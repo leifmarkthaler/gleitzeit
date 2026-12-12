@@ -383,3 +383,23 @@ async def test_a_run_resumed_after_its_check_is_not_archived(r, archive):
     await r.set(lock, b"archive")                                  # an archiver is at it
     with pytest.raises(ResumeError, match="archived"):
         await request_resume(r, wf)
+
+
+async def test_an_archiver_whose_lock_ran_out_frees_no_other_lock(r, archive, monkeypatch):
+    """E12 (adversarial audit): the archive lock was released by deleting the
+    key, whoever held it. An archiver slower than the lock (5 minutes) freed the
+    lock of the next one - a resume (refused while the lock is held) or a third
+    archiver could then go ahead. An archiver now releases its own lock only,
+    and one that lost it does not go on to archive (delete the live data)."""
+    wf, _, _ = await make_run(r, wf="workflow-arch-slow")
+    lock = f"{{shard:{sh.get_shard(wf)}}}:archive:lock:{wf}".encode()
+    check = A._evidence_before_archiving
+
+    async def slow(redis, store, workflow_id):
+        await redis.set(lock, b"the-next-archiver", ex=300)       # ours ran out, another took it
+        return await check(redis, store, workflow_id)
+    monkeypatch.setattr(A, "_evidence_before_archiving", slow)
+    out = await A.archive_now(r, archive, [wf], owner="slow-worker")
+    assert await r.get(lock) == b"the-next-archiver"              # not freed by the slow one
+    assert out["archived"] == [] and "lock" in out["skipped"][wf]
+    assert await r.exists(sh.get_workflow_key("state", wf))       # its live data stays

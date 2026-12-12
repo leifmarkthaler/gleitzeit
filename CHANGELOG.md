@@ -9,6 +9,11 @@ orchestration ecosystem's issue history).
   `redacted` RO-Crate the member name and `hasPart` of a task file such as
   `<run id>_scan.txt` carried the id in the clear; they use its pseudonym now,
   like everything else in the crate (audit A06).
+- **Fixed: an archiver slower than its lock freed the next one's.** The
+  archive lock (5 minutes) was released by deleting it, whoever held it then -
+  a resume, refused while a run is being archived, or a third archiver could
+  go ahead. Each archiver releases only its own lock now, and one whose lock
+  ran out does not go on to archive the run (audit E12).
 - **Fixed: a signal worker dying mid-delivery could leave a task waiting
   forever.** Delivering a signal (or a signal timeout) took separate writes -
   unregister the waiter, set the status, announce it, take the signal out of

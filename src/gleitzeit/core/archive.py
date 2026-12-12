@@ -23,6 +23,7 @@ Backends: a directory (default, no setup) or any S3-compatible store (RustFS,
 MinIO, AWS S3, Garage, ...).
 """
 
+import uuid
 import asyncio
 import json
 import logging
@@ -802,13 +803,19 @@ async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: s
             out["skipped"][wf] = f"not finished ({status})"
             continue
         lock = f"{{shard:{default_sharding.get_shard(wf)}}}:archive:lock:{wf}".encode()
-        if not await redis.set(lock, owner.encode(), nx=True, ex=300):
+        # this archiver's own token: it releases its lock only, not the next
+        # one's when it was slower than the lock (adversarial audit E12)
+        token = f"{owner}:{uuid.uuid4().hex}".encode()
+        if not await redis.set(lock, token, nx=True, ex=300):
             out["skipped"][wf] = "being archived by another worker"
             continue
         try:
             why, manifest = await _evidence_before_archiving(redis, archive, wf)
             if why:
                 out["skipped"][wf] = why
+                continue
+            if await redis.get(lock) != token:        # ran out: another may be at it
+                out["skipped"][wf] = "its archive lock ran out while it was checked - left to the next try"
                 continue
             await archive_run(redis, archive, wf, manifest=manifest)
             out["archived"].append(wf)
@@ -818,8 +825,15 @@ async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: s
             logger.error(f"Archiving {wf} failed (it stays in Redis): {e}", exc_info=True)
             out["failed"][wf] = str(e)
         finally:
-            await redis.delete(lock)
+            await redis.eval(_RELEASE_OWN, 1, lock, token)
     return out
+
+
+# Delete a lock only while it is still the caller's.
+_RELEASE_OWN = """
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0
+"""
 
 
 GC_PENDING = "gc/pending.json"
