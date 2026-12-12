@@ -50,6 +50,30 @@ async def test_every_area_is_protected(path):
     assert await _status(path) == 401
 
 
+# Routes anyone may call. Everything else the API serves - including routes
+# added later - must refuse a request without the token (adversarial audit A01).
+# /docs, /redoc and /openapi.json describe the API without data (0.6.0: TODO).
+PUBLIC_ROUTES = {"/", "/health/", "/health/ready", "/health/live", "/docs", "/redoc",
+                 "/openapi.json", "/favicon.ico", "/favicon.svg", "/apple-touch-icon.png"}
+
+
+def _all_routes():
+    import re
+    from fastapi.routing import APIRoute
+    from gleitzeit.api.main import app
+    for route in app.routes:
+        if isinstance(route, APIRoute) and route.path not in PUBLIC_ROUTES:
+            path = re.sub(r"\{[^}]+\}", "x", route.path)
+            for method in sorted(route.methods):
+                yield method, path
+
+
+@pytest.mark.parametrize("method,path", list(_all_routes()))
+async def test_every_route_but_the_public_ones_needs_the_token(method, path):
+    for headers in ({}, {"X-API-Key": "wrong"}):
+        assert await _status(path, headers, method=method) == 401, (method, path, headers)
+
+
 @pytest.mark.parametrize("path", ["/health/", "/health/ready", "/health/live"])
 async def test_health_probes_are_public(path):
     assert await _status(path) == 200
