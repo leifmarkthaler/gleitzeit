@@ -122,25 +122,24 @@ async def test_leader_election_again(r):
 
 
 async def test_a_concurrency_slot_taken_again(r):
-    """A slot whose taking failed part way: its holder entry carries its own
-    expiry (the score) - taken again, the limit still holds."""
+    """A slot whose taking failed part way is given back: the next taker gets
+    it at once (it waited out the failed one's whole lease - over two minutes)."""
+    import time
     from gleitzeit.core import concurrency
-    slots = concurrency.Slots()
-    slots.attach_redis(r)
     for k in (1, 2, 3):
         await r.flushdb()
+        slots = concurrency.Slots()
+        slots.attach_redis(r)
         async with inject(r, concurrency._ACQUIRE, k) as inj:
-            try:
-                async with slots.slot("fi-endpoint", 1, timeout=5):
-                    pass
-            except Exception as e:
-                assert "gz-injected" in str(e)
+            async with slots.slot("fi-endpoint", 1, timeout=5):      # falls back to a local limit
+                pass
         if not inj.fired:
             break
-        async with slots.slot("fi-endpoint", 1, timeout=5):          # taken again
-            held = await r.zcard(concurrency.PREFIX + "fi-endpoint")
-            assert held <= 2                                          # the failed one expires by its score
-        assert await r.ttl(concurrency.PREFIX + "fi-endpoint") != -1 or held == 0
+        assert await r.zcard(concurrency.PREFIX + "fi-endpoint") == 0, k
+        started = time.monotonic()
+        async with slots.slot("fi-endpoint", 1, timeout=5):
+            assert await r.zcard(concurrency.PREFIX + "fi-endpoint") == 1
+        assert time.monotonic() - started < 2, k
 
 
 async def test_a_log_line_written_again(r):

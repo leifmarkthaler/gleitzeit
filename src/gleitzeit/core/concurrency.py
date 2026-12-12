@@ -87,6 +87,10 @@ class Slots:
             except (asyncio.CancelledError, CancelledWhileQueued):
                 raise
             except Exception as e:                       # Redis unreachable: limit this process
+                # a taking that failed part way may have added this holder (Lua does
+                # not roll back): given back, or it held a slot for its whole lease (C4)
+                with contextlib.suppress(Exception):
+                    await self._redis.zrem(PREFIX + key, holder)
                 if not self._failed:
                     logger.warning(f"Shared concurrency limit unavailable ({e}) - limiting per process")
                     self._failed = True
