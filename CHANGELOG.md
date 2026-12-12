@@ -5,6 +5,13 @@
 From an adversarial audit of 0.5.8 (failure cases taken from another
 orchestration ecosystem's issue history).
 
+- **Security: a file named after the run kept the run id in a crate.** In a
+  `redacted` RO-Crate the member name and `hasPart` of a task file such as
+  `<run id>_scan.txt` carried the id in the clear; they use its pseudonym now,
+  like everything else in the crate (audit A06).
+- **Tested: every API route but the public ones refuses a request without the
+  token** - a test walks all routes the API serves, also ones added later
+  (audit A01; no route was open).
 - **Fixed: workers configured differently decided reuse for each other.**
   Handler defaults were published per protocol - the worker started last
   spoke for all; a task recorded on one worker was reused though a rerun could

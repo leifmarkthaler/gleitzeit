@@ -267,7 +267,10 @@ def test_identifying_run_ids_and_the_seal_are_keyed_outside_full():
 
     async def go():
         async with GleitzeitClient(API_URL) as c:
-            await c.submit_workflow({"name": "triage", "tasks": [py("urgent", "result = 'yes'")]},
+            # a file named after the run (A06: its crate member name and hasPart kept the id)
+            scan = (f"import os\nopen(os.path.join(output_dir, '{secret_id}_scan.txt'), 'w')"
+                    f".write('x')\nresult = 'yes'")
+            await c.submit_workflow({"name": "triage", "tasks": [py("urgent", scan)]},
                                     workflow_id=secret_id)
             assert (await finish(c, secret_id))[0] == "completed"
             r = aioredis.from_url(REDIS_URL)

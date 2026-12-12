@@ -307,6 +307,9 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
                   "actionStatus": _status(state.get("status"))})
     graph += [run_action] + controls + attempt_actions + data + ([run_result_entity] if run_result_entity else [])
     graph = [{k: v for k, v in e.items() if v is not None} for e in names.scrub(graph)]
+    # the member names too: a file named after the run (`<id>_scan.txt`) kept the
+    # id as its path in the zip and in hasPart (adversarial audit A06)
+    files = {names.scrub(n): content for n, content in files.items()}
 
     # the documents and the root
     files["README.md"] = (f"# Gleitzeit run {rid}\n\nA Workflow Run RO-Crate (Provenance Run Crate 0.6) "
