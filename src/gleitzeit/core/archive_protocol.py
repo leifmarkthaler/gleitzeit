@@ -129,7 +129,7 @@ return 0
 
 # The archival decision. KEYS: lock, fence, state, purge set, deadline.
 # ARGV: holder value, fence, checked finish generation, manifest digest, run id,
-#       finished statuses (comma), fail_after (tests: raise after that write; 0 never).
+#       finished statuses (comma).
 # 1 committed; -1 not the holder; -2 fenced out; -3 committed already; -4 the run
 # changed (not finished, another finish generation, a resume requested);
 # -5 no run state; -6 the hard deadline reached (Redis TIME); -10 key type;
@@ -155,9 +155,7 @@ if not finished or (st[2] or '') ~= ARGV[3] or st[4] then return -4 end
 local now = redis.call('TIME')
 redis.call('HSET', KEYS[3], 'archived_fence', ARGV[2], 'archived_manifest', ARGV[4],
            'archived_generation', ARGV[3], 'archived_at', now[1] .. '.' .. string.format('%06d', tonumber(now[2])))
-if ARGV[7] == '1' then error('injected failure after write 1') end
 redis.call('SADD', KEYS[4], ARGV[5])
-if ARGV[7] == '2' then error('injected failure after write 2') end
 redis.call('DEL', KEYS[1])
 return 1
 """
@@ -172,7 +170,7 @@ return n
 """
 
 # The last purge step. KEYS: state, purge set, fence counter, lock, then sorted
-# sets / sets of the run's slot to leave. ARGV: fence, run id, fail_after.
+# sets / sets of the run's slot to leave. ARGV: fence, run id.
 # The state hash (the tombstone) goes last: until then every step can be repeated.
 _PURGE_FINAL = _TYPES + """
 local fence = redis.call('HGET', KEYS[1], 'archived_fence')
@@ -187,7 +185,6 @@ end
 for i = 5, #KEYS do
   if kind(KEYS[i]) == 'zset' then redis.call('ZREM', KEYS[i], ARGV[2]) else redis.call('SREM', KEYS[i], ARGV[2]) end
 end
-if ARGV[3] == '1' then error('injected failure after the indexes') end
 redis.call('DEL', KEYS[3])
 redis.call('DEL', KEYS[4])
 redis.call('DEL', KEYS[1])
@@ -272,12 +269,12 @@ COMMIT_OUTCOMES = {1: "committed", -1: "its lease ran out (another holder, or no
                    -5: "the run is gone", -10: "a key of the run has an unexpected type", -11: "bad manifest digest"}
 
 
-async def commit(redis, lease: Lease, generation: str, digest: str, fail_after: int = 0) -> int:
+async def commit(redis, lease: Lease, generation: str, digest: str) -> int:
     shard = default_sharding.get_shard(lease.wf)
     return await redis.eval(_COMMIT, 5, lock_key(lease.wf), fence_key(lease.wf), state_key(lease.wf),
                             purge_key(shard), deadline_key(lease.wf), lease.value, str(lease.fence), generation,
                             digest, lease.wf,
-                            _finished_csv(), str(fail_after))
+                            _finished_csv())
 
 
 # ---------------------------------------------------------------- publish
@@ -338,7 +335,7 @@ def _iso(server_time: Optional[str]) -> Optional[str]:
 
 # ---------------------------------------------------------------- purge
 
-async def purge(redis, archive, wf: str, fail_after: int = 0) -> str:
+async def purge(redis, archive, wf: str) -> str:
     """Remove a committed, published run from Redis. Idempotent - any worker
     may run it again after an interruption. Refuses unless the pointer read
     back from the archive and the manifest it names match the commit."""
@@ -407,7 +404,7 @@ async def purge(redis, archive, wf: str, fail_after: int = 0) -> str:
     indexes = [f"{{shard:{shard}}}:workflows:by_status:{s}" for s in sorted(WORKFLOW_ALL)]
     indexes += [finished_index_key(shard).decode(), f"{{shard:{shard}}}:index:workflows"]
     done = await redis.eval(_PURGE_FINAL, 4 + len(indexes), state_key(wf), purge_key(shard), fence_key(wf),
-                            lock_key(wf), *indexes, stone["fence"], wf, str(fail_after))
+                            lock_key(wf), *indexes, stone["fence"], wf)
     return "purged" if done in (0, 1) else "not committed"
 
 
@@ -561,7 +558,7 @@ PHASES = ("checked", "staged", "manifest", "committed", "published", "read_back"
 
 
 async def archive_one(redis, archive, wf: str, settings: Dict[str, Any], owner: str = "archive",
-                      hooks: Optional[Dict[str, Any]] = None, verify=None, fail_after: int = 0) -> Dict[str, Any]:
+                      hooks: Optional[Dict[str, Any]] = None, verify=None) -> Dict[str, Any]:
     """Archive one finished run through every phase. {"outcome": archived |
     skipped | failed, "why"?}. `verify(redis, archive, wf)` -> (why, manifest):
     the evidence check before archiving (archive._evidence_before_archiving).
@@ -601,7 +598,7 @@ async def archive_one(redis, archive, wf: str, settings: Dict[str, Any], owner: 
             return {"outcome": "skipped", "why": "its lease was lost (or its hard deadline passed) before the commit "
                                                  "- left to the next round"}
         generation = str((manifest.get("state") or {}).get("finish_generation") or "")
-        code = await commit(redis, lease, generation, digest, fail_after)
+        code = await commit(redis, lease, generation, digest)
         if code != 1:
             return {"outcome": "skipped", "why": COMMIT_OUTCOMES.get(code, str(code))}
         release = False                              # the commit released it

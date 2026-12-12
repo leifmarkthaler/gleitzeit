@@ -208,9 +208,11 @@ async def test_a_wrongly_typed_key_is_refused_before_any_write(r, settings):
 async def test_a_commit_that_fails_midway_is_completed_by_recovery(r, archive, settings, fail_after):
     """C3, C4: the first write is the transition to archived; a failure after it
     leaves "archived, bookkeeping missing" - recover() completes it."""
+    from fault_injection import inject
     wf, _, _ = await make_run(r, f"workflow-proto-partial-{fail_after}")
-    with pytest.raises(Exception, match="injected"):
-        await P.archive_one(r, archive, wf, settings, fail_after=fail_after)
+    with pytest.raises(Exception, match="gz-injected"):
+        async with inject(r, P._COMMIT, fail_after):
+            await P.archive_one(r, archive, wf, settings)
     assert await r.hget(sh.get_workflow_key("state", wf), "archived_fence") is not None
     await expire(r, wf)
     assert (await P.recover(r, archive))["completed"] == [wf]
@@ -224,8 +226,10 @@ async def test_a_purge_that_fails_midway_is_repeated(r, archive, settings):
         raise P.Crash("published")
     with pytest.raises(P.Crash):
         await P.archive_one(r, archive, wf, settings, hooks={"read_back": die})
-    with pytest.raises(Exception, match="injected"):
-        await P.purge(r, archive, wf, fail_after=1)
+    from fault_injection import inject
+    with pytest.raises(Exception, match="gz-injected"):
+        async with inject(r, P._PURGE_FINAL, 1):                     # after the first index left
+            await P.purge(r, archive, wf)
     assert await P.purge(r, archive, wf) == "purged"
     assert await P.purge(r, archive, wf) == "purged"                    # and again: nothing left to do
     await archived_once(r, archive, wf)
