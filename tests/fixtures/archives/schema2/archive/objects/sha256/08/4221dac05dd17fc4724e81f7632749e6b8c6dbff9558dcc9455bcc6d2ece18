@@ -1,0 +1,1 @@
+{"name":"fixture schema2","tasks":[{"name":"make","params":{"code":"result = {'text': 'x' * 70000, 'n': 1}"},"type":"python"},{"depends_on":["make"],"name":"use","params":{"code":"result = inputs['make']['n'] + 1"},"type":"python"}]}
