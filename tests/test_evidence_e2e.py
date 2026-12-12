@@ -475,3 +475,34 @@ def test_deleted_or_cut_seals_are_found_without_an_archive_too():
     deleted, cut = asyncio.run(go())
     assert deleted["verified"] is False and "seal" in deleted["problems"][0]
     assert cut["verified"] is False and any("seal 2" in p for p in cut["problems"]), cut
+
+
+def test_an_older_seal_says_which_checks_it_does_not_have():
+    """V07 (adversarial audit): a seal made before 0.5.7 (schema 1, no node in a
+    task's record) verified with fewer checks - a task's changed definition is
+    not found - and the answer looked the same as for a current seal."""
+    async def go():
+        from gleitzeit.core import evidence
+        from gleitzeit.core.archive import build_manifest
+        async with GleitzeitClient(API_URL) as c:
+            r = aioredis.from_url(REDIS_URL)
+            try:
+                wf = await _sealed_run(c, r, [py("a", "result = 1")])
+                manifest = await build_manifest(r, wf, events=False)
+                current = await evidence.verify(manifest, live=r, archive=None)
+                # the same run under a schema-1 seal, as 0.5.5/0.5.6 made it
+                run_rec, task_recs = await evidence.records_of(manifest, blobs=r, schema=1)
+                root, leaves = evidence.root_of(run_rec, task_recs)
+                env = {**manifest["seals"][0]["envelope"], "seal_schema": 1, "evidence_root": root}
+                env.pop("graph_head")
+                old = {"envelope": env, "seal": evidence.seal_hash(env), "leaves": leaves}
+                legacy = {**manifest, "seals": [old],
+                          "state": {**manifest["state"], "evidence_seal": old["seal"]}}
+                return current, await evidence.verify(legacy, live=r, archive=None)
+            finally:
+                await r.aclose()
+    current, legacy = asyncio.run(go())
+    assert current["verified"] and current["seal_schema"] == 2 and current["limitations"] == []
+    assert legacy["verified"] and legacy["seal_schema"] == 1                # verifies as it was made
+    assert any("schema 1" in x for x in legacy["limitations"])              # and says what it lacks
+    assert any("history" in x for x in legacy["limitations"])

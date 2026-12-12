@@ -9,6 +9,11 @@ orchestration ecosystem's issue history).
   `redacted` RO-Crate the member name and `hasPart` of a task file such as
   `<run id>_scan.txt` carried the id in the clear; they use its pseudonym now,
   like everything else in the crate (audit A06).
+- **Verification says what an older seal does not cover.** A seal made
+  before 0.5.7 (schema 1) verifies as it was made - but a task's changed
+  definition is not found then, and the answer looked the same as for a
+  current seal. It carries `seal_schema` and `limitations` now, shown in the
+  run's history in the UI (audit V07).
 - **Fixed: an archiver slower than its lock freed the next one's.** The
   archive lock (5 minutes) was released by deleting it, whoever held it then -
   a resume, refused while a run is being archived, or a third archiver could

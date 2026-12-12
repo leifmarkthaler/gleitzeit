@@ -83,6 +83,10 @@ GET /workflows/{id}/history?verify=true&deep=true  # also re-hash every value an
   objects (changed beside the history), an earlier seal no longer matches its
   snapshot. A seal is checked with the records of its own schema - seals made
   before 0.5.7 (schema 1, without the node) verify as they were made;
+- `seal_schema`, `limitations` - the latest seal's schema and what it does not
+  cover: a seal made before 0.5.7 (schema 1) verifies as it was made, but a
+  changed task definition is not found then - `verified: true` with a
+  non-empty `limitations` is a weaker statement than without;
 - `inputs_differ` - tasks whose input recorded at execution differs from the
   one reconstructed from the records (a dependency's result changed since);
 - `earlier` - each earlier seal against its snapshot (`no snapshot` for runs

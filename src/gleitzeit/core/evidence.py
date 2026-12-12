@@ -485,7 +485,21 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
     if any(e.get("verified") is False for e in earlier):
         problems.append("an earlier seal does not match its archived snapshot")
     out.update(verified=not problems and not changed, changed=changed, inputs_differ=inputs_differ,
-               problems=problems, earlier=earlier)
+               problems=problems, earlier=earlier, seal_schema=schema, limitations=limitations(latest))
+    return out
+
+
+def limitations(seal: Dict[str, Any]) -> List[str]:
+    """What a seal does not cover, by its schema - a seal made before 0.5.7
+    verified like a current one, though fewer checks ran (adversarial audit
+    V07). Empty for a current seal."""
+    env = seal.get("envelope") or {}
+    out = []
+    if int(env.get("seal_schema") or 1) < 2:
+        out.append("seal schema 1 (before 0.5.7): a task's definition (method, protocol, parameters as "
+                   "written) is covered through its input fingerprint only - a changed definition is not found")
+    if not env.get("graph_head"):
+        out.append("the seal names no end of the run's history - commits dropped are not found")
     return out
 
 
