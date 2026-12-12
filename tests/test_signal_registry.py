@@ -8,7 +8,7 @@ to prevent memory leaks from orphaned signal registry entries.
 import asyncio
 import json
 import pytest
-from conftest import TEST_DB, open_run
+from conftest import TEST_DB, open_run, TEST_REDIS_URL
 import pytest_asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
@@ -55,7 +55,7 @@ class TestSignalRegistryTTL:
             worker_id="test-worker-1",
             worker_type="task_execution",
             consumer_group="test-group",
-            redis_url="redis://localhost:6379",
+            redis_url=TEST_REDIS_URL,
             assigned_shards=[0, 1, 2, 3],
             max_concurrent=5,
             batch_size=10,
@@ -428,14 +428,18 @@ class TestSignalRegistrationRace:
 
     WF = "wf-reg-race"
 
-    async def _register(self, client, task_id):
-        from gleitzeit.core.models import TaskResult, TaskStatus
+    def _worker(self, client):
         with patch('gleitzeit.workers.task_execution_worker.load_config') as cfg:
             cfg.return_value = {'handlers': {'signal': {'config': {'signal_registry_ttl': 60}}}}
             worker = TaskExecutionWorker(WorkerConfig(worker_id="te-r", worker_type="task_execution",
                                                       consumer_group="g"))
         worker.redis = client
         worker.event_store = AsyncMock()
+        return worker
+
+    async def _register(self, client, task_id):
+        from gleitzeit.core.models import TaskResult, TaskStatus
+        worker = self._worker(client)
         await worker.emit_task_waiting(task_id, self.WF, TaskResult(
             task_id=task_id, status=TaskStatus.WAITING, metadata={"signal_type": "wait", "signal_names": ["go"]}))
         return worker
@@ -462,7 +466,7 @@ class TestSignalRegistrationRace:
             await real_redis.flushdb()
             await open_run(real_redis, self.WF)
             await real_redis.hset(ks.get_task_key("t1", self.WF), "status", "running")
-            sender = await self._register(real_redis, "other")          # (a worker to emit with)
+            sender = self._worker(real_redis)                           # sends; waits for nothing
             signal_worker = SignalWorker(WorkerConfig(worker_id="sig-r", worker_type="signal", consumer_group="g"))
             signal_worker.redis, signal_worker.event_store = real_redis, AsyncMock()
 
@@ -479,4 +483,5 @@ class TestSignalRegistrationRace:
             status = (await real_redis.hget(ks.get_task_key("t1", self.WF), "status")).decode()
             sent = [m for _, m in await real_redis.xrange(ks.get_stream_key("task:completed", self.WF))
                     if m[b"task_id"] == b"t1"]
-            assert (status, len(sent)) == ("completed", 1), (round_, status, len(sent))
+            waiters = await real_redis.smembers(ks.get_signal_key("waiters", self.WF, "go"))
+            assert (status, len(sent), waiters) == ("completed", 1, set()), (round_, status, len(sent), waiters)

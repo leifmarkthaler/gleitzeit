@@ -510,6 +510,16 @@ class AsyncProcessManager:
         return list(self.processes.keys())
 
 
+def api_url_for(api_host: str, api_port: int) -> str:
+    """The URL this serve's workers and tasks reach its API at:
+    GLEITZEIT_API_URL if given (a proxy, another host), else the bound port on
+    this machine."""
+    if os.environ.get("GLEITZEIT_API_URL"):
+        return os.environ["GLEITZEIT_API_URL"]
+    local = api_host in ("0.0.0.0", "::", "", "localhost", "127.0.0.1")
+    return f"http://{'127.0.0.1' if local else api_host}:{api_port}"
+
+
 class AsyncServiceManager:
     """High-level service management using AsyncProcessManager"""
 
@@ -739,6 +749,10 @@ class AsyncServiceManager:
             'REDIS_URL': self.redis_url,
             'LOG_LEVEL': 'INFO'
         }
+        # the API of this serve - for task code that calls it (GleitzeitClient()
+        # defaults to localhost:8000: another Gleitzeit's, with --port-offset)
+        if getattr(self, 'api_url', None):
+            env['GLEITZEIT_API_URL'] = self.api_url
         # Every worker reads the same config file serve loaded (e.g. `serve -c x.yaml`)
         if self.config_file and os.path.isfile(str(self.config_file)):
             env['GLEITZEIT_CONFIG'] = os.path.abspath(str(self.config_file))
@@ -933,6 +947,10 @@ class AsyncServiceManager:
         # (--restart has already stopped the old services before we get here.)
         if self.existing_services:
             raise ServicesAlreadyRunning(self.existing_services)
+
+        # This serve's API, as its workers and their tasks reach it (an address
+        # given in GLEITZEIT_API_URL wins: e.g. behind a proxy)
+        self.api_url = api_url_for(api_host, api_port)
 
         # Build CLI overrides dict (the effective ports: serve applied --port-offset)
         cli_overrides = {

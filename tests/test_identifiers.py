@@ -149,7 +149,7 @@ def test_the_handler_refuses_a_bad_name_at_run_time_too():
 
 # --------------------------------------------------------------------- compatibility (I7)
 
-def test_the_scan_reports_old_identifiers_and_changes_nothing(tmp_path):
+def test_the_scan_reports_old_identifiers_and_changes_nothing(tmp_path, monkeypatch):
     """Runs from before 0.5.9 may have ids or definitions the new rules refuse:
     the scan lists them (live and archived) and leaves every byte as it was."""
     import json
@@ -193,5 +193,7 @@ def test_the_scan_reports_old_identifiers_and_changes_nothing(tmp_path):
     assert sorted(p.name for p in (tmp_path / "archive" / "runs").iterdir()) == ["fine-archived.json",
                                                                              "old\tarchived.json"]
 
+    monkeypatch.setenv("GLEITZEIT_ARCHIVE_PATH", str(tmp_path / "cli-archive"))       # its own, empty
+    monkeypatch.setattr(archive, "_archive", None)
     result = CliRunner().invoke(cli, ["--redis-url", TEST_REDIS_URL, "check-ids"])
     assert result.exit_code == 0 and "all pass" in result.output           # the scan above emptied it

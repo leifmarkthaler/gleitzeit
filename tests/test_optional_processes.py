@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gleitzeit.core.async_process_manager import AsyncServiceManager
+from conftest import TEST_REDIS_URL
 
 
 class Config:
@@ -22,7 +23,7 @@ def manager(config):
     m = AsyncServiceManager.__new__(AsyncServiceManager)        # without reading a config file
     m.config_manager = Config(config)
     m.config_file = Path("gleitzeit.yaml")                       # a Path - the cause of that stop
-    m.redis_url = "redis://localhost:6379"
+    m.redis_url = TEST_REDIS_URL
     m.smart_manager = None
     return m
 

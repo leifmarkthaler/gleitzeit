@@ -1,0 +1,27 @@
+# The test image's build context: the checkout without what is large, local or
+# private (BuildKit reads <Dockerfile>.dockerignore next to the Dockerfile).
+.git
+.venv
+**/__pycache__
+**/*.pyc
+*.egg-info
+dist
+build
+logs
+test_100k
+old_needs_check
+research_notes
+audit
+reports
+playground
+testapi
+testlogging
+docs/design
+TODO.md
+.env
+docker/.env
+.claude
+.qodo
+.pytest_cache
+.ipynb_checkpoints
+**/.DS_Store

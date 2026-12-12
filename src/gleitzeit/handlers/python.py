@@ -52,7 +52,12 @@ from ..core.errors import GleitzeitError, ErrorCode, TaskTimeoutError, HandlerEx
 logger = logging.getLogger(__name__)
 
 # Environment variables passed through to task processes in subprocess mode
-_PASSTHROUGH_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "SYSTEMROOT")
+# GLEITZEIT_API_URL: the API of the serve this task runs under (set by serve) -
+# task code using GleitzeitClient() reached localhost:8000 otherwise, another
+# Gleitzeit's when this one runs on other ports (found 0.5.9: a planner task of
+# a test server on port 8100 called the server on 8000). No credentials.
+_PASSTHROUGH_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "SYSTEMROOT",
+                    "GLEITZEIT_API_URL")
 
 _CONTAINER_DEFAULTS = {
     "image": f"gleitzeit:{__version__}",

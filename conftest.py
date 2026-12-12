@@ -6,9 +6,15 @@ when the service is not available, so a plain `pytest` is meaningful both with
 and without a running Gleitzeit:
 
     @pytest.mark.redis   needs Redis       (REDIS_URL, default redis://localhost:6379)
-    @pytest.mark.api     needs the API     (GLEITZEIT_API_URL, default http://localhost:8000)
-                         -> start it with `gleitzeit serve`
-    @pytest.mark.ui      needs the web UI  (GLEITZEIT_UI_URL, default http://localhost:8004)
+    @pytest.mark.api     needs the API     (GLEITZEIT_API_URL - no default: a test server)
+    @pytest.mark.ui      needs the web UI  (GLEITZEIT_UI_URL - no default)
+
+Only a Redis designated for tests is used: database 0 must hold the key
+`gleitzeit:test-instance` (scripts/test_stack.sh sets it on the Redis it
+starts; CI sets it on its service). A reachable Redis without it stops the
+session before any test runs - a developer's own Redis is never written to.
+Port numbers alone do not tell a test server from a real one; the API is used
+only when GLEITZEIT_API_URL names it.
     @pytest.mark.slow    long-running (stress) tests, only with --run-slow
 
     pytest -m "not api and not redis"   # pure unit tests only
@@ -43,8 +49,11 @@ assert TEST_DB >= 1, "at most 15 parallel test processes (database 0 is the serv
 # The test database on the configured Redis (REDIS_URL) - never a fixed host:port:
 # tests that named localhost:6379 used the machine's own Redis whatever REDIS_URL said
 TEST_REDIS_URL = re.sub(r"/\d*$", "", REDIS_URL) + f"/{TEST_DB}"
-API_URL = os.environ.get("GLEITZEIT_API_URL", "http://localhost:8000")
-UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")
+# No defaults: a test that reaches a server must be pointed at one (the default
+# localhost:8000 was the developer's own server - tests ran against it)
+API_URL = os.environ.get("GLEITZEIT_API_URL") or "http://127.0.0.1:9"     # nothing listens on 9
+UI_URL = os.environ.get("GLEITZEIT_UI_URL") or "http://127.0.0.1:9"
+DESIGNATION_KEY = "gleitzeit:test-instance"
 
 
 def pytest_addoption(parser):
@@ -60,6 +69,21 @@ def pytest_sessionstart(session):
     global _SESSION_START
     from datetime import datetime
     _SESSION_START = datetime.utcnow()
+    designated = _redis_designated()
+    if designated is False:
+        pytest.exit(f"The Redis at {REDIS_URL} is not designated for tests (no key {DESIGNATION_KEY!r} in "
+                    f"database 0) - refusing to run. Use scripts/test_stack.sh, or SET that key on a Redis "
+                    f"you started for tests.", returncode=4)
+
+
+def _redis_designated():
+    """True: the Redis is a test instance; False: it answers and is not; None: unreachable."""
+    try:
+        import redis
+        client = redis.Redis.from_url(REDIS_URL, db=0, socket_connect_timeout=1)
+        return bool(client.exists(DESIGNATION_KEY))
+    except Exception:
+        return None
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -114,12 +138,12 @@ def _answers(url: str) -> bool:
 
 @lru_cache(maxsize=None)
 def _api_available() -> bool:
-    return _answers(f"{API_URL}/health")
+    return bool(os.environ.get("GLEITZEIT_API_URL")) and _answers(f"{API_URL}/health")
 
 
 @lru_cache(maxsize=None)
 def _ui_available() -> bool:
-    return _answers(f"{UI_URL}/login")
+    return bool(os.environ.get("GLEITZEIT_UI_URL")) and _answers(f"{UI_URL}/login")
 
 
 def pytest_collection_modifyitems(config, items):
@@ -127,9 +151,9 @@ def pytest_collection_modifyitems(config, items):
         if "slow" in item.keywords and not config.getoption("--run-slow"):
             item.add_marker(pytest.mark.skip(reason="slow test: use --run-slow"))
         if "ui" in item.keywords and not _ui_available():
-            item.add_marker(pytest.mark.skip(reason=f"needs the Gleitzeit UI at {UI_URL} (gleitzeit serve)"))
+            item.add_marker(pytest.mark.skip(reason="needs a test Gleitzeit UI (GLEITZEIT_UI_URL; scripts/test_stack.sh)"))
         if "api" in item.keywords and not _api_available():
-            item.add_marker(pytest.mark.skip(reason=f"needs the Gleitzeit API at {API_URL} (gleitzeit serve)"))
+            item.add_marker(pytest.mark.skip(reason="needs a test Gleitzeit API (GLEITZEIT_API_URL; scripts/test_stack.sh)"))
         if ({"redis", "api", "ui"} & set(item.keywords)) and not _redis_available():
             item.add_marker(pytest.mark.skip(reason=f"needs Redis at {REDIS_URL}"))
 

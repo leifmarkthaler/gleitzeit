@@ -50,12 +50,14 @@ class WorkflowStressTest:
 
     def __init__(
         self,
-        api_url: str = "http://localhost:8000/workflows/submit",
+        api_url: str = None,
         total_workflows: int = 50000,
         concurrent_requests: int = 100,
         workflow_def: Dict[str, Any] = None
     ):
-        self.api_url = api_url
+        # the test server (conftest.py: GLEITZEIT_API_URL, no default port)
+        from conftest import API_URL
+        self.api_url = api_url or f"{API_URL}/workflows/submit"
         self.total_workflows = total_workflows
         self.concurrent_requests = concurrent_requests
         self.workflow_def = workflow_def or DEFAULT_WORKFLOW_DEF

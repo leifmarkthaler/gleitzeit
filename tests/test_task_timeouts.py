@@ -5,11 +5,12 @@ import asyncio
 
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
+from conftest import TEST_REDIS_URL
 
 
 def load(tasks, handler_configs=None):
     worker = WorkflowLoaderWorkerV2(WorkerConfig(
-        worker_type="workflow_loader", worker_id="t", consumer_group="t", redis_url="redis://localhost:6379",
+        worker_type="workflow_loader", worker_id="t", consumer_group="t", redis_url=TEST_REDIS_URL,
         batch_size=1, handler_configs=handler_configs or {}))
     workflow = asyncio.run(worker.transform_workflow({"name": "t", "tasks": tasks}, "wf-t"))
     return {t["key"]: t["timeout"] for t in workflow["tasks"]}, worker.validate_workflow(workflow)

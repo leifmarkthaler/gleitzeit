@@ -19,6 +19,7 @@ import sys
 import psutil
 import pytest
 
+from conftest import TEST_REDIS_URL
 from gleitzeit.core.async_process_manager import (
     AsyncProcessManager,
     AsyncServiceManager,
@@ -30,7 +31,7 @@ def _service_manager(workers=None) -> AsyncServiceManager:
     """An AsyncServiceManager without touching config files or Redis."""
     mgr = AsyncServiceManager.__new__(AsyncServiceManager)
     mgr.config = {'workers': workers or []}
-    mgr.redis_url = 'redis://localhost:6379'
+    mgr.redis_url = TEST_REDIS_URL
     mgr.process_manager = AsyncProcessManager(file_logging_enabled=False)
     mgr.handler_configs = {}
     mgr.redis_client = None
@@ -369,3 +370,20 @@ async def test_long_output_lines_do_not_block_the_worker(tmp_path):
     log = "".join(p.read_text() for p in tmp_path.glob("chatty_*.log"))
     assert "more bytes cut" in log and "after 1999" in log and "done" in log
     assert max(len(line) for line in log.splitlines()) < 20_000
+
+
+def test_tasks_reach_the_api_of_their_own_serve(monkeypatch, tmp_path):
+    """A python task calling GleitzeitClient() reached localhost:8000 - another
+    Gleitzeit's when this one runs with --port-offset (found 0.5.9: a test
+    server's planner task called the developer's server). serve gives its
+    workers its API, the python handler passes it to the task - no token."""
+    import asyncio as _asyncio
+    from gleitzeit.core.async_process_manager import api_url_for
+    from gleitzeit.handlers import python as py
+    monkeypatch.delenv("GLEITZEIT_API_URL", raising=False)
+    assert api_url_for("0.0.0.0", 8100) == "http://127.0.0.1:8100"
+    assert api_url_for("10.0.0.5", 8000) == "http://10.0.0.5:8000"
+    monkeypatch.setenv("GLEITZEIT_API_URL", "https://gz.example/api")
+    assert api_url_for("0.0.0.0", 8100) == "https://gz.example/api"
+    assert "GLEITZEIT_API_URL" in py._PASSTHROUGH_ENV
+    assert not any("TOKEN" in k or "SECRET" in k for k in py._PASSTHROUGH_ENV)

@@ -21,7 +21,7 @@ import pytest
 from gleitzeit.client import GleitzeitClient
 from test_e2e import finish     # loads each completed task's result
 
-API_URL = os.environ.get("GLEITZEIT_API_URL", "http://localhost:8000")
+from conftest import API_URL  # noqa: E402 (no default: a test server, conftest.py)
 
 pytestmark = [
     pytest.mark.skipif(os.environ.get("GLEITZEIT_CRASH_TESTS") != "1",

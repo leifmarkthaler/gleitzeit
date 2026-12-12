@@ -65,14 +65,20 @@ jobs:
           curl -sfL -o /dev/null http://localhost:8000/health || { cat "$RUNNER_TEMP/serve.log"; exit 1; }
           sleep 5                               # the workers register and read
 
+      - name: Designate the test Redis
+        run: '"$RUNNER_TEMP/gz/bin/python" -c "import redis; redis.Redis().set(\"gleitzeit:test-instance\", \"ci\")"'
+
       - name: Tests
         env:
           GLEITZEIT_REQUIRE_PROV_VALIDATOR: ${{ matrix.python == '3.12' && '1' || '' }}
+          GLEITZEIT_API_URL: http://localhost:8000
+          GLEITZEIT_UI_URL: http://localhost:8004
         run: '"$RUNNER_TEMP/gz/bin/python" -m pytest -o pythonpath= -n 8'
 
       - name: Crash tests
         env:
           GLEITZEIT_CRASH_TESTS: "1"
+          GLEITZEIT_API_URL: http://localhost:8000
         run: '"$RUNNER_TEMP/gz/bin/python" -m pytest -o pythonpath= -n 0 tests/test_crash_recovery.py'
 
       - name: Server log
