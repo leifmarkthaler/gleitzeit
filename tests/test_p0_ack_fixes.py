@@ -11,6 +11,7 @@ from datetime import datetime
 from gleitzeit.workers.base import BaseWorker, WorkerConfig
 from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
 from gleitzeit.workers.dependency_worker import DependencyWorker
+from conftest import TEST_REDIS_URL
 
 
 class TestACKPatternFixes:
@@ -423,7 +424,7 @@ class TestRedeliveredCompletion:
         # its own database: in the server's, the running DependencyWorker took the
         # completion and made a state for this run that never existed (debris
         # found in the server's Redis)
-        worker.redis = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")
+        worker.redis = aioredis.from_url(TEST_REDIS_URL)
         worker.handlers = {}
         worker.event_store = AsyncMock()
         state, stream = sh.get_task_key(task, wf).encode(), sh.get_stream_key("task:completed", wf).encode()

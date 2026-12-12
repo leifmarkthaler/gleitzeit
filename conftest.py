@@ -14,6 +14,7 @@ and without a running Gleitzeit:
     pytest -m "not api and not redis"   # pure unit tests only
 """
 import os
+import re
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -39,6 +40,9 @@ REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 _WORKER = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
 TEST_DB = 15 - int(_WORKER[2:] or 0) if _WORKER.startswith("gw") else 15
 assert TEST_DB >= 1, "at most 15 parallel test processes (database 0 is the server's)"
+# The test database on the configured Redis (REDIS_URL) - never a fixed host:port:
+# tests that named localhost:6379 used the machine's own Redis whatever REDIS_URL said
+TEST_REDIS_URL = re.sub(r"/\d*$", "", REDIS_URL) + f"/{TEST_DB}"
 API_URL = os.environ.get("GLEITZEIT_API_URL", "http://localhost:8000")
 UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")
 

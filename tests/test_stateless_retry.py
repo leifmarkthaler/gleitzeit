@@ -19,7 +19,7 @@ from gleitzeit.core.stateless_retry_service import (
 )
 from gleitzeit.workers.retry_worker import RetryWorker
 from gleitzeit.core.models import TaskStatus
-from conftest import TEST_DB
+from conftest import TEST_DB, TEST_REDIS_URL
 
 
 @pytest_asyncio.fixture
@@ -231,7 +231,7 @@ async def retry_env():
     from gleitzeit.core.sharding import default_sharding as sh
     from gleitzeit.workers.base import WorkerConfig
 
-    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")     # this process's test database, not the server's
+    client = aioredis.from_url(TEST_REDIS_URL)     # this process's test database, not the server's
     worker = RetryWorker(WorkerConfig(worker_type="retry", worker_id="retry-test", consumer_group="retry-group"))
     worker.redis = client
     worker.retry_service = StatelessRetryService(client, {})

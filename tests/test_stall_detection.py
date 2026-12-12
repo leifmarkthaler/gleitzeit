@@ -19,7 +19,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_DB
+from conftest import TEST_DB, TEST_REDIS_URL
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.dependency_worker import DependencyWorker
@@ -28,7 +28,7 @@ from gleitzeit.workers.reconciliation_worker import WorkflowReconciliationWorker
 
 @pytest.fixture
 async def r():
-    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")
+    client = aioredis.from_url(TEST_REDIS_URL)
     yield client
     await client.aclose()
 

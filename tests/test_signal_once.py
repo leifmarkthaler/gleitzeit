@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_DB
+from conftest import TEST_DB, TEST_REDIS_URL
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.signals import SIGNALS_ANNOUNCED, deliver, sent_key
 from gleitzeit.workers.base import WorkerConfig
@@ -22,7 +22,7 @@ from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
 
 @pytest.fixture
 async def env():
-    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")      # not the server's database
+    client = aioredis.from_url(TEST_REDIS_URL)      # not the server's database
     sender = f"workflow-sigonce-{uuid.uuid4().hex[:10]}"
     target = f"workflow-sigonce-{uuid.uuid4().hex[:10]}"
     yield client, sender, target

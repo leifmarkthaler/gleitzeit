@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_DB
+from conftest import TEST_DB, TEST_REDIS_URL
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.dependency_worker import DependencyWorker
@@ -18,7 +18,7 @@ from gleitzeit.workers.dependency_worker import DependencyWorker
 
 @pytest.fixture
 async def env():
-    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")      # not the server's database
+    client = aioredis.from_url(TEST_REDIS_URL)      # not the server's database
     worker = DependencyWorker(WorkerConfig(worker_type="dependency", worker_id="dep-test", consumer_group="g"))
     worker.redis = client
     worker.event_store = AsyncMock()

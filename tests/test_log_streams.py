@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_DB
+from conftest import TEST_DB, TEST_REDIS_URL
 from gleitzeit.core import stateless_log_service as sls
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.stateless_log_service import StatelessLogService as Logs
@@ -23,7 +23,7 @@ from gleitzeit.core.stateless_log_service import StatelessLogService as Logs
 
 @pytest.fixture
 async def r():
-    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")
+    client = aioredis.from_url(TEST_REDIS_URL)
     await client.flushdb()                       # this test process's own database
     yield client
     await client.flushdb()
@@ -143,7 +143,7 @@ async def test_the_run_s_log_stream_is_deleted_with_the_run(r):
 def test_old_log_keys_are_cleaned_and_new_streams_kept():
     import redis as sync_redis
     from gleitzeit.cli.clean_command import clean_old_redis_logs
-    url = f"redis://localhost:6379/{TEST_DB}"
+    url = TEST_REDIS_URL
     r = sync_redis.Redis.from_url(url)
     r.flushdb()
     r.set("{shard:3}:log:info:1-ab", "x")

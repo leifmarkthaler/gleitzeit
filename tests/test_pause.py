@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import API_URL, TEST_DB
+from conftest import API_URL, TEST_DB, TEST_REDIS_URL
 from gleitzeit.client import GleitzeitClient
 from gleitzeit.core.pause import PauseError, is_paused, park, pause_run, resume_run
 from gleitzeit.core.sharding import default_sharding as sh
@@ -24,7 +24,7 @@ from test_e2e import finish, py, sig
 
 @pytest.fixture
 async def env():
-    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")      # not the server's database
+    client = aioredis.from_url(TEST_REDIS_URL)      # not the server's database
     wf = f"workflow-pausetest-{uuid.uuid4().hex[:10]}"
     await client.hset(sh.get_workflow_key("state", wf).encode(),
                       mapping={b"status": b"running", b"pending_tasks": 1, b"running_tasks": 0})

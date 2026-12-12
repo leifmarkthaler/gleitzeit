@@ -12,8 +12,9 @@ import pytest
 import redis.asyncio as aioredis
 
 from gleitzeit.workers.base import BaseWorker, WorkerConfig
+from conftest import TEST_REDIS_URL
 
-REDIS_URL = "redis://localhost:6379"
+REDIS_URL = TEST_REDIS_URL       # the test database, not the server's (was database 0)
 GROUP = b"zz-recovery-test-group"
 
 

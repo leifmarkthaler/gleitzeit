@@ -9,14 +9,14 @@ import re
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import API_URL, TEST_DB
+from conftest import API_URL, TEST_DB, TEST_REDIS_URL
 from gleitzeit.core import redis_health as h
 from gleitzeit.core.stateless_log_service import StatelessLogService as Logs
 
 
 @pytest.fixture
 async def r():
-    client = aioredis.from_url(f"redis://localhost:6379/{TEST_DB}")
+    client = aioredis.from_url(TEST_REDIS_URL)
     await client.flushdb()                       # this test process's own database
     yield client
     await client.flushdb()
@@ -91,7 +91,7 @@ async def test_conditions_are_logged_when_they_start_change_and_end(r):
 @pytest.mark.asyncio
 async def test_the_monitor_records_an_outage_when_redis_is_back(r):
     from gleitzeit.workers.redis_monitor_worker import RedisMonitorWorker
-    m = RedisMonitorWorker(redis_url=f"redis://localhost:6379/{TEST_DB}", interval_seconds=30, keep_hours=1)
+    m = RedisMonitorWorker(redis_url=TEST_REDIS_URL, interval_seconds=30, keep_hours=1)
     m.redis = aioredis.from_url("redis://localhost:1/0", socket_connect_timeout=0.5)   # nothing listens there
     assert await m.run_once() is None and m.unreachable_since is not None
     await m.redis.aclose()
