@@ -87,6 +87,11 @@ async def test_a_problem_resolved_leaves_the_list(r, tmp_path):
 
 def test_the_doctor_command(monkeypatch, tmp_path):
     from gleitzeit.cli.main import cli
+    from gleitzeit.core import archive as A
+    # get_archive() caches the archive for the process: restored afterwards, or
+    # later tests in this worker archive into tmp_path, not the server's archive
+    monkeypatch.setattr(A, "_archive", None)
+    monkeypatch.setattr(A, "_archive_config", None)
     monkeypatch.setenv("GLEITZEIT_ARCHIVE_PATH", str(tmp_path))
     out = CliRunner().invoke(cli, ["--redis-url", TEST_REDIS_URL, "doctor", "--format", "json"])
     assert out.exit_code in (0, 1), out.output
