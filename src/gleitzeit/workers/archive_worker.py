@@ -101,6 +101,16 @@ class ArchiveWorker(BaseWorker):
         if archive is None:
             logger.info("Archive disabled (archive.enabled: false) - only trimming streams")
         backup = asyncio.create_task(self._backup_loop(archive)) if archive is not None else None
+        if archive is not None:
+            from ..core import archive_health
+            warning = archive_health.retention_warning(self.settings)
+            if warning:
+                logger.warning(warning)
+            try:
+                if not await archive_health.check_store(self.redis, archive):
+                    logger.error(archive_health.backend_finding(self.settings, False)[1])
+            except Exception as e:
+                logger.warning(f"The archive storage could not be checked: {e}")
         try:
             indexed = await index_finished_runs(self.redis)
             if indexed:

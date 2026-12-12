@@ -136,6 +136,31 @@ def resolve_endpoints(config: dict, api_host: Optional[str] = None, api_port: Op
     }
 
 
+async def _archive_startup_notes(redis_url: str) -> None:
+    icons = {"ok": "✅ ", "note": "ℹ️  ", "warn": "⚠️  ", "problem": "❌ "}
+    try:
+        from ..core import archive_health
+        from ..core.archive import archive_settings, get_archive
+        settings = archive_settings()
+        warning = archive_health.retention_warning(settings)
+        if warning:
+            click.echo(icons["warn"] + warning)
+        archive = get_archive()
+        if archive is None:
+            return
+        import redis.asyncio as aioredis
+        client = aioredis.from_url(redis_url)
+        try:
+            ok = await asyncio.wait_for(archive_health.check_store(client, archive), 20)
+        finally:
+            await client.aclose()
+        level, message = archive_health.backend_finding(settings, ok)
+        if level != "ok":
+            click.echo(icons[level] + message)
+    except Exception as e:
+        click.echo(f"⚠️  The archive could not be checked: {e}")
+
+
 async def serve_native_async(
     config_file: str,
     api_host: Optional[str],
@@ -245,6 +270,10 @@ async def serve_native_async(
         click.echo("  sudo systemctl start redis  # Linux")
         click.echo("  redis-server                # Manual")
         sys.exit(1)
+
+    # What an operator should know about the archive (0.5.9): retention is not
+    # erasure; a storage without create-only writes is refused (S5, S6, 4.8)
+    await _archive_startup_notes(effective_redis_url)
 
     # The API token (created on first start); API, UI, client and CLI find it the same way
     if not workers_only:

@@ -830,6 +830,49 @@ def check_ids(ctx, fmt):
         raise SystemExit(1)
 
 
+@cli.command('doctor')
+@click.option('--format', 'fmt', type=click.Choice(['text', 'json']), default='text', show_default=True)
+@click.pass_context
+def doctor(ctx, fmt):
+    """What an operator should know about the archive. Read only: nothing in
+    Redis or the archive is changed.
+
+    \b
+    - retention (keep_in_archive_days): logical retirement, not erasure
+    - the storage: verified, unverified or unsupported (create-only writes;
+      the result of the last check by serve or the archive worker)
+    - the archive's size - it only grows in 0.5.9
+    - runs kept in Redis because their archive was found incomplete
+    - the last garbage-collection report, Redis memory
+
+    \b
+      gleitzeit doctor
+      gleitzeit doctor --format json
+    Exits 1 when a problem is found.
+    """
+    import json as _json
+    import redis.asyncio as aioredis
+    from ..core import archive_health
+    from ..core.archive import archive_settings, get_archive
+
+    async def go():
+        redis = aioredis.from_url(ctx.obj['redis_url'])
+        try:
+            return await archive_health.findings(redis, archive_settings(), get_archive())
+        finally:
+            await redis.aclose()
+    found = asyncio.run(go())
+    if fmt == 'json':
+        click.echo(_json.dumps([{"level": level, "message": message} for level, message in found], indent=2,
+                               ensure_ascii=False))
+    else:
+        icons = {"ok": "ok     ", "note": "note   ", "warn": "WARN   ", "problem": "PROBLEM"}
+        for level, message in found:
+            click.echo(f"{icons[level]} {message}")
+    if any(level == "problem" for level, _ in found):
+        raise SystemExit(1)
+
+
 @cli.group()
 def retired():
     """Run ids that must never be used again (archive retention, deleted runs)"""

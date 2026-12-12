@@ -330,6 +330,33 @@ is renamed or rewritten (sealed evidence names runs as they are). A live run
 listed as "refused by the archive" cannot be archived and stays in Redis until
 an administrator decides. Exit code 1 when something is listed.
 
+### doctor
+
+```bash
+gleitzeit doctor                    # the archive: retention, storage, size, held-back runs
+gleitzeit doctor --format json
+```
+
+What an operator should know about the archive. **Read only** - nothing in
+Redis or the archive is changed. It reports:
+
+- retention: with `archive.keep_in_archive_days` set, runs are *retired*
+  (hidden and refused) - their content stays; **this is not erasure**
+- the storage's state: filesystem and RustFS 1.0.6 verified; AWS S3 and MinIO
+  unverified; a storage that overwrites on a create-only write (Garage v1.1.0,
+  v2.1.0) unsupported - archiving is refused there and finished runs stay in
+  Redis (with guidance on Redis memory). The result is that of the last
+  check by `serve` or the archive worker.
+- the archive's size by kind (manifests, blobs, objects, files, pointers,
+  retired markers) - it only grows in 0.5.9
+- runs kept in Redis because their archive was found incomplete before
+  purging, with the reason
+- the last garbage-collection report (unreferenced content, not deleted) and
+  Redis memory
+
+`gleitzeit serve` prints the retention and storage warnings at startup too.
+Exit code 1 when a problem is found.
+
 ### retired show / remove / rotate-key
 
 ```bash

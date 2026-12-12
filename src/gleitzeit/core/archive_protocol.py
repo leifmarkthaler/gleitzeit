@@ -50,6 +50,11 @@ def fence_key(wf: str) -> str:
     return f"{{shard:{default_sharding.get_shard(wf)}}}:archive:fence:{wf}"
 
 
+# runs kept in Redis because their archive was found incomplete before purging
+# (their state carries `archive_problem`); read by `gleitzeit doctor`
+ARCHIVE_PROBLEMS = b"{shard:0}:archive:problems"
+
+
 def deadline_key(wf: str) -> str:
     """The current archiver's hard deadline (epoch ms, Redis TIME) - set when the
     lease is taken; the commit refuses at or past it (C6, independent validation A3)."""
@@ -365,8 +370,10 @@ async def purge(redis, archive, wf: str, fail_after: int = 0) -> str:
         text = "; ".join(problems[:5]) + (f" (+{len(problems) - 5} more)" if len(problems) > 5 else "")
         logger.error(f"ARCHIVE: {wf} is not purged - its archive is incomplete: {text}")
         await redis.hset(state_key(wf), "archive_problem", text[:2000])   # the archive's own record (doctor)
+        await redis.sadd(ARCHIVE_PROBLEMS, wf)                             # listed by `gleitzeit doctor`
         return "dependencies incomplete"
     await redis.hdel(state_key(wf), "archive_problem")
+    await redis.srem(ARCHIVE_PROBLEMS, wf)
 
     # the run's keys and the entries in shared indexes, derived while its state is here
     definition = await _definition(redis, wf)
