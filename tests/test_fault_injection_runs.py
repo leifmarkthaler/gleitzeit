@@ -322,3 +322,23 @@ async def test_a_wrongly_typed_key_is_refused_before_any_write(r, script, keys):
     with pytest.raises(Exception, match="WRONGTYPE"):
         await r.eval(getattr(dw, script), keys, *names, "t1", "running_tasks", "x", "y", "z", "w")
     assert {k: await r.dump(k) for k in await r.keys("*")} == before
+
+
+@COUNTERS_OPEN
+async def test_a_reuse_claimed_again(r):
+    """A replay's reused task: claimed (the running set), counted, completed
+    and announced in one script - the same marker-then-counters shape as
+    _CLAIM_AND_SEND, so the same open gap. Called again with the same arguments."""
+    from gleitzeit.workers import dependency_worker as dw_module
+    task = "task-reuse-1"
+
+    async def setup():
+        await open_run(r, WF, status="running")
+        await r.hset(sh.get_workflow_key("state", WF), mapping={"pending_tasks": 2, "dispatched_python": 0})
+
+    async def claim():
+        await r.eval(dw_module._CLAIM_AND_REUSE, 4, sh.get_workflow_key("tasks:running", WF),
+                     sh.get_workflow_key("state", WF), sh.get_task_key(task, WF),
+                     sh.get_stream_key("task:completed", WF), task, "dispatched_python", 2,
+                     "status", "completed", "result", "1", "workflow_id", WF, "task_id", task, "result", "1")
+    assert await redelivery_equivalent(r, dw_module._CLAIM_AND_REUSE, setup, claim) >= 1
