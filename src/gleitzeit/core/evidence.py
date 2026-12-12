@@ -191,14 +191,29 @@ local final = false
 for s in string.gmatch(ARGV[7], '[^,]+') do if s == status then final = true end end
 if not final then return -1 end
 if (redis.call('HGET', KEYS[1], 'finish_generation') or '0') ~= ARGV[1] then return -2 end
-if (redis.call('HGET', KEYS[1], 'sealed_generation') or '') == ARGV[1] then return 0 end
+if (redis.call('HGET', KEYS[1], 'sealed_generation') or '') == ARGV[1] then
+  -- sealed - unless a seal script failed after recording the seal and before
+  -- appending it (Lua does not roll back; C4): the recorded seal is appended now
+  local version = tonumber(redis.call('HGET', KEYS[1], 'evidence_version') or '0')
+  if redis.call('LLEN', KEYS[2]) < version and redis.call('HGET', KEYS[1], 'pending_seal') then
+    redis.call('RPUSH', KEYS[2], redis.call('HGET', KEYS[1], 'pending_seal'))
+    if ARGV[9] == '1' then
+      redis.call('XADD', KEYS[3], '*', 'workflow_id', ARGV[8], 'seal_version', tostring(version))
+    end
+  end
+  redis.call('HDEL', KEYS[1], 'pending_seal')
+  return 0
+end
 if (redis.call('HGET', KEYS[1], 'evidence_seal') or '') ~= ARGV[2] then return -3 end
-redis.call('RPUSH', KEYS[2], ARGV[5])
+-- the run's record of the seal first (with the seal itself), then the append:
+-- a failure between is completed by the next seal call (above)
 redis.call('HSET', KEYS[1], 'evidence_seal', ARGV[4], 'evidence_version', ARGV[3], 'sealed_at', ARGV[6],
-           'sealed_generation', ARGV[1], 'evidence_state', 'sealed')
+           'sealed_generation', ARGV[1], 'evidence_state', 'sealed', 'pending_seal', ARGV[5])
+redis.call('RPUSH', KEYS[2], ARGV[5])
 if ARGV[9] == '1' then
   redis.call('XADD', KEYS[3], '*', 'workflow_id', ARGV[8], 'seal_version', ARGV[3])
 end
+redis.call('HDEL', KEYS[1], 'pending_seal')
 return 1
 """
 

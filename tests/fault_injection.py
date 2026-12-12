@@ -53,10 +53,15 @@ async def inject(client, script: str, k: int):
     real = client.eval
     state = Injection()
 
+    def chosen(text):
+        return script(text) if callable(script) else text == script
+
     async def evaluating(text, numkeys, *args):
-        if text == script:
+        if isinstance(text, bytes):
+            text = text.decode()
+        if chosen(text):
             try:
-                return await real(rewrite(script, k), numkeys, *args)
+                return await real(rewrite(text, k), numkeys, *args)
             except Exception as e:
                 if MARK in str(e):
                     state.fired = True
@@ -121,6 +126,7 @@ def _subst(text: str) -> str:
     text = re.sub(r"\b\d{13}-\d+\b", "<sid>", text)
     text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+", "<t>", text)
     text = re.sub(r"exec_[0-9a-f]{12}", "<exec>", text)
+    text = re.sub(r"evt_[0-9a-f]{12}", "<event>", text)
     text = re.sub(r"\b[0-9a-f]{64}\b", "<digest>", text)          # addresses over content with generated ids
     text = re.sub(r"\b1\d{9}(\.\d+)?\b", "<epoch>", text)
     return text

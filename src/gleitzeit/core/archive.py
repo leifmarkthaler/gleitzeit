@@ -994,8 +994,12 @@ async def _evidence_before_archiving(redis, archive: "Archive", workflow_id: str
     verified manifest): go on - archive that one; else (why it stays, None)."""
     from . import evidence
     state = default_sharding.get_workflow_key("state", workflow_id).encode()
-    sealed, generation = await redis.hmget(state, [b"sealed_generation", b"finish_generation"])
-    if sealed is None or sealed != (generation or b"0"):
+    sealed, generation, version = await redis.hmget(state, [b"sealed_generation", b"finish_generation",
+                                                            b"evidence_version"])
+    seals = await redis.llen(default_sharding.get_workflow_key("seals", workflow_id).encode())
+    # not sealed for this finish - or a seal recorded and not appended (a seal
+    # script that failed part way; seal() completes it)
+    if sealed is None or sealed != (generation or b"0") or seals < int(version or 0):
         result = await evidence.seal(redis, workflow_id, retrospective=True, archive=archive)   # a late seal
         if result["outcome"] not in ("sealed", "already"):
             return f"not sealed ({result['outcome']})", None

@@ -629,6 +629,17 @@ class WorkflowReconciliationWorker(BaseWorker):
             logger.error(f"Failed to get task {task_id}: {e}")
             return None
 
+    async def _finish_left_undone(self, workflow_id: str, status: str) -> bool:
+        """The status script ran (the run has `status`) but what follows it did
+        not - the script failed after its last write, or the process died: the
+        run is not in the finished index. Then the follow-up is done now (C4)."""
+        from ..core.archive import finished_index_key
+        current = await self.redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status")
+        if (current or b"").decode() != status:
+            return False
+        shard = default_sharding.get_shard(workflow_id)
+        return await self.redis.zscore(finished_index_key(shard), workflow_id.encode()) is None
+
     async def mark_workflow_failed(self, workflow_id: str, shard: int, reason: str):
         """Mark workflow as failed atomically"""
         # Bug #1: Use helper for workflow key
@@ -641,13 +652,6 @@ class WorkflowReconciliationWorker(BaseWorker):
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 
-        -- Update workflow state
-        redis.call('hset', KEYS[1],
-            'status', ARGV[1],
-            'error', ARGV[2],
-            'failed_at', ARGV[3],
-            'updated_at', ARGV[3])
-
         -- Remove from all possible status indices
         for i=2,#KEYS-1 do
             redis.call('zrem', KEYS[i], ARGV[4])
@@ -655,6 +659,14 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         -- Add to failed index
         redis.call('zadd', KEYS[2], ARGV[5], ARGV[4])
+
+        -- the status last: what this script checks (a retry after a failure part way
+        -- repeats the index moves; C4)
+        redis.call('hset', KEYS[1],
+            'status', ARGV[1],
+            'error', ARGV[2],
+            'failed_at', ARGV[3],
+            'updated_at', ARGV[3])
 
         return 1
         """
@@ -682,7 +694,7 @@ class WorkflowReconciliationWorker(BaseWorker):
                 workflow_id.encode(),
                 str(now.timestamp()).encode()
             )
-            if not written:
+            if not written and not await self._finish_left_undone(workflow_id, WorkflowStatus.FAILED.value):
                 logger.info(f"Workflow {workflow_id} changed since it was checked - left as it is")
                 return
 
@@ -720,12 +732,6 @@ class WorkflowReconciliationWorker(BaseWorker):
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 
-        -- Update workflow state
-        redis.call('hset', KEYS[1],
-            'status', ARGV[1],
-            'completed_at', ARGV[2],
-            'updated_at', ARGV[2])
-
         -- Remove from all possible status indices
         for i=2,#KEYS-1 do
             redis.call('zrem', KEYS[i], ARGV[3])
@@ -733,6 +739,13 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         -- Add to completed index
         redis.call('zadd', KEYS[2], ARGV[4], ARGV[3])
+
+        -- the status last: what this script checks (a retry after a failure part way
+        -- repeats the index moves; C4)
+        redis.call('hset', KEYS[1],
+            'status', ARGV[1],
+            'completed_at', ARGV[2],
+            'updated_at', ARGV[2])
 
         return 1
         """
@@ -759,7 +772,7 @@ class WorkflowReconciliationWorker(BaseWorker):
                 workflow_id.encode(),
                 str(now.timestamp()).encode()
             )
-            if not written:
+            if not written and not await self._finish_left_undone(workflow_id, status):
                 logger.info(f"Workflow {workflow_id} changed since it was checked - left as it is")
                 return
 
@@ -794,11 +807,6 @@ class WorkflowReconciliationWorker(BaseWorker):
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 
-        -- Update workflow state
-        redis.call('hset', KEYS[1],
-            'status', ARGV[1],
-            'updated_at', ARGV[2])
-
         -- Remove from all possible status indices
         for i=2,#KEYS-1 do
             redis.call('zrem', KEYS[i], ARGV[3])
@@ -806,6 +814,12 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         -- Add to waiting index
         redis.call('zadd', KEYS[2], ARGV[4], ARGV[3])
+
+        -- the status last: what this script checks (a retry after a failure part way
+        -- repeats the index moves; C4)
+        redis.call('hset', KEYS[1],
+            'status', ARGV[1],
+            'updated_at', ARGV[2])
 
         return 1
         """
@@ -852,11 +866,6 @@ class WorkflowReconciliationWorker(BaseWorker):
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 
-        -- Update workflow state
-        redis.call('hset', KEYS[1],
-            'status', ARGV[1],
-            'updated_at', ARGV[2])
-
         -- Remove from all possible status indices
         for i=2,#KEYS-1 do
             redis.call('zrem', KEYS[i], ARGV[3])
@@ -864,6 +873,12 @@ class WorkflowReconciliationWorker(BaseWorker):
 
         -- Add to scheduled index
         redis.call('zadd', KEYS[2], ARGV[4], ARGV[3])
+
+        -- the status last: what this script checks (a retry after a failure part way
+        -- repeats the index moves; C4)
+        redis.call('hset', KEYS[1],
+            'status', ARGV[1],
+            'updated_at', ARGV[2])
 
         return 1
         """
