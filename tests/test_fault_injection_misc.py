@@ -32,8 +32,16 @@ async def test_a_seal_committed_again(r):
     seal list and the run's record of it agree."""
     from gleitzeit.core import evidence
 
+    from gleitzeit.core import archive as A
+
+    async def settled():
+        """make_run's background work (the seal, the run's checks): done, so both
+        states are compared after it - it finished at different times (CI, 3.11)"""
+        await asyncio.gather(*list(A._BACKGROUND), return_exceptions=True)
+
     async def setup():
         await make_run(r, WF)
+        await settled()
         for _ in range(100):                       # make_run's own background seal - wait it out, then undo
             if await r.llen(sh.get_workflow_key("seals", WF)):
                 break
@@ -44,6 +52,7 @@ async def test_a_seal_committed_again(r):
 
     async def seal():
         await evidence.seal(r, WF)
+        await settled()
     await redelivery_equivalent(r, evidence._COMMIT_SEAL, setup, seal)
 
 
