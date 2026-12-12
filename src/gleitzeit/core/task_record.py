@@ -56,7 +56,10 @@ local entries = redis.call('LRANGE', KEYS[1], 0, -1)
 local existing = nil
 for i, raw in ipairs(entries) do
     local e = cjson.decode(raw)
-    if e.execution_id == ARGV[2] then existing = e.attempt end
+    -- this execution's start, still running: the same start repeated (a later
+    -- round of one execution - a JSON answer asked again - starts after the
+    -- earlier round was finished, and gets its own entry)
+    if e.execution_id == ARGV[2] and e.status == 'running' then existing = e.attempt end
     if e.status == 'running' and e.execution_id ~= ARGV[2] then
         e.status = 'interrupted'
         e.finished_at = ARGV[3]
