@@ -572,3 +572,48 @@ def test_the_retired_commands(tmp_path, monkeypatch, keyfile):
     out = CliRunner().invoke(cli, ["retired", "remove", "cli-run", "--reason", "a test"])
     assert out.exit_code == 0 and "Removed cli-run" in out.output
     assert not asyncio.run(RI.is_retired(archive, "cli-run"))
+
+
+# ------------------------------------------------------------------ the hard deadline (C6, validation A3)
+
+async def test_renewal_never_extends_past_the_deadline(r, settings):
+    wf, _, _ = await make_run(r, "workflow-proto-cap")
+    short = {**settings, "lease_seconds": 3, "max_archive_seconds": 4}
+    lease = await P.acquire(r, wf, short)
+    await lease.stop(release=False)
+    deadline = int(await r.get(P.deadline_key(wf)))
+    await asyncio.sleep(2)
+    assert await r.eval(P._RENEW, 2, P.lock_key(wf), P.deadline_key(wf), lease.value, 3000) == 1
+    t = await r.time()
+    now_ms = t[0] * 1000 + t[1] // 1000
+    assert now_ms + await r.pttl(P.lock_key(wf)) <= deadline + 5          # capped at the deadline
+    await asyncio.sleep(2.2)
+    assert await r.eval(P._RENEW, 2, P.lock_key(wf), P.deadline_key(wf), lease.value, 3000) == 0
+
+
+async def test_a_commit_at_the_deadline_is_refused(r, settings):
+    wf, _, _ = await make_run(r, "workflow-proto-at-deadline")
+    lease = await P.acquire(r, wf, settings)
+    await lease.stop(release=False)
+    t = await r.time()
+    await r.set(P.deadline_key(wf), str(t[0] * 1000 + t[1] // 1000))      # exactly now
+    await r.pexpire(P.lock_key(wf), 60000)
+    generation = (await r.hget(sh.get_workflow_key("state", wf), "finish_generation")).decode()
+    assert await P.commit(r, lease, generation, "sha256:" + "d" * 64) == -6
+    assert await r.hget(sh.get_workflow_key("state", wf), "archived_fence") is None
+
+
+async def test_a_blocked_event_loop_across_the_deadline_does_not_commit(r, tmp_path):
+    """The renewal task cannot run while the loop is blocked; the deadline in
+    Redis still holds at the commit."""
+    import time as _time
+    settings = A.archive_settings({"archive": {"path": str(tmp_path / "a3"), "lease_seconds": 3,
+                                               "max_archive_seconds": 3}})
+    archive = A.Archive(A.FileSystemStore(str(tmp_path / "a3")), settings)
+    wf, _, _ = await make_run(r, "workflow-proto-blocked")
+
+    async def blocked(_):
+        _time.sleep(3.2)                       # the whole deadline, loop blocked
+    out = await P.archive_one(r, archive, wf, settings, hooks={"manifest": blocked})
+    assert out["outcome"] == "skipped" and "deadline" in out["why"], out
+    assert await r.hget(sh.get_workflow_key("state", wf), "archived_fence") is None

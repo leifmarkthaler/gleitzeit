@@ -50,6 +50,12 @@ def fence_key(wf: str) -> str:
     return f"{{shard:{default_sharding.get_shard(wf)}}}:archive:fence:{wf}"
 
 
+def deadline_key(wf: str) -> str:
+    """The current archiver's hard deadline (epoch ms, Redis TIME) - set when the
+    lease is taken; the commit refuses at or past it (C6, independent validation A3)."""
+    return f"{{shard:{default_sharding.get_shard(wf)}}}:archive:deadline:{wf}"
+
+
 def state_key(wf: str) -> str:
     return default_sharding.get_workflow_key("state", wf)
 
@@ -76,22 +82,38 @@ local function want(k, allowed)
 end
 """
 
-# KEYS: lock, fence, state. ARGV: token, lease ms.
-# >0 the fence; 0 held by another; -3 committed already; -5 no run state; -10 key type
-_ACQUIRE = _TYPES + """
-if not want(KEYS[1], 'string,none') or not want(KEYS[2], 'string,none') then return -10 end
+# Redis's clock in ms - every time the protocol compares is the server's.
+_NOW = """
+local function now_ms() local t = redis.call('TIME') return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) end
+"""
+
+# KEYS: lock, fence, state, deadline. ARGV: token, lease ms, max ms (the hard deadline).
+# >0 the fence; 0 held by another; -3 committed already; -5 no run state; -10 key type.
+# Writes: the fence (INCR), the lock, the deadline - a failure after the first
+# leaves a higher fence and no lock: harmless (fences only grow), retried.
+_ACQUIRE = _TYPES + _NOW + """
+if not want(KEYS[1], 'string,none') or not want(KEYS[2], 'string,none') or not want(KEYS[4], 'string,none') then
+  return -10
+end
 if kind(KEYS[3]) ~= 'hash' then return -5 end
 if redis.call('HEXISTS', KEYS[3], 'archived_fence') == 1 then return -3 end
 if redis.call('EXISTS', KEYS[1]) == 1 then return 0 end
 local f = redis.call('INCR', KEYS[2])
-redis.call('SET', KEYS[1], ARGV[1] .. '|' .. f, 'PX', tonumber(ARGV[2]))
+local lease = math.min(tonumber(ARGV[2]), tonumber(ARGV[3]))
+redis.call('SET', KEYS[1], ARGV[1] .. '|' .. f, 'PX', lease)
+redis.call('SET', KEYS[4], tostring(now_ms() + tonumber(ARGV[3])), 'PX', tonumber(ARGV[3]) + tonumber(ARGV[2]))
 return f
 """
 
-# KEYS: lock. ARGV: holder value, lease ms. 1 renewed, 0 not the holder any more.
-_RENEW = """
-if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], tonumber(ARGV[2])) end
-return 0
+# KEYS: lock, deadline. ARGV: holder value, lease ms. 1 renewed - never past
+# the hard deadline (capped to the time left); 0 not the holder any more, or the
+# deadline reached.
+_RENEW = _NOW + """
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+local deadline = tonumber(redis.call('GET', KEYS[2]) or '0')
+local left = deadline - now_ms()
+if left <= 0 then return 0 end
+return redis.call('PEXPIRE', KEYS[1], math.min(tonumber(ARGV[2]), left))
 """
 
 # KEYS: lock. ARGV: holder value. Release only while it is still this holder's.
@@ -100,22 +122,26 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) 
 return 0
 """
 
-# The archival decision. KEYS: lock, fence, state, purge set.
+# The archival decision. KEYS: lock, fence, state, purge set, deadline.
 # ARGV: holder value, fence, checked finish generation, manifest digest, run id,
 #       finished statuses (comma), fail_after (tests: raise after that write; 0 never).
 # 1 committed; -1 not the holder; -2 fenced out; -3 committed already; -4 the run
 # changed (not finished, another finish generation, a resume requested);
-# -5 no run state; -10 key type; -11 bad digest. Nothing is written unless 1 -
+# -5 no run state; -6 the hard deadline reached (Redis TIME); -10 key type;
+# -11 bad digest. Nothing is written unless 1 -
 # except after a runtime error past the first write (Lua does not roll back):
 # then the state says archived and recover() completes the bookkeeping.
-_COMMIT = _TYPES + """
-if not want(KEYS[1], 'string,none') or not want(KEYS[2], 'string,none') or not want(KEYS[4], 'set,none') then
+_COMMIT = _TYPES + _NOW + """
+if not want(KEYS[1], 'string,none') or not want(KEYS[2], 'string,none') or not want(KEYS[4], 'set,none')
+   or not want(KEYS[5], 'string,none') then
   return -10
 end
 if kind(KEYS[3]) ~= 'hash' then return -5 end
 if string.len(ARGV[4]) ~= 71 or not string.match(ARGV[4], '^sha256:[0-9a-f]+$') then return -11 end
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return -1 end
 if redis.call('GET', KEYS[2]) ~= ARGV[2] then return -2 end
+local deadline = tonumber(redis.call('GET', KEYS[5]) or '0')
+if now_ms() >= deadline then return -6 end
 local st = redis.call('HMGET', KEYS[3], 'status', 'finish_generation', 'archived_fence', 'resume_requested')
 if st[3] then return -3 end
 local finished = false
@@ -178,9 +204,14 @@ class Lease:
         self.redis, self.wf, self.fence = redis, wf, fence
         self.value = f"{token}|{fence}"
         self.lease_ms = int(lease_seconds * 1000)
+        # this process's view of the hard deadline; Redis holds the authoritative
+        # one (deadline_key, its own clock) and the commit checks that
         self.deadline = time.monotonic() + max_seconds
         self.lost = False
         self._task: Optional[asyncio.Task] = None
+
+    def expired(self) -> bool:
+        return self.lost or time.monotonic() >= self.deadline
 
     def start(self) -> "Lease":
         self._task = asyncio.ensure_future(self._renew())
@@ -196,7 +227,8 @@ class Lease:
                 return
             try:
                 renewed = await asyncio.wait_for(
-                    self.redis.eval(_RENEW, 1, lock_key(self.wf), self.value, self.lease_ms), timeout=interval)
+                    self.redis.eval(_RENEW, 2, lock_key(self.wf), deadline_key(self.wf), self.value, self.lease_ms),
+                    timeout=interval)
             except Exception as e:
                 logger.warning(f"Archiving {self.wf}: lease renewal failed ({e}) - stopping")
                 renewed = 0
@@ -221,13 +253,15 @@ async def acquire(redis, wf: str, settings: Dict[str, Any], owner: str = "archiv
     """A Lease, or the reason none was given: "held", "committed", "gone"."""
     token = f"{owner}:{uuid.uuid4().hex}"
     lease_ms = int(settings["lease_seconds"] * 1000)
-    f = await redis.eval(_ACQUIRE, 3, lock_key(wf), fence_key(wf), state_key(wf), token, lease_ms)
+    f = await redis.eval(_ACQUIRE, 4, lock_key(wf), fence_key(wf), state_key(wf), deadline_key(wf), token, lease_ms,
+                         int(settings["max_archive_seconds"] * 1000))
     if f > 0:
         return Lease(redis, wf, token, int(f), settings["lease_seconds"], settings["max_archive_seconds"]).start()
     return {0: "held", -3: "committed", -5: "gone", -10: "a key of the run has an unexpected type"}.get(f, str(f))
 
 
 COMMIT_OUTCOMES = {1: "committed", -1: "its lease ran out (another holder, or none) - left to the next round",
+                   -6: "its hard deadline (max_archive_seconds) passed - left to the next round",
                    -2: "fenced out - another archiver took the run over",
                    -3: "committed already", -4: "the run changed since it was checked (resumed, finished again)",
                    -5: "the run is gone", -10: "a key of the run has an unexpected type", -11: "bad manifest digest"}
@@ -235,8 +269,9 @@ COMMIT_OUTCOMES = {1: "committed", -1: "its lease ran out (another holder, or no
 
 async def commit(redis, lease: Lease, generation: str, digest: str, fail_after: int = 0) -> int:
     shard = default_sharding.get_shard(lease.wf)
-    return await redis.eval(_COMMIT, 4, lock_key(lease.wf), fence_key(lease.wf), state_key(lease.wf),
-                            purge_key(shard), lease.value, str(lease.fence), generation, digest, lease.wf,
+    return await redis.eval(_COMMIT, 5, lock_key(lease.wf), fence_key(lease.wf), state_key(lease.wf),
+                            purge_key(shard), deadline_key(lease.wf), lease.value, str(lease.fence), generation,
+                            digest, lease.wf,
                             _finished_csv(), str(fail_after))
 
 
@@ -337,7 +372,7 @@ async def purge(redis, archive, wf: str, fail_after: int = 0) -> str:
     definition = await _definition(redis, wf)
     graph_tasks = await _graph_tasks(redis, wf) or list(definition.get("tasks", []))
     task_ids = [t["id"] for t in graph_tasks if t.get("id")]
-    keys = [k for k in await run_keys(redis, wf, definition) if k != state_key(wf)]
+    keys = [k for k in await run_keys(redis, wf, definition) if k != state_key(wf)] + [deadline_key(wf)]
     # 1. outside the run's slot (idempotent, any order)
     await unindex_live(redis, wf)
     await redis.hdel(b"{shard:0}:index:workflow_shards", wf.encode())
@@ -555,8 +590,9 @@ async def archive_one(redis, archive, wf: str, settings: Dict[str, Any], owner: 
         await phase("staged")
         digest = await archive.put_manifest(canonical_bytes(manifest))
         await phase("manifest")
-        if lease.lost:
-            return {"outcome": "skipped", "why": "its lease was lost before the commit - left to the next round"}
+        if lease.expired():
+            return {"outcome": "skipped", "why": "its lease was lost (or its hard deadline passed) before the commit "
+                                                 "- left to the next round"}
         generation = str((manifest.get("state") or {}).get("finish_generation") or "")
         code = await commit(redis, lease, generation, digest, fail_after)
         if code != 1:

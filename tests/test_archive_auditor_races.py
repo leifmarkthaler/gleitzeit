@@ -130,7 +130,6 @@ async def test_blob_deleted_after_its_run_was_published(r, archive, settings):
     assert await archive.get_blob(blob_digest) is not None, "a blob named by a published manifest was deleted"
 
 
-@pytest.mark.xfail(strict=True, reason="A3: the hard deadline at the commit comes in the next commit")
 async def test_commit_after_the_hard_deadline(r, archive, tmp_path):
     """max_archive_seconds = lease_seconds = 3. The archiver works past its deadline
     while its Redis lease is still valid (last renewal just before the deadline), with
