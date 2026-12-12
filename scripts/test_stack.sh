@@ -5,6 +5,7 @@
 #   scripts/test_stack.sh                       # the whole suite (-n 4)
 #   scripts/test_stack.sh tests/test_x.py -k name
 #   TEST_STACK_S3=1 scripts/test_stack.sh       # also an S3 archive store (RustFS) for the S3 tests
+#   GLEITZEIT_CRASH_TESTS=1 scripts/test_stack.sh -n 0 tests/test_crash_recovery.py
 #
 # What it starts (a private network, unique names, label gleitzeit-test-stack):
 #   - Redis, designated for tests (key gleitzeit:test-instance - conftest.py
@@ -41,7 +42,12 @@ if [ "${TEST_STACK_S3:-}" = "1" ]; then
 fi
 ARGS="${*:--n 4}"
 # shellcheck disable=SC2086
-docker run --name "$ID-tests" --network "$ID" --label "$LABEL" $S3 \
+# switches for tests that need them, passed through when set
+PASS=""
+for v in GLEITZEIT_CRASH_TESTS GLEITZEIT_UI_TESTS; do
+  eval "val=\${$v:-}"; [ -n "$val" ] && PASS="$PASS -e $v=$val"
+done
+docker run --name "$ID-tests" --network "$ID" --label "$LABEL" $S3 $PASS \
   -e REDIS_URL="redis://$ID-redis:6379" \
   -e GLEITZEIT_API_URL=http://127.0.0.1:8000 -e GLEITZEIT_UI_URL=http://127.0.0.1:8004 \
   gleitzeit:test-stack sh -c "
