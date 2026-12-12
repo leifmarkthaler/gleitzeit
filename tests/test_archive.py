@@ -147,68 +147,67 @@ async def test_trim_keeps_what_a_group_still_needs(r):
 
 
 async def test_garbage_collection(r, archive, tmp_path, monkeypatch):
-    """Retention: the run's id is retired, its pointer goes; its manifest is
-    unreferenced and swept by a later pass; its blob after that (each sweep
-    two-pass, gc_grace_seconds apart)."""
+    """Retention retires a run logically (0.5.9): its id is retired, its pointer
+    goes, it is no longer found - and its content stays: manifest and blob are
+    still in the archive after any number of passes (reported as unreferenced,
+    never deleted)."""
     monkeypatch.setenv("GLEITZEIT_RETIRED_ID_KEYS", str(tmp_path / "keys.json"))
     wf, ref, _ = await make_run(r)
     await A.archive_run(r, archive, wf)
+    digest = (await archive.get_pointer(wf))["manifest"]
     archive.settings["keep_in_archive_days"] = 1
-    grace = archive.settings["gc_grace_seconds"]
     now = time.time()
-    assert await A.collect_garbage(archive, now, r) == {"runs": 0, "blobs": 0, "manifests": 0}
+    first = await A.collect_garbage(archive, now, r)
+    assert first["runs"] == 0 and first["deleted"] == 0
     later = now + 2 * 86400
     assert (await A.collect_garbage(archive, later, r))["runs"] == 1
-    assert await archive.get_run(wf) is None and await archive.get_blob(ref["$blob"]) is not None
-    assert (await A.collect_garbage(archive, later + grace, r))["manifests"] == 1   # marked, then swept
-    await A.collect_garbage(archive, later + 2 * grace, r)                           # its blob: marked
-    assert (await A.collect_garbage(archive, later + 3 * grace, r))["blobs"] == 1
-    assert await archive.get_blob(ref["$blob"]) is None
+    assert await archive.get_run(wf) is None and await archive.get_pointer(wf) is None
+    for i in range(1, 5):
+        out = await A.collect_garbage(archive, later + i * 86400, r)
+        assert out["deleted"] == 0 and out["runs"] == 0
+    assert out["unreferenced"]["manifests"] == 1                    # reported
+    assert await archive.has_manifest(digest)                          # kept
+    assert await archive.get_blob(ref["$blob"]) is not None
+    assert (await archive.get_run(wf, retired_too=True))["workflow_id"] == wf   # administrative inspection
 
 
 async def test_gc_never_deletes_the_data_of_a_run_being_archived(r, archive):
-    """The archiver writes the blobs first and the manifest later. A GC pass that
-    marked in between saw the blobs unreferenced and deleted them - the run was
-    archived without its data. Now a pass only records them; the next deletes
-    what is still unreferenced, and by then the manifest is there."""
+    """Blobs written before their manifest are reported as unreferenced in
+    between - and never deleted (0.5.8 deleted them after a grace period)."""
     wf, ref, _ = await make_run(r, wf="workflow-gc-race")
-    archive.settings["keep_in_archive_days"] = 1
     manifest = await A.build_manifest(r, wf)
-    for digest in manifest["blobs"]:                           # halfway: blobs written...
+    for digest in manifest["blobs"]:
         await archive.put_blob(digest, await r.get(blobs.blob_key(wf, digest)))
     now = time.time()
-    await A.collect_garbage(archive, now, r)                   # ...a GC pass marks now
-    await archive.put_manifest(A.canonical_bytes(manifest))    # ...then the manifest
-    out = await A.collect_garbage(archive, now + archive.settings["gc_grace_seconds"], r)
-    assert out["blobs"] == 0 and await archive.get_blob(ref["$blob"]) is not None
+    out = await A.collect_garbage(archive, now, r)
+    assert out["unreferenced"]["blobs"] >= 1 and out["deleted"] == 0
+    await archive.put_manifest(A.canonical_bytes(manifest))
+    out = await A.collect_garbage(archive, now + 86400, r)
+    assert out["deleted"] == 0 and await archive.get_blob(ref["$blob"]) is not None
 
 
 async def test_gc_keeps_a_blob_a_new_run_refers_to(r, archive):
-    """Blobs are written once: a run archived after a pass finds its blob already
-    there (recorded as unreferenced) and does not write it again. A recorded
-    candidate is checked again before it is deleted: the next pass sees the new
-    manifest - the blob stays. (Guards the two-pass sweep itself.)"""
+    """A blob already in the archive is reused by a new run (written once) -
+    it stays, however the passes and the archiving interleave."""
     wf, ref, _ = await make_run(r, wf="workflow-gc-shared")
-    archive.settings["keep_in_archive_days"] = 1
     manifest = await A.build_manifest(r, wf)
     digest = manifest["blobs"][0]
     await archive.put_blob(digest, await r.get(blobs.blob_key(wf, digest)))   # an orphan, say
     now = time.time()
-    await A.collect_garbage(archive, now, r)                   # recorded as unreferenced
-    await A.archive_run(r, archive, wf)                        # a new run refers to it (not rewritten)
-    out = await A.collect_garbage(archive, now + archive.settings["gc_grace_seconds"], r)
-    assert out["blobs"] == 0 and await archive.get_blob(ref["$blob"]) is not None
+    await A.collect_garbage(archive, now, r)
+    await A.archive_run(r, archive, wf)
+    out = await A.collect_garbage(archive, now + 86400, r)
+    assert out["deleted"] == 0 and await archive.get_blob(ref["$blob"]) is not None
 
 
-async def test_gc_waits_the_grace_period(r, archive):
-    archive.settings["keep_in_archive_days"] = 1
+async def test_gc_reports_an_orphan_and_never_deletes_it(r, archive):
     await archive.store.put("objects/sha256/00/orphan", b"{}")
     now = time.time()
-    await A.collect_garbage(archive, now, r)
-    assert (await A.collect_garbage(archive, now + 60, r))["blobs"] == 0         # too soon
+    for i in range(3):
+        out = await A.collect_garbage(archive, now + i * 86400, r)
+        assert out["unreferenced"]["objects"] == 1 and out["deleted"] == 0
     assert await archive.store.exists("objects/sha256/00/orphan")
-    assert (await A.collect_garbage(archive, now + archive.settings["gc_grace_seconds"], r))["blobs"] == 1
-    assert not await archive.store.exists("objects/sha256/00/orphan")
+    assert json.loads(await archive.store.get(A.GC_REPORT))["unreferenced"]["objects"] == 1
 
 
 def test_environment_overrides_the_file(monkeypatch, tmp_path):

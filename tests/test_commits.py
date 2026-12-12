@@ -202,10 +202,10 @@ async def test_garbage_collection_keeps_live_histories(r, archive):
     wf, v0 = await _run(r)
     await backup_commit(r, archive, wf, v0, 0)
     await archive.store.put("objects/sha256/00/orphan", b"{}")
-    await collect_garbage(archive, time.time(), r)                      # records the orphan
-    await collect_garbage(archive, time.time() + 7200, r)               # deletes it (two-pass sweep)
+    out = await collect_garbage(archive, time.time(), r)               # reports the orphan (0.5.9: never deletes)
+    assert out["unreferenced"]["objects"] == 1 and out["deleted"] == 0
     assert await archive.get_object(v0) is not None                   # reachable from the live run's ref
-    assert not await archive.store.exists("objects/sha256/00/orphan")
+    assert await archive.store.exists("objects/sha256/00/orphan")
 
 
 @pytest.mark.redis

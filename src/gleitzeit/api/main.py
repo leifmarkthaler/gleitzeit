@@ -130,6 +130,18 @@ async def redoc_docs():
     return get_redoc_html(openapi_url=app.openapi_url, title=f"{app.title} - ReDoc",
                           redoc_favicon_url="/favicon.ico")
 
+# The archive has retired runs whose marker key this process lacks: whether a
+# run is retired cannot be told - refused (fail closed), not served (0.5.9)
+from ..core.retired_ids import RetiredKeysUnavailable  # noqa: E402
+
+
+@app.exception_handler(RetiredKeysUnavailable)
+async def _retired_keys_unavailable(request: Request, exc: RetiredKeysUnavailable):
+    from fastapi.responses import JSONResponse
+    return JSONResponse(status_code=503, content={"detail": f"{exc} - archived runs cannot be served "
+                                                            f"(archive.retired_id_keys)"})
+
+
 # Import and include routers
 from .routes import workflows, tasks, system, health, websocket, metrics, workers, files
 

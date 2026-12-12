@@ -317,9 +317,9 @@ async def test_the_deadline_stops_renewal(r, archive, settings):
 
 
 def test_timing_that_breaks_the_protocol_is_refused():
-    """G2: the grace period must exceed the longest archiving."""
-    with pytest.raises(ValueError, match="gc_grace_seconds"):
-        A.archive_settings({"archive": {"max_archive_seconds": 3600, "gc_grace_seconds": 3600}})
+    """G2: the longest archiving must allow a lease. (gc_grace_seconds is
+    accepted and unused since 0.5.9 RC2: garbage collection deletes nothing.)"""
+    A.archive_settings({"archive": {"max_archive_seconds": 3600, "gc_grace_seconds": 3600}})   # accepted
     with pytest.raises(ValueError, match="max_archive_seconds"):
         A.archive_settings({"archive": {"lease_seconds": 600, "max_archive_seconds": 300}})
 
@@ -519,8 +519,8 @@ async def test_an_outage_longer_than_the_grace_period(r, archive, settings, phas
 
 
 async def test_gc_rereads_the_roots_before_deleting_a_manifest(r, archive, settings):
-    """G1 (b): a manifest unreferenced when marked is committed before the
-    sweep - the sweep reads the roots again and keeps it."""
+    """G1 (b) - and since 0.5.9 RC2 nothing is deleted at all: a manifest
+    reported unreferenced, committed afterwards, is there."""
     import time
     wf, _, _ = await make_run(r, "workflow-proto-gc-reread")
 
@@ -554,7 +554,7 @@ async def test_gc_without_redis_sweeps_nothing(r, archive, settings):
     before = sorted(await archive.store.list(""))
     for i in range(3):
         out = await A.collect_garbage(archive, time.time() + i * 10 * settings["gc_grace_seconds"], None)
-        assert out["blobs"] == 0 and out["manifests"] == 0
+        assert out["deleted"] == 0 and not any(out["unreferenced"].values())
     assert [k for k in sorted(await archive.store.list("")) if not k.startswith("gc/")] == \
         [k for k in before if not k.startswith("gc/")]
 

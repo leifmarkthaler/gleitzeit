@@ -856,6 +856,43 @@ def retired_remove(run_id, reason):
     click.echo(f"{'Removed' if n else 'Not retired:'} {run_id}" + (f" ({n} marker(s); recorded)" if n else ""))
 
 
+@retired.command('show')
+@click.argument('run_id')
+@click.option('--manifest', 'show_manifest', is_flag=True, help='Print the run\'s whole manifest (JSON)')
+def retired_show(run_id, show_manifest):
+    """Inspect a retired run - administrative access: its content stays in the
+    archive (0.5.9 deletes nothing), but the API, the lists and replay refuse
+    it. Reads the archive directly (this machine's configured archive).
+
+    \b
+      gleitzeit retired show patient-4711-ct
+      gleitzeit retired show patient-4711-ct --manifest > run.json
+    """
+    import json as _json
+    from ..core import retired_ids
+    from ..core.archive import get_archive
+
+    async def go():
+        archive = get_archive()
+        if archive is None:
+            raise click.ClickException("No archive configured")
+        marker = await retired_ids.marker(archive, run_id)
+        if marker is None:
+            raise click.ClickException(f"{run_id} is not retired")
+        return marker, await archive.get_run(run_id, retired_too=True)
+    marker, manifest = asyncio.run(go())
+    if show_manifest:
+        click.echo(_json.dumps(manifest, indent=2, ensure_ascii=False, default=str))
+        return
+    click.echo(f"{run_id}: retired {marker.get('retired_at')} (archived {marker.get('archived_at')})")
+    click.echo(f"  manifest {marker.get('manifest') or 'runs/' + run_id + '.json (before 0.5.9)'}")
+    if manifest:
+        click.echo(f"  status {manifest.get('status')}, {len(manifest.get('tasks') or [])} task(s), "
+                   f"{len(manifest.get('seals') or [])} seal(s), {len(manifest.get('blobs') or [])} blob(s)")
+    else:
+        click.echo("  its manifest cannot be read (missing or not matching its digest)")
+
+
 @retired.command('rotate-key')
 def retired_rotate_key():
     """Start a new key for retired run ids. Old keys are kept: markers made with

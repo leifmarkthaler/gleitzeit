@@ -97,13 +97,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
 
 
-async def retire(archive, workflow_id: str, archived_at: Optional[str] = None) -> str:
+async def retire(archive, workflow_id: str, archived_at: Optional[str] = None,
+                 manifest: Optional[str] = None) -> str:
     """Write the id's marker (create-only) and read it back - before the archive
-    pointer may be removed. Returns the marker's object name."""
+    pointer may be removed. `manifest`: the run's manifest digest (0.5.9 keeps
+    a retired run's content - this is how an administrator still finds it).
+    Returns the marker's object name."""
     key_id, secret = current_key(archive.settings)
     name = marker_object(key_id, _digest(secret, workflow_id))
     await archive.store.create(f"{KEYS_PREFIX}{key_id}", b"")
-    await archive.store.create(name, json.dumps({"retired_at": _now(), "archived_at": archived_at}).encode())
+    await archive.store.create(name, json.dumps({"retired_at": _now(), "archived_at": archived_at,
+                                                 "manifest": manifest}).encode())
     if not await archive.store.exists(name):
         raise RuntimeError("retired marker does not read back")
     return name
@@ -125,6 +129,23 @@ async def is_retired(archive, workflow_id: str) -> bool:
                                                                        workflow_id))):
             return True
     return False
+
+
+async def marker(archive, workflow_id: str) -> Optional[Dict[str, Any]]:
+    """The retired run's marker (retired_at, archived_at, manifest digest) - or
+    None. For an administrator: a retired run's content stays in the archive
+    (no physical deletion in 0.5.9); its manifest is `manifests/sha256/<hex>.json`
+    by this digest, or `runs/<id>.json` for a run archived before 0.5.9."""
+    used = [k[len(KEYS_PREFIX):] for k in await archive.store.list(KEYS_PREFIX)]
+    keys = load_keys(archive.settings)["keys"]
+    for key_id in used:
+        if key_id not in keys:
+            raise RetiredKeysUnavailable(f"retired run-id key {key_id} is not available")
+        data = await archive.store.get(marker_object(key_id, _digest(bytes.fromhex(keys[key_id]["secret"]),
+                                                                    workflow_id)))
+        if data is not None:
+            return json.loads(data or b"{}")
+    return None
 
 
 async def remove(archive, workflow_id: str, reason: str, actor: str = "") -> int:

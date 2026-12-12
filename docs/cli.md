@@ -330,9 +330,11 @@ is renamed or rewritten (sealed evidence names runs as they are). A live run
 listed as "refused by the archive" cannot be archived and stays in Redis until
 an administrator decides. Exit code 1 when something is listed.
 
-### retired remove / rotate-key
+### retired show / remove / rotate-key
 
 ```bash
+gleitzeit retired show patient-4711-ct          # inspect a retired run (local archive access)
+gleitzeit retired show patient-4711-ct --manifest
 gleitzeit retired remove patient-4711-ct --reason "test data, never published"
 gleitzeit retired rotate-key
 ```
@@ -343,7 +345,9 @@ docs/features/archive.md). `retired remove` makes a retired id usable again -
 an administrator's decision, recorded in the archive (`audit/retired-removed/`);
 an old export naming the id can then be confused with a new run.
 `retired rotate-key` starts a new key for the markers (keyed digests of the
-ids); earlier keys are kept and still checked.
+ids); earlier keys are kept and still checked. `retired show` is the
+administrative way to inspect a retired run: its content stays in the archive
+(0.5.9 deletes none), the API, lists and replay refuse it.
 
 ### report
 

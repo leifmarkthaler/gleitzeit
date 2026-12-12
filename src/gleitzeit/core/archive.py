@@ -89,7 +89,9 @@ class FileSystemStore(ObjectStore):
         def write():
             path = self._path(key)
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+            # unique per write: two writes of one key in one process (two archivers
+            # storing the same blob) shared ".tmp<pid>" - one replace found it gone
+            tmp = path.with_name(path.name + f".tmp{os.getpid()}-{uuid.uuid4().hex[:8]}")
             tmp.write_bytes(data)
             os.replace(tmp, path)            # atomic: readers never see half a file
         await asyncio.to_thread(write)
@@ -359,12 +361,26 @@ class Archive:
         self.settings = settings or {}
         self._create_only: Optional[bool] = None
 
-    async def get_run(self, workflow_id: str) -> Optional[Dict[str, Any]]:
+    async def get_run(self, workflow_id: str, retired_too: bool = False) -> Optional[Dict[str, Any]]:
         """A run's manifest: through its pointer (0.5.9 archives), else the
         manifest an earlier version wrote under runs/<id>.json. `archived_at`
         comes from the pointer (the manifest itself holds no time of archiving:
-        two archivers of one run state write the same bytes)."""
+        two archivers of one run state write the same bytes).
+
+        A **retired** run (archive retention) is not returned - its retired
+        marker decides, also when an interrupted retention left its pointer;
+        its content stays in the archive. `retired_too`: administrative
+        inspection only (`gleitzeit retired show`, local access to the archive).
+        Without the key of a retired marker in this archive the check cannot be
+        made: RetiredKeysUnavailable (fail closed)."""
+        if not retired_too and await self.is_retired(workflow_id):
+            return None
         pointer = await self.get_pointer(workflow_id)
+        if pointer is None and retired_too:            # retired: its marker names the manifest
+            from . import retired_ids
+            marker = await retired_ids.marker(self, workflow_id)
+            if marker and marker.get("manifest"):
+                pointer = {"manifest": marker["manifest"], "archived_at": marker.get("archived_at")}
         if pointer:
             manifest = await self.get_manifest(pointer["manifest"])
             if manifest is None:
@@ -373,6 +389,12 @@ class Archive:
             return {**manifest, "archived_at": pointer.get("archived_at")}
         data = await self.store.get(run_object(workflow_id))
         return json.loads(data) if data else None
+
+    async def is_retired(self, workflow_id: str) -> bool:
+        """Retired by archive retention (core/retired_ids.py) - authoritative for
+        visibility. Raises RetiredKeysUnavailable when it cannot be told."""
+        from . import retired_ids
+        return await retired_ids.is_retired(self, workflow_id)
 
     # ---- create-only records (0.5.9 archive protocol)
 
@@ -438,10 +460,12 @@ class Archive:
         return pointer
 
     async def archived_ids(self) -> List[str]:
-        """Every archived run: 0.5.9 pointers and earlier runs/<id>.json manifests."""
+        """Every archived run not retired: 0.5.9 pointers, earlier runs/<id>.json
+        manifests. Retired runs (their marker decides, also with a pointer left
+        by an interrupted retention) are excluded - their files stay."""
         ids = {k[len("archived/"):-len(".json")] for k in await self.store.list("archived/") if k.endswith(".json")}
         ids |= {k[len("runs/"):-len(".json")] for k in await self.store.list("runs/") if k.endswith(".json")}
-        return sorted(ids)
+        return sorted([wf for wf in ids if not await self.is_retired(wf)])
 
     async def is_archived(self, workflow_id: str) -> bool:
         """The run id is in the archive - a pointer or an earlier manifest."""
@@ -593,14 +617,14 @@ def archive_settings(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
 
 def check_timing(settings: Dict[str, Any]) -> None:
     """Refuse timing that breaks the archive protocol's assumptions."""
-    lease, longest, grace = settings["lease_seconds"], settings["max_archive_seconds"], settings["gc_grace_seconds"]
+    lease, longest = settings["lease_seconds"], settings["max_archive_seconds"]
     if lease < 3:
         raise ValueError(f"archive.lease_seconds must be at least 3 (is {lease:g})")
     if longest < lease:
         raise ValueError(f"archive.max_archive_seconds ({longest:g}) must be at least archive.lease_seconds ({lease:g})")
-    if grace <= longest:
-        raise ValueError(f"archive.gc_grace_seconds ({grace:g}) must be longer than archive.max_archive_seconds "
-                         f"({longest:g}) - garbage collection could remove objects of a run still being archived")
+    # gc_grace_seconds: accepted, not used in 0.5.9 - garbage collection deletes
+    # no archive content (it reports), so no grace period protects anything;
+    # a later compaction will define its own coordination
 
 
 def get_archive(config: Optional[Dict[str, Any]] = None) -> Optional[Archive]:
@@ -1021,93 +1045,108 @@ async def archive_now(redis, archive: Archive, workflow_ids: List[str], owner: s
     return out
 
 
-GC_PENDING = "gc/pending.json"
+GC_REPORT = "gc/report.json"           # the last report of unreferenced content (nothing is deleted)
 
 
-async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=None, hooks=None) -> Dict[str, int]:
-    """Retention, then mark and sweep (0.5.9 archive protocol).
+# Retention removes these records of a retired run - its own, never content a
+# run needs for reconstruction or deep verification (amended criterion G1;
+# tests/test_archive_deletion_guard.py allow-lists exactly these deletions).
+RETIRED_RUN_RECORDS = ("the pointer archived/<id>.json", "the task lookups tasks/<task id> of its tasks",
+                       "its lineage markers lineage/<id>/<replay>", "its history ref refs/runs/<id>.json")
 
-    1. Retention (keep_in_archive_days): a run archived longer ago gets its
-       retired marker (core/retired_ids.py; created and read back) BEFORE its
-       pointer is removed - its id is never free (criteria R3, G3). Its
-       manifest is left to the sweep.
-    2. Roots: manifests named by archive pointers, manifests named by Redis
-       tombstones (committed, not yet published - protected however long that
-       takes, independent of any grace period: G1), runs/<id>.json manifests of
-       earlier versions. Without Redis (`redis` None or unreadable) no manifest,
-       blob or object is swept: what Redis has committed is unknown.
-    3. Referenced blobs and objects: those of every manifest still present, and
-       the history of live runs (their backed-up refs) - a blob goes only after
-       every manifest naming it is gone.
-    4. Sweep in two passes: a pass records what is unreferenced; one at least
-       gc_grace_seconds later deletes what is still unreferenced - a manifest
-       only after its roots are read again immediately before (G1 b)."""
+
+async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=None, hooks=None) -> Dict[str, Any]:
+    """Retention, then a read-only report of unreferenced archive content (0.5.9).
+
+    **Nothing of the archive's content is deleted** - manifests (also runs/<id>.json
+    of earlier versions), blobs, graph objects, seals, snapshots stay. An online
+    delete cannot be made safe against a run published meanwhile (independent
+    validation of 0.5.9 RC1, A1/A2); compaction is deferred to a later release.
+
+    1. Retention (keep_in_archive_days): a run archived longer ago is **retired
+       logically**: its retired marker (core/retired_ids.py; with its manifest
+       digest) is created and read back BEFORE its pointer is removed - its id is
+       never free (R3, G3). Then the run's own records go (RETIRED_RUN_RECORDS);
+       its content stays and is no longer listed or found by its id.
+    2. Report: manifests, blobs and graph objects nothing refers to (no pointer,
+       no Redis commit, no manifest present, no live run's history) - counted, not
+       deleted; written to gc/report.json. Without Redis nothing is reported as
+       unreferenced (what Redis committed is unknown).
+
+    `hooks` (tests): "retired" after a marker, "marked" after the mark, and
+    "before_delete" for each object the report names - where 0.5.8 and RC1
+    deleted it."""
     from . import retired_ids
     from .archive_protocol import committed_runs, tombstone
     hooks = hooks or {}
     now = now or time.time()
-    grace = archive.settings.get("gc_grace_seconds", GC_GRACE_SECONDS)
     days = archive.settings.get("keep_in_archive_days", 0)
-    removed_runs = 0
+    retired = 0
 
-    # 1. retention
+    # 1. retention - logical
     if days:
         cutoff = now - days * 86400
-        for wf in await archive.archived_ids():
-            manifest = await archive.get_run(wf) or {}
+        every = {k[len("archived/"):-len(".json")] for k in await archive.store.list("archived/") if k.endswith(".json")}
+        every |= {k[len("runs/"):-len(".json")] for k in await archive.store.list("runs/") if k.endswith(".json")}
+        for wf in sorted(every):
             pointer = await archive.get_pointer(wf)
-            archived = _timestamp((pointer or {}).get("archived_at") or manifest.get("archived_at")) or 0
-            if not archived or archived >= cutoff:
-                continue
-            await retired_ids.retire(archive, wf, (pointer or {}).get("archived_at") or manifest.get("archived_at"))
-            if "retired" in hooks:
-                await hooks["retired"](wf)
+            manifest = await archive.get_run(wf, retired_too=True) or {}
+            if await archive.is_retired(wf):
+                if not pointer and not await archive.store.exists(ref_object(wf)):
+                    continue                    # retired before: its own records are gone
+                # an interrupted retention (marker made, records left): completed below
+            else:
+                archived = _timestamp((pointer or {}).get("archived_at") or manifest.get("archived_at")) or 0
+                if not archived or archived >= cutoff:
+                    continue
+                await retired_ids.retire(archive, wf, (pointer or {}).get("archived_at") or manifest.get("archived_at"),
+                                         manifest=(pointer or {}).get("manifest"))
+                if "retired" in hooks:
+                    await hooks["retired"](wf)
+            # the retired run's own records (never content: G1 as amended)
             for task in manifest.get("tasks", []):
-                await archive.store.delete(f"tasks/{task['task_id']}")
+                lookup = f"tasks/{task['task_id']}"
+                if (await archive.store.get(lookup) or b"").decode() == wf:   # this run's lookup only
+                    await archive.store.delete(lookup)
             for marker in await archive.store.list(f"lineage/{wf}/"):
                 await archive.store.delete(marker)
-            await archive.store.delete(ref_object(wf))
             await archive.store.delete(pointer_object(wf))
-            await archive.store.delete(run_object(wf))
+            await archive.store.delete(ref_object(wf))           # last: its absence says "done"
             if redis is not None:
                 await unindex_archived(redis, wf)
-            removed_runs += 1
+            retired += 1
+    if retired:
+        logger.warning(f"Archive retention retired {retired} run(s) logically - their content stays in the "
+                       f"archive (no data is erased; see docs/features/archive.md)")
 
-    # 2. roots - Redis's committed runs first: unreadable, no sweep at all
+    # 2. report - read only
+    report: Dict[str, Any] = {"runs": retired, "unreferenced": {"manifests": 0, "blobs": 0, "objects": 0},
+                              "deleted": 0, "at": now}
     if redis is None:
-        logger.warning("Archive GC: no Redis to read committed runs from - nothing swept")
-        return {"runs": removed_runs, "blobs": 0, "manifests": 0}
+        report["note"] = "no Redis - committed runs unknown, nothing reported"
+        return report
     try:
-        committed = {wf: (await tombstone(redis, wf) or {}).get("manifest") for wf in await committed_runs(redis)}
+        committed = {(await tombstone(redis, wf) or {}).get("manifest") for wf in await committed_runs(redis)}
     except Exception as e:
-        logger.warning(f"Archive GC: committed runs cannot be read from Redis ({e}) - nothing swept")
-        return {"runs": removed_runs, "blobs": 0, "manifests": 0}
-
-    async def roots() -> set:
-        names = {d for d in committed.values() if d}
-        for wf in await archive.store.list("archived/"):
-            pointer = json.loads(await archive.store.get(wf) or b"{}")
-            if pointer.get("manifest"):
-                names.add(pointer["manifest"])
-        return {manifest_object(d) for d in names}
-
-    # 3. mark
+        report["note"] = f"committed runs cannot be read from Redis ({e}) - nothing reported"
+        return report
+    named = {d for d in committed if d}
+    for key in await archive.store.list("archived/"):
+        pointer = json.loads(await archive.store.get(key) or b"{}")
+        if pointer.get("manifest"):
+            named.add(pointer["manifest"])
     referenced, manifests = set(), []
     for key in await archive.store.list("manifests/") + await archive.store.list("runs/"):
         data = await archive.store.get(key)
         if data is None:
             continue
-        manifest = json.loads(data)
-        referenced.update(manifest.get("blobs", []))
-        referenced.update((manifest.get("graph") or {}).get("objects", {}).keys())
+        m = json.loads(data)
+        referenced.update(m.get("blobs", []))
+        referenced.update((m.get("graph") or {}).get("objects", {}).keys())
         if key.startswith("manifests/"):
-            manifests.append((key, manifest.get("workflow_id")))
-    archived_runs = set(await archive.archived_ids())
+            manifests.append(key)
     for key in await archive.store.list("refs/runs/"):
-        workflow_id = key[len("refs/runs/"):-len(".json")]
-        if workflow_id in archived_runs:
-            continue
-        ref = await archive.get_ref(workflow_id) or {}
+        ref = await archive.get_ref(key[len("refs/runs/"):-len(".json")]) or {}
         address = ref.get("head")
         while address and address not in referenced:
             referenced.add(address)
@@ -1119,43 +1158,20 @@ async def collect_garbage(archive: Archive, now: Optional[float] = None, redis=N
             if commit.get("definition"):
                 referenced.add(commit["definition"])
             address = commit.get("parent")
-    marked_roots = await roots()
-    unreferenced = {key for key, _ in manifests if key not in marked_roots}
+    unreferenced = {k for k in manifests if k not in {manifest_object(d) for d in named}}
     for key in await archive.store.list("blobs/") + await archive.store.list("objects/"):
         _, algo, ab, rest = key.split("/", 3)
         if f"{algo}:{ab}{rest}" not in referenced:
             unreferenced.add(key)
     if "marked" in hooks:
         await hooks["marked"](unreferenced)
-
-    # 4. sweep: still unreferenced after the grace period
-    pending = json.loads(await archive.store.get(GC_PENDING) or b"{}")
-    removed_blobs = removed_manifests = 0
-    if now - float(pending.get("since", now)) >= grace:
-        owner = dict(manifests)
-        for key in sorted(unreferenced & set(pending.get("keys", []))):
-            if key.startswith("manifests/"):
-                wf = owner.get(key)
-                # the roots again, right before: a commit or a pointer since the mark
-                fresh = {d for d in [(await tombstone(redis, wf) or {}).get("manifest") if wf else None] if d}
-                pointer = await archive.get_pointer(wf) if wf else None
-                if pointer and pointer.get("manifest"):
-                    fresh.add(pointer["manifest"])
-                if key in {manifest_object(d) for d in fresh}:
-                    unreferenced.discard(key)
-                    continue
-                if "before_delete" in hooks:
-                    await hooks["before_delete"](key)
-                await archive.store.delete(key)
-                removed_manifests += 1
-            else:
-                await archive.store.delete(key)
-                removed_blobs += 1
-            unreferenced.discard(key)
-        pending = {}
-    if not pending:                     # the next pass deletes these if still unreferenced
-        await archive.store.put(GC_PENDING, json.dumps({"since": now, "keys": sorted(unreferenced)}).encode())
-    return {"runs": removed_runs, "blobs": removed_blobs, "manifests": removed_manifests}
+    for key in sorted(unreferenced):
+        if "before_delete" in hooks:
+            await hooks["before_delete"](key)
+        kind = "manifests" if key.startswith("manifests/") else "blobs" if key.startswith("blobs/") else "objects"
+        report["unreferenced"][kind] += 1
+    await archive.store.put(GC_REPORT, json.dumps(report).encode())
+    return report
 
 
 # --------------------------------------------------------------------------- reading archived runs
