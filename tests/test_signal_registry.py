@@ -417,3 +417,66 @@ class TestSignalDeliveryCrashes:
             assert not await real_redis.smembers(ks.get_signal_key("waiters", self.WF, "never")), n
 
         await self._each_crash(real_redis, setup, act, check)
+
+
+@pytest.mark.redis
+class TestSignalRegistrationRace:
+    """Adversarial audit E04 (registration): a signal delivered while its waiter
+    registers, and a task cancelled (or completed) while its signal/wait handler
+    ran - the registration came after and set it back to waiting: the cancel
+    was lost, the task waited forever."""
+
+    WF = "wf-reg-race"
+
+    async def _register(self, client, task_id):
+        from gleitzeit.core.models import TaskResult, TaskStatus
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as cfg:
+            cfg.return_value = {'handlers': {'signal': {'config': {'signal_registry_ttl': 60}}}}
+            worker = TaskExecutionWorker(WorkerConfig(worker_id="te-r", worker_type="task_execution",
+                                                      consumer_group="g"))
+        worker.redis = client
+        worker.event_store = AsyncMock()
+        await worker.emit_task_waiting(task_id, self.WF, TaskResult(
+            task_id=task_id, status=TaskStatus.WAITING, metadata={"signal_type": "wait", "signal_names": ["go"]}))
+        return worker
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("final", ["cancelled", "completed"])
+    async def test_a_task_that_ended_while_its_handler_ran_is_not_registered(self, real_redis, final):
+        from gleitzeit.core.sharding import default_sharding as ks
+        await open_run(real_redis, self.WF)
+        await real_redis.hset(ks.get_task_key("t1", self.WF), "status", final)
+        await self._register(real_redis, "t1")
+        assert (await real_redis.hget(ks.get_task_key("t1", self.WF), "status")).decode() == final
+        assert not await real_redis.smembers(ks.get_signal_key("waiters", self.WF, "go"))
+        assert not await real_redis.exists(ks.get_signal_key("metadata", self.WF, "t1"))
+
+    @pytest.mark.asyncio
+    async def test_a_signal_racing_the_registration_completes_the_task_once(self, real_redis):
+        """Registration and delivery interleaved in many orders: the task ends
+        completed exactly once (or waits with the signal still in its mailbox,
+        delivered on the next pass)."""
+        import random
+        from gleitzeit.core.sharding import default_sharding as ks
+        for round_ in range(40):
+            await real_redis.flushdb()
+            await open_run(real_redis, self.WF)
+            await real_redis.hset(ks.get_task_key("t1", self.WF), "status", "running")
+            sender = await self._register(real_redis, "other")          # (a worker to emit with)
+            signal_worker = SignalWorker(WorkerConfig(worker_id="sig-r", worker_type="signal", consumer_group="g"))
+            signal_worker.redis, signal_worker.event_store = real_redis, AsyncMock()
+
+            async def register():
+                await asyncio.sleep(random.random() * 0.003)
+                await self._register(real_redis, "t1")
+
+            async def signal():
+                await asyncio.sleep(random.random() * 0.003)
+                await sender._emit_signal(sender_workflow_id=self.WF, signal_name="go", payload={})
+                await signal_worker._process_workflow_signals()
+            await asyncio.gather(register(), signal())
+            await signal_worker._process_workflow_signals()             # the next pass
+            status = (await real_redis.hget(ks.get_task_key("t1", self.WF), "status")).decode()
+            sent = [m for _, m in await real_redis.xrange(ks.get_stream_key("task:completed", self.WF))
+                    if m[b"task_id"] == b"t1"]
+            assert (status, len(sent)) == ("completed", 1), (round_, status, len(sent))

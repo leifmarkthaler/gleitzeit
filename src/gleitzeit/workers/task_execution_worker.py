@@ -76,6 +76,26 @@ return ''
 """
 
 
+# A signal task's registration as waiting, in one step: its waiter sets, its
+# status and the SignalWorker's metadata - not for a run that is gone or
+# archived, and not for a task that ended while its handler ran (cancelled,
+# completed): set back to waiting it lost the cancel and waited forever
+# (adversarial audit E04). KEYS: run state, task, metadata, then the waiter sets.
+# ARGV: task id, n status pairs (count), the pairs, then the metadata pairs.
+_REGISTER_WAIT = RUN_CLOSED + """
+local closed = run_closed(KEYS[1])
+if closed then return closed end
+local status = redis.call('HGET', KEYS[2], 'status')
+if status == 'completed' or status == 'cancelled' or status == 'failed' or status == 'skipped'
+   or status == 'blocked' then return status end
+for i = 4, #KEYS do redis.call('SADD', KEYS[i], ARGV[1]) end
+local n = tonumber(ARGV[2])
+redis.call('HSET', KEYS[2], unpack(ARGV, 3, 2 + 2 * n))
+redis.call('HSET', KEYS[3], unpack(ARGV, 3 + 2 * n))
+return ''
+"""
+
+
 class AttemptGivenAway(Exception):
     """The running attempt is no longer this worker's (declared lost, or the
     task started again elsewhere) - stop it, report nothing."""
@@ -1028,21 +1048,29 @@ class TaskExecutionWorker(BaseWorker):
         # One guarded write with the status and the metadata: nothing is
         # registered for a run that is gone or archived (criterion R5)
         metadata_key = default_sharding.get_signal_key("metadata", workflow_id, task_id)
-        ops = [("SADD", default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
-               for name in signal_names]
-        ops.append(run_guard.hset(default_sharding.get_task_key(task_id, workflow_id), {
+        task_fields = {
             b"status": TaskStatus.WAITING.encode(),
             b"signal_type": result.metadata.get('signal_type', 'wait').encode(),
             b"signal_name": signal_name.encode(),
-            b"waiting_since": datetime.utcnow().isoformat().encode()}))
-        ops.append(run_guard.hset(metadata_key, {
+            b"waiting_since": datetime.utcnow().isoformat().encode()}
+        meta_fields = {
             b"shard": str(shard).encode(),
             b"signal_name": signal_name.encode(),
             b"signal_names": json.dumps(signal_names).encode(),
             b"signal_type": result.metadata.get('signal_type', 'wait').encode(),
             b"waiting_since": datetime.utcnow().isoformat().encode(),
-            b"timeout": str(result.metadata.get('timeout') or 0).encode()}))
-        if await run_guard.write(self.redis, workflow_id, ops):
+            b"timeout": str(result.metadata.get('timeout') or 0).encode()}
+        keys = [default_sharding.get_workflow_key("state", workflow_id), default_sharding.get_task_key(task_id, workflow_id),
+                metadata_key] + [default_sharding.get_signal_key("waiters", workflow_id, n) for n in signal_names]
+        stopped = await self.redis.eval(
+            _REGISTER_WAIT, len(keys), *keys, task_id, len(task_fields),
+            *[x for kv in task_fields.items() for x in kv], *[x for kv in meta_fields.items() for x in kv])
+        stopped = stopped.decode() if isinstance(stopped, bytes) else stopped
+        if stopped in ("gone", "archived"):
+            await run_guard.refused(self.redis, "signal_wait", workflow_id, stopped)
+            return
+        if stopped:
+            logger.info(f"Task {task_id} is {stopped} - not registered as waiting (it ended while its handler ran)")
             return
 
         # Publish task waiting event
