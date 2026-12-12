@@ -16,11 +16,24 @@ point links to the page with the details.
 | A run in standard formats | **exported** as W3C PROV or a Workflow Run RO-Crate, reconstructed from the records; formal PROV validation on request | [export](features/export.md) |
 | A task that fails for a transient reason | **retried** (by its `retry`), every attempt recorded | [retries](features/retries.md) |
 | Work in flight when a worker or machine dies | **taken over** by another worker; delivery is at least once | [recovery](features/recovery.md) |
-| Leaving Redis for the archive | **one fenced decision**: an archiver that lost its lease deletes nothing and cannot replace the run's archived manifest; interrupted archiving is completed later; writes that arrive after the archival commit change nothing and recreate nothing (single Redis primary - see below) | [archive](features/archive.md#the-archive-protocol-059) |
+| Leaving Redis for the archive | **one fenced decision**: an archiver that lost its lease deletes nothing and cannot replace the run's archived manifest; none commits past its hard deadline (Redis' clock); a run leaves Redis only when every blob, object, seal and file its manifest names is in the archive - otherwise it stays and is reported; interrupted archiving is completed later; writes that arrive after the archival commit change nothing and recreate nothing (single Redis primary - see below) | [archive](features/archive.md#the-archive-protocol-059) |
+| Archived content | **kept**: nothing is deleted from the archive in 0.5.9 - garbage collection reports, retention retires (hides and refuses) | [archive](features/archive.md#retention-retirement-not-erasure) |
 | A run id | **never used for another run**: live, archived or retired, it stays taken | [archive](features/archive.md#a-run-id-is-never-used-again) |
 
 ## Not guaranteed
 
+- **Erasure.** `keep_in_archive_days` retires runs - hidden and refused, their
+  content stays in the archive. Nothing is erased; removing the archive's
+  storage is the only way to erase its content in 0.5.9. The archive grows
+  with every run.
+- **A multi-write script failing part way.** Redis does not roll back a Lua
+  script. Scripts are ordered so that one failing after any write is completed
+  by delivering its message again (tested by injecting a failure after every
+  write). The run's counters (the DependencyWorker's completion, failure,
+  cancel and map-expansion bookkeeping) are not: a failure between their
+  marker and their counters is not repaired. They check their keys' types
+  first, so only a Redis fault - not a wrongly typed key or memory (checked
+  by Redis before a script's first write) - can cause one.
 - **Deleted or cut-back seals.** Verification notices when a run's seals are
   missing or older than the run's own record of its latest seal, and when an
   independently retained archive holds a seal the run no longer has. This

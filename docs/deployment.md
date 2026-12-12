@@ -78,9 +78,13 @@ What every setup needs:
 2. **One shared archive.** Every machine's archive worker moves finished runs
    into the archive, and every machine must reach the same one - use the `s3`
    backend or a directory all machines share. The store must support
-   create-only writes (`If-None-Match: *`): RustFS does; Garage up to v2.1.0
-   does not and is refused for archiving. See
+   create-only writes (`If-None-Match: *`). Verified: filesystem, RustFS
+   1.0.6; unverified: AWS S3, MinIO; unsupported (refused for archiving -
+   finished runs stay in Redis, plan Redis memory): Garage v1.1.0 and v2.1.0.
+   `gleitzeit doctor` shows the state. See
    [features/archive.md](features/archive.md#backends).
+   The archive only grows in 0.5.9 - `keep_in_archive_days` retires runs, it
+   does not erase them ([retention](features/archive.md#retention-retirement-not-erasure)).
    Every API process also needs the same retired-run-id keys
    (`archive.retired_id_keys`).
 3. **The API token** for clients on other machines. Workers don't need it (they

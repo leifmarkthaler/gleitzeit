@@ -1,5 +1,10 @@
 # Archive
 
+> **Retention is not erasure (0.5.9).** `archive.keep_in_archive_days` no
+> longer deletes anything: a run archived longer ago is *retired* - hidden and
+> refused - and its content stays in the archive. Nothing is deleted from the
+> archive in 0.5.9; it only grows. See [Retention](#retention-retirement-not-erasure).
+
 Redis holds what is running and what finished recently. Finished runs then move
 into an **archive** - an object store - and stay readable, auditable and
 replayable there. Redis stays small and its cost bounded; the history is kept.
@@ -21,17 +26,12 @@ archived by one of them, under a fenced lease. Each pass:
    `objects:outbox` - the queue of the history backup): entries older
    than `keep_stream_entries_days`, but only up to the oldest entry any consumer
    group still needs (pending or not yet delivered) - no message is lost.
-4. **Clean up the archive** once a day: runs archived longer ago than
-   `keep_in_archive_days` are retired (0 = keep forever: their id gets a
-   retired marker first, then their pointer goes - see [run ids](#a-run-id-is-never-used-again)),
-   then manifests, blobs and history objects nothing refers to any more (mark
-   and sweep). In two passes at least `gc_grace_seconds` apart: a pass records
-   what is unreferenced (`gc/pending.json` in the archive), the next deletes
-   what is still unreferenced - a manifest only after its run's pointer and
-   Redis record are read again just before. Manifests that Redis has committed
-   and the archive has not published yet are kept however long that takes; a
-   pass that cannot read Redis sweeps nothing. Files of runs (`files/`) are
-   not cleaned up - they stay when their runs are removed.
+4. **Retention and a report** once a day: runs archived longer ago than
+   `keep_in_archive_days` are **retired** (0 = never) - see
+   [Retention](#retention-retirement-not-erasure). Then garbage collection
+   **reports** what nothing refers to any more (manifests, blobs, history
+   objects) in `gc/report.json` - it deletes nothing. A pass that cannot read
+   Redis reports nothing.
 
 Finished runs are found through the index `{shard:N}:workflows:finished`
 (sorted by finish time) - no keyspace scan. Runs from before the index existed
@@ -68,12 +68,12 @@ a network partition). `core/archive_protocol.py`:
 
 | Phase | What happens |
 |---|---|
-| acquire | a lease (`lease_seconds`) and a **fencing token** - a counter per run that only increases; renewed every third of the lease while the archiver holds it, never past `max_archive_seconds` |
+| acquire | a lease (`lease_seconds`) and a **fencing token** - a counter per run that only increases; renewed every third of the lease while the archiver holds it. A **hard deadline** `max_archive_seconds` after acquisition is recorded from Redis' clock (`TIME`); renewal never extends past it |
 | check | sealed and deep-verified ([evidence](#evidence)) |
 | stage | blobs (re-hashed), history objects, seals, task index; the **manifest under its own digest** (`manifests/sha256/<hex>.json`) - content-addressed, so a second archiver of the same run state writes the same bytes, and a stale one can leave an unused manifest but never change one |
-| **commit** | one Lua script on the run's hash slot: still the holder, the fence still current, the run finished with the finish generation that was checked, no resume requested, not committed yet - then the transition to archived (the run's state records fence and manifest digest) is the first write; what follows is derived from it and repaired by recovery |
+| **commit** | one Lua script on the run's hash slot: still the holder, the fence still current, **before the deadline** (by Redis' clock - an archiver that slept past it is refused, whatever its own clock says), the run finished with the finish generation that was checked, no resume requested, not committed yet - then the transition to archived (the run's state records fence and manifest digest) is the first write; what follows is derived from it and repaired by recovery |
 | publish | the run's **pointer** `archived/<id>.json`, created **once** (create-only) from the committed digest and read back. The same digest: done (or a repeat). Another: an integrity error - nothing is deleted, an administrator decides |
-| purge | only for a committed run whose pointer and manifest read back and match; idempotent - any worker repeats it after an interruption; the run's state goes last |
+| purge | only for a committed run whose pointer and manifest read back and match, **and whose every dependency is in the archive** - each blob (re-hashed), history object, seal and file the manifest names. Missing content is restored only from Redis and only when it is exactly the committed content (by digest); a seal in the archive that differs is never overwritten. Anything still missing: the run **stays in Redis**, an error is logged, its state records `archive_problem`, and `gleitzeit doctor` lists it. The committed manifest is never changed. Idempotent - any worker repeats it after an interruption; the run's state goes last |
 
 A resume (`retry_workflow`) is decided in one script too: refused while an
 archiver holds the run or after it was committed, and it starts a new finish
@@ -92,13 +92,46 @@ completed or cancelled). Only creating a run (its claim) makes its state.
 
 **After a crash.** At any point, a later pass (or `recover`) completes a
 committed run, and an uncommitted one is archived again from the start. Tests
-crash after every phase, during the purge, during the commit script, with
-outages longer than the garbage-collection grace period, and from an empty
-Redis (`tests/test_archive_protocol.py`, `tests/test_run_guard.py`).
+crash after every phase, during the purge, during the commit script, and from
+an empty Redis (`tests/test_archive_protocol.py`, `tests/test_run_guard.py`),
+and fail every multi-write script after each of its writes
+(`tests/test_fault_injection*.py`; Lua scripts are not rolled back by Redis).
 
 **Not covered**: Redis failover with asynchronous replication - a promoted
 replica can miss the latest lease, fence or commit; see
 [guarantees](../guarantees.md#not-guaranteed).
+
+## Retention: retirement, not erasure
+
+| `keep_in_archive_days` | before 0.5.9 | 0.5.9 |
+|---|---|---|
+| `0` (default) | keep forever | keep forever |
+| `N` | runs archived more than N days ago were **deleted** from the archive (pointer, manifest, then unreferenced blobs and objects) | runs archived more than N days ago are **retired**: hidden and refused - **their content stays** |
+
+Retiring a run: its retired marker is created and read back (it names the
+run's manifest), then its pointer and lookup records go; manifests, blobs,
+history objects, seals and files stay. A retired run is:
+
+- **hidden** from lists and counts;
+- **refused** by the API (404 for its records, replay of it, a new run with its id);
+- **kept** - its content is in the archive, unchanged;
+- **inspectable by an administrator**: `gleitzeit retired show <id> [--manifest]`.
+
+The marker decides: a run with a marker is retired even if its pointer is
+still there (a retention interrupted part way is completed by the next pass).
+Without the retired-id keys a marker cannot be checked, and access fails
+closed (503).
+
+**Not erasure.** Retention does not remove personal data or anything else
+from the archive. To erase content, remove the archive's storage (the folder
+or the bucket) - there is no selective erasure in 0.5.9. `gleitzeit serve`
+and `gleitzeit doctor` warn when `keep_in_archive_days` is set.
+
+**Storage grows.** Nothing is deleted from the archive in 0.5.9: every
+archived run's manifest, blobs, objects, seals and files stay, retired or not.
+Plan the storage for it. `gleitzeit doctor` shows the archive's size by kind,
+and so does System -> Storage in the UI (`GET /system/storage`).
+Garbage collection only reports what nothing refers to (`gc/report.json`).
 
 ## A run id is never used again
 
@@ -207,12 +240,18 @@ second create of one key must be refused and keep the first content); a store
 that overwrites is **refused** for archiving - its runs stay in Redis, an
 error is logged - never silently overwritten. Checked for 0.5.9:
 
-| Store | Create-only | |
+| Store | Create-only | State |
 |---|---|---|
-| filesystem | yes | tested |
-| RustFS 1.0.6 | yes | tested (`tests/test_archive_s3_protocol.py`) |
-| Garage v1.1.0, v2.1.0 | **no** (overwrites) | refused - archiving does not run on it |
-| AWS S3, MinIO | supported by their documentation; not tested here | the check at startup decides |
+| filesystem | yes | **verified** |
+| RustFS 1.0.6 | yes | **verified** (`tests/test_archive_s3_protocol.py`) |
+| Garage v1.1.0, v2.1.0 | **no** (overwrites) | **unsupported** - archiving is refused |
+| AWS S3, MinIO | documented by their vendors; not tested here | **unverified** - the check at startup decides |
+
+On an unsupported store `gleitzeit serve` and `gleitzeit doctor` report a
+problem: finished runs **stay in Redis**, so Redis memory grows with them.
+Plan Redis memory for that (set `maxmemory` with the `noeviction` policy -
+evicting would lose runs - and keep persistence on), or move the archive to a
+verified store.
 
 S3 credentials come from `GLEITZEIT_S3_ACCESS_KEY` / `GLEITZEIT_S3_SECRET_KEY`
 or `archive.s3.access_key` / `archive.s3.secret_key` (the environment wins;
@@ -246,7 +285,7 @@ archive:
   interval_seconds: 60
   lease_seconds: 300               # an archiver's lease, renewed every third of it
   max_archive_seconds: 1800        # the longest it may work on one run
-  gc_grace_seconds: 3600           # > max_archive_seconds (refused at startup otherwise)
+  gc_grace_seconds: 3600           # accepted, unused in 0.5.9 (garbage collection deletes nothing)
   retired_id_keys: ~/.gleitzeit/retired-id-keys.json
 ```
 

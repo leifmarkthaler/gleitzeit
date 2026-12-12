@@ -149,7 +149,10 @@ Where finished runs go and when. See [features/archive.md](features/archive.md).
 | `s3.endpoint`, `s3.bucket`, `s3.region`, `s3.access_key`, `s3.secret_key` | | the s3 backend (credentials better as environment variables) |
 | `keep_in_redis_days.completed` | 7 | completed runs (also with skips or failures) stay in Redis this long |
 | `keep_in_redis_days.failed` | 30 | failed and cancelled runs |
-| `keep_in_archive_days` | 0 | 0 = keep forever |
+| `keep_in_archive_days` | 0 | 0 = keep forever. N: runs archived longer ago are **retired** - hidden and refused, their content **stays** (not erasure; before 0.5.9 it deleted them) - see [archive](features/archive.md#retention-retirement-not-erasure) |
+| `lease_seconds`, `max_archive_seconds` | 300, 1800 | an archiver's lease, and its hard deadline per run (the commit is refused after it) |
+| `gc_grace_seconds` | 3600 | accepted, unused in 0.5.9 (garbage collection deletes nothing) |
+| `retired_id_keys` | `~/.gleitzeit/retired-id-keys.json` | keys of the retired-run-id markers - every API process needs the same file |
 | `keep_stream_entries_days` | 1 | processed work-stream entries |
 | `interval_seconds` | 60 | how often the archive worker runs |
 

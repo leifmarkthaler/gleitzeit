@@ -6,11 +6,22 @@ A reliability and hardening release: a new archive protocol, run-scoped writes
 that respect it, identifiers checked to their end, and the fixes of an
 adversarial audit of 0.5.8 and of an independent review.
 
+> **Retention is not erasure - the meaning of `archive.keep_in_archive_days`
+> changed.** Before 0.5.9 it **deleted** runs archived longer ago (their
+> pointer, manifest and then unreferenced blobs and objects). From 0.5.9 it
+> **retires** them: hidden from lists, refused by the API, replay and id
+> reuse - **their content stays in the archive**. Nothing is deleted from the
+> archive in 0.5.9: garbage collection only reports (`gc/report.json`), and
+> the archive grows with every run - see its size with `gleitzeit doctor`.
+> To erase content, remove the archive's storage. `gleitzeit serve` and
+> `gleitzeit doctor` warn when `keep_in_archive_days` is set.
+
 **The archival protocol changed** (docs/features/archive.md):
 
 - **A run leaves Redis through one fenced, atomic decision.** An archiver
-  takes a lease with a fencing token (renewed while it works, never past
-  `archive.max_archive_seconds`), stores the run's manifest under its own
+  takes a lease with a fencing token (renewed while it works, never past a
+  **hard deadline** `archive.max_archive_seconds` after acquisition, taken
+  from Redis' clock - the commit is refused at or past it), stores the run's manifest under its own
   digest (`manifests/sha256/<hex>.json` - written once, never changed),
   commits in one Lua script (still the holder, the fence current, the run
   finished with the generation it checked, no resume requested), then creates
@@ -37,20 +48,46 @@ adversarial audit of 0.5.8 and of an independent review.
   marker** - a keyed digest (HMAC) of the id, pseudonymised, not anonymous -
   before the run goes. Keys: `archive.retired_id_keys`; `gleitzeit retired
   rotate-key` / `remove --reason` (recorded).
-- **Garbage collection** keeps manifests Redis committed and the archive has
-  not published yet - however long that takes; reads its roots again before
-  deleting a manifest; sweeps nothing without Redis; `gc_grace_seconds` must
-  exceed `max_archive_seconds` (refused at startup otherwise).
+- **Before a run leaves Redis, its archive is verified complete**: every
+  blob (re-hashed), history object, seal and file its manifest names. Missing
+  content is restored only from Redis and only when it is exactly the
+  committed content; a differing seal is never overwritten; the committed
+  manifest never changes. Otherwise the run stays in Redis, an error is
+  logged, its state records `archive_problem`, and `gleitzeit doctor` lists it.
+- **No archive content is deleted.** Garbage collection reports unreferenced
+  manifests, blobs and objects (`gc/report.json`) and deletes nothing; a test
+  fails when code deleting archive content appears outside the allowed
+  places. (A release candidate's sweep could delete a just-published
+  manifest, or a blob a new manifest names - found by the auditors, tests
+  adopted.) `gc_grace_seconds` is accepted and unused.
+- **Retired runs**: hidden from lists; their records, replay and id reuse
+  refused; content kept; the retired marker decides even when the pointer
+  survived (an interrupted retention is completed); without the retired-id
+  keys access fails closed (503). Administrators inspect one with
+  `gleitzeit retired show <id> [--manifest]`.
+- **`gleitzeit doctor`** (read only): retention, the storage's state, the
+  archive's size, runs held back by an incomplete archive, the last GC report,
+  Redis memory.
+- **Multi-write scripts recover from a failure part way** (Redis does not roll
+  back a Lua script): failures are injected after every write of every
+  multi-write script in the tests (test-only; refused on a Redis not
+  designated for tests). Signal delivery and timeouts, once-only signals,
+  attempt starts, resume requests, map guards, seals, pause and resume and the
+  reconciliation's status changes were reordered or repaired so that the
+  repeated operation completes them. Not repaired: the DependencyWorker's
+  counters (completion, failure, cancel, map expansion) - they check their
+  keys' types first; see docs/guarantees.md.
 - **Storage must support create-only writes** (`If-None-Match: *` on S3),
-  checked once against the store: RustFS 1.0.6 does; **Garage v1.1.0 and
-  v2.1.0 overwrite and are refused** - archiving does not run on them (runs
-  stay in Redis, an error is logged). AWS S3 and MinIO were not tested here;
-  the check decides.
+  checked against the store at startup. Verified: filesystem, RustFS 1.0.6.
+  **Unsupported: Garage v1.1.0 and v2.1.0** - they overwrite; archiving is
+  refused (runs stay in Redis - plan Redis memory), warned about at startup
+  and in `gleitzeit doctor`. Unverified: AWS S3, MinIO - the check decides.
 - **Compatibility:** archives written by earlier versions (`runs/<id>.json`)
   are read and verified unchanged and are never rewritten; their run ids are
   taken. Tests use archives made by the released 0.5.6 (seal schema 1) and
   0.5.8 (schema 2). New settings: `archive.lease_seconds` (300),
-  `max_archive_seconds` (1800), `gc_grace_seconds` (3600), `retired_id_keys`.
+  `max_archive_seconds` (1800), `retired_id_keys`; `gc_grace_seconds` is
+  accepted and unused. Changed meaning: `keep_in_archive_days` (above).
 - **Not covered:** Redis failover with asynchronous replication - the fencing
   assumes one primary (docs/guarantees.md).
 
@@ -69,7 +106,9 @@ adversarial audit of 0.5.8 and of an independent review.
   `GLEITZEIT_API_URL` - no default to `localhost:8000`. Fifteen test files
   named `localhost:6379` or `:8000` themselves; one wrote worker entries into
   that Redis's database 0. `scripts/test_stack.sh` runs the suite in Docker
-  (serve and tests in one container, Redis and RustFS beside it).
+  (serve and tests in one container, Redis and RustFS beside it). A test keeps
+  the host's default addresses out of src/ and tests/ except where an
+  allow-list says why.
 - Documented: `THREAT_MODEL.md`; what deleted-seal detection covers and what
   not; failover, trust boundary, earlier digests, signal semantics, retired-id
   privacy (docs/guarantees.md).

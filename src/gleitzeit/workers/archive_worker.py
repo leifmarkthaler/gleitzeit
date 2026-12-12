@@ -10,7 +10,8 @@ Every `archive.interval_seconds`:
   only up to the oldest entry any consumer group still needs (pending or not
   yet delivered), so no message is lost;
 - once a day, archived runs older than `archive.keep_in_archive_days` are
-  dropped (0 = keep forever) and unreferenced blobs swept.
+  retired (0 = never) - hidden and refused, their content kept - and
+  unreferenced content is reported (gc/report.json); nothing is deleted.
 
 Continuously (within seconds of a commit): each run-graph commit is backed up
 from the outbox to the archive store - its objects and the run's ref

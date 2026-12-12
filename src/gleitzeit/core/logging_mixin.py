@@ -311,47 +311,10 @@ class LoggingMixin:
         message: str,
         context: Dict[str, Any]
     ) -> None:
-        """
-        Internal method to log via LogCollector or fallback to standard logging.
+        """Log through standard logging. (It called get_log_collector(), which
+        exists nowhere - a NameError on every call; there is no LogCollector.)"""
+        self._fallback_log(level, message, context)
 
-        Args:
-            level: Log severity level
-            message: Log message
-            context: Additional context
-        """
-        # Try to use LogCollector
-        log_collector = get_log_collector()
-        
-        if log_collector:
-            # Extract IDs from context if present
-            task_id = context.pop('task_id', None)
-            workflow_id = context.pop('workflow_id', None)
-            provider_id = context.pop('provider_id', None)
-            
-            # Add component info to metadata
-            metadata = {
-                "component": self._component_name,
-                **context
-            }
-            
-            try:
-                await log_collector.log(
-                    level=level,
-                    message=message,
-                    source=self._log_source,
-                    task_id=task_id,
-                    workflow_id=workflow_id,
-                    provider_id=provider_id,
-                    metadata=metadata
-                )
-            except Exception as e:
-                # Fallback to standard logging if LogCollector fails
-                logger.error(f"Failed to log via LogCollector: {e}")
-                self._fallback_log(level, message, context)
-        else:
-            # No LogCollector available, use standard logging
-            self._fallback_log(level, message, context)
-    
     def _fallback_log(
         self,
         level: LogLevel,

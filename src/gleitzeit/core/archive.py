@@ -17,9 +17,10 @@ ArchiveWorker writes a run to the archive and then removes it from Redis:
     tasks/<task id>                  the run a task belongs to (lookups by task id)
 
 Nothing in Redis points into the archive by key - readers fall back to it when a
-run or blob is not in Redis (API, blob loading, replay). Archived runs are kept
-for `archive.keep_in_archive_days` (0 = forever); blobs no manifest references
-any more are then removed (mark and sweep, like git gc).
+run or blob is not in Redis (API, blob loading, replay). Archived runs older
+than `archive.keep_in_archive_days` (0 = never) are retired - hidden and
+refused, their content kept. Nothing is deleted from the archive in 0.5.9:
+garbage collection reports unreferenced content (gc/report.json).
 
 Backends: a directory (default, no setup) or any S3-compatible store (RustFS,
 MinIO, AWS S3, ...) that supports create-only writes (If-None-Match) - checked
