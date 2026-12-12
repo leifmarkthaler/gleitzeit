@@ -790,6 +790,46 @@ def report(workflow_id, as_json, api_url):
     click.echo(_json.dumps(result, indent=2, ensure_ascii=False) if as_json else result)
 
 
+@cli.command('check-ids')
+@click.option('--format', 'fmt', type=click.Choice(['text', 'json']), default='text', show_default=True)
+@click.pass_context
+def check_ids(ctx, fmt):
+    """Report run ids and stored definitions that 0.5.9's stricter identifier
+    rules refuse - live runs (Redis) and archived ones. Read only: nothing is
+    renamed or rewritten. A live run listed as "refused by the archive"
+    cannot be archived and stays in Redis until you decide about it.
+
+    \b
+      gleitzeit check-ids
+      gleitzeit check-ids --format json
+    """
+    import json as _json
+    import redis.asyncio as aioredis
+    from ..core.archive import get_archive
+    from ..core.identifier_scan import scan
+
+    async def go():
+        redis = aioredis.from_url(ctx.obj['redis_url'])
+        try:
+            return await scan(redis, get_archive())
+        finally:
+            await redis.aclose()
+    report = asyncio.run(go())
+    if fmt == 'json':
+        click.echo(_json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        for where in ("live", "archived"):
+            for entry in report[where]:
+                click.echo(f"{where}: {entry['run']!r}")
+                for problem in entry["problems"]:
+                    click.echo(f"    {problem}")
+        n = len(report["live"]) + len(report["archived"])
+        click.echo(f"{report['checked']['live']} live and {report['checked']['archived']} archived run(s) checked - "
+                   + (f"{n} with identifiers the 0.5.9 rules refuse (nothing changed)" if n else "all pass"))
+    if report["live"] or report["archived"]:
+        raise SystemExit(1)
+
+
 @cli.command('token')
 @click.option('--create', is_flag=True, help='Create the token file if no token is configured yet')
 def token(create: bool):

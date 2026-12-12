@@ -53,8 +53,11 @@ All signal tasks are `type: signal` with a `method`:
 | `signal/broadcast` | `signal_name`, `payload` | sends a signal to every run waiting for it right now |
 
 `payload` is a JSON object; `signal_names` a non-empty list without
-duplicates. Use names of letters, digits and `. _ : -` - the API accepts only
-those.
+duplicates. A signal name is 1-200 letters, digits and `. _ : -` - one rule
+for the API and every signal task (since 0.5.9 a task with another name is
+refused when the workflow is submitted; a name taken from a reference,
+`${...}`, is checked when it is resolved). `gleitzeit check-ids` lists stored
+definitions with names the rule refuses.
 
 Results of the wait tasks:
 

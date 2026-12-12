@@ -18,6 +18,29 @@ DEFAULT_REGISTRY_TTL = 3600
 SENT_TTL = 7 * 24 * 3600          # how long a task's "sent" mark is kept (a re-run comes within minutes)
 NAME = re.compile(r"^[A-Za-z0-9_.:\-]{1,200}$")
 
+
+def valid_name(name) -> bool:
+    """A signal name - one rule for the API, `signal/send` and `signal/wait*`
+    tasks (identifier review G3, G7). fullmatch: `$` also matches before a
+    final newline."""
+    return isinstance(name, str) and NAME.fullmatch(name) is not None
+
+
+def name_problems(method: str, params) -> list:
+    """Problems with a signal task's names, at validation. A name taken from a
+    reference (`${...}`) is checked when it is resolved (the handler)."""
+    if not isinstance(params, dict):
+        return []
+    if method in ("signal/wait", "signal/send", "signal/broadcast"):
+        names = [params.get("signal_name")]
+    elif method in ("signal/wait_any", "signal/wait_all"):
+        names = params.get("signal_names") if isinstance(params.get("signal_names"), list) else []
+    else:
+        return []
+    return [f"signal name {n!r}: letters, digits, . _ : - (1-200)" for n in names
+            if n is not None                                  # missing: a required parameter
+            and not (isinstance(n, str) and "${" in n) and not valid_name(n)]
+
 # Once per key: the mark and the stream entry together (both in the target
 # run's hash slot). A signal/send task that ran again - its worker died after
 # sending and before the task's status was written - finds the mark and sends

@@ -924,6 +924,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                 if problem:
                     errors.append(f"Task {names.get(task_id, task_id)}: {problem}")
                 errors += [f"Task {names.get(task_id, task_id)}: {p}" for p in json_answer.problems(method, params)]
+                from ..core import signals as _signals
+                errors += [f"Task {names.get(task_id, task_id)}: {p}" for p in _signals.name_problems(method, params)]
                 from ..core import files as run_files
                 for param in run_files.READ_PARAMS:
                     errors += [f"Task {names.get(task_id, task_id)}: {p}"

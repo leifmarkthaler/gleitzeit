@@ -174,6 +174,8 @@ class DuplicateWorkflowId(Exception):
     """A run with this workflow id exists already (live or archived)."""
 
 
+# Checked with fullmatch: `$` also matches before a final newline, so `.match()`
+# took "nightly\n" (independent identifier review G1-G3; tests/test_identifier_guard.py)
 LABEL = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
 # a run id you choose: it becomes part of Redis keys and archive paths -
 # `../runs/<other>` reached another run's archive entry, `{` / `:` broke the key
@@ -184,7 +186,7 @@ RUN_ID = __import__("re").compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 def _labels(labels: Optional[List[str]]) -> List[str]:
     """Checked labels: at most 10, each 1-40 letters, digits, `_ . -`."""
     labels = list(dict.fromkeys(labels or []))
-    bad = [l for l in labels if not isinstance(l, str) or not LABEL.match(l)]
+    bad = [l for l in labels if not isinstance(l, str) or not LABEL.fullmatch(l)]
     if bad or len(labels) > 10:
         raise HTTPException(status_code=400, detail="labels: at most 10, each 1-40 letters, digits, "
                                                     f"'_', '.', '-' (not: {', '.join(map(str, bad)) or 'more than 10'})")
@@ -257,7 +259,7 @@ async def submit_workflow(
     3. Processed by DependencyWorker to create tasks
     4. Tasks executed by TaskExecutionWorker
     """
-    if request.workflow_id is not None and not RUN_ID.match(request.workflow_id):
+    if request.workflow_id is not None and not RUN_ID.fullmatch(request.workflow_id):
         raise HTTPException(status_code=422, detail="workflow_id: 1-128 letters, digits, `_ . -`, "
                                                     "starting with a letter or digit (or omit it)")
     workflow_id = request.workflow_id or str(uuid.uuid4())
@@ -918,7 +920,7 @@ async def send_signal(
     task waits for it yet, it is kept until one does."""
     from ...core import signals
     request = request or SignalRequest()
-    if not signals.NAME.match(name):
+    if not signals.valid_name(name):
         raise HTTPException(status_code=422, detail="Signal names: letters, digits, . _ : - (up to 200)")
     status = await get_workflow_status(redis, workflow_id)
     if not status:

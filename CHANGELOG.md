@@ -5,6 +5,16 @@
 From an adversarial audit of 0.5.8 (failure cases taken from another
 orchestration ecosystem's issue history).
 
+- **Security: identifiers are checked to their end.** Run ids, labels, signal
+  names and task methods were checked with a pattern ending in `$` applied with
+  `match()`, which accepts a final newline (`"patient-4711\n"` became a run id);
+  they use `fullmatch()` now, and a test parses the source to keep it so. A
+  protocol's version takes ASCII digits only (`\d` took `llm/v١`); the archive
+  refuses run ids with control characters; signal tasks (`signal/wait*`,
+  `signal/send`, `signal/broadcast`) take only the signal names the API takes.
+  `gleitzeit check-ids` reports existing runs and definitions the stricter rules
+  refuse - read only, nothing renamed (independent identifier review G1-G7).
+
 - **Security: a file named after the run kept the run id in a crate.** In a
   `redacted` RO-Crate the member name and `hasPart` of a task file such as
   `<run id>_scan.txt` carried the id in the clear; they use its pseudonym now,

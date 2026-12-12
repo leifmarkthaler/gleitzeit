@@ -80,7 +80,7 @@ class Task(BaseModel):
     description: Optional[str] = Field(None, max_length=1000)
     
     # Protocol specification
-    protocol: Optional[str] = Field(None, pattern=r"^[a-z][a-z0-9_-]*(/[a-z0-9_-]+|/v\d+)?$",
+    protocol: Optional[str] = Field(None, pattern=r"^[a-z][a-z0-9_-]*(/[a-z0-9_-]+|/v[0-9]+)?$",   # [0-9]: \d took any script's digits (G5)
                          description="Protocol identifier (e.g., 'llm/v1', 'mcp/v1', 'python/v1') - optional, will be extracted from method if not provided")
     method: str = Field(..., description="JSON-RPC method name")
     params: Dict[str, Any] = Field(default_factory=dict,
@@ -148,7 +148,7 @@ class Task(BaseModel):
         
         # Check for valid characters: letters, numbers, dots, underscores, slashes, colons, hyphens
         import re
-        if not re.match(r'^[a-zA-Z][a-zA-Z0-9_./:/-]*$', v):
+        if not re.fullmatch(r'^[a-zA-Z][a-zA-Z0-9_./:/-]*$', v):     # match() took a final newline (G4)
             raise TaskValidationError(
                 "task",
                 [f"Method name '{v}' contains invalid characters. Allowed: letters, numbers, dots, underscores, slashes, colons, hyphens"]

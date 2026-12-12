@@ -316,6 +316,20 @@ command: one `serve` - or one container running it - starts all workers.)
 
 ## Other
 
+### check-ids
+
+```bash
+gleitzeit check-ids                 # live and archived runs against 0.5.9's identifier rules
+gleitzeit check-ids --format json
+```
+
+Reports run ids and stored definitions that the stricter rules of 0.5.9 refuse:
+a run id with a final newline or a control character (accepted before), a
+signal task whose signal name the API would refuse. **Read only** - nothing
+is renamed or rewritten (sealed evidence names runs as they are). A live run
+listed as "refused by the archive" cannot be archived and stays in Redis until
+an administrator decides. Exit code 1 when something is listed.
+
 ### report
 
 `gleitzeit report <run id>` - the run's report as Markdown (result, outcome,

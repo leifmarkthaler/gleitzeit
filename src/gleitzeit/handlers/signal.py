@@ -14,6 +14,7 @@ from .base import BaseHandler
 from .registry import HandlerRegistry
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.errors import GleitzeitError, ErrorCode
+from ..core import signals
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,12 @@ class SignalHandler(BaseHandler):
                     code=ErrorCode.TASK_PARAMETER_ERROR,
                     data={'task_id': task.id, 'signal_name': signal_name}
                 )
+            if not signals.valid_name(signal_name):            # the API's rule (identifier review G7)
+                raise GleitzeitError(
+                    f"Signal name {signal_name!r}: letters, digits, . _ : - (1-200)",
+                    code=ErrorCode.TASK_PARAMETER_ERROR,
+                    data={'task_id': task.id, 'signal_name': signal_name}
+                )
 
             # Validate timeout if present
             timeout = task.params.get('timeout')
@@ -132,6 +139,12 @@ class SignalHandler(BaseHandler):
                         code=ErrorCode.TASK_PARAMETER_ERROR,
                         data={'task_id': task.id, 'index': idx, 'value': name}
                     )
+                if not signals.valid_name(name):
+                    raise GleitzeitError(
+                        f"Signal name {name!r} at index {idx}: letters, digits, . _ : - (1-200)",
+                        code=ErrorCode.TASK_PARAMETER_ERROR,
+                        data={'task_id': task.id, 'index': idx, 'value': name}
+                    )
 
             # Check for duplicates
             unique_names = set(signal_names)
@@ -170,6 +183,12 @@ class SignalHandler(BaseHandler):
             if not isinstance(signal_name, str):
                 raise GleitzeitError(
                     f"Signal name must be a string, got {type(signal_name).__name__}",
+                    code=ErrorCode.TASK_PARAMETER_ERROR,
+                    data={'task_id': task.id, 'signal_name': signal_name}
+                )
+            if not signals.valid_name(signal_name):            # the API's rule (identifier review G7)
+                raise GleitzeitError(
+                    f"Signal name {signal_name!r}: letters, digits, . _ : - (1-200)",
                     code=ErrorCode.TASK_PARAMETER_ERROR,
                     data={'task_id': task.id, 'signal_name': signal_name}
                 )
@@ -212,6 +231,12 @@ class SignalHandler(BaseHandler):
             if not isinstance(signal_name, str):
                 raise GleitzeitError(
                     f"Signal name must be a string, got {type(signal_name).__name__}",
+                    code=ErrorCode.TASK_PARAMETER_ERROR,
+                    data={'task_id': task.id, 'signal_name': signal_name}
+                )
+            if not signals.valid_name(signal_name):            # the API's rule (identifier review G7)
+                raise GleitzeitError(
+                    f"Signal name {signal_name!r}: letters, digits, . _ : - (1-200)",
                     code=ErrorCode.TASK_PARAMETER_ERROR,
                     data={'task_id': task.id, 'signal_name': signal_name}
                 )

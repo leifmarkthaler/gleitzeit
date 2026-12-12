@@ -214,8 +214,10 @@ def _id(workflow_id: str) -> str:
     """A run id as part of an object key: one path segment, nothing that walks -
     the store only checked that a path stays inside the archive, so
     `../runs/<victim>` replaced another run's entry (adversarial audit A02)."""
+    # nor control characters (U+0000-U+001F, U+007F): defence in depth behind the
+    # submission check, for ids that arrive another way (identifier review G6)
     if not workflow_id or "/" in workflow_id or "\\" in workflow_id or workflow_id in (".", "..") \
-            or ".." in workflow_id.split("/"):
+            or ".." in workflow_id.split("/") or any(ord(c) < 0x20 or ord(c) == 0x7F for c in workflow_id):
         raise ValueError(f"invalid run id for the archive: {workflow_id!r}")
     return workflow_id
 
