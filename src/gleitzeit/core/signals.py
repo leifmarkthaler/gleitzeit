@@ -52,9 +52,23 @@ def name_problems(method: str, params) -> list:
 # then the entry's fields.
 _DELIVER_ONCE = RUN_CLOSED + """
 if run_closed(KEYS[3]) then return 'closed' end
-if ARGV[1] ~= '0' and redis.call('EXISTS', KEYS[1]) == 1 then return false end
-local id = redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2))
-if ARGV[1] ~= '0' then redis.call('SET', KEYS[1], id, 'EX', tonumber(ARGV[1])) end
+if ARGV[1] == '0' then return redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2)) end
+if redis.call('EXISTS', KEYS[1]) == 1 then return false end
+-- no mark: the entry may be in the mailbox already - a send whose script failed
+-- after the entry and before the mark (Lua does not roll back; C4): found by its
+-- key, marked, not sent twice
+local recent = redis.call('XREVRANGE', KEYS[2], '+', '-', 'COUNT', 1000)
+for _, entry in ipairs(recent) do
+  local f = entry[2]
+  for i = 1, #f, 2 do
+    if f[i] == 'once' and f[i + 1] == KEYS[1] then
+      redis.call('SET', KEYS[1], entry[1], 'EX', tonumber(ARGV[1]))
+      return false
+    end
+  end
+end
+local id = redis.call('XADD', KEYS[2], '*', 'once', KEYS[1], unpack(ARGV, 2))
+redis.call('SET', KEYS[1], id, 'EX', tonumber(ARGV[1]))
 return id
 """
 

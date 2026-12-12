@@ -16,7 +16,7 @@ from datetime import datetime
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core import run_guard
-from ..core.run_guard import RUN_CLOSED
+from ..core.run_guard import RUN_CLOSED, TYPED
 from ..core import handler_defaults
 from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
@@ -43,10 +43,15 @@ _BOOT = __import__("uuid").uuid4().hex
 # A once-guard and who holds it while the work runs (dependency_worker._once).
 # KEYS: the guard set, its holders hash. ARGV: member, holder. 1: taken.
 # KEYS[3]: the run's state - a run gone or archived: not taken (nothing written).
-_GUARD_TAKE = RUN_CLOSED + """
+_GUARD_TAKE = RUN_CLOSED + TYPED + """
 if run_closed(KEYS[3]) then return 0 end
-if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+local bad = typed(KEYS[1], 'set', KEYS[2], 'hash') if bad then return bad end
+if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 1 then return 0 end
+-- the holder first, the guard last: a failure between leaves no guard - the
+-- message delivered again takes it (the guard without a holder read as "done":
+-- the map was never expanded; C4)
 redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
+redis.call('SADD', KEYS[1], ARGV[1])
 return 1
 """
 # Take a guard over from a holder known to be dead - only if it still holds it.
@@ -71,8 +76,9 @@ return 1
 # pending_tasks, then the ready message's field/value pairs (none: claim only).
 # 1: claimed (and sent); 0: another caller claimed it first; 2: the run is
 # paused (core/pause.py) - not claimed, it stays pending until the resume.
-_CLAIM_AND_SEND = RUN_CLOSED + """
+_CLAIM_AND_SEND = RUN_CLOSED + TYPED + """
 if run_closed(KEYS[2]) then return 0 end        -- gone or archived: nothing claimed or sent
+local bad = typed(KEYS[1], 'set', KEYS[3], 'stream') if bad then return bad end
 if redis.call('HEXISTS', KEYS[2], 'paused_at') == 1 then return 2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 if ARGV[2] ~= '' then redis.call('HINCRBY', KEYS[2], ARGV[2], 1) end
@@ -86,8 +92,9 @@ return 1
 # ARGV: task id, its dispatch counter, n, n task field/value pairs, then the
 # completion message's pairs. 1: done; 0: another caller claimed it first;
 # 2: the run is paused - nothing done.
-_CLAIM_AND_REUSE = RUN_CLOSED + """
+_CLAIM_AND_REUSE = RUN_CLOSED + TYPED + """
 if run_closed(KEYS[2]) then return 0 end
+local bad = typed(KEYS[1], 'set', KEYS[3], 'hash', KEYS[4], 'stream') if bad then return bad end
 if redis.call('HEXISTS', KEYS[2], 'paused_at') == 1 then return 2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], ARGV[2], 1)
@@ -104,8 +111,9 @@ return 1
 # with counting: checked before in its own round trip, a cancel counted in
 # between left the task in both sets - counted twice, the run finished while a
 # task still ran (audit 0.5.6, C2). KEYS[3]: tasks:cancelled.
-_COUNT_COMPLETION = RUN_CLOSED + """
+_COUNT_COMPLETION = RUN_CLOSED + TYPED + """
 if run_closed(KEYS[2]) then return -1 end
+local bad = typed(KEYS[1], 'set', KEYS[3], 'set') if bad then return bad end
 if redis.call('SISMEMBER', KEYS[3], ARGV[1]) == 1 then return -2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], 'completed_tasks', 1)
@@ -128,8 +136,10 @@ return 1
 # The check against the outcome sets used to be its own round trip (a completion
 # counted in between: both), and "processed" was marked before the counters
 # (a crash in between: never counted, the run hung).
-_CANCEL = RUN_CLOSED + """
+_CANCEL = RUN_CLOSED + TYPED + """
 if run_closed(KEYS[3]) then return 'closed' end  -- the run is gone or archived: nothing written
+local bad = typed(KEYS[1], 'set', KEYS[2], 'hash', KEYS[4], 'set', KEYS[5], 'set') if bad then return bad end
+for i = 6, #KEYS do bad = typed(KEYS[i], 'set') if bad then return bad end end
 local task = ARGV[1]
 for i = 7, #ARGV do
     if redis.call('SISMEMBER', KEYS[i - 1], task) == 1 then
@@ -165,8 +175,10 @@ return 'counted'
 # what follows is done again); 1: counted. "Counted" used to be marked before
 # the counters and the run's failure: a crash in between - the redelivery was
 # skipped as a duplicate, the run hung until the stall rule failed it.
-_COUNT_FAILURE = RUN_CLOSED + """
+_COUNT_FAILURE = RUN_CLOSED + TYPED + """
 if run_closed(KEYS[3]) then return -5 end        -- the run is gone or archived: nothing written
+local bad = typed(KEYS[1], 'set', KEYS[2], 'set', KEYS[4], 'set', KEYS[5], 'hash', KEYS[6], 'set')
+if bad then return bad end
 local task = ARGV[1]
 if redis.call('SISMEMBER', KEYS[6], task) == 1 then
     redis.call('SREM', KEYS[4], task)
@@ -193,8 +205,9 @@ return 1
 # counters left them wrong for good). KEYS: tasks:<outcome>, the task's state,
 # the run's state. ARGV: task id, outcome, reason ("" - its status is recorded
 # already), run id, the counter it leaves. 1: recorded; 0: it was already.
-_RESOLVE = RUN_CLOSED + """
+_RESOLVE = RUN_CLOSED + TYPED + """
 if run_closed(KEYS[3]) then return 0 end
+local bad = typed(KEYS[1], 'set', KEYS[2], 'hash') if bad then return bad end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 if ARGV[3] ~= '' then
     redis.call('HSET', KEYS[2], 'status', ARGV[2], ARGV[2] .. '_reason', ARGV[3], 'workflow_id', ARGV[4])
@@ -1216,9 +1229,19 @@ class DependencyWorker(BaseWorker):
         key = default_sharding.get_workflow_key(guard, workflow_id).encode()
         holders = default_sharding.get_workflow_key(f"{guard}:holders", workflow_id).encode()
         holder = f"{self.config.worker_id}|{_BOOT}".encode()
-        if not await self.redis.eval(_GUARD_TAKE, 3, key, holders,
-                                     default_sharding.get_workflow_key("state", workflow_id).encode(),
-                                     member.encode(), holder):
+        try:
+            taken = await self.redis.eval(_GUARD_TAKE, 3, key, holders,
+                                          default_sharding.get_workflow_key("state", workflow_id).encode(),
+                                          member.encode(), holder)
+        except Exception:
+            # the script failed part way (C4): give back what it may have taken -
+            # held by this worker with no work running, the guard read as "another
+            # worker is at it" and the map was never expanded
+            if await self.redis.hget(holders, member.encode()) == holder:
+                await self.redis.srem(key, member.encode())
+                await self.redis.hdel(holders, member.encode())
+            raise
+        if not taken:
             # done - or held: by a live worker (it is at it), or by one that died
             # at it (a crash is no exception: the guard stayed, and the map waited
             # forever for instances "another worker is committing") - take that over

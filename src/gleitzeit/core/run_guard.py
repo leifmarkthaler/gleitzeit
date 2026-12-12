@@ -43,6 +43,23 @@ local function run_closed(state)
 end
 """
 
+# Key types checked before a script's first write (C2, C4): a wrongly typed key
+# is the one realistic way a script fails after it has written (Redis checks
+# memory only before a script's first write) - refused before anything changes.
+# typed(KEYS[1], 'set', KEYS[2], 'hash', ...) - each key of that type or absent.
+TYPED = """
+local function typed(...)
+  local spec = {...}
+  for i = 1, #spec, 2 do
+    local t = redis.call('TYPE', spec[i])['ok']
+    if t ~= 'none' and t ~= spec[i + 1] then
+      return redis.error_reply('WRONGTYPE ' .. spec[i] .. ' is a ' .. t .. ', expected ' .. spec[i + 1])
+    end
+  end
+  return false
+end
+"""
+
 LATE_WRITES = b"{shard:0}:runs:late_writes"      # refused writes, by kind (metrics; not run-scoped)
 
 _WRITE = RUN_CLOSED + """

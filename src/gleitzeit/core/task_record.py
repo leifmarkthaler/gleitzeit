@@ -53,8 +53,10 @@ CURRENT_EXECUTION: contextvars.ContextVar[Optional[str]] = contextvars.ContextVa
 _START_ATTEMPT = RUN_CLOSED + """
 if run_closed(KEYS[3]) then return -1 end
 local entries = redis.call('LRANGE', KEYS[1], 0, -1)
+local existing = nil
 for i, raw in ipairs(entries) do
     local e = cjson.decode(raw)
+    if e.execution_id == ARGV[2] then existing = e.attempt end
     if e.status == 'running' and e.execution_id ~= ARGV[2] then
         e.status = 'interrupted'
         e.finished_at = ARGV[3]
@@ -62,10 +64,18 @@ for i, raw in ipairs(entries) do
         redis.call('LSET', KEYS[1], i - 1, cjson.encode(e))
     end
 end
-local attempt = redis.call('HINCRBY', KEYS[2], 'attempts', 1)
-local entry = cjson.decode(ARGV[1])
-entry.attempt = attempt
-redis.call('RPUSH', KEYS[1], cjson.encode(entry))
+-- the entry first, the counter set from it: a start repeated after a failure
+-- part way finds its entry - no second entry, no skipped number (C4)
+local attempt = existing
+if not attempt then
+    attempt = (tonumber(redis.call('HGET', KEYS[2], 'attempts')) or 0) + 1
+    local entry = cjson.decode(ARGV[1])
+    entry.attempt = attempt
+    redis.call('RPUSH', KEYS[1], cjson.encode(entry))
+end
+if (tonumber(redis.call('HGET', KEYS[2], 'attempts')) or 0) < attempt then
+    redis.call('HSET', KEYS[2], 'attempts', attempt)
+end
 return attempt
 """
 

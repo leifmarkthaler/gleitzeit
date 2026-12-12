@@ -126,9 +126,21 @@ if redis.call('HEXISTS', KEYS[1], 'archived_fence') == 1 then return 'archived' 
 if redis.call('EXISTS', KEYS[2]) == 1 then return 'archiving' end
 local status = redis.call('HGET', KEYS[1], 'status')
 if status ~= 'failed' then return 'status:' .. tostring(status) end
-if redis.call('HEXISTS', KEYS[1], 'resume_requested') == 1 then return 'pending' end
-redis.call('HSET', KEYS[1], 'resume_requested', ARGV[1])
+local pending = redis.call('HGET', KEYS[1], 'resume_requested')
+if pending then
+  -- on its way only if its message is in the stream: a request whose script
+  -- failed after marking it and before adding the message (Lua does not roll
+  -- back) would otherwise refuse every resume and hold archiving off for good
+  local recent = redis.call('XREVRANGE', KEYS[3], '+', '-', 'COUNT', 5000)
+  for _, entry in ipairs(recent) do
+    local f = entry[2]
+    for i = 1, #f, 2 do if f[i] == 'request' and f[i + 1] == pending then return 'pending' end end
+  end
+end
+-- the new finish generation first: from here on no archiver that checked the
+-- old one commits, whatever else of this script happens
 redis.call('HINCRBY', KEYS[1], 'finish_generation', 1)
+redis.call('HSET', KEYS[1], 'resume_requested', ARGV[1])
 redis.call('XADD', KEYS[3], '*', 'workflow_id', ARGV[4], 'task_ids', ARGV[2], 'timestamp', ARGV[3],
            'request', ARGV[1])
 return 'ok'

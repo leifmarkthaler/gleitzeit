@@ -30,7 +30,8 @@ from ..core.signals import SIGNALS_ANNOUNCED  # noqa: E402  (one name for the an
 # signal out of the mailbox: a worker dying between them left a task waiting
 # that no signal reaches any more (unregistered, not completed), or completed
 # without the run hearing of it.
-# KEYS[1] mailbox, KEYS[2] the run's state, KEYS[3] task:completed; then per
+# KEYS[1] mailbox, KEYS[2] the run's state, KEYS[3] task:completed, KEYS[4] the
+# messages being delivered (a set); then per
 # waiter: its task hash, its signal metadata, the waiters sets to leave.
 # ARGV[1] the mailbox message, ARGV[2] now, ARGV[3] the run; then per waiter: task id, kind
 # (complete | partial), result or received-so-far (JSON), number of waiters sets.
@@ -39,25 +40,36 @@ from ..core.signals import SIGNALS_ANNOUNCED  # noqa: E402  (one name for the an
 _DELIVER = RUN_CLOSED + """
 if run_closed(KEYS[2]) then return 0 end          -- the run is gone or archived: nothing written
 local run = redis.call('HGET', KEYS[2], 'status')
-local k, a = 4, 4
+-- first: this message is being delivered (KEYS[4]) - a pass after a failure
+-- part way finishes it instead of keeping it as a signal for later waiters
+redis.call('SADD', KEYS[4], ARGV[1])
+local k, a = 5, 4
 while a <= #ARGV do
   local task, kind, value, n = ARGV[a], ARGV[a + 1], ARGV[a + 2], tonumber(ARGV[a + 3])
   local task_key, meta_key = KEYS[k], KEYS[k + 1]
-  for i = 1, n do redis.call('SREM', KEYS[k + 1 + i], task) end
+  -- the outcome first, then its announcement, the registrations last: a script
+  -- failing part way (Lua does not roll back) is completed by the next pass,
+  -- which still finds the waiter (C4)
   if kind == 'partial' then
     redis.call('HSET', meta_key, 'received', value)
   else
-    redis.call('DEL', meta_key)
     local status = redis.call('HGET', task_key, 'status')
     if status ~= 'completed' and status ~= 'failed' and status ~= 'cancelled' and run ~= 'cancelled' then
-      redis.call('HSET', task_key, 'status', 'completed', 'signal_received_at', ARGV[2], 'result', value)
-      redis.call('XADD', KEYS[3], '*', 'workflow_id', ARGV[3], 'task_id', task, 'result', value,
-                 'timestamp', ARGV[2])
+      redis.call('HSET', task_key, 'status', 'completed', 'signal_received_at', ARGV[2], 'result', value,
+                 'signal_announced', '0')
     end
+    if redis.call('HGET', task_key, 'signal_announced') == '0' then
+      redis.call('XADD', KEYS[3], '*', 'workflow_id', ARGV[3], 'task_id', task,
+                 'result', redis.call('HGET', task_key, 'result'), 'timestamp', ARGV[2])
+      redis.call('HSET', task_key, 'signal_announced', '1')
+    end
+    redis.call('DEL', meta_key)
   end
+  for i = 1, n do redis.call('SREM', KEYS[k + 1 + i], task) end
   k, a = k + 2 + n, a + 4
 end
 redis.call('XDEL', KEYS[1], ARGV[1])
+redis.call('SREM', KEYS[4], ARGV[1])
 return 1
 """
 
@@ -69,16 +81,33 @@ return 1
 _TIME_OUT = RUN_CLOSED + """
 if run_closed(KEYS[3]) then return -2 end         -- the run is gone or archived: nothing written
 if redis.call('EXISTS', KEYS[2]) == 0 then return 0 end
+-- the outcome first, then its announcement, the registrations last (C4: a
+-- failure part way is completed by the next pass, which still finds the metadata)
+local result = 1
+if redis.call('HGET', KEYS[1], 'timeout_announced') ~= '0' then
+  local status = redis.call('HGET', KEYS[1], 'status')
+  if status == 'completed' or status == 'failed' or status == 'cancelled'
+     or redis.call('HGET', KEYS[3], 'status') == 'cancelled' then
+    result = -1
+  else
+    redis.call('HSET', KEYS[1], 'status', 'failed', 'error', 'Signal wait timed out', 'failed_at', ARGV[3],
+               'timeout_announced', '0')
+  end
+end
+if result == 1 then
+  redis.call('XADD', KEYS[4], '*', 'workflow_id', ARGV[2], 'task_id', ARGV[1],
+             'error', 'Signal wait timed out', 'error_type', 'SignalTimeoutError', 'timestamp', ARGV[3])
+  redis.call('HSET', KEYS[1], 'timeout_announced', '1')
+end
 for i = 5, #KEYS do redis.call('SREM', KEYS[i], ARGV[1]) end
 redis.call('DEL', KEYS[2])
-local status = redis.call('HGET', KEYS[1], 'status')
-if status == 'completed' or status == 'failed' or status == 'cancelled'
-   or redis.call('HGET', KEYS[3], 'status') == 'cancelled' then return -1 end
-redis.call('HSET', KEYS[1], 'status', 'failed', 'error', 'Signal wait timed out', 'failed_at', ARGV[3])
-redis.call('XADD', KEYS[4], '*', 'workflow_id', ARGV[2], 'task_id', ARGV[1],
-           'error', 'Signal wait timed out', 'error_type', 'SignalTimeoutError', 'timestamp', ARGV[3])
-return 1
+return result
 """
+
+
+def delivered_key(workflow_id: str) -> str:
+    """Signals whose delivery started and has not finished (_DELIVER)."""
+    return default_sharding.get_workflow_key("signals:delivering", workflow_id)
 
 
 class SignalWorker(BaseWorker):
@@ -250,15 +279,35 @@ class SignalWorker(BaseWorker):
 
     async def _deliver(self, workflow_id: str, signal_name: str, registry_key) -> None:
         waiting_key = default_sharding.get_signal_key("waiters", workflow_id, signal_name)
-        if not await self.redis.scard(waiting_key):
-            return  # nobody waits yet - keep the signal for later
+        stream_key = default_sharding.get_workflow_key("signals", workflow_id).encode()
+        # a delivery that failed part way (its message marked delivered, not yet
+        # out of the mailbox) is finished, whoever waits now (C4)
+        unfinished = await self.redis.smembers(delivered_key(workflow_id))
+        if not unfinished and not await self.redis.scard(waiting_key):
+            # nobody waits yet - keep the signal for later; unless it is no longer
+            # in the mailbox (delivered, and the pass that did it stopped before
+            # removing its announcement)
+            if not any(d.get(b"signal", b"").decode() == signal_name
+                       for _, d in await self.redis.xrange(stream_key, count=1000)):
+                await self.redis.delete(registry_key)
+                await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)
+            return
 
         # Read the mailbox and take the oldest message with this name. Other
         # messages stay untouched (they used to be swallowed by a consumer group).
-        stream_key = default_sharding.get_workflow_key("signals", workflow_id).encode()
         messages = await self.redis.xrange(stream_key, count=1000)
+        gone = unfinished - {mid for mid, _ in messages}
+        if gone:                                   # delivered and out of the mailbox: finished
+            await self.redis.srem(delivered_key(workflow_id), *gone)
+            unfinished -= gone
         match = next(((mid, data) for mid, data in messages
-                      if data.get(b"signal", b"").decode() == signal_name), None)
+                      if data.get(b"signal", b"").decode() == signal_name
+                      and (not unfinished or mid in unfinished)), None)
+        if match is None and unfinished:
+            match = next(((mid, data) for mid, data in messages
+                          if data.get(b"signal", b"").decode() == signal_name), None)
+            if match is not None and not await self.redis.scard(waiting_key):
+                return
         if match is None:
             await self.redis.delete(registry_key)  # announced signal no longer exists
             await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)
@@ -282,7 +331,8 @@ class SignalWorker(BaseWorker):
 
         keys = [default_sharding.get_workflow_key("signals", workflow_id),
                 default_sharding.get_workflow_key("state", workflow_id),
-                default_sharding.get_stream_key("task:completed", workflow_id)]
+                default_sharding.get_stream_key("task:completed", workflow_id),
+                delivered_key(workflow_id)]
         args = [msg_id, now, workflow_id]
         settled = []                              # (task id, completed) - for events and timeouts
         for raw_task_id in sorted(await self.redis.smembers(waiting_key)):

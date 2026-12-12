@@ -31,7 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import objects
 from .sharding import default_sharding
-from .run_guard import RUN_CLOSED
+from .run_guard import RUN_CLOSED, TYPED
 
 # statuses a run may receive new nodes in (not before the DependencyWorker
 # started it, not after it finished)
@@ -124,9 +124,12 @@ class NotAddable(Exception):
 #       n objects, backup (1/0), workflow id,
 #       (address, json) * n, m nodes, (task id, deps json, index json) * m,
 #       k index updates, (task id, deps json) * k   (a map collector -> its instances)
-_COMMIT_LUA = RUN_CLOSED + """
+_COMMIT_LUA = RUN_CLOSED + TYPED + """
 local closed = run_closed(KEYS[1])                -- gone or archived: no commit (it would recreate the state)
 if closed then return {-1, closed} end
+local bad = typed(KEYS[2], 'list', KEYS[3], 'hash', KEYS[4], 'hash', KEYS[5], 'hash', KEYS[6], 'set',
+                  KEYS[7], 'stream')
+if bad then return bad end
 local head = redis.call('HGET', KEYS[1], 'graph_head') or ''
 if head ~= ARGV[1] then return {0, head} end
 if ARGV[3] ~= '' then
