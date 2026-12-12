@@ -78,9 +78,11 @@ def _t(v) -> str:
 # --------------------------------------------------------------------------- writing
 
 async def index_live(redis, workflow_id: str, submitted_at=None) -> None:
+    """List a live run - only one that exists (core/run_guard.py)."""
+    from . import run_guard
     shard = default_sharding.get_shard(workflow_id)
     score = utc_timestamp(submitted_at) or datetime.now(timezone.utc).timestamp()
-    await redis.zadd(live_index_key(shard), {workflow_id.encode(): score}, nx=True)
+    await run_guard.write(redis, workflow_id, [("ZADD", live_index_key(shard), "NX", repr(float(score)), workflow_id)])
 
 
 async def unindex_live(redis, workflow_id: str) -> None:

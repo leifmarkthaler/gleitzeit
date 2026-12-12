@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_DB, TEST_REDIS_URL
+from conftest import TEST_DB, TEST_REDIS_URL, open_run
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.dependency_worker import DependencyWorker
@@ -23,6 +23,7 @@ async def env():
     worker.redis = client
     worker.event_store = AsyncMock()
     wf = f"workflow-claimtest-{uuid.uuid4().hex[:10]}"
+    await open_run(client, wf)                      # writes need the run (core/run_guard.py)
     yield worker, client, wf
     stream = sh.get_stream_key("task:ready", wf).encode()
     mine = [e[0] for e in await client.xrange(stream) if e[1].get(b"workflow_id") == wf.encode()]

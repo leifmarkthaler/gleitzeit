@@ -21,6 +21,8 @@ import uuid
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core import run_guard
+from ..core.run_guard import RUN_CLOSED
 from ..core.errors import WorkflowValidationError, ConfigurationError, GleitzeitError, ResourceLimitError
 from ..core.cache import get_workflow_cache
 from ..core.file_operations import get_workflow_file_operations
@@ -32,7 +34,8 @@ logger = logging.getLogger(__name__)
 
 # A run's state set to loaded - unless it has moved on (started, finished): a
 # load processed again must not set a running run back (KEYS: state; ARGV: pairs)
-_MARK_LOADED = """
+_MARK_LOADED = RUN_CLOSED + """
+if run_closed(KEYS[1]) then return -1 end        -- not claimed, deleted or archived: nothing written
 local status = redis.call('HGET', KEYS[1], 'status')
 if status and status ~= 'submitted' and status ~= 'loaded' and status ~= 'pending' then return 0 end
 redis.call('HSET', KEYS[1], unpack(ARGV))
@@ -243,12 +246,12 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
             # Store workflow definition only (state is handled separately) - once
             if not stored:
-                await self.redis.hset(
-                    default_sharding.get_workflow_key("data", workflow_id).encode(),
-                    mapping={
-                        b"workflow": json.dumps(workflow).encode()
-                    }
-                )
+                # only for a run that was claimed and still exists (core/run_guard.py)
+                why = await run_guard.write(self.redis, workflow_id, [(
+                    "HSET", default_sharding.get_workflow_key("data", workflow_id), b"workflow", json.dumps(workflow))],
+                    kind="load")
+                if why:
+                    return True
             # The lookups first - a task id -> its run, a run -> its shard: once the
             # graph below is written the run's tasks are listed, and once it is
             # announced they run; a task looked up in between was "Task not found"
@@ -266,13 +269,16 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             # Update consolidated state to loaded status - only a run not started
             # yet: loaded again after it started, it went back to "loaded"
             now = datetime.utcnow().isoformat()
-            await self.redis.eval(
+            loaded = await self.redis.eval(
                 _MARK_LOADED, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
                 b"status", b"loaded",
                 b"loaded_at", now.encode(),
                 b"name", workflow.get('name', 'unnamed').encode(),
                 b"description", workflow.get('description', '').encode(),
                 b"version", workflow.get('version', '1.0.0').encode())
+            if loaded == -1:
+                await run_guard.refused(self.redis, "load", workflow_id, "gone or archived")
+                return True
 
             # Emit to workflow:submitted stream (sharded)
             shard = default_sharding.get_shard(workflow_id)
@@ -286,10 +292,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             )
 
             # Add to per-shard workflow index for efficient listing
-            await self.redis.sadd(
-                f"{{shard:{shard}}}:index:workflows".encode(),
-                workflow_id.encode()
-            )
+            await run_guard.write(self.redis, workflow_id, [("SADD", f"{{shard:{shard}}}:index:workflows", workflow_id)])
             # ... and to the time-ordered index lists page through
             await index_live(self.redis, workflow_id, data.get('submitted_at'))
 
@@ -352,9 +355,8 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
             # Save to consolidated state for failed validation
             await mark_finished(self.redis, workflow_id, status="failed")
-            await self.redis.hset(
-                default_sharding.get_workflow_key("state", workflow_id).encode(),
-                mapping={
+            why = await run_guard.write(self.redis, workflow_id, [run_guard.hset(
+                default_sharding.get_workflow_key("state", workflow_id), {
                     b"workflow_id": workflow_id.encode(),
                     b"status": b"failed",
                     b"name": workflow_name.encode(),
@@ -364,17 +366,18 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                     b"submitted_at": data.get('submitted_at', datetime.utcnow().isoformat()).encode(),
                     b"user_id": data.get('user_id', '').encode(),
                     b"total_tasks": b"0",
-                    b"completed_tasks": b"0"
-                }
-            )
+                    b"completed_tasks": b"0"})], kind="load_failure")
+            if why:                              # not claimed, deleted or archived: nothing to record
+                return True
             # what was refused - for its report (an agent's workflow, a typo): kept
             # with the run, up to 256 KB
             if raw_workflow is not None:
                 try:
                     submitted = json.dumps(raw_workflow, default=str)
                     if len(submitted) <= 256 * 1024:
-                        await self.redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(),
-                                              b"submitted_definition", submitted.encode())
+                        await run_guard.write(self.redis, workflow_id, [(
+                            "HSET", default_sharding.get_workflow_key("state", workflow_id),
+                            b"submitted_definition", submitted)])
                 except (TypeError, ValueError):
                     pass
 
@@ -390,10 +393,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             )
 
             # Add to per-shard workflow index for efficient listing
-            await self.redis.sadd(
-                f"{{shard:{shard}}}:index:workflows".encode(),
-                workflow_id.encode()
-            )
+            await run_guard.write(self.redis, workflow_id, [("SADD", f"{{shard:{shard}}}:index:workflows", workflow_id)])
             # ... and to the time-ordered index lists page through
             await index_live(self.redis, workflow_id, data.get('submitted_at'))
 

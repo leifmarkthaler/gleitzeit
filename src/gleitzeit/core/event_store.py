@@ -128,13 +128,17 @@ class EventStore:
         # Get stream key for this workflow
         stream_key = self._get_event_stream_key(workflow_id)
 
-        # Store in Redis stream with automatic trimming
-        await self.redis.xadd(
-            stream_key.encode(),
-            event.to_redis_message(),
-            maxlen=self.max_events_per_workflow,
-            approximate=True  # Allow approximate trimming for performance
-        )
+        # Store in the run's event stream (trimmed) - only while the run exists
+        # and is not archived: a late event created the stream again after the
+        # purge (criterion R2)
+        from .run_guard import write as guarded_write
+        message = event.to_redis_message()
+        flat = []
+        for k, v in message.items():
+            flat += [k, v]
+        if await guarded_write(self.redis, workflow_id, [
+                ("XADD", stream_key, "MAXLEN", "~", str(self.max_events_per_workflow), "*", *flat)]):
+            return event.event_id
 
         # Publish to pub/sub channel for WebSocket broadcasting
         try:

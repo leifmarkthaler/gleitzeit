@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_DB, TEST_REDIS_URL
+from conftest import TEST_DB, TEST_REDIS_URL, open_run
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.signals import SIGNALS_ANNOUNCED, deliver, sent_key
 from gleitzeit.workers.base import WorkerConfig
@@ -25,8 +25,9 @@ async def env():
     client = aioredis.from_url(TEST_REDIS_URL)      # not the server's database
     sender = f"workflow-sigonce-{uuid.uuid4().hex[:10]}"
     target = f"workflow-sigonce-{uuid.uuid4().hex[:10]}"
+    await open_run(client, sender, target)          # a signal reaches a run that exists (core/run_guard.py)
     yield client, sender, target
-    keys = [sh.get_workflow_key("signals", w).encode() for w in (sender, target)]
+    keys = [sh.get_workflow_key(k, w).encode() for w in (sender, target) for k in ("signals", "state")]
     keys += [k async for k in client.scan_iter(match=f"*signal:sent:{sender}*".encode())]
     keys += [f"signal:registry:{w}:approved".encode() for w in (sender, target)]
     await client.delete(*keys)

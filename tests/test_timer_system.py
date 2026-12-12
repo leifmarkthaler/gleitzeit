@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL, TEST_DB
+from conftest import REDIS_URL, TEST_DB, open_run
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.timers import due_index_key, index_existing_timers, schedule_timer
 from gleitzeit.workers.base import WorkerConfig
@@ -30,8 +30,8 @@ pytestmark = pytest.mark.redis
 @pytest.fixture
 async def env():
     client = aioredis.from_url(REDIS_URL, db=TEST_DB)   # not the database `serve` uses
-    client.xadd = AsyncMock()             # record stream writes, don't send them
     wf = f"workflow-timertest-{uuid.uuid4().hex[:10]}"
+    await open_run(client, wf)                          # timers fire for runs that exist (core/run_guard.py)
     shard = sh.get_shard(wf)
     index = due_index_key(shard).encode()
     tasks = []
@@ -61,11 +61,18 @@ async def env():
         await client.zrem(index, key)
         await client.delete(key, sh.get_task_key(t, wf).encode())
     await client.delete(sh.get_timer_key("pending", wf).encode(), sh.get_workflow_key("state", wf).encode())
+    for stream in ("task:completed", "task:ready"):          # our entries of the shard's streams
+        key = sh.get_stream_key(stream, wf).encode()
+        mine = [e[0] for e in await client.xrange(key) if e[1].get(b"workflow_id") == wf.encode()]
+        if mine:
+            await client.xdel(key, *mine)
     await client.aclose()
 
 
-def sent(client, stream):
-    return [c.args[1] for c in client.xadd.call_args_list if stream in c.args[0].decode()]
+async def sent(client, stream, wf):
+    """The entries this run's timers wrote to a stream of its shard."""
+    return [e[1] for e in await client.xrange(sh.get_stream_key(stream, wf).encode())
+            if e[1].get(b"workflow_id") == wf.encode()]
 
 
 async def test_schedule_indexes_by_wake_time(env):
@@ -84,7 +91,7 @@ async def test_due_timer_fires_once_with_two_workers(env):
     await asyncio.gather(w1._scan_all_shards_for_expired_timers(time.time()),
                          w2._scan_all_shards_for_expired_timers(time.time()))
 
-    completions = [m for m in sent(client, "task:completed") if m[b"workflow_id"] == wf.encode()]
+    completions = [m for m in await sent(client, "task:completed", wf) if m[b"workflow_id"] == wf.encode()]
     assert len(completions) == 1
     assert await client.hget(sh.get_task_key("t1", wf).encode(), b"status") == b"completed"
     assert not await client.exists(key) and await client.zscore(index, key) is None
@@ -95,7 +102,7 @@ async def test_future_timer_waits(env):
     key = await timer("t1", 60)
     await (await worker())._scan_all_shards_for_expired_timers(time.time())
     assert await client.exists(key) and await client.zscore(index, key) is not None
-    assert not sent(client, "task:completed")
+    assert not await sent(client, "task:completed", wf)
 
 
 async def test_retry_timer_requeues_the_failed_payload(env):
@@ -142,7 +149,7 @@ async def test_stale_and_rescheduled_index_entries_are_repaired(env):
 
     assert await client.zscore(index, stale) is None
     assert await client.zscore(index, moved) == pytest.approx(time.time() + 60, abs=2)
-    assert not sent(client, "task:completed")
+    assert not await sent(client, "task:completed", wf)
 
 
 async def test_failed_firing_is_rearmed(env, monkeypatch):
@@ -177,4 +184,4 @@ async def test_scan_does_not_walk_the_keyspace(env, monkeypatch):
     await w._scan_all_shards_for_expired_timers(time.time())
 
     assert scan.call_count == 0
-    assert [m for m in sent(client, "task:completed") if m[b"workflow_id"] == wf.encode()]
+    assert [m for m in await sent(client, "task:completed", wf) if m[b"workflow_id"] == wf.encode()]

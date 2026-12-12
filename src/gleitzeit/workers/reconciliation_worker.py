@@ -20,6 +20,7 @@ from ..core import run_graph, run_progress
 from ..core.archive import mark_finished
 from ..core.task_record import finish_attempt
 from ..core.sharding import default_sharding
+from ..core import run_guard
 from ..core.reconciliation_sharding import ReconciliationShardAssignment
 
 logger = logging.getLogger(__name__)
@@ -459,20 +460,20 @@ class WorkflowReconciliationWorker(BaseWorker):
 
             error = (f"Task attempt lost: still running {age:.0f}s after it started, its time limit is "
                      f"{budget:.0f}s - {why}")
-            await self.redis.hset(key, b"lost_execution_id", execution_id or b"unknown")
+            payload = await resolve_task_parameters(self.redis, json.loads(json.dumps(task)), workflow_id)
+            # the lost mark and the failure report in one guarded write: nothing
+            # for a run that is gone or archived meanwhile (criterion R5)
+            why = await run_guard.write(self.redis, workflow_id, [
+                ("HSET", key, b"lost_execution_id", execution_id or b"unknown"),
+                ("XADD", default_sharding.get_stream_key("task:failed", workflow_id), "*",
+                 b"workflow_id", workflow_id, b"task_id", task_id, b"error", error, b"error_type", b"TaskLost",
+                 b"execution_id", execution_id or b"",          # the attempt: one retry for it (E01)
+                 b"task", json.dumps(payload), b"worker_id", self.config.worker_id,
+                 b"timestamp", now.isoformat())], kind="lost_attempt")
+            if why:
+                continue
             await finish_attempt(self.redis, workflow_id, task_id, "lost", error,
                                  execution_id=execution_id.decode() if execution_id else None)
-            payload = await resolve_task_parameters(self.redis, json.loads(json.dumps(task)), workflow_id)
-            await self.redis.xadd(default_sharding.get_stream_key("task:failed", workflow_id).encode(), {
-                b"workflow_id": workflow_id.encode(),
-                b"task_id": task_id.encode(),
-                b"error": error.encode(),
-                b"error_type": b"TaskLost",
-                b"execution_id": execution_id or b"",          # the attempt: one retry for it (E01)
-                b"task": json.dumps(payload).encode(),
-                b"worker_id": self.config.worker_id.encode(),
-                b"timestamp": now.isoformat().encode(),
-            })
             logger.warning(f"Lost task {task_id} in {workflow_id}: {error}")
             lost.append(task_id)
         return lost
@@ -591,16 +592,15 @@ class WorkflowReconciliationWorker(BaseWorker):
         """
         try:
             counts = await run_progress.count_tasks(self.redis, workflow_id)
-            await self.redis.hset(
-                default_sharding.get_workflow_key("state", workflow_id).encode(),
-                mapping={
-                    b'pending_tasks': str(counts['pending']).encode(),
-                    b'running_tasks': str(counts['running'] + counts['paused']).encode(),
-                    b'waiting_tasks': str(counts['waiting']).encode(),
-                    b'scheduled_tasks': str(counts['scheduled']).encode(),
-                    b'updated_at': datetime.utcnow().isoformat().encode(),
-                }
-            )
+            # guarded: an unconditional HSET created the state of a run purged meanwhile
+            if await run_guard.write(self.redis, workflow_id, [run_guard.hset(
+                    default_sharding.get_workflow_key("state", workflow_id), {
+                        b'pending_tasks': str(counts['pending']).encode(),
+                        b'running_tasks': str(counts['running'] + counts['paused']).encode(),
+                        b'waiting_tasks': str(counts['waiting']).encode(),
+                        b'scheduled_tasks': str(counts['scheduled']).encode(),
+                        b'updated_at': datetime.utcnow().isoformat().encode()})]):
+                return
             logger.info(f"Recalculated in-flight counters for workflow {workflow_id}: {counts}")
         except Exception as e:
             logger.error(f"Failed to recalculate task counts for {workflow_id}: {e}")

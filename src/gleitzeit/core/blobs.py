@@ -87,8 +87,10 @@ async def store_value(redis, workflow_id: str, value: Any) -> Any:
         raise ValueTooLarge(f"value of {len(data) / 1048576:.1f} MB is above the limit of "
                             f"{MAX_VALUE / 1048576:.0f} MB (storage.max_value_mb)")
     digest = digest_of(data)
-    await redis.set(blob_key(workflow_id, digest), data, nx=True)
-    await redis.sadd(run_blobs_key(workflow_id), digest)      # the run's blobs (archive, delete)
+    # the blob and the run's blob set: only for a run that exists (core/run_guard.py)
+    from . import run_guard
+    await run_guard.write(redis, workflow_id, [("SET", blob_key(workflow_id, digest), data, "NX"),
+                                               ("SADD", run_blobs_key(workflow_id), digest)], strict=True)
     return {"$blob": digest, "size": len(data), "run": workflow_id}
 
 
@@ -136,8 +138,9 @@ async def copy_blobs(redis, obj: Any, to_workflow: str) -> Any:
         data = await redis.get(blob_key(obj["run"], obj["$blob"]))
         if data is None:
             return obj          # only in the archive: keep pointing there
-        await redis.set(blob_key(to_workflow, obj["$blob"]), data, nx=True)
-        await redis.sadd(run_blobs_key(to_workflow), obj["$blob"])
+        from . import run_guard
+        await run_guard.write(redis, to_workflow, [("SET", blob_key(to_workflow, obj["$blob"]), data, "NX"),
+                                                   ("SADD", run_blobs_key(to_workflow), obj["$blob"])], strict=True)
         return {**obj, "run": to_workflow}
     if isinstance(obj, dict):
         return {k: await copy_blobs(redis, v, to_workflow) for k, v in obj.items()}

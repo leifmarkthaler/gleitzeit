@@ -15,6 +15,8 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core import run_guard
+from ..core.run_guard import RUN_CLOSED
 from ..core import handler_defaults
 from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
@@ -40,7 +42,9 @@ _BOOT = __import__("uuid").uuid4().hex
 
 # A once-guard and who holds it while the work runs (dependency_worker._once).
 # KEYS: the guard set, its holders hash. ARGV: member, holder. 1: taken.
-_GUARD_TAKE = """
+# KEYS[3]: the run's state - a run gone or archived: not taken (nothing written).
+_GUARD_TAKE = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return 0 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
 return 1
@@ -55,7 +59,8 @@ return 1
 
 # KEYS: the run's state hash. ARGV: its initial field/value pairs (with
 # initialized_at). 1: written; 0: written before (a redelivered submission).
-_INIT_STATE = """
+_INIT_STATE = RUN_CLOSED + """
+if run_closed(KEYS[1]) then return -1 end      -- not claimed (core/run_ids.py), or archived: nothing
 if redis.call('HEXISTS', KEYS[1], 'initialized_at') == 1 then return 0 end
 redis.call('HSET', KEYS[1], unpack(ARGV))
 return 1
@@ -66,7 +71,8 @@ return 1
 # pending_tasks, then the ready message's field/value pairs (none: claim only).
 # 1: claimed (and sent); 0: another caller claimed it first; 2: the run is
 # paused (core/pause.py) - not claimed, it stays pending until the resume.
-_CLAIM_AND_SEND = """
+_CLAIM_AND_SEND = RUN_CLOSED + """
+if run_closed(KEYS[2]) then return 0 end        -- gone or archived: nothing claimed or sent
 if redis.call('HEXISTS', KEYS[2], 'paused_at') == 1 then return 2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 if ARGV[2] ~= '' then redis.call('HINCRBY', KEYS[2], ARGV[2], 1) end
@@ -80,7 +86,8 @@ return 1
 # ARGV: task id, its dispatch counter, n, n task field/value pairs, then the
 # completion message's pairs. 1: done; 0: another caller claimed it first;
 # 2: the run is paused - nothing done.
-_CLAIM_AND_REUSE = """
+_CLAIM_AND_REUSE = RUN_CLOSED + """
+if run_closed(KEYS[2]) then return 0 end
 if redis.call('HEXISTS', KEYS[2], 'paused_at') == 1 then return 2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], ARGV[2], 1)
@@ -97,8 +104,8 @@ return 1
 # with counting: checked before in its own round trip, a cancel counted in
 # between left the task in both sets - counted twice, the run finished while a
 # task still ran (audit 0.5.6, C2). KEYS[3]: tasks:cancelled.
-_COUNT_COMPLETION = """
-if redis.call('EXISTS', KEYS[2]) == 0 then return -1 end
+_COUNT_COMPLETION = RUN_CLOSED + """
+if run_closed(KEYS[2]) then return -1 end
 if redis.call('SISMEMBER', KEYS[3], ARGV[1]) == 1 then return -2 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], 'completed_tasks', 1)
@@ -121,7 +128,8 @@ return 1
 # The check against the outcome sets used to be its own round trip (a completion
 # counted in between: both), and "processed" was marked before the counters
 # (a crash in between: never counted, the run hung).
-_CANCEL = """
+_CANCEL = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return 'closed' end  -- the run is gone or archived: nothing written
 local task = ARGV[1]
 for i = 7, #ARGV do
     if redis.call('SISMEMBER', KEYS[i - 1], task) == 1 then
@@ -157,7 +165,8 @@ return 'counted'
 # what follows is done again); 1: counted. "Counted" used to be marked before
 # the counters and the run's failure: a crash in between - the redelivery was
 # skipped as a duplicate, the run hung until the stall rule failed it.
-_COUNT_FAILURE = """
+_COUNT_FAILURE = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return -5 end        -- the run is gone or archived: nothing written
 local task = ARGV[1]
 if redis.call('SISMEMBER', KEYS[6], task) == 1 then
     redis.call('SREM', KEYS[4], task)
@@ -184,7 +193,8 @@ return 1
 # counters left them wrong for good). KEYS: tasks:<outcome>, the task's state,
 # the run's state. ARGV: task id, outcome, reason ("" - its status is recorded
 # already), run id, the counter it leaves. 1: recorded; 0: it was already.
-_RESOLVE = """
+_RESOLVE = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return 0 end
 if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 if ARGV[3] ~= '' then
     redis.call('HSET', KEYS[2], 'status', ARGV[2], ARGV[2] .. '_reason', ARGV[3], 'workflow_id', ARGV[4])
@@ -197,7 +207,8 @@ return 1
 # Write a run's state only while it has not ended (KEYS: state; ARGV: final
 # statuses (comma), then field/value pairs): a cancel or another final status
 # written since it was read is not overwritten (audit 0.5.6, C4). 1: written.
-_SET_IF_ACTIVE = """
+_SET_IF_ACTIVE = RUN_CLOSED + """
+if run_closed(KEYS[1]) then return 0 end
 local status = redis.call('HGET', KEYS[1], 'status') or ''
 for s in string.gmatch(ARGV[1], '[^,]+') do if s == status then return 0 end end
 redis.call('HSET', KEYS[1], unpack(ARGV, 2))
@@ -226,7 +237,8 @@ def _is_collector(task) -> bool:
 
 # Set a run's final status only if total_tasks is unchanged and it is not
 # finished already (KEYS: state; ARGV: status, expected total, final statuses)
-_FINISH_LUA = """
+_FINISH_LUA = RUN_CLOSED + """
+if run_closed(KEYS[1]) then return 0 end         -- an absent run with total 0 got a status: its state again
 if (redis.call('HGET', KEYS[1], 'total_tasks') or '0') ~= ARGV[2] then return 0 end
 local status = redis.call('HGET', KEYS[1], 'status') or ''
 for s in string.gmatch(ARGV[3], '[^,]+') do if s == status then return 0 end end
@@ -393,13 +405,11 @@ class DependencyWorker(BaseWorker):
         if isinstance(workflow_data, str):
             workflow_data = json.loads(workflow_data)
 
-        # Store workflow definition separately (due to size)
-        await self.redis.hset(
-            default_sharding.get_workflow_key("data", workflow_id).encode(),
-            mapping={
-                b"workflow": json.dumps(workflow_data).encode()
-            }
-        )
+        # Store workflow definition separately (due to size) - only for a run that
+        # was claimed and is not archived (core/run_guard.py)
+        if not await self._write(workflow_id, ("HSET", default_sharding.get_workflow_key("data", workflow_id),
+                                               b"workflow", json.dumps(workflow_data))):
+            return
 
         # Build dependency graph
         dependency_graph = self.build_dependency_graph(workflow_data)
@@ -514,30 +524,29 @@ class DependencyWorker(BaseWorker):
         first_time = await self.redis.eval(
             _INIT_STATE, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
             *[x for kv in initial_state.items() for x in kv])
+        if first_time == -1:
+            await run_guard.refused(self.redis, "submission", workflow_id, "gone or archived")
+            return
         if not first_time:
             logger.info(f"Workflow {workflow_id}: submission delivered again - state kept, sending what was not sent")
             if await is_workflow_finished(self.redis, workflow_id):
                 return
 
         if replay_plan and first_time:
-            await self.redis.hset(default_sharding.get_workflow_key("state", workflow_id).encode(), mapping={
+            await self._write(workflow_id, run_guard.hset(default_sharding.get_workflow_key("state", workflow_id), {
                 b"replay_of": replay_plan[b"replay_of"],
                 b"replay_from_task": replay_plan.get(b"from_task", b""),
                 b"replay_of_task": replay_plan.get(b"replay_of_task", b""),
                 b"replay_definition_changed": replay_plan.get(b"definition_changed", b"0"),
                 b"replay_from_version": replay_plan.get(b"from_version", b"0"),
-                b"reused_tasks": str(len(reused)).encode(),
-            })
+                b"reused_tasks": str(len(reused)).encode()}))
 
         # Add workflow to appropriate status index for reconciliation worker
         shard = default_sharding.get_shard(workflow_id)
         if first_time:
             status_str = initial_status.decode()
             status_index_key = f"{{shard:{shard}}}:workflows:by_status:{status_str}"
-            await self.redis.zadd(
-                status_index_key.encode(),
-                {workflow_id.encode(): time.time()}
-            )
+            await self._write(workflow_id, ("ZADD", status_index_key, repr(time.time()), workflow_id))
 
         if initial_maps:
             graph = await run_graph.load(self.redis, workflow_id)
@@ -613,8 +622,8 @@ class DependencyWorker(BaseWorker):
             for k in moved:
                 found.pop(k, None)
             check |= moved
-            await self.redis.hset(plan_key(workflow_id), mapping={
-                b"check": json.dumps(sorted(check)).encode(), b"evidence_missing": json.dumps(without).encode()})
+            await self._write(workflow_id, run_guard.hset(plan_key(workflow_id), {
+                b"check": json.dumps(sorted(check)).encode(), b"evidence_missing": json.dumps(without).encode()}))
             logger.warning(f"Replay {workflow_id}: not reused for lack of evidence: {without}")
 
         reused = set()
@@ -625,7 +634,7 @@ class DependencyWorker(BaseWorker):
             # the original staying in Redis)
             if value is not None and contains_ref(value):
                 result = json.dumps(await copy_blobs(self.redis, value, workflow_id)).encode()
-            await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(), mapping={
+            if not await self._write(workflow_id, run_guard.hset(default_sharding.get_task_key(task_id, workflow_id), {
                 b"status": b"completed",
                 b"result": result,
                 b"completed_at": now,
@@ -637,9 +646,8 @@ class DependencyWorker(BaseWorker):
                 **({b"input_files": source_inputs} if source_inputs else {}),
                 # what it ran with - a replay of this run compares it (core/handler_defaults.py)
                 **({handler_defaults.FIELD: source_defaults} if source_defaults is not None else {}),
-            })
-            await self.redis.sadd(default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
-                                  task_id.encode())
+            }), ("SADD", default_sharding.get_workflow_key("tasks:completed", workflow_id), task_id)):
+                break
             reused.add(task_id)
         logger.info(f"Replay {workflow_id} of {original}: reusing {len(reused)} task result(s)")
         return reused, replay_plan
@@ -746,7 +754,7 @@ class DependencyWorker(BaseWorker):
         absorbed = (not cancelled and run_status not in TERMINAL_WORKFLOW_STATUSES
                     and await self._absorbed(workflow_id, task_id))
         if absorbed:
-            await self.redis.sadd(default_sharding.get_workflow_key(run_progress.ABSORBED, workflow_id).encode(),
+            await self._run(workflow_id).sadd(default_sharding.get_workflow_key(run_progress.ABSORBED, workflow_id).encode(),
                                   task_id.encode())
 
         # Count each failure once, in one step with its counters (_COUNT_FAILURE):
@@ -764,6 +772,9 @@ class DependencyWorker(BaseWorker):
             default_sharding.get_workflow_key("tasks:completed", workflow_id).encode(),
             task_id.encode(), run_progress.dispatch_counter(await run_graph.task(self.redis, workflow_id, task_id)),
             ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode())
+        if counted == -5:
+            await run_guard.refused(self.redis, "failure", workflow_id, "gone or archived")
+            return
         if counted == -3:
             logger.info(f"Task {task_id} failed after it completed - its completion stands")
             return
@@ -868,13 +879,13 @@ class DependencyWorker(BaseWorker):
                 waiting_for_retry = state[0] == b"scheduled" and state[1] == b"retry"
                 if not waiting_for_retry:
                     continue  # executing - let it finish
-            await self.redis.hset(task_key, mapping={
+            await self._run(workflow_id).hset(task_key, mapping={
                 b"status": b"blocked",
                 b"blocked_by": failed_task_id.encode(),
                 b"blocked_reason": reason,
                 b"workflow_id": workflow_id.encode(),
             })
-            await self.redis.sadd(members("tasks:blocked"), tid.encode())
+            await self._run(workflow_id).sadd(members("tasks:blocked"), tid.encode())
             blocked.append(tid)
         return blocked
 
@@ -942,7 +953,7 @@ class DependencyWorker(BaseWorker):
             task_key = default_sharding.get_task_key(tid, workflow_id).encode()
             await self.redis.hdel(task_key, b"error", b"last_error", b"failed_at", b"completed_at",
                                   b"blocked_by", b"blocked_reason")
-            await self.redis.hset(task_key, mapping={b"status": b"pending", b"retry_count": b"0",
+            await self._run(workflow_id).hset(task_key, mapping={b"status": b"pending", b"retry_count": b"0",
                                                      b"workflow_id": workflow_id.encode()})
         if retry:
             await self.redis.srem(key("tasks:failed"), *retry)
@@ -955,7 +966,7 @@ class DependencyWorker(BaseWorker):
         state_key = key("state")
         await unmark_finished(self.redis, workflow_id)
         await self.redis.hdel(state_key, b"completed_at")
-        await self.redis.hset(state_key, mapping={
+        await self._run(workflow_id).hset(state_key, mapping={
             b"status": b"running",
             b"failed_tasks": str(len(failed - retry)).encode(),
             b"blocked_tasks": str(len(blocked - unblock)).encode(),
@@ -963,7 +974,7 @@ class DependencyWorker(BaseWorker):
         await self._resume_handled(workflow_id, data)          # running now: no archiver commits it
         shard = default_sharding.get_shard(workflow_id)
         await self.redis.zrem(f"{{shard:{shard}}}:workflows:by_status:failed".encode(), workflow_id.encode())
-        await self.redis.zadd(f"{{shard:{shard}}}:workflows:by_status:running".encode(),
+        await self._run(workflow_id).zadd(f"{{shard:{shard}}}:workflows:by_status:running".encode(),
                               {workflow_id.encode(): time.time()})
 
         # Dispatch what can run now; the rest follows when its dependencies complete
@@ -995,6 +1006,16 @@ class DependencyWorker(BaseWorker):
         )
         logger.info(f"Resumed workflow {workflow_id}: retrying {sorted(retry)}, "
                     f"unblocked {len(unblock)}, dispatched {len(dispatched)}")
+
+    def _run(self, workflow_id: str) -> "run_guard.RunWriter":
+        """This run's guarded writes (core/run_guard.py; criteria R1, R5)."""
+        return run_guard.RunWriter(self.redis, workflow_id, "dependency")
+
+    async def _write(self, workflow_id: str, *ops) -> bool:
+        """Writes to the run's keys, in one script with the check that the run
+        exists and is not archived (core/run_guard.py; criteria R1, R5).
+        False - nothing written, the refusal recorded."""
+        return not await run_guard.write(self.redis, workflow_id, list(ops), kind="dependency")
 
     async def _resume_handled(self, workflow_id: str, data: Dict) -> None:
         """Clear the run's resume request (core/workflow_state.request_resume):
@@ -1167,7 +1188,7 @@ class DependencyWorker(BaseWorker):
                           if upstream else f"Its dependencies cannot be met{rule}")
                 if await self._mark_resolved(workflow_id, dependent, outcome, reason, dispatched=expanded):
                     if outcome in ("blocked", "cancelled") and self._inside_tolerant_item(graph, dependent):
-                        await self.redis.sadd(default_sharding.get_workflow_key(
+                        await self._run(workflow_id).sadd(default_sharding.get_workflow_key(
                             run_progress.ABSORBED, workflow_id).encode(), dependent.encode())
                     if outcome == "blocked":
                         # the failed tasks at the root - resume unblocks it when they run again
@@ -1180,7 +1201,7 @@ class DependencyWorker(BaseWorker):
                                     default_sharding.get_task_key(d, workflow_id).encode(), b"blocked_by")
                                 causes |= set((by or b"").decode().split(",")) - {""}
                         if causes:
-                            await self.redis.hset(default_sharding.get_task_key(dependent, workflow_id).encode(),
+                            await self._run(workflow_id).hset(default_sharding.get_task_key(dependent, workflow_id).encode(),
                                                   b"blocked_by", ",".join(sorted(causes)).encode())
                     resolved.append(dependent)
         return ready, resolved
@@ -1195,7 +1216,9 @@ class DependencyWorker(BaseWorker):
         key = default_sharding.get_workflow_key(guard, workflow_id).encode()
         holders = default_sharding.get_workflow_key(f"{guard}:holders", workflow_id).encode()
         holder = f"{self.config.worker_id}|{_BOOT}".encode()
-        if not await self.redis.eval(_GUARD_TAKE, 2, key, holders, member.encode(), holder):
+        if not await self.redis.eval(_GUARD_TAKE, 3, key, holders,
+                                     default_sharding.get_workflow_key("state", workflow_id).encode(),
+                                     member.encode(), holder):
             # done - or held: by a live worker (it is at it), or by one that died
             # at it (a crash is no exception: the guard stayed, and the map waited
             # forever for instances "another worker is committing") - take that over
@@ -1246,9 +1269,9 @@ class DependencyWorker(BaseWorker):
         state_key = key("state")
         is_loop = loops.is_loop(collector)
         # it is in progress from now on (as if dispatched): running, status "mapping" / "looping"
-        await self.redis.hincrby(state_key, b"running_tasks", 1)
-        await self.redis.hincrby(state_key, b"pending_tasks", -1)
-        await self.redis.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
+        await self._run(workflow_id).hincrby(state_key, b"running_tasks", 1)
+        await self._run(workflow_id).hincrby(state_key, b"pending_tasks", -1)
+        await self._run(workflow_id).hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
             b"status": b"looping" if is_loop else b"mapping", b"workflow_id": workflow_id.encode(),
             b"started_at": datetime.utcnow().isoformat().encode()})
         if is_loop:
@@ -1390,14 +1413,14 @@ class DependencyWorker(BaseWorker):
             return await self._commit_instances(workflow_id, collector_id, made, self._cause(
                 graph, collector, "loop", final_id, iteration=n + 1))
         task_key = default_sharding.get_task_key(collector_id, workflow_id).encode()
-        await self.redis.hset(task_key, mapping={b"iterations": str(n).encode(),
+        await self._run(workflow_id).hset(task_key, mapping={b"iterations": str(n).encode(),
                                                  b"until_met": b"1" if finished else b"0"})
         if not finished and spec.get("until") and spec.get("on_limit") != "fail":
             # ended at its limit, its condition not met: the run says so
             # (completed_with_warnings); a loop without `until` runs exactly
             # max_iterations times - that is its normal end
-            await self.redis.hset(task_key, b"ended", b"limit")
-            await self.redis.sadd(default_sharding.get_workflow_key(run_progress.LIMITED, workflow_id).encode(),
+            await self._run(workflow_id).hset(task_key, b"ended", b"limit")
+            await self._run(workflow_id).sadd(default_sharding.get_workflow_key(run_progress.LIMITED, workflow_id).encode(),
                                   collector_id.encode())
             logger.warning(f"Workflow {workflow_id}: loop {graph.key_of(collector_id)} ended at max_iterations "
                            f"({n}) - until '{spec.get('until')}' not met")
@@ -1428,7 +1451,7 @@ class DependencyWorker(BaseWorker):
         encoded = json.dumps(stored).encode()
         # recorded and reported in one transaction: it runs once (a once-guard), so
         # a crash in between left a completed collector nobody heard
-        pipe = self.redis.pipeline(transaction=True)
+        pipe = self._run(workflow_id).pipeline(transaction=True)
         pipe.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
             b"status": b"completed", b"result": encoded, b"workflow_id": workflow_id.encode(),
             b"completed_at": datetime.utcnow().isoformat().encode()})
@@ -1440,7 +1463,7 @@ class DependencyWorker(BaseWorker):
     async def _fail_collector(self, workflow_id: str, collector_id: str, error: str) -> None:
         """A map that cannot expand fails like a task that failed for good."""
         logger.warning(f"Workflow {workflow_id}: map {collector_id} failed: {error}")
-        pipe = self.redis.pipeline(transaction=True)        # recorded and reported together
+        pipe = self._run(workflow_id).pipeline(transaction=True)        # recorded and reported together
         pipe.hset(default_sharding.get_task_key(collector_id, workflow_id).encode(), mapping={
             b"status": b"failed", b"error": error.encode(), b"workflow_id": workflow_id.encode(),
             b"failed_at": datetime.utcnow().isoformat().encode()})
@@ -1576,7 +1599,7 @@ class DependencyWorker(BaseWorker):
             return False
         decision = await self._reuse_by_input(workflow_id, task_id, task_data, resolved, original, name)
         if checked:
-            await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
+            await self._run(workflow_id).hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
                                   b"replay_decision", b"checked-reused" if decision is True else
                                   f"checked-ran: {decision}".encode())
         return decision is True
@@ -1881,7 +1904,7 @@ class DependencyWorker(BaseWorker):
 
                 # Update workflow status in consolidated state
                 await mark_finished(self.redis, workflow_id)
-                await self.redis.hset(
+                await self._run(workflow_id).hset(
                     default_sharding.get_workflow_key("state", workflow_id).encode(),
                     mapping={
                         b"status": workflow_status,
@@ -1898,7 +1921,7 @@ class DependencyWorker(BaseWorker):
                 )
 
                 # Emit workflow completion event
-                await self.redis.xadd(
+                await self._run(workflow_id).xadd(
                     default_sharding.get_stream_key("workflow:completed", workflow_id).encode(),
                     {
                         b"workflow_id": workflow_id.encode(),
@@ -2016,7 +2039,7 @@ class DependencyWorker(BaseWorker):
                             )
 
                             # Mark as skipped in status
-                            await self.redis.hset(
+                            await self._run(workflow_id).hset(
                                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                                 mapping={
                                     b"status": b"skipped",
@@ -2025,7 +2048,7 @@ class DependencyWorker(BaseWorker):
                                 }
                             )
                             # Also update workflow tracking
-                            await self.redis.sadd(
+                            await self._run(workflow_id).sadd(
                                 default_sharding.get_workflow_key("tasks:skipped", workflow_id).encode(),
                                 task_id.encode()
                             )
@@ -2034,7 +2057,7 @@ class DependencyWorker(BaseWorker):
                         elif on_failure == 'fail':
                             logger.info(f"Validation '{dep_name}' returned valid=false, failing {task_id}")
                             # Mark task as failed
-                            await self.redis.hset(
+                            await self._run(workflow_id).hset(
                                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                                 mapping={
                                     b"status": b"failed",
@@ -2043,12 +2066,12 @@ class DependencyWorker(BaseWorker):
                                 }
                             )
                             # Also update workflow tracking
-                            await self.redis.sadd(
+                            await self._run(workflow_id).sadd(
                                 default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
                                 task_id.encode()
                             )
                             # Emit failure event
-                            await self.redis.xadd(
+                            await self._run(workflow_id).xadd(
                                 default_sharding.get_stream_key("task:failed", workflow_id).encode(),
                                 {
                                     b"workflow_id": workflow_id.encode(),
@@ -2078,7 +2101,7 @@ class DependencyWorker(BaseWorker):
                             )
 
                             # Mark task as blocked
-                            await self.redis.hset(
+                            await self._run(workflow_id).hset(
                                 default_sharding.get_task_key(task_id, workflow_id).encode(),
                                 mapping={
                                     b"status": b"blocked",
@@ -2087,12 +2110,12 @@ class DependencyWorker(BaseWorker):
                                 }
                             )
                             # Also update workflow tracking
-                            await self.redis.sadd(
+                            await self._run(workflow_id).sadd(
                                 default_sharding.get_workflow_key("tasks:blocked", workflow_id).encode(),
                                 task_id.encode()
                             )
                             # Emit blocked event (similar to failed)
-                            await self.redis.xadd(
+                            await self._run(workflow_id).xadd(
                                 default_sharding.get_stream_key("task:blocked", workflow_id).encode(),
                                 {
                                     b"workflow_id": workflow_id.encode(),
@@ -2119,7 +2142,7 @@ class DependencyWorker(BaseWorker):
                             level=EventLevel.IMPORTANT,
                             data={'reason': f"Skipped by gate '{dep_name}'", 'validation_task': dep_id},
                         )
-                        await self.redis.hset(
+                        await self._run(workflow_id).hset(
                             default_sharding.get_task_key(task_id, workflow_id).encode(),
                             mapping={
                                 b"status": b"skipped",
@@ -2127,7 +2150,7 @@ class DependencyWorker(BaseWorker):
                                 b"skipped_at": datetime.utcnow().isoformat().encode()
                             }
                         )
-                        await self.redis.sadd(
+                        await self._run(workflow_id).sadd(
                             default_sharding.get_workflow_key("tasks:skipped", workflow_id).encode(),
                             task_id.encode()
                         )
@@ -2140,10 +2163,10 @@ class DependencyWorker(BaseWorker):
         a second, a dispatched one never starts), then this worker decides what
         follows (task:cancelled -> handle_task_cancellation)."""
         task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
-        await self.redis.hset(task_key, mapping={b"status": b"cancelled", b"cancelled_reason": reason.encode(),
+        await self._run(workflow_id).hset(task_key, mapping={b"status": b"cancelled", b"cancelled_reason": reason.encode(),
                                                  b"workflow_id": workflow_id.encode()})
-        await self.redis.hsetnx(task_key, b"cancelled_at", datetime.utcnow().isoformat().encode())
-        await self.redis.xadd(
+        await self._run(workflow_id).hsetnx(task_key, b"cancelled_at", datetime.utcnow().isoformat().encode())
+        await self._run(workflow_id).xadd(
             default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),
             {b"task_id": task_id.encode(), b"workflow_id": workflow_id.encode(),
              b"reason": reason.encode(), b"timestamp": datetime.utcnow().isoformat().encode()})
@@ -2180,6 +2203,9 @@ class DependencyWorker(BaseWorker):
             counter.encode() if isinstance(counter, str) else counter,
             ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode(), *[o.encode() for o in outcomes])
         decided = decided.decode() if isinstance(decided, bytes) else decided
+        if decided == "closed":
+            await run_guard.refused(self.redis, "cancel", workflow_id, "gone or archived")
+            return
         if decided.startswith("was:"):
             logger.info(f"Task {task_id} was {decided[4:]} before its cancel was processed - stays {decided[4:]}")
             return
@@ -2202,7 +2228,7 @@ class DependencyWorker(BaseWorker):
                     + (" (counted before - deciding what follows again)" if decided == "again" else ""))
 
         if await self._absorbed(workflow_id, task_id):
-            await self.redis.sadd(key(run_progress.ABSORBED), task_id.encode())
+            await self._run(workflow_id).sadd(key(run_progress.ABSORBED), task_id.encode())
         ready = await self._evaluate_dependents(workflow_id, task_id)
         await self._dispatch(workflow_id, ready, triggered_by=task_id)
         await self.check_workflow_completion(workflow_id)
@@ -2226,7 +2252,7 @@ class DependencyWorker(BaseWorker):
             # Only cancel non-terminal tasks
             if not current_status or current_status.decode() not in TASK_FINAL:
                 # Emit task cancellation event for each task
-                await self.redis.xadd(
+                await self._run(workflow_id).xadd(
                     default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),
                     {
                         b"task_id": task_id.encode(),
@@ -2242,14 +2268,14 @@ class DependencyWorker(BaseWorker):
         # Workflow status (in the workflow state - this used to go to a legacy
         # workflow:status key nothing reads; a cancel via the API sets it already)
         await mark_finished(self.redis, workflow_id, status="cancelled")
-        await self.redis.hset(
+        await self._run(workflow_id).hset(
             default_sharding.get_workflow_key("state", workflow_id).encode(),
             mapping={
                 b"status": b"cancelled",
                 b"cancelled_reason": str(data.get('reason') or 'user_requested').encode(),
             }
         )
-        await self.redis.hsetnx(default_sharding.get_workflow_key("state", workflow_id).encode(),
+        await self._run(workflow_id).hsetnx(default_sharding.get_workflow_key("state", workflow_id).encode(),
                                 b"cancelled_at", datetime.utcnow().isoformat().encode())
 
         # Store cancellation event

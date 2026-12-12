@@ -13,6 +13,8 @@ import time
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core import run_guard
+from ..core.run_guard import RUN_CLOSED
 from ..core.leader_election import LeaderElection, LeaderStatus
 from ..core.events import EventType
 from ..core.event_store import EventStore, EventLevel
@@ -34,7 +36,8 @@ from ..core.signals import SIGNALS_ANNOUNCED  # noqa: E402  (one name for the an
 # (complete | partial), result or received-so-far (JSON), number of waiters sets.
 # A task already completed, failed or cancelled (or its run cancelled) leaves
 # its registrations and keeps its outcome.
-_DELIVER = """
+_DELIVER = RUN_CLOSED + """
+if run_closed(KEYS[2]) then return 0 end          -- the run is gone or archived: nothing written
 local run = redis.call('HGET', KEYS[2], 'status')
 local k, a = 4, 4
 while a <= #ARGV do
@@ -63,7 +66,8 @@ return 1
 # ARGV[1] task id, ARGV[2] workflow id, ARGV[3] now. 0: no longer waiting
 # (signalled or cleaned up), -1: cancelled meanwhile (registrations removed),
 # 1: failed and announced.
-_TIME_OUT = """
+_TIME_OUT = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return -2 end         -- the run is gone or archived: nothing written
 if redis.call('EXISTS', KEYS[2]) == 0 then return 0 end
 for i = 5, #KEYS do redis.call('SREM', KEYS[i], ARGV[1]) end
 redis.call('DEL', KEYS[2])
@@ -305,7 +309,9 @@ class SignalWorker(BaseWorker):
             args += [task_id, kind, json.dumps(value), str(len(leave))]
             settled.append((task_id, kind == "complete"))
 
-        await self.redis.eval(_DELIVER, len(keys), *keys, *args)
+        if not await self.redis.eval(_DELIVER, len(keys), *keys, *args):
+            await run_guard.refused(self.redis, "signal_delivery", workflow_id, "gone or archived")
+            return
 
         timeouts = default_sharding.get_global_key("signal:timeouts").encode()
         for task_id, completed in settled:
@@ -346,8 +352,10 @@ class SignalWorker(BaseWorker):
                     *[default_sharding.get_signal_key("waiters", workflow_id, n) for n in names],
                     task_id, workflow_id, datetime.utcnow().isoformat())
                 await self.redis.zrem(timeouts_key, raw)   # after: a crash before it repeats the check
+                if outcome == -2:
+                    await run_guard.refused(self.redis, "signal_timeout", workflow_id, "gone or archived")
                 if outcome != 1:
-                    continue            # signalled meanwhile, or cancelled (stays cancelled)
+                    continue            # signalled meanwhile, cancelled (stays cancelled), or run closed
                 logger.warning(f"Signal timeout for task {task_id} in workflow {workflow_id}")
                 await self.event_store.store_event(
                     event_type=EventType.SIGNAL_TIMEOUT,

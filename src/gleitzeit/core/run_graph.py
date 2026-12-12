@@ -179,10 +179,13 @@ async def index_tasks(redis, workflow_id: str, task_ids: Iterable[str]) -> None:
     ids = [t for t in task_ids if t]
     if not ids:
         return
-    async with redis.pipeline(transaction=False) as pipe:
-        pipe.sadd(_tasks_key(workflow_id), *[t.encode() for t in ids])
-        pipe.hset(TASK_WORKFLOW_INDEX, mapping={t.encode(): workflow_id.encode() for t in ids})
-        await pipe.execute()
+    # the per-run set only for a run that exists (core/run_guard.py); the lookup
+    # (another hash slot) after it - a stale entry there names a run that is
+    # gone, which readers treat as not found
+    from . import run_guard
+    if await run_guard.write(redis, workflow_id, [("SADD", _tasks_key(workflow_id), *[t.encode() for t in ids])]):
+        return
+    await redis.hset(TASK_WORKFLOW_INDEX, mapping={t.encode(): workflow_id.encode() for t in ids})
 
 
 async def task_ids(redis, workflow_id: str) -> List[str]:
@@ -210,8 +213,9 @@ async def write_dependency_index(redis, workflow_id: str, dependency_map: Dict[s
     """The derived {task id: [dependency ids]} hash - read on every completion,
     so it is kept as an index next to the definition; rebuildable from it."""
     if dependency_map:
-        await redis.hset(_dependency_index_key(workflow_id),
-                         mapping={t.encode(): json.dumps(d).encode() for t, d in dependency_map.items()})
+        from . import run_guard
+        await run_guard.write(redis, workflow_id, [run_guard.hset(
+            _dependency_index_key(workflow_id), {t.encode(): json.dumps(d).encode() for t, d in dependency_map.items()})])
 
 
 async def dependency_map(redis, workflow_id: str) -> Dict[str, List[str]]:

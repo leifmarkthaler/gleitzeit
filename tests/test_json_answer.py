@@ -12,7 +12,7 @@ from gleitzeit.core.models import Task, TaskStatus
 from gleitzeit.core.task_record import get_attempts, start_attempt
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.workflow_loader_worker_v2 import WorkflowLoaderWorkerV2
-from conftest import REDIS_URL, TEST_DB
+from conftest import REDIS_URL, TEST_DB, open_run
 
 
 # ---------------------------------------------------------------- finding the JSON
@@ -154,6 +154,7 @@ async def worker():
                                          consumer_group="json-test", redis_url=REDIS_URL))
     w.redis = aioredis.from_url(REDIS_URL, db=TEST_DB)                  # a running `serve` uses database 0
     await w.redis.flushdb()
+    await open_run(w.redis, "wf-json")                                  # its run (core/run_guard.py)
 
     async def quiet(*args, **kwargs):
         return None

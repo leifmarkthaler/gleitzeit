@@ -15,6 +15,8 @@ from datetime import datetime
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core import run_guard
+from ..core.run_guard import RUN_CLOSED
 from ..core.signals import deliver as deliver_signal
 from ..core.pause import park as park_task
 from ..core.models import Task, TaskResult, TaskStatus
@@ -38,7 +40,8 @@ logger = logging.getLogger(__name__)
 # field/value pairs for the task, then the stream message's field/value pairs.
 # 1: written and announced; 0: the task had completed already, or was cancelled
 # while it ran (the cancel stands - its handler is being stopped) - nothing written.
-_COMPLETE = """
+_COMPLETE = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return -3 end
 local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' or status == 'cancelled' then return 0 end
 if ARGV[1] ~= '' then
@@ -63,7 +66,9 @@ return 1
 # cancel arrived; an unconditional write turned it back to running, and its
 # result was overwritten and announced a second time (audit 0.5.6, E2).
 # Returns the status that stopped it, or "" when written.
-_START = """
+_START = RUN_CLOSED + """
+local closed = run_closed(KEYS[2])
+if closed then return closed end
 local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' or status == 'cancelled' then return status end
 redis.call('HSET', KEYS[1], unpack(ARGV))
@@ -375,16 +380,14 @@ class TaskExecutionWorker(BaseWorker):
                     )
 
                     # Mark task as failed due to no handler
-                    await self.redis.hset(
-                        default_sharding.get_task_key(task_id, workflow_id).encode(),
-                        mapping={
-                            b"status": b"failed",
-                            b"error": f"No handler available for protocol {task.protocol}".encode(),
-                            b"failed_at": datetime.utcnow().isoformat().encode(),
-                            b"failed_by": self.config.worker_id.encode(),
-                            b"workflow_id": workflow_id.encode()
-                        }
-                    )
+                    if await run_guard.write(self.redis, workflow_id, [run_guard.hset(
+                            default_sharding.get_task_key(task_id, workflow_id), {
+                                b"status": b"failed",
+                                b"error": f"No handler available for protocol {task.protocol}".encode(),
+                                b"failed_at": datetime.utcnow().isoformat().encode(),
+                                b"failed_by": self.config.worker_id.encode(),
+                                b"workflow_id": workflow_id.encode()})]):
+                        return True                  # the run is gone or archived
 
                     # Emit to task:failed stream
                     await self.redis.xadd(
@@ -425,10 +428,15 @@ class TaskExecutionWorker(BaseWorker):
             # first attempt, "pending" on a retry)
             now = datetime.utcnow().isoformat().encode()
             stopped = await self.redis.eval(
-                _START, 1, default_sharding.get_task_key(task_id, workflow_id).encode(),
+                _START, 2, default_sharding.get_task_key(task_id, workflow_id).encode(),
+                default_sharding.get_workflow_key("state", workflow_id).encode(),
                 b"status", b"running", b"started_at", now, b"execution_id", execution_id.encode(),
                 b"executed_at", now, b"handler_id", handler.handler_id.encode(),
                 b"worker_id", self.config.worker_id.encode(), b"workflow_id", workflow_id.encode())
+            if stopped in (b"gone", b"archived", "gone", "archived"):
+                await run_guard.refused(self.redis, "task_start", workflow_id,
+                                        stopped.decode() if isinstance(stopped, bytes) else stopped)
+                return True                  # the run is gone or archived: nothing to run, nothing written
             if stopped:
                 # completed by another copy (it announced itself) or cancelled
                 # (the cancel is handled where it was made): nothing to run
@@ -447,8 +455,9 @@ class TaskExecutionWorker(BaseWorker):
             except Exception as e:
                 logger.warning(f"Task {task_id}: its handler defaults are not recorded: {e}")
             else:
-                await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
-                                      handler_defaults.FIELD, handler_defaults.encode(defaults))
+                await run_guard.write(self.redis, workflow_id, [(
+                    "HSET", default_sharding.get_task_key(task_id, workflow_id),
+                    handler_defaults.FIELD, handler_defaults.encode(defaults))])
             await start_attempt(self.redis, workflow_id, task_id, self.config.worker_id, execution_id,
                                 input_fingerprint=input_fingerprint.fingerprint(evidence_params, task.protocol))
 
@@ -647,10 +656,9 @@ class TaskExecutionWorker(BaseWorker):
                     return handler.create_result(task=task, status=TaskStatus.FAILED,
                                                  error=f"[FILE_IO_ERROR] the task's files could not be read: {e}",
                                                  metadata={'error_code': 'FILE_IO_ERROR'})
-                await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
-                                      b"input_files", json.dumps(
-                                          [{k: r.get(k) for k in ("task", "name", "sha256", "size", "mime")}
-                                           for r in inputs]).encode())
+                await run_guard.write(self.redis, workflow_id, [(
+                    "HSET", default_sharding.get_task_key(task_id, workflow_id), b"input_files", json.dumps(
+                        [{k: r.get(k) for k in ("task", "name", "sha256", "size", "mime")} for r in inputs]))])
                 params_then = self._attempt_inputs.get(execution_id)
                 if params_then:                      # the attempt's input: parameters and files read
                     from ..core import fingerprint as input_fingerprint
@@ -661,8 +669,9 @@ class TaskExecutionWorker(BaseWorker):
                 try:
                     records = await run_files.collect(out_dir)
                     if records:
-                        await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
-                                              b"files", json.dumps(records).encode())
+                        await run_guard.write(self.redis, workflow_id, [(
+                            "HSET", default_sharding.get_task_key(task_id, workflow_id), b"files",
+                            json.dumps(records))])
                 except Exception as e:             # files are kept as well as possible - never the task's failure
                     logger.error(f"Task {task_id}: could not keep its files: {e}", exc_info=True)
             return result
@@ -927,11 +936,15 @@ class TaskExecutionWorker(BaseWorker):
             b"workflow_id": workflow_id.encode()
         }
         written = await self.redis.eval(
-            _COMPLETE, 2,
+            _COMPLETE, 3,
             default_sharding.get_task_key(task_id, workflow_id).encode(),
             default_sharding.get_stream_key("task:completed", workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
             (CURRENT_EXECUTION.get() or "").encode(),
             len(fields), *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv])
+        if written == -3:
+            await run_guard.refused(self.redis, "task_completion", workflow_id, "gone or archived")
+            return
         if written == -1:
             logger.warning(f"Task {task_id}: attempt {CURRENT_EXECUTION.get()} was handed on before its result "
                            f"arrived - not accepted; the task's current attempt decides")
@@ -960,15 +973,13 @@ class TaskExecutionWorker(BaseWorker):
         duration_seconds = wake_time - current_time
 
         # Update task status
-        await self.redis.hset(
-            default_sharding.get_task_key(task_id, workflow_id).encode(),
-            mapping={
-                b"status": TaskStatus.SCHEDULED.encode(),
-                b"wake_time": str(wake_time).encode(),
-                b"timer_type": result.metadata.get('timer_type', 'sleep').encode(),
-                b"scheduled_at": datetime.utcnow().isoformat().encode()
-            }
-        )
+        if await run_guard.write(self.redis, workflow_id, [run_guard.hset(
+                default_sharding.get_task_key(task_id, workflow_id), {
+                    b"status": TaskStatus.SCHEDULED.encode(),
+                    b"wake_time": str(wake_time).encode(),
+                    b"timer_type": result.metadata.get('timer_type', 'sleep').encode(),
+                    b"scheduled_at": datetime.utcnow().isoformat().encode()})]):
+            return                                  # the run is gone or archived: no timer
 
         # Store the timer, indexed by wake time (the TimerWorker fires it)
         await schedule_timer(self.redis, workflow_id, task_id, wake_time, {
@@ -1013,34 +1024,26 @@ class TaskExecutionWorker(BaseWorker):
 
         # Register the task in the waiters set of every name it waits for; the
         # SignalWorker matches incoming signals against these sets - before its
-        # status says "waiting", so a task shown waiting is one a signal reaches
-        for name in signal_names:
-            await self.redis.sadd(default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
-
-        # Update task status
-        await self.redis.hset(
-            default_sharding.get_task_key(task_id, workflow_id).encode(),
-            mapping={
-                b"status": TaskStatus.WAITING.encode(),
-                b"signal_type": result.metadata.get('signal_type', 'wait').encode(),
-                b"signal_name": signal_name.encode(),
-                b"waiting_since": datetime.utcnow().isoformat().encode()
-            }
-        )
-
-        # Store metadata for SignalWorker (includes shard info)
+        # status says "waiting", so a task shown waiting is one a signal reaches.
+        # One guarded write with the status and the metadata: nothing is
+        # registered for a run that is gone or archived (criterion R5)
         metadata_key = default_sharding.get_signal_key("metadata", workflow_id, task_id)
-        await self.redis.hset(
-            metadata_key.encode(),
-            mapping={
-                b"shard": str(shard).encode(),
-                b"signal_name": signal_name.encode(),
-                b"signal_names": json.dumps(signal_names).encode(),
-                b"signal_type": result.metadata.get('signal_type', 'wait').encode(),
-                b"waiting_since": datetime.utcnow().isoformat().encode(),
-                b"timeout": str(result.metadata.get('timeout') or 0).encode()
-            }
-        )
+        ops = [("SADD", default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
+               for name in signal_names]
+        ops.append(run_guard.hset(default_sharding.get_task_key(task_id, workflow_id), {
+            b"status": TaskStatus.WAITING.encode(),
+            b"signal_type": result.metadata.get('signal_type', 'wait').encode(),
+            b"signal_name": signal_name.encode(),
+            b"waiting_since": datetime.utcnow().isoformat().encode()}))
+        ops.append(run_guard.hset(metadata_key, {
+            b"shard": str(shard).encode(),
+            b"signal_name": signal_name.encode(),
+            b"signal_names": json.dumps(signal_names).encode(),
+            b"signal_type": result.metadata.get('signal_type', 'wait').encode(),
+            b"waiting_since": datetime.utcnow().isoformat().encode(),
+            b"timeout": str(result.metadata.get('timeout') or 0).encode()}))
+        if await run_guard.write(self.redis, workflow_id, ops):
+            return
 
         # Publish task waiting event
         await self.event_store.store_event(

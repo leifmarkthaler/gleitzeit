@@ -24,6 +24,8 @@ from .blobs import is_ref
 from .sharding import default_sharding
 from .statuses import TASK_FINAL, WORKFLOW_FINAL
 
+from .run_guard import RUN_CLOSED  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 # 2 (0.5.7): a task's record names its node - the definition that ran (method,
@@ -182,7 +184,8 @@ def seal_hash(envelope: Dict[str, Any]) -> str:
 # at, the final statuses (comma separated). 1: sealed; 0: this generation is
 # sealed already; -1: not finished; -2: the generation changed (resumed); -3:
 # another seal came first (previous is not the latest).
-_COMMIT_SEAL = """
+_COMMIT_SEAL = RUN_CLOSED + """
+if run_closed(KEYS[1]) then return -4 end        -- gone, or committed to the archive: no new seal
 local status = redis.call('HGET', KEYS[1], 'status') or ''
 local final = false
 for s in string.gmatch(ARGV[7], '[^,]+') do if s == status then final = true end end
@@ -240,9 +243,10 @@ async def anchor(redis, archive, workflow_id: str, version: int) -> str:
 
 
 async def _mismatch(redis, workflow_id: str, problem: str) -> None:
-    await redis.hset(_state_key(workflow_id), mapping={
+    from . import run_guard
+    await run_guard.write(redis, workflow_id, [run_guard.hset(_state_key(workflow_id), {
         b"evidence_state": b"mismatch", b"evidence_problem": problem.encode(),
-        b"evidence_checked_at": datetime.utcnow().isoformat().encode()})
+        b"evidence_checked_at": datetime.utcnow().isoformat().encode()})])
 
 
 async def _settled(redis, workflow_id: str) -> bool:
@@ -299,7 +303,7 @@ async def seal(redis, workflow_id: str, retrospective: bool = False, archive=Non
                                generation, previous, str(version), digest, json.dumps(obj), sealed_at,
                                ",".join(sorted(WORKFLOW_FINAL)), workflow_id,
                                "1" if backup_enabled() else "0")
-    names = {1: "sealed", 0: "already", -1: "not_settled", -2: "resumed", -3: "raced"}
+    names = {1: "sealed", 0: "already", -1: "not_settled", -2: "resumed", -3: "raced", -4: "closed"}
     result = {"outcome": names.get(int(outcome), str(outcome))}
     if int(outcome) == 1:
         result.update(seal=digest, version=version, root=root)
@@ -507,9 +511,10 @@ async def record_outcome(redis, workflow_id: str, result: Dict[str, Any]) -> Non
     """A live run's state after a verification: verified (with the time) or mismatch."""
     if result.get("verified") is None:
         return
-    await redis.hset(_state_key(workflow_id), mapping={
+    from . import run_guard          # not into a run gone or committed to the archive meanwhile
+    await run_guard.write(redis, workflow_id, [run_guard.hset(_state_key(workflow_id), {
         b"evidence_state": b"verified" if result["verified"] else b"mismatch",
-        b"evidence_checked_at": datetime.utcnow().isoformat().encode()})
+        b"evidence_checked_at": datetime.utcnow().isoformat().encode()})])
 
 
 async def seal_backlog(redis, limit: int = 50, min_age_s: float = 120, archive=None) -> int:

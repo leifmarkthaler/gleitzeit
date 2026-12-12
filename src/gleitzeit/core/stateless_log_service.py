@@ -58,11 +58,16 @@ DEFAULT_MAX_ENTRIES = {"debug": 50_000, "info": 200_000, "warning": 50_000, "err
 # KEYS: the level stream[, the run's stream]. ARGV: the level stream's cap,
 # its oldest id to keep (ms), its ttl, the run stream's cap, its ttl, then the
 # entry's field/value pairs. Returns the level stream's entry id.
-_WRITE = """
+# KEYS: the shard's level stream; with a run: its log stream and its state - a
+# run's own stream gets the line only while the run exists and is not archived
+# (a late line created it again after the purge: criterion R2)
+from .run_guard import RUN_CLOSED  # noqa: E402
+
+_WRITE = RUN_CLOSED + """
 local id = redis.call('XADD', KEYS[1], 'MAXLEN', '~', ARGV[1], '*', unpack(ARGV, 6))
 redis.call('XTRIM', KEYS[1], 'MINID', '~', ARGV[2])
 redis.call('EXPIRE', KEYS[1], ARGV[3])
-if #KEYS > 1 then
+if #KEYS > 1 and not run_closed(KEYS[3]) then
     redis.call('XADD', KEYS[2], 'MAXLEN', '~', ARGV[4], '*', unpack(ARGV, 6))
     if redis.call('TTL', KEYS[2]) < tonumber(ARGV[5]) then
         redis.call('EXPIRE', KEYS[2], ARGV[5])
@@ -175,7 +180,8 @@ class StatelessLogService:
         shard = _sharding().get_shard(workflow_id) if workflow_id else _process_shard()
         keep = retention(stream)
         num_shards = _sharding().num_shards
-        keys = [level_key(shard, stream)] + ([run_key(workflow_id)] if workflow_id else [])
+        keys = [level_key(shard, stream)] + ([run_key(workflow_id), _sharding().get_workflow_key("state", workflow_id)]
+                                             if workflow_id else [])
         fields = [b"log_id", log_id, b"ts", str(timestamp), b"level", entry["level"], b"component", component,
                   b"workflow_id", workflow_id or "", b"task_id", task_id or "",
                   b"data", json.dumps(entry, default=str)]

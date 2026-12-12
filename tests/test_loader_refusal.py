@@ -11,7 +11,7 @@ import pytest
 import redis.asyncio as aioredis
 
 from gleitzeit.client import GleitzeitClient
-from conftest import API_URL, REDIS_URL, TEST_DB
+from conftest import API_URL, REDIS_URL, TEST_DB, open_run
 from test_e2e import py
 
 
@@ -59,6 +59,7 @@ async def test_whatever_fails_while_checking_refuses_the_run(monkeypatch):
         raise RuntimeError("an edge case nobody thought of")
     monkeypatch.setattr(worker, "validate_workflow", boom)
     wf = "workflow-refusal-test"
+    await open_run(worker.redis, wf, status="submitted")             # claimed, as POST /workflows does
     try:
         acked = await worker.process_message("workflow:load", "1-0", {
             "workflow_id": wf, "workflow": json.dumps({"name": "edge", "tasks": [py("a", "result = 1")]})})
@@ -113,6 +114,7 @@ async def test_a_run_s_tasks_can_be_looked_up_before_they_are_listed(monkeypatch
         return await real_commit(redis, workflow_id, source, tasks)
     monkeypatch.setattr(commits, "commit_definition", commit_and_look)
     wf = "workflow-order-test"
+    await open_run(worker.redis, wf, status="submitted")             # claimed, as POST /workflows does
     try:
         await worker.process_message("workflow:load", "1-0", {
             "workflow_id": wf, "workflow": json.dumps({"name": "order", "tasks": [py("a", "result = 1"),
@@ -141,6 +143,7 @@ async def test_a_load_processed_again_keeps_its_task_ids(monkeypatch):
     worker.redis = aioredis.from_url(REDIS_URL, db=TEST_DB)
     await worker.redis.flushdb()
     wf = "workflow-reload-test"
+    await open_run(worker.redis, wf, status="submitted")             # claimed, as POST /workflows does
     message = {"workflow_id": wf, "workflow": json.dumps(
         {"name": "reload", "tasks": [py("a", "result = 1"), py("b", "result = 2", ["a"])]})}
     calls = {"n": 0}

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL, TEST_DB
+from conftest import REDIS_URL, TEST_DB, open_run
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.task_record import get_attempts, start_attempt
 from gleitzeit.workers.base import WorkerConfig
@@ -21,6 +21,7 @@ WF = "workflow-lost-1"
 async def env():
     r = aioredis.from_url(REDIS_URL, db=TEST_DB)   # a running `serve` uses database 0
     await r.flushdb()
+    await open_run(r, WF)                            # its run (core/run_guard.py)
     worker = WorkflowReconciliationWorker(WorkerConfig(worker_type="reconciliation", worker_id="rec-t",
                                                        consumer_group="g"))
     worker.redis = r
@@ -66,6 +67,7 @@ async def test_an_interrupted_attempt_is_closed_when_the_task_is_taken_up_again(
     from gleitzeit.core.task_record import finish_attempt, get_attempts, start_attempt
     r = aioredis.from_url(REDIS_URL, db=TEST_DB)
     await r.flushdb()
+    await open_run(r, "wf-int")
     try:
         await start_attempt(r, "wf-int", "t1", "task_execution-0", "exec-1")     # interrupted here
         await start_attempt(r, "wf-int", "t1", "task_execution-0", "exec-2")     # taken up again

@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional
 
 from .sharding import default_sharding
+from .run_guard import RUN_CLOSED
 
 SIGNALS_ANNOUNCED = "signal:announced"
 DEFAULT_REGISTRY_TTL = 3600
@@ -45,10 +46,15 @@ def name_problems(method: str, params) -> list:
 # run's hash slot). A signal/send task that ran again - its worker died after
 # sending and before the task's status was written - finds the mark and sends
 # nothing a second time.
-_DELIVER_ONCE = """
-if redis.call('EXISTS', KEYS[1]) == 1 then return false end
+# KEYS: the mark ('' key: no idempotency key), the target's signal stream, the
+# target run's state - a run gone or archived gets nothing: 'closed' (its
+# mailbox was created again after the purge: criterion R5). ARGV: mark TTL,
+# then the entry's fields.
+_DELIVER_ONCE = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return 'closed' end
+if ARGV[1] ~= '0' and redis.call('EXISTS', KEYS[1]) == 1 then return false end
 local id = redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2))
-redis.call('SET', KEYS[1], id, 'EX', tonumber(ARGV[1]))
+if ARGV[1] ~= '0' then redis.call('SET', KEYS[1], id, 'EX', tonumber(ARGV[1])) end
 return id
 """
 
@@ -74,11 +80,14 @@ async def deliver(redis, target_workflow: str, name: str, payload: Optional[Dict
         b"timestamp": datetime.utcnow().isoformat().encode(),
     }
     stream = default_sharding.get_workflow_key("signals", target_workflow).encode()
-    if once is None:
-        entry = await redis.xadd(stream, fields)
-    else:
-        entry = await redis.eval(_DELIVER_ONCE, 2, sent_key(target_workflow, once).encode(), stream,
-                                 SENT_TTL, *[x for kv in fields.items() for x in kv])
+    state = default_sharding.get_workflow_key("state", target_workflow).encode()
+    mark = sent_key(target_workflow, once or "-").encode()
+    entry = await redis.eval(_DELIVER_ONCE, 3, mark, stream, state, SENT_TTL if once is not None else 0,
+                             *[x for kv in fields.items() for x in kv])
+    if entry in (b"closed", "closed"):
+        from . import run_guard
+        await run_guard.refused(redis, "signal_send", target_workflow, "gone or archived")
+        return None
     registry_entry_key = f"signal:registry:{target_workflow}:{name}"
     await redis.setex(registry_entry_key, registry_ttl, "1")
     await redis.sadd(SIGNALS_ANNOUNCED, registry_entry_key)

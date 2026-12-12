@@ -11,7 +11,7 @@ from datetime import datetime
 
 from gleitzeit.core.event_store import EventStore, EventLevel, WorkflowEvent
 from gleitzeit.core.events import EventType
-from conftest import TEST_DB, TEST_REDIS_URL
+from conftest import TEST_DB, TEST_REDIS_URL, open_run
 
 pytestmark = pytest.mark.redis
 
@@ -33,10 +33,13 @@ async def redis_client():
         for shard in range(10):  # Clean all possible shards
             test_key = f"{{shard:{shard}}}:events:{workflow_id}"
             await redis.delete(test_key.encode())
+    await open_run(redis, *test_workflows)          # events are stored for runs that exist (core/run_guard.py)
 
     yield redis
 
     # Cleanup
+    from gleitzeit.core.sharding import default_sharding
+    await redis.delete(*[default_sharding.get_workflow_key("state", w).encode() for w in test_workflows])
     for workflow_id in test_workflows:
         for shard in range(10):
             test_key = f"{{shard:{shard}}}:events:{workflow_id}"

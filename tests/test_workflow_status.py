@@ -45,10 +45,9 @@ async def env():
             tkey = sh.get_task_key(tid, wf).encode()
             await client.hset(tkey, mapping=fields)
             created.append(tkey)
-        if state:
-            skey = sh.get_workflow_key("state", wf).encode()
-            await client.hset(skey, mapping=state)
-            created.append(skey)
+        skey = sh.get_workflow_key("state", wf).encode()
+        await client.hset(skey, mapping=state or {"status": "running"})   # every run has its state
+        created.append(skey)
 
     yield worker, client, wf, setup, created
     shard = sh.get_shard(wf)

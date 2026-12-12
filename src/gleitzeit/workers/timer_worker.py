@@ -15,6 +15,8 @@ import time
 
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
+from ..core import run_guard
+from ..core.run_guard import RUN_CLOSED
 from ..core.timers import due_index_key, index_existing_timers
 from ..core.workflow_state import is_workflow_finished
 from ..core.statuses import TASK_FINAL
@@ -26,7 +28,9 @@ logger = logging.getLogger(__name__)
 
 # KEYS: the task's state hash, the run's task:ready stream. ARGV: the message's
 # field/value pairs. 1: pending and queued; 0: the task completed meanwhile.
-_REQUEUE_RETRY = """
+# KEYS: task, task:ready, the run's state (absent or archived: nothing, -1)
+_REQUEUE_RETRY = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return -1 end
 if redis.call('HGET', KEYS[1], 'status') == 'completed' then return 0 end
 redis.call('HSET', KEYS[1], 'status', 'pending')
 redis.call('XADD', KEYS[2], '*', unpack(ARGV))
@@ -228,8 +232,11 @@ class TimerWorker(BaseWorker):
                 attempts = int(metadata.get('fire_attempts', 0)) + 1
                 if attempts < self.MAX_FIRE_ATTEMPTS:
                     metadata['fire_attempts'] = str(attempts)
-                    await self.redis.hset(key, mapping={k.encode(): str(v).encode() for k, v in metadata.items()})
-                    await self.redis.zadd(index, {key: float(metadata.get('wake_time', current_time))})
+                    wf = metadata.get('workflow_id') or ''
+                    if wf:          # back only for a run that exists (core/run_guard.py)
+                        await run_guard.write(self.redis, wf, [
+                            run_guard.hset(key, {k.encode(): str(v).encode() for k, v in metadata.items()}),
+                            ("ZADD", index, repr(float(metadata.get('wake_time', current_time))), key)])
                     logger.warning(f"Firing timer {key.decode()} failed (attempt {attempts}), will retry: {e}")
                 else:
                     logger.error(f"Giving up on timer {key.decode()} after {attempts} attempts: {e}")
@@ -316,28 +323,20 @@ class TimerWorker(BaseWorker):
             "fired_at": datetime.utcnow().isoformat()
         }
 
-        # Mark timer task as completed
+        # Mark timer task as completed and tell the DependencyWorker - one guarded
+        # write: nothing for a run that is gone or archived (criterion R5)
         completion_time = datetime.utcnow().isoformat()
-        await self.redis.hset(
-            task_key.encode(),
-            mapping={
+        why = await run_guard.write(self.redis, workflow_id, [
+            run_guard.hset(task_key, {
                 b"status": b"completed",
                 b"completed_at": completion_time.encode(),
                 b"timer_fired_at": completion_time.encode(),
-                b"result": json.dumps(result_data).encode()
-            }
-        )
-
-        # Emit completion event to dependency worker
-        await self.redis.xadd(
-            default_sharding.get_stream_key("task:completed", workflow_id).encode(),
-            {
-                b"workflow_id": workflow_id.encode(),
-                b"task_id": task_id.encode(),
-                b"result": json.dumps(result_data).encode(),
-                b"timestamp": datetime.utcnow().isoformat().encode()
-            }
-        )
+                b"result": json.dumps(result_data).encode()}),
+            ("XADD", default_sharding.get_stream_key("task:completed", workflow_id), "*",
+             b"workflow_id", workflow_id, b"task_id", task_id, b"result", json.dumps(result_data),
+             b"timestamp", datetime.utcnow().isoformat())], kind="timer_completion")
+        if why:
+            return
 
         logger.info(f"Timer task {task_id} marked as completed and event emitted")
 
@@ -374,11 +373,15 @@ class TimerWorker(BaseWorker):
         # the task pending with no message. Not for a task that completed
         # meanwhile (it ran twice and the other run finished).
         requeued = await self.redis.eval(
-            _REQUEUE_RETRY, 2,
+            _REQUEUE_RETRY, 3,
             default_sharding.get_task_key(task_id, workflow_id).encode(),
             default_sharding.get_stream_key("task:ready", workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
             b"workflow_id", workflow_id.encode(), b"task_id", task_id.encode(),
             b"task", task_json.encode(), b"timestamp", datetime.utcnow().isoformat().encode())
+        if requeued == -1:
+            await run_guard.refused(self.redis, "timer_retry", workflow_id, "gone or archived")
+            return
         if not requeued:
             logger.info(f"Dropping retry of {task_id}: it completed meanwhile")
             return

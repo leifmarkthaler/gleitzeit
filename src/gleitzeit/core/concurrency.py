@@ -108,8 +108,9 @@ class Slots:
         worker_slot, gave_back = WORKER_SLOT.get(), False
         while not await self._redis.eval(_ACQUIRE, 1, PREFIX + key, limit, lease_ms, holder):
             if not queued and task_key:
-                await self._redis.hset(task_key, mapping={b"status": b"queued",
-                                                          b"queued_at": datetime.utcnow().isoformat().encode()})
+                from . import run_guard           # only for a run that exists (core/run_guard.py)
+                await run_guard.write(self._redis, getattr(task, "workflow_id", None) or "", [run_guard.hset(
+                    task_key, {b"status": b"queued", b"queued_at": datetime.utcnow().isoformat().encode()})])
                 queued = True
             if worker_slot is not None and not gave_back:
                 worker_slot.wait_outside()              # the worker runs other tasks meanwhile

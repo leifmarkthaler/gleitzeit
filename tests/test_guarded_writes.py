@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL, TEST_DB
+from conftest import REDIS_URL, TEST_DB, open_run
 from gleitzeit.core import task_record
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.statuses import TASK_FINAL
@@ -29,6 +29,7 @@ FINAL = ",".join(sorted(TERMINAL_WORKFLOW_STATUSES)).encode()
 async def r():
     client = aioredis.from_url(REDIS_URL, db=TEST_DB)
     await client.flushdb()
+    await open_run(client, WF)                       # the run its tasks belong to (core/run_guard.py)
     yield client
     await client.flushdb()
     await client.aclose()
@@ -53,10 +54,10 @@ async def test_a_task_is_marked_running_only_if_it_did_not_finish_meanwhile(r):
     its result was overwritten and announced twice; a cancel was lost."""
     for before in ("completed", "cancelled"):
         await r.hset(tkey(before), b"status", before.encode())
-        assert (await r.eval(_START, 1, tkey(before), b"status", b"running")) == before.encode()
+        assert (await r.eval(_START, 2, tkey(before), wkey("state"), b"status", b"running")) == before.encode()
         assert await status(r, before) == before
     await r.hset(tkey("open"), b"status", b"pending")
-    assert (await r.eval(_START, 1, tkey("open"), b"status", b"running", b"worker_id", b"w")) == b""
+    assert (await r.eval(_START, 2, tkey("open"), wkey("state"), b"status", b"running", b"worker_id", b"w")) == b""
     assert await status(r, "open") == "running"
 
 
@@ -64,7 +65,7 @@ async def test_a_result_never_overwrites_a_completion_or_a_cancel(r):
     stream = sh.get_stream_key("task:completed", WF).encode()
     for before in ("completed", "cancelled"):
         await r.hset(tkey(before), mapping={b"status": before.encode(), b"result": b"first"})
-        written = await r.eval(_COMPLETE, 2, tkey(before), stream, b"", 2, b"status", b"completed",
+        written = await r.eval(_COMPLETE, 3, tkey(before), stream, wkey("state"), b"", 2, b"status", b"completed",
                                b"result", b"second", b"task_id", before.encode())
         assert written == 0 and await r.hget(tkey(before), b"result") == b"first"
     assert await r.xlen(stream) == 0                              # announced nothing
@@ -323,7 +324,7 @@ async def test_a_redelivered_failure_does_not_use_up_a_retry(r):
 
 async def complete_attempt(r, task_id, execution_id):
     fields = {b"status": b"completed", b"result": b"1"}
-    return await r.eval(_COMPLETE, 2, tkey(task_id), sh.get_stream_key("task:completed", WF).encode(),
+    return await r.eval(_COMPLETE, 3, tkey(task_id), sh.get_stream_key("task:completed", WF).encode(), wkey("state"),
                         execution_id.encode(), len(fields), *[x for kv in fields.items() for x in kv],
                         b"task_id", task_id.encode())
 

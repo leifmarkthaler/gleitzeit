@@ -11,7 +11,7 @@ from datetime import datetime
 from gleitzeit.workers.base import BaseWorker, WorkerConfig
 from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
 from gleitzeit.workers.dependency_worker import DependencyWorker
-from conftest import TEST_REDIS_URL
+from conftest import TEST_REDIS_URL, open_run
 
 
 class TestACKPatternFixes:
@@ -177,27 +177,29 @@ class TestTaskExecutionWorkerACK:
             "config": {}
         }
 
-        # Process should return True (ACK to prevent infinite retry)
-        result = await worker.process_message(
-            "{shard:0}:task:ready",
-            "123-0",
-            {
-                "task_id": "task-1",
-                "workflow_id": "wf-1",
-                "task": json.dumps(task_data)
-            }
-        )
+        # Process should return True (ACK to prevent infinite retry); the failed
+        # status goes through a guarded write (core/run_guard.py)
+        with patch("gleitzeit.core.run_guard.write", AsyncMock(return_value=None)) as write:
+            result = await worker.process_message(
+                "{shard:0}:task:ready",
+                "123-0",
+                {
+                    "task_id": "task-1",
+                    "workflow_id": "wf-1",
+                    "task": json.dumps(task_data)
+                }
+            )
 
         assert result is True  # Should ACK to prevent infinite retry
 
         # Should mark task as failed
-        worker.redis.hset.assert_called()
-        call_args = worker.redis.hset.call_args_list
-        # Find the call that sets status to failed
+        write.assert_called()
         status_set = False
-        for call in call_args:
-            if "mapping" in call[1] and b"status" in call[1]["mapping"]:
-                assert call[1]["mapping"][b"status"] == b"failed"
+        for call in write.call_args_list:
+            op = call[0][2][0]
+            fields = dict(zip(op[2::2], op[3::2]))
+            if b"status" in fields:
+                assert fields[b"status"] == b"failed"
                 status_set = True
         assert status_set, "Task should be marked as failed"
 
@@ -428,6 +430,7 @@ class TestRedeliveredCompletion:
         worker.handlers = {}
         worker.event_store = AsyncMock()
         state, stream = sh.get_task_key(task, wf).encode(), sh.get_stream_key("task:completed", wf).encode()
+        await open_run(worker.redis, wf)               # its run (core/run_guard.py)
         try:
             with patch("gleitzeit.workers.task_execution_worker.finish_attempt", AsyncMock()):
                 for value in ({"v": 1}, {"v": 2}):
@@ -443,5 +446,5 @@ class TestRedeliveredCompletion:
             mine = [e[0] for e in await worker.redis.xrange(stream) if e[1].get(b"workflow_id") == wf.encode()]
             if mine:
                 await worker.redis.xdel(stream, *mine)
-            await worker.redis.delete(state)
+            await worker.redis.delete(state, sh.get_workflow_key("state", wf).encode())
             await worker.redis.aclose()

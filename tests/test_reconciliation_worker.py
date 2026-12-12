@@ -392,11 +392,10 @@ class TestBug11_14_AtomicOperations:
 
         await worker.mark_workflow_failed(workflow_id, shard, "Test")
 
-        # Verify Lua script was called
-        worker.redis.eval.assert_called_once()
-
-        # Verify Lua script contains atomic operations
-        call_args = worker.redis.eval.call_args
+        # Verify the status change is one Lua script (the first call; the
+        # finished-index bookkeeping follows in its own guarded script)
+        assert worker.redis.eval.call_count >= 1
+        call_args = worker.redis.eval.call_args_list[0]
         lua_script = call_args[0][0].decode()
 
         # Check script has atomic operations
@@ -417,7 +416,7 @@ class TestBug11_14_AtomicOperations:
         await worker.mark_workflow_completed(workflow_id, shard)
 
         # Verify Lua script includes cleanup logic
-        call_args = worker.redis.eval.call_args
+        call_args = worker.redis.eval.call_args_list[0]
         lua_script = call_args[0][0].decode()
 
         # Should have zrem loop
@@ -482,14 +481,11 @@ class TestBug17_TimestampManagement:
         shard = 0
 
         worker.get_workflow_task_ids = AsyncMock(return_value=[])
-        worker.redis.hset = AsyncMock()
+        with patch("gleitzeit.core.run_guard.write", AsyncMock(return_value=None)) as write:
+            await worker.recalculate_task_counts(workflow_id, shard)
 
-        await worker.recalculate_task_counts(workflow_id, shard)
-
-        # Verify updated_at is in the mapping
-        call_args = worker.redis.hset.call_args
-        mapping = call_args[1]['mapping']
-        assert b'updated_at' in mapping
+        # Verify updated_at is in the mapping (one guarded write: core/run_guard.py)
+        assert b'updated_at' in _written(write)
 
 
 class TestEdgeCases:
@@ -569,13 +565,20 @@ class TestDecisionsFromTaskStatuses:
 
     @pytest.mark.asyncio
     async def test_counter_repair_never_rewrites_completed_or_failed(self, worker):
-        worker.redis.hset = AsyncMock()
         with patch.object(run_progress, "count_tasks",
-                          AsyncMock(return_value=_counts(pending=1, running=2, waiting=1, completed=5, failed=1))):
+                          AsyncMock(return_value=_counts(pending=1, running=2, waiting=1, completed=5, failed=1))), \
+                patch("gleitzeit.core.run_guard.write", AsyncMock(return_value=None)) as write:
             await worker.recalculate_task_counts("wf", 0)
-        mapping = worker.redis.hset.call_args[1]["mapping"]
+        mapping = _written(write)
         assert (mapping[b'pending_tasks'], mapping[b'running_tasks'], mapping[b'waiting_tasks']) == (b'1', b'2', b'1')
         assert b'completed_tasks' not in mapping and b'failed_tasks' not in mapping
+
+
+def _written(write) -> dict:
+    """The fields of the HSET a mocked run_guard.write was given."""
+    op = write.call_args[0][2][0]
+    assert op[0] == "HSET"
+    return dict(zip(op[2::2], op[3::2]))
 
 
 def test_final_status_rule():

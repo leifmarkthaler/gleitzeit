@@ -5,7 +5,7 @@ import json
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL, TEST_DB
+from conftest import REDIS_URL, TEST_DB, open_run
 from gleitzeit.core import blobs
 
 pytestmark = pytest.mark.redis
@@ -17,6 +17,7 @@ BIG = {"text": "x" * (blobs.THRESHOLD + 10)}
 async def r():
     client = aioredis.from_url(REDIS_URL, db=TEST_DB)   # a running `serve` uses database 0
     await client.flushdb()
+    await open_run(client, "wf-1", "wf-2")                # blobs are written only for runs that exist
     yield client
     await client.flushdb()
     await client.aclose()
@@ -24,7 +25,7 @@ async def r():
 
 async def test_small_values_stay_inline(r):
     assert await blobs.store_value(r, "wf-1", {"n": 1}) == {"n": 1}
-    assert await r.dbsize() == 0
+    assert await r.keys(b"*:blob*") == []
 
 
 async def test_large_value_becomes_one_blob(r):

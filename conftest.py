@@ -132,3 +132,14 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=f"needs the Gleitzeit API at {API_URL} (gleitzeit serve)"))
         if ({"redis", "api", "ui"} & set(item.keywords)) and not _redis_available():
             item.add_marker(pytest.mark.skip(reason=f"needs Redis at {REDIS_URL}"))
+
+
+async def open_run(redis, *workflow_ids, status: str = "running", **fields):
+    """Give runs a state hash, as submission does (core/run_ids.claim): every
+    run-scoped write requires one since 0.5.9 (core/run_guard.py) - a test that
+    writes a run's keys without it writes nothing."""
+    from gleitzeit.core.sharding import default_sharding
+    for wf in workflow_ids:
+        await redis.hset(default_sharding.get_workflow_key("state", wf).encode(),
+                         mapping={b"workflow_id": wf.encode(), b"status": status.encode(),
+                                  **{k.encode(): str(v).encode() for k, v in fields.items()}})

@@ -20,6 +20,8 @@ from ..core.stateless_retry_service import (
     RetryDecision
 )
 from ..core.sharding import default_sharding
+from ..core import run_guard
+from ..core.run_guard import RUN_CLOSED
 from ..core.timers import due_index_key
 from ..core.workflow_state import is_workflow_finished
 from ..core import run_graph
@@ -46,7 +48,9 @@ logger = logging.getLogger(__name__)
 # KEYS: the task's state, tasks:failed, task:permanently_failed. ARGV: task id,
 # n, n field/value pairs for the task, then the stream message's pairs.
 # Returns the status that stopped it, or "" when marked.
-_FAIL_FOR_GOOD = """
+_FAIL_FOR_GOOD = RUN_CLOSED + """
+local closed = run_closed(KEYS[4])                -- the run's state: gone or archived, nothing written
+if closed then return closed end
 local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' or status == 'cancelled' then return status end
 local n = tonumber(ARGV[2])
@@ -56,7 +60,8 @@ redis.call('XADD', KEYS[3], '*', unpack(ARGV, 3 + 2 * n))
 return ''
 """
 
-_SCHEDULE_RETRY = """
+_SCHEDULE_RETRY = RUN_CLOSED + """
+if run_closed(KEYS[6]) then return -3 end         -- the run's state: gone or archived, nothing written
 local status = redis.call('HGET', KEYS[1], 'status')
 if status == 'completed' then return 0 end
 if status == 'scheduled' and redis.call('HGET', KEYS[1], 'timer_type') == 'retry'
@@ -346,16 +351,20 @@ class RetryWorker(BaseWorker):
         # slot with the task): not for a task that completed meanwhile, and not
         # twice - a redelivered failure message used to count one more attempt.
         scheduled = await self.redis.eval(
-            _SCHEDULE_RETRY, 5, task_key,
+            _SCHEDULE_RETRY, 6, task_key,
             default_sharding.get_timer_key("metadata", workflow_id, task_id).encode(),
             due_index_key(shard).encode(),
             default_sharding.get_timer_key("pending", workflow_id).encode(),
             default_sharding.get_workflow_key(RETRY_SEEN, workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
             task_id.encode(), str(wake_time).encode(), len(task_fields),
             (f"{task_id}:attempt:{execution_id}" if execution_id
              else f"{task_id}:{_text(message_id)}" if message_id else "").encode(),
             (execution_id or "").encode(),
             *[x for kv in task_fields.items() for x in kv], *[x for kv in timer.items() for x in kv])
+        if scheduled == -3:
+            await run_guard.refused(self.redis, "retry", workflow_id, "gone or archived")
+            return
         if scheduled != 1:
             logger.info(f"Retry of {task_id} not scheduled: " + {
                 0: "it completed meanwhile", -1: "already scheduled for this failure",
@@ -400,14 +409,18 @@ class RetryWorker(BaseWorker):
         message = {b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"status": b"failed",
                    b"error": error_msg.encode(), b"timestamp": now}
         stopped = await self.redis.eval(
-            _FAIL_FOR_GOOD, 3,
+            _FAIL_FOR_GOOD, 4,
             default_sharding.get_task_key(task_id, workflow_id).encode(),
             default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
             default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
             task_id.encode(), len(fields), *[x for kv in fields.items() for x in kv],
             *[x for kv in message.items() for x in kv])
         if stopped:
             stopped = stopped.decode() if isinstance(stopped, bytes) else stopped
+            if stopped in ("gone", "archived"):
+                await run_guard.refused(self.redis, "failure", workflow_id, stopped)
+                return
             logger.info(f"Not marking {task_id} failed: it is {stopped} - that outcome stands")
             return
 

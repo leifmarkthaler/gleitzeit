@@ -5,7 +5,7 @@ import json
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import API_URL, REDIS_URL, TEST_DB
+from conftest import API_URL, REDIS_URL, TEST_DB, open_run
 from gleitzeit.client import GleitzeitClient
 from gleitzeit.core import run_graph
 from gleitzeit.core.sharding import default_sharding as sh
@@ -41,6 +41,7 @@ async def r():
 async def test_reading_through_redis(r):
     wf = "workflow-graph-test"
     assert await run_graph.load(r, wf) is None and await run_graph.task_ids(r, wf) == []
+    await open_run(r, wf)                            # indexes are written for runs that exist
     await r.hset(sh.get_workflow_key("data", wf), "workflow", json.dumps(DEFINITION))
     # no index yet: everything comes from the definition
     assert await run_graph.task_ids(r, wf) == ["id-a", "id-b", "id-c"]

@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, R
 from pydantic import BaseModel, Field
 
 from ...core.sharding import default_sharding
+from ...core import run_guard
 from ...core import handler_defaults
 from ...core import replay
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
@@ -208,7 +209,7 @@ async def labels_of(redis, workflow_id: str) -> List[str]:
 
 async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
                    metadata: Optional[Dict[str, Any]] = None, labels: Optional[List[str]] = None,
-                   chosen: bool = False) -> str:
+                   chosen: bool = False, setup=None) -> str:
     """Hand a workflow to the WorkflowLoader. Returns the stream it went to.
 
     Raises DuplicateWorkflowId if the id is taken: a second submission with the
@@ -220,6 +221,8 @@ async def _enqueue(redis, workflow: Dict[str, Any], workflow_id: str,
     # an id ever used is never used again - live, archived or retired (core/run_ids.py)
     from ...core.run_ids import claim, get_claim_archive
     await claim(redis, workflow_id, chosen, get_claim_archive() if chosen else None)
+    if setup is not None:               # the new run's own keys (a replay's plan): after the claim,
+        await setup()                   # before it is announced - nothing exists for an unclaimed id
     stream_key = default_sharding.get_stream_key("workflow:load", workflow_id=workflow_id)
     # One transaction (all keys are on the workflow's shard): the state never
     # says "submitted" without the stream entry the loader needs (a crash in
@@ -423,7 +426,7 @@ async def replay_workflow(
 
     changed = bool(request.workflow is not None and (p["changed"] or p["added"] or p["removed"]))
     new_id = f"workflow-{uuid.uuid4()}"
-    await redis.hset(replay.plan_key(new_id), mapping={
+    plan = {
         b"replay_of": workflow_id.encode(),
         b"from_task": (request.from_task or "").encode(),
         b"definition_changed": b"1" if changed else b"0",
@@ -438,16 +441,18 @@ async def replay_workflow(
         # an archived original: the reused results travel with the plan
         b"reuse_results": json.dumps({k: archived_results[k] for k in p["reuse"] if k in archived_results}).encode(),
         b"reuse_origins": json.dumps({k: archived_origins[k] for k in p["reuse"] if k in archived_origins}).encode(),
-    })
-    if manifest:   # the archived manifest is immutable: lineage marker in the archive
-        await get_archive().add_replay(workflow_id, new_id)
-    else:
-        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): time.time()})
+    }
+
+    async def write_plan():
+        await run_guard.write(redis, new_id, [run_guard.hset(replay.plan_key(new_id), plan)], strict=True)
+    await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id}, await labels_of(redis, workflow_id),
+                   setup=write_plan)
+    await _link_replay(redis, workflow_id, new_id, manifest is not None)
+    if not manifest:
         await EventStore(redis).store_event(
             event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
             data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,
                   "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"]})
-    await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id}, await labels_of(redis, workflow_id))
     # rerun: scheduled to run (a validation may still skip it); reused: planned
     # reuse (runs if its evidence is gone); check: may run, by its recorded input
     return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
@@ -824,6 +829,18 @@ async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any, already: O
     return added, errors, warnings + worker.last_warnings
 
 
+async def _link_replay(redis, original: str, replay_id: str, archived: bool) -> None:
+    """The original's list of its replays: in Redis while it is there (guarded -
+    an original archived meanwhile gets no key again), else a lineage marker in
+    the archive."""
+    if not archived and not await run_guard.write(
+            redis, original, [("ZADD", replay.replays_key(original), repr(time.time()), replay_id)]):
+        return
+    archive = get_archive()
+    if archive is not None:
+        await archive.add_replay(original, replay_id)
+
+
 async def _announce_added(redis, workflow_id: str, commit: str, task_ids: List[str]) -> None:
     """Index added tasks (the task -> workflow lookup, another hash slot than the
     commit) and tell the DependencyWorker - it decides them (their dependencies
@@ -1149,14 +1166,10 @@ async def cancel_run(redis, workflow_id: str, reason: str = "user_requested") ->
                      if not status or status.decode() not in TASK_FINAL)
     await mark_finished(redis, workflow_id, status="cancelled")
     await redis.delete(default_sharding.get_workflow_key("paused:parked", workflow_id).encode())
-    await redis.hset(
-        state_key.encode(),
-        mapping={
-            b"status": b"cancelled",
-            b"cancelled_at": datetime.utcnow().isoformat().encode(),
-            b"cancelled_reason": reason.encode(),
-        }
-    )
+    await run_guard.write(redis, workflow_id, [run_guard.hset(state_key, {
+        b"status": b"cancelled",
+        b"cancelled_at": datetime.utcnow().isoformat().encode(),
+        b"cancelled_reason": reason.encode()})], strict=True)
     await redis.xadd(
         default_sharding.get_stream_key("workflow:cancelled", workflow_id).encode(),
         {
@@ -1182,7 +1195,10 @@ async def cancel_workflow(
     if status in TERMINAL_WORKFLOW_STATUSES:
         raise HTTPException(status_code=409, detail=f"Workflow already finished: {status}")
 
-    cancelled_count = await cancel_run(redis, workflow_id)
+    try:
+        cancelled_count = await cancel_run(redis, workflow_id)
+    except run_guard.RunClosed as e:          # archived (or deleted) since it was read
+        raise HTTPException(status_code=409, detail=f"Workflow is {e.why} - nothing to cancel")
     return {
         "workflow_id": workflow_id,
         "status": "cancelled",
@@ -1311,11 +1327,23 @@ async def delete_workflow(
     """
     Delete a workflow and all its data from Redis (every key of the run and its
     entries in shared indexes - core/archive.delete_run). An archived copy, if
-    any, is not touched. This cannot be undone.
+    any, is not touched. This cannot be undone. Its id is retired first (with an
+    archive configured): it is never used for another run.
     """
+    from ...core import retired_ids
+    from ...core.archive_protocol import lock_key
     state_key = default_sharding.get_workflow_key("state", workflow_id)
     if not await redis.exists(state_key.encode()):
         raise HTTPException(status_code=404, detail="Workflow not found")
+    if await redis.exists(lock_key(workflow_id)) or await redis.hexists(state_key, "archived_fence"):
+        raise HTTPException(status_code=409, detail="The run is being archived - it leaves Redis that way")
+    # its id is never used again (core/run_ids.py): retired before the run goes
+    archive = get_archive()
+    if archive is not None:
+        try:
+            await retired_ids.retire(archive, workflow_id)
+        except Exception as e:
+            raise HTTPException(status_code=503, detail=f"Not deleted: its id could not be retired ({e})")
     task_count = len(await run_graph.task_ids(redis, workflow_id))
     deleted = await delete_run(redis, workflow_id)
     return {

@@ -27,16 +27,19 @@ def due_index_key(shard: int) -> str:
 
 async def schedule_timer(redis, workflow_id: str, task_id: str, wake_time: float,
                          metadata: Dict[bytes, Union[bytes, str]]) -> str:
-    """Store a timer and index it by wake time, atomically. Returns the metadata key."""
+    """Store a timer and index it by wake time, atomically - only for a run that
+    exists and is not archived (core/run_guard.py). Returns the metadata key,
+    or None if the run is closed (nothing written)."""
+    from . import run_guard
     shard = default_sharding.get_shard(workflow_id)
     key = default_sharding.get_timer_key("metadata", workflow_id, task_id)
     pending = default_sharding.get_timer_key("pending", workflow_id)
-    async with redis.pipeline(transaction=True) as tx:
-        tx.hset(key.encode(), mapping=metadata)
-        tx.zadd(due_index_key(shard).encode(), {key.encode(): float(wake_time)})
-        # Per-workflow set of tasks with a pending timer (inspection/cleanup)
-        tx.sadd(pending.encode(), task_id)
-        await tx.execute()
+    if await run_guard.write(redis, workflow_id, [
+            run_guard.hset(key, metadata),
+            ("ZADD", due_index_key(shard), repr(float(wake_time)), key),
+            # Per-workflow set of tasks with a pending timer (inspection/cleanup)
+            ("SADD", pending, task_id)]):
+        return None
     return key
 
 

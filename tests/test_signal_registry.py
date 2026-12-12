@@ -8,7 +8,7 @@ to prevent memory leaks from orphaned signal registry entries.
 import asyncio
 import json
 import pytest
-from conftest import TEST_DB
+from conftest import TEST_DB, open_run
 import pytest_asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
@@ -262,6 +262,7 @@ class TestAnnouncedSignalsIndex:
                                                       consumer_group="g"))
         worker.redis = client
         worker.event_store = AsyncMock()
+        await open_run(client, workflow)            # a signal reaches a run that exists (core/run_guard.py)
         await worker._emit_signal(sender_workflow_id=workflow, signal_name=name, payload={})
         return f"signal:registry:{workflow}:{name}".encode()
 
@@ -375,6 +376,7 @@ class TestSignalDeliveryCrashes:
     @pytest.mark.asyncio
     async def test_a_signal_completes_its_waiter_once_wherever_the_worker_dies(self, real_redis):
         async def setup():
+            await open_run(real_redis, self.WF)
             await self._waiting(real_redis, "w1", ["go"])
             await self._waiting(real_redis, "w2", ["go"])
             worker = await self._waiting(real_redis, "w3", ["go", "other"], "wait_all")
@@ -403,6 +405,7 @@ class TestSignalDeliveryCrashes:
         from gleitzeit.core.sharding import default_sharding as ks
 
         async def setup():
+            await open_run(real_redis, self.WF)
             await self._waiting(real_redis, "t1", ["never"], timeout=0.01)
             await asyncio.sleep(0.02)
 

@@ -297,13 +297,26 @@ def test_an_archived_run_verifies_the_same_way():
                 live = await _verify(c, wf, deep=True)
                 assert (await archive_now(r, get_archive(), [wf]))["archived"] == [wf]
                 archived = await _verify(c, wf, deep=True)
-                archive = get_archive()                                  # tamper with the archived manifest
+                # tamper with the archive: a forged manifest (a result changed), the
+                # run's pointer replaced to name it - the manifest is consistent with
+                # its own digest; the seal is what finds the change
+                from gleitzeit.core.archive import canonical_bytes, pointer_object
+                archive = get_archive()
                 manifest = await archive.get_run(wf)
+                pointer = await archive.get_pointer(wf)
+                manifest.pop("archived_at", None)
                 for t in manifest["tasks"]:
                     if t["key"] == "b":
                         t["state"]["result"] = 99
-                await archive.put_run(manifest)
-                return live, archived, await _verify(c, wf)
+                forged = await archive.put_manifest(canonical_bytes(manifest))
+                await archive.store.delete(pointer_object(wf))
+                await archive.store.create(pointer_object(wf), canonical_bytes({**pointer, "manifest": forged}))
+                tampered = await _verify(c, wf)
+                # the manifest's bytes changed in place: not read at all (its digest)
+                await archive.store.put(f"manifests/sha256/{forged[7:]}.json", b'{"workflow_id": "x"}')
+                with pytest.raises(Exception, match="does not match its digest|missing"):
+                    await archive.get_run(wf)
+                return live, archived, tampered
             finally:
                 await r.aclose()
     live, archived, tampered = asyncio.run(go())

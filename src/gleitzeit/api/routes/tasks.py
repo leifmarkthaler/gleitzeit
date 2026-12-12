@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 import redis.asyncio as aioredis
 
 from ...core.sharding import default_sharding
+from ...core import run_guard
 from ...core.statuses import TASK_FINAL
 from ...core import run_graph
 from ...core import replay
@@ -473,7 +474,7 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
     """Run a single task again in isolation - a new one-task run linked to the
     original - with exactly the input it received (reconstructed from the
     upstream results; optionally changed). The original run is not touched."""
-    from .workflows import _enqueue, labels_of
+    from .workflows import _link_replay, _enqueue, labels_of
     task_state_key, state = await _find_task_state(redis, task_id)
     if not task_state_key or not state:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -499,15 +500,14 @@ async def replay_task(task_id: str, request: TaskReplayRequest = TaskReplayReque
         "timeout": definition.get("timeout", 300),
         "retry": {"max_attempts": 1},       # debugging: show the first failure as it is
     }]}
-    await redis.hset(replay.plan_key(new_id), mapping={
-        b"replay_of": workflow_id.encode(), b"replay_of_task": task_id.encode(),
-        b"definition_changed": b"1" if request.params else b"0", b"reuse": b"{}"})
-    if manifest:
-        await get_archive().add_replay(workflow_id, new_id)
-    else:
-        await redis.zadd(replay.replays_key(workflow_id), {new_id.encode(): time.time()})
+    plan = {b"replay_of": workflow_id.encode(), b"replay_of_task": task_id.encode(),
+            b"definition_changed": b"1" if request.params else b"0", b"reuse": b"{}"}
+
+    async def write_plan():                 # after the claim (core/run_guard.py)
+        await run_guard.write(redis, new_id, [run_guard.hset(replay.plan_key(new_id), plan)], strict=True)
     await _enqueue(redis, workflow, new_id, {"replay_of": workflow_id, "replay_of_task": task_id},
-                   await labels_of(redis, workflow_id))
+                   await labels_of(redis, workflow_id), setup=write_plan)
+    await _link_replay(redis, workflow_id, new_id, manifest is not None)
     return {"workflow_id": new_id, "replay_of": workflow_id, "replay_of_task": task_id, "status": "submitted"}
 
 
@@ -569,15 +569,12 @@ async def cancel_task(
 
     # the status first: workers stop it / never start it; then the
     # DependencyWorker (task:cancelled) records it and decides what follows
-    await redis.hset(
-        default_sharding.get_task_key(task_id, workflow_id).encode(),
-        mapping={
+    if await run_guard.write(redis, workflow_id, [run_guard.hset(default_sharding.get_task_key(task_id, workflow_id), {
             b"status": b"cancelled",
             b"cancelled_at": datetime.utcnow().isoformat().encode(),
             b"cancelled_reason": b"user_requested",
-            b"workflow_id": workflow_id.encode(),
-        }
-    )
+            b"workflow_id": workflow_id.encode()})]):
+        raise HTTPException(status_code=409, detail="The run is no longer in Redis (archived) - nothing to cancel")
     await redis.xadd(
         default_sharding.get_stream_key("task:cancelled", workflow_id).encode(),
         {b"task_id": task_id.encode(), b"workflow_id": workflow_id.encode(),

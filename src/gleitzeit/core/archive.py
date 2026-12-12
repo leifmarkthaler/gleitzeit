@@ -460,6 +460,8 @@ class Archive:
             await self.store.put(key, data)
 
     async def put_run(self, manifest: Dict[str, Any]) -> None:
+        """A manifest in the format before 0.5.9 (runs/<id>.json, mutable) -
+        archiving no longer writes it; kept for tests of reading earlier archives."""
         await self.store.put(run_object(manifest["workflow_id"]),
                              json.dumps(manifest, default=str).encode())
 
@@ -640,26 +642,26 @@ async def mark_finished(redis, workflow_id: str, when: Optional[float] = None,
     """Record that a run reached a final status (for the archiver) - and compute
     its checks once, in the background (core/run_checks.record: the lists show
     them; nothing in finishing the run waits for it)."""
+    from . import run_guard
     shard = default_sharding.get_shard(workflow_id)
-    await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when or time.time()})
-    # out of the indexes of active runs, into its final status's: a finished run
-    # stayed in by_status:running - counted as running by /metrics and checked
-    # by every reconciliation cycle (audit 0.5.6, C7)
+    score = repr(float(when or time.time()))
     # (`status`: given by a caller that writes it after this call)
     if status is None:
         status = _text(await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status"))
-    async with redis.pipeline(transaction=True) as tx:      # all on the run's shard
-        for active in ACTIVE_INDEXES:
-            tx.zrem(f"{{shard:{shard}}}:workflows:by_status:{active}".encode(), workflow_id.encode())
-        if status and status not in ACTIVE_INDEXES:
-            tx.zadd(f"{{shard:{shard}}}:workflows:by_status:{status}".encode(),
-                    {workflow_id.encode(): when or time.time()})
-        await tx.execute()
-    # a new finish generation - a sealer of an earlier one (the run was resumed
-    # meanwhile) cannot commit; the seal: once it has settled (core/evidence.py)
-    state = default_sharding.get_workflow_key("state", workflow_id).encode()
-    await redis.hincrby(state, b"finish_generation", 1)
-    await redis.hset(state, b"evidence_state", b"pending")
+    state = default_sharding.get_workflow_key("state", workflow_id)
+    # out of the indexes of active runs, into its final status's: a finished run
+    # stayed in by_status:running - counted as running by /metrics and checked
+    # by every reconciliation cycle (audit 0.5.6, C7). A new finish generation -
+    # a sealer of an earlier one (the run was resumed meanwhile) cannot commit;
+    # the seal: once it has settled (core/evidence.py). One guarded write: none
+    # of it for a run that is gone or committed to the archive (criterion R1)
+    ops = [("ZADD", finished_index_key(shard), score, workflow_id)]
+    ops += [("ZREM", f"{{shard:{shard}}}:workflows:by_status:{active}", workflow_id) for active in ACTIVE_INDEXES]
+    if status and status not in ACTIVE_INDEXES:
+        ops.append(("ZADD", f"{{shard:{shard}}}:workflows:by_status:{status}", score, workflow_id))
+    ops += [("HINCRBY", state, b"finish_generation", 1), ("HSET", state, b"evidence_state", b"pending")]
+    if await run_guard.write(redis, workflow_id, ops):
+        return
     for job in (_record_checks(redis, workflow_id), _seal(redis, workflow_id)):
         task = asyncio.ensure_future(job)
         _BACKGROUND.add(task)
@@ -685,11 +687,12 @@ async def _record_checks(redis, workflow_id: str) -> None:
 
 async def unmark_finished(redis, workflow_id: str) -> None:
     """A finished run became active again (resume)."""
+    from . import run_guard
     shard = default_sharding.get_shard(workflow_id)
-    await redis.zrem(finished_index_key(shard), workflow_id.encode())
-    state = default_sharding.get_workflow_key("state", workflow_id).encode()
-    await redis.hdel(state, b"checks")
-    await redis.hincrby(state, b"finish_generation", 1)     # a sealer still at work cannot commit
+    state = default_sharding.get_workflow_key("state", workflow_id)
+    await run_guard.write(redis, workflow_id, [
+        ("ZREM", finished_index_key(shard), workflow_id), ("HDEL", state, b"checks"),
+        ("HINCRBY", state, b"finish_generation", 1)])          # a sealer still at work cannot commit
 
 
 async def index_finished_runs(redis) -> int:
@@ -785,6 +788,11 @@ async def delete_run(redis, workflow_id: str) -> int:
     task_ids = [t["id"] for t in graph_tasks if t.get("id")]
 
     deleted = 0
+    # the state first: a writer arriving meanwhile finds no run and writes
+    # nothing (core/run_guard.py) - deleted last, it could recreate keys
+    state = default_sharding.get_workflow_key("state", workflow_id)
+    deleted += await redis.delete(state.encode())
+    keys = [k for k in keys if k != state]
     for i in range(0, len(keys), 200):
         deleted += await redis.delete(*[k.encode() for k in keys[i:i + 200]])
     # entries in shared indexes

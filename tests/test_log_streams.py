@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_DB, TEST_REDIS_URL
+from conftest import TEST_DB, TEST_REDIS_URL, open_run
 from gleitzeit.core import stateless_log_service as sls
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.stateless_log_service import StatelessLogService as Logs
@@ -44,10 +44,12 @@ async def all_keys(r):
 @pytest.mark.asyncio
 async def test_a_run_s_line_is_written_on_its_shard_only(r):
     wf = run_on_shard(7)
+    await open_run(r, wf)
     await Logs.log_info(r, "fetched", workflow_id=wf, task_id="t1", component="task_execution",
                         operation="op", metadata={"n": 1})
     await Logs.log_error(r, "boom", workflow_id=wf, component="task_execution", error_type="X")
-    assert await all_keys(r) == ["{shard:7}:logs:error", "{shard:7}:logs:info", f"{{shard:7}}:logs:run:{wf}"]
+    assert await all_keys(r) == ["{shard:7}:logs:error", "{shard:7}:logs:info", f"{{shard:7}}:logs:run:{wf}",
+                                 f"{{shard:7}}:workflow:state:{wf}"]
     # nothing central: no shard-0 index, no per-line key
     assert await r.xlen(f"{{shard:7}}:logs:run:{wf}") == 2
     assert 0 < await r.ttl(f"{{shard:7}}:logs:run:{wf}") <= 30 * 86400
@@ -62,6 +64,7 @@ async def test_lines_without_a_run_go_to_the_process_s_shard(r):
 @pytest.mark.asyncio
 async def test_queries_of_a_run_and_across_shards(r):
     runs = [run_on_shard(s) for s in (1, 5, 9)]
+    await open_run(r, *runs)
     comp = f"comp-{uuid.uuid4().hex[:6]}"
     for i in range(9):
         await Logs.log_info(r, f"line {i}", workflow_id=runs[i % 3], component=comp)
@@ -98,6 +101,7 @@ async def test_queries_of_a_run_and_across_shards(r):
 @pytest.mark.asyncio
 async def test_errors_and_critical_share_a_stream(r):
     wf = run_on_shard(3)
+    await open_run(r, wf)
     await Logs.log_error(r, "failed", workflow_id=wf, error_type="Timeout", stack_trace="tb")
     await Logs._write(r, "CRITICAL", "down", wf, None, "system", {})
     errors = await Logs.query_errors(r, workflow_id=wf)
@@ -110,6 +114,7 @@ async def test_errors_and_critical_share_a_stream(r):
 async def test_streams_are_bounded_by_size_and_by_time(r, monkeypatch):
     monkeypatch.setattr(sls, "max_entries", lambda kind: 16 if kind != "run" else 50)
     wf = run_on_shard(2)
+    await open_run(r, wf)
     for i in range(400):
         await Logs.log_info(r, f"n{i}", workflow_id=wf)
     # approximate trimming (whole nodes of ~100 entries): bounded, not exact
@@ -119,6 +124,7 @@ async def test_streams_are_bounded_by_size_and_by_time(r, monkeypatch):
     monkeypatch.setattr(sls, "max_entries", lambda kind: 1_000_000)
     monkeypatch.setattr(sls, "retention", lambda level: 1)               # one second
     other = run_on_shard(4)
+    await open_run(r, other)
     for i in range(300):
         await Logs.log_warning(r, f"old {i}", workflow_id=other)
     await asyncio.sleep(1.2)
@@ -137,6 +143,7 @@ async def test_debug_sampling(r):
 async def test_the_run_s_log_stream_is_deleted_with_the_run(r):
     from gleitzeit.core.archive import run_keys
     wf = run_on_shard(6)
+    await open_run(r, wf)
     assert f"{{shard:6}}:logs:run:{wf}" in await run_keys(r, wf, definition={"tasks": []})
 
 
@@ -171,6 +178,7 @@ async def test_the_exporter_acknowledges_only_what_loki_took(r):
         return len(pushed) > 1                             # the first push fails
     exporter.export_logs_to_loki = loki
     wf = run_on_shard(8)
+    await open_run(r, wf)
     key = "{shard:8}:logs:info"
     await Logs.log_info(r, "before the group", workflow_id=wf)
 

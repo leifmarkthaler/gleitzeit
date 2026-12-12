@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 import redis.asyncio as aioredis
 
-from conftest import REDIS_URL, TEST_DB
+from conftest import REDIS_URL, TEST_DB, open_run
 from gleitzeit.core.concurrency import PREFIX, CancelledWhileQueued, Slots
 from gleitzeit.core.sharding import default_sharding
 
@@ -21,6 +21,7 @@ from gleitzeit.core.sharding import default_sharding
 async def redis():
     r = aioredis.from_url(REDIS_URL, db=TEST_DB)                      # a running `serve` uses database 0
     await r.flushdb()
+    await open_run(r, "wf-slots")                                     # the tasks' run (core/run_guard.py)
     yield r
     await r.flushdb()
     await r.aclose()

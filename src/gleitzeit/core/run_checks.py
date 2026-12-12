@@ -190,9 +190,13 @@ async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
     return counts
 
 
-_SET_IF_THERE = """
-if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('HSET', KEYS[1], 'checks', ARGV[1]) return 1 end
-return 0
+from .run_guard import RUN_CLOSED  # noqa: E402
+
+# Only into a run that exists and is not committed to the archive (core/run_guard.py)
+_SET_IF_THERE = RUN_CLOSED + """
+if run_closed(KEYS[1]) then return 0 end
+redis.call('HSET', KEYS[1], 'checks', ARGV[1])
+return 1
 """
 
 

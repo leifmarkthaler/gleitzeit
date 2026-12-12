@@ -20,6 +20,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from .sharding import default_sharding
+from .run_guard import RUN_CLOSED
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +46,12 @@ def _best_effort(func):
 CURRENT_EXECUTION: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "gleitzeit_current_execution", default=None)
 
-# KEYS: the attempts list, the task's state. ARGV: the new entry (JSON), its
+# KEYS: the attempts list, the task's state, the run's state (absent or archived:
+# nothing written, -1 - criterion R5). ARGV: the new entry (JSON), its
 # execution id, now, the interrupted text. Every other attempt still running is
 # closed as interrupted; the attempt number counted; the entry appended - one step.
-_START_ATTEMPT = """
+_START_ATTEMPT = RUN_CLOSED + """
+if run_closed(KEYS[3]) then return -1 end
 local entries = redis.call('LRANGE', KEYS[1], 0, -1)
 for i, raw in ipairs(entries) do
     local e = cjson.decode(raw)
@@ -69,7 +72,8 @@ return attempt
 # KEYS: the attempts list. ARGV: execution id ("" - the last entry), the fields
 # to set (JSON), the statuses it may have (comma). The newest entry of that
 # execution (an `extract` retry makes several under one id) - 1 if updated.
-_UPDATE_ATTEMPT = """
+_UPDATE_ATTEMPT = RUN_CLOSED + """
+if run_closed(KEYS[2]) then return 0 end
 local n = redis.call('LLEN', KEYS[1])
 for i = n - 1, 0, -1 do
     local e = cjson.decode(redis.call('LINDEX', KEYS[1], i))
@@ -113,8 +117,9 @@ async def start_attempt(redis, workflow_id: str, task_id: str,
         # the evidence seal compares it with the input reconstructed from the records
         entry["input_fingerprint"] = input_fingerprint
     return await redis.eval(
-        _START_ATTEMPT, 2,
+        _START_ATTEMPT, 3,
         attempts_key(task_id, workflow_id).encode(), default_sharding.get_task_key(task_id, workflow_id).encode(),
+        default_sharding.get_workflow_key("state", workflow_id).encode(),
         json.dumps(entry), execution_id, datetime.utcnow().isoformat(),
         "interrupted - the task was taken up again (its worker stopped or restarted)")
 
@@ -122,7 +127,8 @@ async def start_attempt(redis, workflow_id: str, task_id: str,
 async def _update(redis, workflow_id: str, task_id: str, execution_id: Optional[str],
                   fields: Dict[str, Any], statuses: str) -> bool:
     execution_id = execution_id if execution_id is not None else (CURRENT_EXECUTION.get() or "")
-    return bool(await redis.eval(_UPDATE_ATTEMPT, 1, attempts_key(task_id, workflow_id).encode(),
+    return bool(await redis.eval(_UPDATE_ATTEMPT, 2, attempts_key(task_id, workflow_id).encode(),
+                                 default_sharding.get_workflow_key("state", workflow_id).encode(),
                                  execution_id, json.dumps(fields), statuses))
 
 

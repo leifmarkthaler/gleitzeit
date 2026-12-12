@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import pytest
 import redis.asyncio as aioredis
 
-from conftest import TEST_REDIS_URL
+from conftest import TEST_REDIS_URL, open_run
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.workers.base import WorkerConfig
 from gleitzeit.workers.dependency_worker import DependencyWorker
@@ -48,6 +48,7 @@ async def _submitted(r, join):
         {"name": "m", "type": "python", "depends_on": ["a"], "map": [1, 2], "join": join,
          "params": {"code": "result = inputs['item']", "inputs": {"item": "${item}"}}},
     ]}, WF)
+    await open_run(r, WF, status="submitted")       # claimed, as POST /workflows does
     worker = _worker(r)
     await worker.handle_workflow_submission(WF, {"workflow": json.dumps(workflow)})
     return worker, {t["key"]: t["id"] for t in workflow["tasks"]}
@@ -103,6 +104,7 @@ async def test_a_submission_delivered_again_sends_the_committed_items(r):
          "params": {"code": "result = inputs['item']", "inputs": {"item": "${item}"}}},
     ]}, WF)
     message = {"workflow": json.dumps(workflow)}
+    await open_run(r, WF, status="submitted")
     worker = _worker(r)
     await _dies_after_commit(worker, lambda: worker.handle_workflow_submission(WF, message))
     assert not {"m[0]", "m[1]"} & await _sent(r)
