@@ -6,8 +6,8 @@ Playwright and its Chromium, which are not test dependencies:
         python -m pytest tests/test_ui_browser.py -n0
 
 (`playwright install chromium` once, if the browser is not there yet.)
-Against the running server's UI (GLEITZEIT_UI_URL, default
-http://localhost:8004); logs in with the API token.
+Against the UI named by GLEITZEIT_UI_URL (no default: never the host's own
+UI, S10); logs in with the API token.
 """
 
 import os
@@ -17,7 +17,7 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get("GLEITZEIT_UI_TESTS") != "1",
                                 reason="a browser test - set GLEITZEIT_UI_TESTS=1 (needs Playwright)")
 
-UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")
+from conftest import UI_URL     # never the host's own UI (S10)
 
 
 @pytest.fixture(scope="module")

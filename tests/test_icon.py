@@ -7,11 +7,9 @@ import os
 import pytest
 import httpx
 
-from conftest import API_URL
+from conftest import API_URL, UI_URL     # never the host's own UI (S10)
 
 pytestmark = pytest.mark.api
-
-UI_URL = os.environ.get("GLEITZEIT_UI_URL", "http://localhost:8004")
 
 
 def test_the_ui_serves_its_icon_without_a_login():

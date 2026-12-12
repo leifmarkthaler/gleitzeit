@@ -39,7 +39,8 @@ def ts(v):
     return datetime.fromisoformat(v.decode() if isinstance(v, bytes) else v).timestamp() if v else None
 
 async def bench(n):
-    r = aioredis.from_url("redis://localhost:6379")
+    import os
+    r = aioredis.from_url(os.environ.get("REDIS_URL", "redis://localhost:6379"))   # the server's Redis
     calls0, dw0 = await redis_calls(r), cpu_seconds("dependency-0")
     async with GleitzeitClient() as c:
         t0 = time.time()

@@ -293,8 +293,9 @@ async def main():
                         help='Total number of workflows to submit (default: 50000)')
     parser.add_argument('--concurrency', type=int, default=100,
                         help='Number of concurrent requests (default: 100)')
-    parser.add_argument('--api-url', type=str, default='http://localhost:8000/workflows/submit',
-                        help='API endpoint URL')
+    parser.add_argument('--api-url', type=str, required=True,
+                        help='API endpoint URL, e.g. <api>/workflows/submit (no default: never a server '
+                             'it was not pointed at, S10)')
     parser.add_argument('--output', type=str, default='/tmp/stress_test_results.json',
                         help='Output file for results')
 
