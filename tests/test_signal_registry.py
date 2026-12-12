@@ -298,3 +298,119 @@ class TestAnnouncedSignalsIndex:
         monkeypatch.setattr(real_redis, "scan_iter", scan)
         await self._signal_worker(real_redis)._process_workflow_signals()
         assert scan.call_count == 0
+
+
+class _CrashAt:
+    """A Redis client that fails at its n-th command - a worker dying there."""
+
+    def __init__(self, client, n):
+        self._client, self._left, self.crashed = client, n, False
+
+    def __getattr__(self, name):
+        attr = getattr(self._client, name)
+        if not callable(attr) or name.startswith("_"):
+            return attr
+
+        def call(*args, **kwargs):
+            self._left -= 1
+            if self._left == 0:
+                self.crashed = True
+                raise ConnectionError(f"worker died at {name}")
+            return attr(*args, **kwargs)
+        return call
+
+
+@pytest.mark.redis
+class TestSignalDeliveryCrashes:
+    """Adversarial audit E04: the signal worker completed a waiting task in
+    separate writes (unregister, status, announcement, mailbox). Dying between
+    them left a task waiting that no signal reaches any more, or completed
+    without the run hearing of it. Crash at every command, start again: the
+    task ends completed (or failed, for a timeout) and announced exactly once."""
+
+    WF = "wf-crash"
+
+    async def _waiting(self, client, task_id, names, signal_type="wait", timeout=None):
+        from gleitzeit.core.models import TaskResult, TaskStatus
+        with patch('gleitzeit.workers.task_execution_worker.load_config') as cfg:
+            cfg.return_value = {'handlers': {'signal': {'config': {'signal_registry_ttl': 60}}}}
+            worker = TaskExecutionWorker(WorkerConfig(worker_id="te-t", worker_type="task_execution",
+                                                      consumer_group="g"))
+        worker.redis = client
+        worker.event_store = AsyncMock()
+        meta = {"signal_type": signal_type, "signal_names": names}
+        if timeout:
+            meta["timeout"] = timeout
+        await worker.emit_task_waiting(task_id, self.WF, TaskResult(
+            task_id=task_id, status=TaskStatus.WAITING, metadata=meta))
+        return worker
+
+    def _signal_worker(self, client):
+        worker = SignalWorker(WorkerConfig(worker_id="sig-t", worker_type="signal", consumer_group="g"))
+        worker.redis = client
+        worker.event_store = AsyncMock()
+        return worker
+
+    async def _outcome(self, client, task_id, stream):
+        from gleitzeit.core.sharding import default_sharding as ks
+        status = await client.hget(ks.get_task_key(task_id, self.WF).encode(), b"status")
+        sent = [m for _, m in await client.xrange(ks.get_stream_key(stream, self.WF).encode())
+                if m[b"task_id"] == task_id.encode()]
+        return (status or b"").decode(), len(sent)
+
+    async def _each_crash(self, client, setup, act, check):
+        for n in range(1, 60):
+            await client.flushdb()
+            await setup()
+            crashing = _CrashAt(client, n)
+            await act(crashing)
+            if not crashing.crashed:
+                assert n > 3, "the crash points were not reached"
+                return
+            await act(client)                                  # the next worker, or the next pass
+            await act(client)
+            await check(n)
+        raise AssertionError("never finished without a crash")
+
+    @pytest.mark.asyncio
+    async def test_a_signal_completes_its_waiter_once_wherever_the_worker_dies(self, real_redis):
+        async def setup():
+            await self._waiting(real_redis, "w1", ["go"])
+            await self._waiting(real_redis, "w2", ["go"])
+            worker = await self._waiting(real_redis, "w3", ["go", "other"], "wait_all")
+            await worker._emit_signal(sender_workflow_id=self.WF, signal_name="go", payload={"x": 1})
+
+        async def act(client):
+            await self._signal_worker(client)._process_workflow_signals()
+
+        async def check(n):
+            for task in ("w1", "w2"):
+                assert await self._outcome(real_redis, task, "task:completed") == ("completed", 1), (n, task)
+            # wait_all: "go" is recorded, the task still waits for "other"
+            from gleitzeit.core.sharding import default_sharding as ks
+            assert await self._outcome(real_redis, "w3", "task:completed") == ("waiting", 0), n
+            meta = await real_redis.hget(ks.get_signal_key("metadata", self.WF, "w3").encode(), b"received")
+            assert meta and json.loads(meta) == {"go": {"x": 1}}, n
+            assert await real_redis.sismember(ks.get_signal_key("waiters", self.WF, "other"), "w3"), n
+            assert not await real_redis.smembers(ks.get_signal_key("waiters", self.WF, "go")), n
+            stream = ks.get_workflow_key("signals", self.WF).encode()
+            assert not await real_redis.xrange(stream), n         # delivered: out of the mailbox
+
+        await self._each_crash(real_redis, setup, act, check)
+
+    @pytest.mark.asyncio
+    async def test_a_timeout_fails_its_waiter_once_wherever_the_worker_dies(self, real_redis):
+        from gleitzeit.core.sharding import default_sharding as ks
+
+        async def setup():
+            await self._waiting(real_redis, "t1", ["never"], timeout=0.01)
+            await asyncio.sleep(0.02)
+
+        async def act(client):
+            await self._signal_worker(client)._check_signal_timeouts()
+
+        async def check(n):
+            assert await self._outcome(real_redis, "t1", "task:failed") == ("failed", 1), n
+            assert not await real_redis.smembers(ks.get_signal_key("waiters", self.WF, "never")), n
+
+        await self._each_crash(real_redis, setup, act, check)

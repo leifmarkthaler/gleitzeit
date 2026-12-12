@@ -9,6 +9,13 @@ orchestration ecosystem's issue history).
   `redacted` RO-Crate the member name and `hasPart` of a task file such as
   `<run id>_scan.txt` carried the id in the clear; they use its pseudonym now,
   like everything else in the crate (audit A06).
+- **Fixed: a signal worker dying mid-delivery could leave a task waiting
+  forever.** Delivering a signal (or a signal timeout) took separate writes -
+  unregister the waiter, set the status, announce it, take the signal out of
+  the mailbox; dying between them left a task no signal reaches any more, or
+  completed without the run hearing of it. One signal is now delivered to all
+  its waiters in one write, a timeout too; a test makes the worker die at
+  every step and checks each task ends once (audit E04).
 - **Tested: every API route but the public ones refuses a request without the
   token** - a test walks all routes the API serves, also ones added later
   (audit A01; no route was open).
