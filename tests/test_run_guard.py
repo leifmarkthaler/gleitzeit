@@ -169,3 +169,24 @@ async def test_the_guard_refuses_and_reports_why(r):
     with pytest.raises(run_guard.RunClosed):
         await run_guard.write(r, wf, [("HSET", key, "a", "3")], strict=True)
     assert await r.hget(key, "a") == b"1"
+
+
+async def test_every_script_keeps_its_keys_in_one_hash_slot(r, archive, monkeypatch):
+    """Redis Cluster runs a script only if all its keys are in one hash slot -
+    the archive protocol and every guarded write, checked on each call."""
+    from redis.crc import key_slot
+    real = r.eval
+    calls = []
+
+    async def checked(script, numkeys, *args):
+        keys = [k if isinstance(k, bytes) else str(k).encode() for k in args[:numkeys]]
+        slots = {key_slot(k) for k in keys}
+        assert len(slots) <= 1, (script[:80], keys)
+        calls.append(len(keys))
+        return await real(script, numkeys, *args)
+    monkeypatch.setattr(r, "eval", checked)
+    await purged(r, archive, "workflow-slots-1")
+    await late_writers(r, "workflow-slots-1")
+    await committed(r, archive, "workflow-slots-2")
+    await P.recover(r, archive)
+    assert len(calls) > 30                           # the protocol and the late writers ran through it

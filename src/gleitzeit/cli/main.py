@@ -830,6 +830,42 @@ def check_ids(ctx, fmt):
         raise SystemExit(1)
 
 
+@cli.group()
+def retired():
+    """Run ids that must never be used again (archive retention, deleted runs)"""
+    pass
+
+
+@retired.command('remove')
+@click.argument('run_id')
+@click.option('--reason', required=True, help='Why the id may be used again (recorded)')
+def retired_remove(run_id, reason):
+    """Make a retired run id usable again - an administrator's decision: an old
+    export naming it can then be confused with a new run. Recorded in the
+    archive (audit/retired-removed/).
+
+    \b
+      gleitzeit retired remove patient-4711-ct --reason "test data, never published"
+    """
+    from ..core import retired_ids
+    from ..core.archive import get_archive
+    archive = get_archive()
+    if archive is None:
+        raise click.ClickException("No archive configured - nothing is retired")
+    n = asyncio.run(retired_ids.remove(archive, run_id, reason))
+    click.echo(f"{'Removed' if n else 'Not retired:'} {run_id}" + (f" ({n} marker(s); recorded)" if n else ""))
+
+
+@retired.command('rotate-key')
+def retired_rotate_key():
+    """Start a new key for retired run ids. Old keys are kept: markers made with
+    them are still checked (their plain ids are gone, nothing is re-keyed)."""
+    from ..core import retired_ids
+    from ..core.archive import archive_settings
+    key_id = retired_ids.rotate_key(archive_settings())
+    click.echo(f"New key {key_id} in {retired_ids.keys_path(archive_settings())} (earlier keys kept)")
+
+
 @cli.command('token')
 @click.option('--create', is_flag=True, help='Create the token file if no token is configured yet')
 def token(create: bool):

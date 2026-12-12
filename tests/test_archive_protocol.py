@@ -557,3 +557,18 @@ async def test_gc_without_redis_sweeps_nothing(r, archive, settings):
         assert out["blobs"] == 0 and out["manifests"] == 0
     assert [k for k in sorted(await archive.store.list("")) if not k.startswith("gc/")] == \
         [k for k in before if not k.startswith("gc/")]
+
+
+def test_the_retired_commands(tmp_path, monkeypatch, keyfile):
+    """gleitzeit retired remove / rotate-key."""
+    from click.testing import CliRunner
+    from gleitzeit.cli.main import cli
+    monkeypatch.setenv("GLEITZEIT_ARCHIVE_PATH", str(tmp_path / "cli-archive"))
+    monkeypatch.setattr(A, "_archive", None)
+    archive = A.get_archive()
+    asyncio.run(RI.retire(archive, "cli-run"))
+    out = CliRunner().invoke(cli, ["retired", "rotate-key"])
+    assert out.exit_code == 0 and "earlier keys kept" in out.output
+    out = CliRunner().invoke(cli, ["retired", "remove", "cli-run", "--reason", "a test"])
+    assert out.exit_code == 0 and "Removed cli-run" in out.output
+    assert not asyncio.run(RI.is_retired(archive, "cli-run"))
