@@ -9,6 +9,11 @@ orchestration ecosystem's issue history).
   `redacted` RO-Crate the member name and `hasPart` of a task file such as
   `<run id>_scan.txt` carried the id in the clear; they use its pseudonym now,
   like everything else in the crate (audit A06).
+- **Fixed: a value changed after the check could be archived as the
+  original.** Archiving read each stored value from Redis again after the run
+  was verified and wrote it under the digest the manifest names, unchecked.
+  The bytes are hashed as they are written now; a mismatch stops archiving and
+  the run stays in Redis (audit V02).
 - **Verification says what an older seal does not cover.** A seal made
   before 0.5.7 (schema 1) verifies as it was made - but a task's changed
   definition is not found then, and the answer looked the same as for a

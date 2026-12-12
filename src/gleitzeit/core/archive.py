@@ -275,6 +275,12 @@ class Archive:
         return await self.store.get(blob_object(digest))
 
     async def put_blob(self, digest: str, data: bytes) -> None:
+        # content-addressed: the bytes are the digest's - read again after the
+        # run was verified, a value changed in between went into the archive
+        # as the original (adversarial audit V02)
+        from .blobs import digest_of
+        if digest_of(data) != digest:
+            raise ValueError(f"blob {digest[:23]}...: its content does not match its digest - not archived")
         key = blob_object(digest)
         if not await self.store.exists(key):        # content-addressed: write once
             await self.store.put(key, data)

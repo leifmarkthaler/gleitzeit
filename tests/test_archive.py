@@ -403,3 +403,19 @@ async def test_an_archiver_whose_lock_ran_out_frees_no_other_lock(r, archive, mo
     assert await r.get(lock) == b"the-next-archiver"              # not freed by the slow one
     assert out["archived"] == [] and "lock" in out["skipped"][wf]
     assert await r.exists(sh.get_workflow_key("state", wf))       # its live data stays
+
+
+async def test_a_blob_changed_after_the_check_is_not_archived_under_its_digest(r, archive):
+    """V02 (adversarial audit): archive_run read each blob from Redis again after
+    the run had been verified and wrote it under the digest the manifest names,
+    unchecked - a value changed in between went into the content-addressed
+    archive as the original. The bytes are hashed when written now; a mismatch
+    stops archiving and the run stays in Redis."""
+    from gleitzeit.core.blobs import blob_key
+    wf, ref, _ = await make_run(r, wf="workflow-arch-blob")
+    manifest = await A.build_manifest(r, wf)                      # what was verified
+    await r.set(blob_key(wf, ref["$blob"]), b'{"text": "changed"}')
+    with pytest.raises(ValueError, match="does not match its digest"):
+        await A.archive_run(r, archive, wf, manifest=manifest)
+    assert await archive.get_blob(ref["$blob"]) is None
+    assert await r.exists(sh.get_workflow_key("state", wf))       # its live data stays
