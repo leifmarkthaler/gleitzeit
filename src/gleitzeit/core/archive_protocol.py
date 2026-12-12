@@ -322,6 +322,16 @@ async def purge(redis, archive, wf: str, fail_after: int = 0) -> str:
         return "not published"
     if not await archive.has_manifest(stone["manifest"]):
         raise ArchiveIntegrityError(f"{wf}: the manifest its pointer names is missing - not purged")
+    # every dependency of the run in the archive, verified - and restored from
+    # the still-live Redis copy where it is missing or wrong - before anything of
+    # the run leaves Redis (owner requirements S2, S3, S11)
+    problems = await verify_dependencies(redis, archive, wf, stone["manifest"])
+    if problems:
+        text = "; ".join(problems[:5]) + (f" (+{len(problems) - 5} more)" if len(problems) > 5 else "")
+        logger.error(f"ARCHIVE: {wf} is not purged - its archive is incomplete: {text}")
+        await redis.hset(state_key(wf), "archive_problem", text[:2000])   # the archive's own record (doctor)
+        return "dependencies incomplete"
+    await redis.hdel(state_key(wf), "archive_problem")
 
     # the run's keys and the entries in shared indexes, derived while its state is here
     definition = await _definition(redis, wf)
@@ -357,6 +367,97 @@ async def purge(redis, archive, wf: str, fail_after: int = 0) -> str:
     done = await redis.eval(_PURGE_FINAL, 4 + len(indexes), state_key(wf), purge_key(shard), fence_key(wf),
                             lock_key(wf), *indexes, stone["fence"], wf, str(fail_after))
     return "purged" if done in (0, 1) else "not committed"
+
+
+async def verify_dependencies(redis, archive, wf: str, digest: str) -> List[str]:
+    """What the archived run needs for reconstruction and deep verification -
+    present and matching what the commit names. Problems found (empty: all is
+    there). Missing or wrong content-addressed objects are restored: a blob from
+    the run's Redis copy only if those bytes hash to the digest the committed
+    manifest names; a graph object from the committed manifest itself; then read
+    back and checked again. The committed manifest and the digests it expects
+    are never changed: what cannot be restored to exactly them is a problem.
+
+    Checked: the manifest (by digest); every blob it names (re-hashed); every
+    graph object (its address); every seal (byte-identical to the run's seals
+    in Redis - never overwritten); every file a task wrote or read (its SHA-256;
+    files exist only in the archive's file store - not restorable)."""
+    from .archive import digest_of_bytes
+    from .blobs import blob_key
+    from .evidence import seal_bytes
+    from . import files as run_files, objects
+    manifest = await archive.get_manifest(digest)
+    if manifest is None:
+        return [f"manifest {digest[:23]}... missing or not matching its digest"]
+    problems: List[str] = []
+    for blob in manifest.get("blobs") or []:
+        data = await archive.get_blob(blob)
+        if data is not None and digest_of_bytes(data) == blob:
+            continue
+        live = await redis.get(blob_key(wf, blob))
+        if live is None or digest_of_bytes(live) != blob:
+            problems.append(f"blob {blob[:23]}... {'wrong' if data is not None else 'missing'} in the archive, "
+                            f"not restorable from Redis")
+            continue
+        await archive.store.put(_blob_key(blob), live)      # the committed digest's own bytes
+        again = await archive.get_blob(blob)
+        if again is None or digest_of_bytes(again) != blob:
+            problems.append(f"blob {blob[:23]}... does not read back after restoring it")
+        else:
+            logger.warning(f"ARCHIVE: {wf}: blob {blob[:23]}... was {'wrong' if data is not None else 'missing'}"
+                           f" - restored from Redis")
+    for address, value in ((manifest.get("graph") or {}).get("objects") or {}).items():
+        data = await archive.get_object(address)
+        if data is not None and objects.verify(address, data):
+            continue
+        canonical = objects.canonical(value)
+        if not objects.verify(address, canonical):
+            problems.append(f"graph object {address[:23]}... does not match its address in the manifest")
+            continue
+        await archive.store.put(_object_key(address), canonical)
+        again = await archive.get_object(address)
+        if again is None or not objects.verify(address, again):
+            problems.append(f"graph object {address[:23]}... does not read back after restoring it")
+    live_seals = [json.loads(x) for x in await redis.lrange(default_sharding.get_workflow_key("seals", wf).encode(), 0, -1)]
+    for obj in manifest.get("seals") or []:
+        version = obj["envelope"]["version"]
+        expected = seal_bytes(obj)
+        held = await archive.get_seal(wf, version)
+        if held is None:
+            await archive.put_seal(wf, version, expected)      # written once; read back below
+            held = await archive.get_seal(wf, version)
+        if held != expected:
+            problems.append(f"seal {version} in the archive differs from the committed one")
+        elif version <= len(live_seals) and seal_bytes(live_seals[version - 1]) != expected:
+            problems.append(f"seal {version} in Redis differs from the committed one")
+    for task in manifest.get("tasks") or []:
+        state = task.get("state") or {}
+        records = list(run_files.records_of(state))
+        try:
+            records += [r for r in json.loads(state.get("input_files") or "[]") if isinstance(r, dict)]
+        except (TypeError, ValueError):
+            pass
+        for rec in records:
+            sha = rec.get("sha256")
+            if not sha:
+                continue
+            try:
+                data = await run_files.read(sha)
+            except ValueError:
+                data = None
+            if data is None or digest_of_bytes(data) != (sha if sha.startswith("sha256:") else f"sha256:{sha}"):
+                problems.append(f"file {rec.get('name')} ({str(sha)[:23]}...) missing or wrong in the file store")
+    return problems
+
+
+def _blob_key(digest: str) -> str:
+    from .archive import blob_object
+    return blob_object(digest)
+
+
+def _object_key(address: str) -> str:
+    from .archive import graph_object
+    return graph_object(address)
 
 
 # ---------------------------------------------------------------- recovery
