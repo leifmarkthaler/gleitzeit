@@ -131,14 +131,21 @@ class RetryMixin:
         """
         await self.ensure_connected()
         raw = kwargs.pop("_raw", False)          # the body's bytes as they are (exports)
-        # Retried on a timeout or 5xx: reads (GET, HEAD) by default; a read-only
-        # POST says retry=True, an expensive read retry=False. A write (any
-        # other method) is sent at most once: no retry, no 429 wait-and-resend,
-        # no redirect followed (aiohttp would send it again to the new address).
-        write = method.upper() not in SAFE_METHODS
+        # A request is a read or a write by its effect, not by its HTTP verb or
+        # the number of attempts: GET and HEAD are reads, and so is a POST that
+        # only reads (an export, a batch lookup) - it says read_only=True.
+        # A read is retried on a timeout or 5xx (max_retries attempts; an
+        # expensive read says retry=False) and its errors are ordinary errors.
+        # A write (anything else) is sent at most once: no retry, no 429
+        # wait-and-resend, no redirect followed (aiohttp would send it again to
+        # the new address), and a lost answer is an unknown outcome.
+        read_only = kwargs.pop("read_only", False)
+        write = method.upper() not in SAFE_METHODS and not read_only
         retry = kwargs.pop("retry", None)
         if retry is None:
             retry = not write
+        if write:
+            retry = False
         if write and not retry:
             kwargs.setdefault("allow_redirects", False)
         attempts = self.retry_config["max_retries"] if retry else 1

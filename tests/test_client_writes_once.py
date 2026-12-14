@@ -44,6 +44,7 @@ class ControlledServer:
         self.requests = []         # (method, path)
         self.actions = []          # (method, path, body)
         self.slow = 0.0            # seconds before answering a read (M9-12)
+        self.only = None           # 5xx on reads: only these paths (None: every read)
         self.loop = None
         self.port = None
         self._ready = threading.Event()
@@ -75,14 +76,14 @@ class ControlledServer:
     def stop(self):
         self.loop.call_soon_threadsafe(self.loop.stop)
 
-    def reset(self, mode="ok"):
-        self.mode, self.requests, self.actions, self.slow = mode, [], [], 0.0
+    def reset(self, mode="ok", only=None):
+        self.mode, self.requests, self.actions, self.slow, self.only = mode, [], [], 0.0, only
 
     async def _handle(self, request):
         body = await request.read()
         path = request.path
         self.requests.append((request.method, path))
-        if request.method == "GET" or path in ("/workflows/", "/tasks/"):
+        if request.method == "GET" or path in ("/workflows/", "/tasks/") or path.endswith("/export"):
             return await self._read(request, path)
         if path.startswith("/redirected"):                 # where a redirect points
             self.actions.append((request.method, path, body))
@@ -105,7 +106,8 @@ class ControlledServer:
             raise web.HTTPTemporaryRedirect("/workflows/w-1")
         if self.slow:
             await asyncio.sleep(self.slow)
-        if self.mode == "5xx" and len([r for r in self.requests if r[1] == path]) < 3:
+        if self.mode == "5xx" and (self.only is None or path in self.only) \
+                and len([r for r in self.requests if r[1] == path]) < 3:
             return web.json_response({"detail": "boom"}, status=500)
         if path.endswith("/report"):
             return web.Response(text="# report", content_type="text/markdown")
@@ -113,6 +115,10 @@ class ControlledServer:
             return web.json_response({"outcome": "same", "exit_code": 0, "tasks": [], "roots": []})
         if path == "/workflows/list":
             return web.json_response({"workflow_ids": ["w-1"]})
+        if path == "/tasks/list":
+            return web.json_response({"task_ids": ["t-1"]})
+        if path.endswith("/export"):
+            return web.Response(body=b"PK-export", content_type="application/zip")
         if path in ("/workflows/", "/tasks/"):
             return web.json_response({"workflows": [{"workflow_id": "w-1"}], "tasks": []})
         if path.endswith("/history"):
@@ -229,6 +235,60 @@ def test_a_read_only_batch_post_still_retries(server):
     server.reset("5xx")
     _call(server, lambda c: c.list_workflows(full_data=True))
     assert server.requests.count(("POST", "/workflows/")) == 3, server.requests
+
+
+# ---------------------------------------------------------------- GPT-46 (M9-16)
+# Reads and writes by their effect, not by HTTP verb or attempt count.
+
+def test_an_export_is_a_read_and_retries(server):
+    """POST /export only reads the run: retried after a 5xx like any read (it
+    was sent once and reported as an unknown write)."""
+    server.reset("5xx")                         # the first two answers are 500
+    assert _call(server, lambda c: c.export_run("w-1")) == b"PK-export"
+    assert server.requests == [("POST", "/workflows/w-1/export")] * 3, server.requests
+
+
+@pytest.mark.parametrize("name,call,path", [
+    ("workflows", lambda c: c.list_workflows(full_data=True), "/workflows/"),
+    ("tasks", lambda c: c.list_tasks(full_data=True), "/tasks/"),
+])
+def test_a_single_attempt_batch_read_reports_the_error_not_an_unknown_write(server, name, call, path):
+    """max_retries=1: one request; its 500 is an ordinary error of a read."""
+    server.reset("5xx", only={path})
+
+    async def go():
+        async with GleitzeitClient(server.url, timeout=CLIENT_TIMEOUT, api_key="test-token",
+                                   retry_config={**FAST_RETRY, "max_retries": 1}) as c:
+            return await call(c)
+    with pytest.raises(Exception) as raised:
+        asyncio.run(go())
+    e = raised.value
+    assert server.requests.count(("POST", path)) == 1, server.requests
+    assert OutcomeUnknownError is None or not isinstance(e, OutcomeUnknownError), repr(e)
+    assert isinstance(e, aiohttp.ClientResponseError) and e.status == 500, repr(e)
+
+
+def test_a_task_batch_read_retries(server):
+    server.reset("5xx")
+    _call(server, lambda c: c.list_tasks(full_data=True))
+    assert server.requests.count(("POST", "/tasks/")) == 3, server.requests
+
+
+MORE_WRITES = {
+    "archive": lambda c: c.archive_workflow("w-1"),
+    "task_retry": lambda c: c.retry_task("t-1"),
+    "task_cancel": lambda c: c.cancel_task("t-1"),
+    "workflow_retry": lambda c: c.retry_workflow("w-1"),
+}
+
+
+@pytest.mark.parametrize("name", list(MORE_WRITES))
+def test_other_writes_are_still_sent_once(server, name):
+    server.reset("5xx")
+    with pytest.raises(Exception) as raised:
+        _call(server, MORE_WRITES[name])
+    assert len(server.requests) == 1, server.requests
+    assert OutcomeUnknownError is not None and isinstance(raised.value, OutcomeUnknownError), repr(raised.value)
 
 
 # ---------------------------------------------------------------- M9-12 (F19a)

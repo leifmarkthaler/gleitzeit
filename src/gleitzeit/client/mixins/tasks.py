@@ -242,7 +242,7 @@ class TaskMixin:
             "POST",
             "/tasks/",
             json_data={"task_ids": task_ids},
-            retry=True                       # reads only
+            read_only=True                   # a lookup: a read, retried as one
         )
 
         return tasks_response.get("tasks", [])

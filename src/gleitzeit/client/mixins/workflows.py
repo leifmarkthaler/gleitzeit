@@ -495,7 +495,9 @@ class WorkflowMixin:
             body["key"] = base64.b64encode(key).decode()
         if redaction is not None:
             body["redaction"] = redaction
-        return await self._request_bytes("POST", f"/workflows/{workflow_id}/export", json_data=body)
+        # A read (the run is only read): retried as one
+        return await self._request_bytes("POST", f"/workflows/{workflow_id}/export", json_data=body,
+                                         read_only=True)
 
     async def get_lineage(self, workflow_id: str) -> Dict[str, Any]:
         """Where a run comes from (replay_of chain) and its replays."""
@@ -556,7 +558,7 @@ class WorkflowMixin:
             "POST",
             "/workflows/",
             json_data={"workflow_ids": workflow_ids},
-            retry=True                       # reads only
+            read_only=True                   # a lookup: a read, retried as one
         )
 
         return workflows_response.get("workflows", [])
