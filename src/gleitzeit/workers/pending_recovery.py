@@ -20,7 +20,11 @@ Delivery model (Redis Streams consumer groups, at-least-once):
   processed twice concurrently, and a long-running one is neither re-delivered
   (its delivery count stays), nor dead-lettered, nor ACKed before it finishes.
   The own PEL is listed with XPENDING (all pages) and only the other entries are
-  re-read, by id (XCLAIM to this consumer, which counts the delivery).
+  re-read, by id (XCLAIM to this consumer, which counts the delivery). The list
+  can be stale - another worker may take an entry over meanwhile - so each
+  entry is checked and acted on in one atomic step (a Lua script): claimed,
+  dead-lettered or ACKed only while this consumer still owns it; an entry that
+  changed hands is left alone.
 
 - Messages held by a dead consumer (no worker registry entry, i.e. no heartbeat
   for 60s, and idle for at least CLAIM_MIN_IDLE_MS) are XCLAIMed by a live worker
@@ -47,6 +51,49 @@ class PendingRecoveryMixin:
     CLAIM_MIN_IDLE_MS = 60_000    # only claim messages idle at least this long
     MAX_DELIVERIES = 5            # after this many deliveries -> dead letter queue
     PENDING_BATCH = 100
+
+    # The own-pending drain acts on an entry only while this consumer owns it:
+    # ownership is checked and acted on in one atomic step (a script), never as
+    # a read followed by a separate claim - another worker may take an entry
+    # over between the listing and the action (GPT-45).
+    #   KEYS[1] stream; ARGV group, consumer, max deliveries, ids...
+    #   -> per id: {"not_owned", id} | {"deleted", id} | {"claimed", id, fields}
+    #              | {"exhausted", id, deliveries, fields}
+    CLAIM_OWN_SCRIPT = b"""
+local out = {}
+local group, me, max = ARGV[1], ARGV[2], tonumber(ARGV[3])
+for i = 4, #ARGV do
+  local id = ARGV[i]
+  local p = redis.call('XPENDING', KEYS[1], group, id, id, 1, me)
+  if #p == 0 then
+    out[#out + 1] = {'not_owned', id}
+  else
+    local deliveries = tonumber(p[1][4])
+    local rows = redis.call('XRANGE', KEYS[1], id, id)
+    if deliveries >= max then
+      redis.call('XCLAIM', KEYS[1], group, me, 0, id, 'JUSTID')
+      if #rows == 0 then
+        out[#out + 1] = {'exhausted', id, tostring(deliveries)}
+      else
+        out[#out + 1] = {'exhausted', id, tostring(deliveries), rows[1][2]}
+      end
+    elseif #rows == 0 then
+      redis.call('XACK', KEYS[1], group, id)
+      out[#out + 1] = {'deleted', id}
+    else
+      redis.call('XCLAIM', KEYS[1], group, me, 0, id)
+      out[#out + 1] = {'claimed', id, rows[1][2]}
+    end
+  end
+end
+return out
+"""
+    #   KEYS[1] stream; ARGV group, consumer, id -> 1 if ACKed, 0 if not owned
+    ACK_OWN_SCRIPT = b"""
+local p = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1, ARGV[2])
+if #p == 0 then return 0 end
+return redis.call('XACK', KEYS[1], ARGV[1], ARGV[3])
+"""
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -101,44 +148,33 @@ class PendingRecoveryMixin:
         for stream_key in self.get_stream_patterns().keys():
             stream = stream_key.decode()
             # The own PEL, every page, without the running entries. Listing with
-            # XPENDING changes neither delivery counts nor idle times.
-            retry = []
-            for msg_id, _consumer, _idle, deliveries in await self._own_pending(stream_key, group, consumer):
-                if (stream, msg_id.decode()) in skip:
-                    continue                      # running right now
-                if deliveries >= self.MAX_DELIVERIES:
-                    # 1. Poison message: delivered too often -> dead letter queue + ACK
-                    await self._dead_letter(stream_key, group, msg_id, deliveries)
-                else:
-                    retry.append(msg_id)
+            # XPENDING changes neither delivery counts nor idle times. The list
+            # may be stale by the time it is used: another worker can take an
+            # entry over in between - so every action below re-checks, in one
+            # atomic step with the action, that this consumer still owns it.
+            ids = [msg_id for msg_id, _c, _idle, _n in await self._own_pending(stream_key, group, consumer)
+                   if (stream, msg_id.decode()) not in skip]   # skip: running right now
 
-            # 2. Re-read only the others, by id: XCLAIM to ourselves counts the
-            #    delivery (so a failing message still reaches MAX_DELIVERIES)
-            for i in range(0, len(retry), self.PENDING_BATCH):
+            for i in range(0, len(ids), self.PENDING_BATCH):
                 if not self._running:
                     break
-                ids = retry[i:i + self.PENDING_BATCH]
-                claimed = await self.redis.execute_command(
-                    b"XCLAIM", stream_key, group, consumer, b"0", *ids) or []
+                outcomes = await self.redis.eval(
+                    self.CLAIM_OWN_SCRIPT, 1, stream_key, group, consumer,
+                    str(self.MAX_DELIVERIES).encode(), *ids[i:i + self.PENDING_BATCH]) or []
                 tasks = []
-                returned = set()
-                for entry in claimed:
-                    if not entry:
-                        continue
-                    msg_id, data = entry[0], entry[1]
-                    returned.add(msg_id)
-                    if not data:
-                        # Entry was deleted from the stream (XDEL/trim) - just ACK it
-                        await self.redis.xack(stream_key, group, msg_id)
-                        continue
-                    if isinstance(data, (list, tuple)):
-                        data = dict(zip(data[::2], data[1::2]))
-                    tasks.append(self._process_with_semaphore(stream, msg_id.decode(), data))
-                for msg_id in ids:
-                    if msg_id not in returned:
-                        # Deleted from the stream: Redis 7 drops it from the PEL
-                        # on XCLAIM, older versions return nothing for it
-                        await self.redis.xack(stream_key, group, msg_id)
+                for outcome in outcomes:
+                    kind, msg_id = outcome[0], outcome[1]
+                    if kind == b"claimed":
+                        # 2. Re-read by id: the claim counts the delivery (so a
+                        #    failing message still reaches MAX_DELIVERIES)
+                        data = _fields(outcome[2])
+                        tasks.append(self._process_with_semaphore(stream, msg_id.decode(), data))
+                    elif kind == b"exhausted":
+                        # 1. Poison message: delivered too often -> dead letter queue + ACK
+                        await self._dead_letter(stream_key, group, msg_id, int(outcome[2]),
+                                                _fields(outcome[3]) if len(outcome) > 3 else None)
+                    # b"deleted": gone from the stream, ACKed by the script;
+                    # b"not_owned": changed hands (or was ACKed) - left alone
                 if tasks:
                     handled += len(tasks)
                     await asyncio.gather(*tasks, return_exceptions=True)
@@ -158,12 +194,21 @@ class PendingRecoveryMixin:
                 return rows
             start = b"(" + page[-1][0]
 
-    async def _dead_letter(self, stream_key: bytes, group: bytes, msg_id: bytes, deliveries: int):
-        data = await self._read_entry(stream_key, msg_id)
+    async def _dead_letter(self, stream_key: bytes, group: bytes, msg_id: bytes, deliveries: int,
+                           data: Optional[Dict] = None):
+        """Copy an exhausted entry to the dead letter queue, then ACK it - only if
+        this consumer still owns it (the script claimed it without counting a
+        delivery, which also resets its idle time, so no dead-consumer scan takes
+        it in between; the ACK checks ownership again anyway)."""
         await self._emit_to_dead_letter_queue(
-            stream_key.decode(), msg_id.decode(), data or {},
+            stream_key.decode(), msg_id.decode(), _decoded(data) if data else {},
             f"Gave up after {deliveries} deliveries")
-        await self.redis.xack(stream_key, group, msg_id)
+        acked = await self.redis.eval(self.ACK_OWN_SCRIPT, 1, stream_key, group,
+                                      self.config.worker_id.encode(), msg_id)
+        if not acked:
+            logger.warning(f"{self.config.worker_id}: dead-lettered message {msg_id.decode()} on "
+                           f"{stream_key.decode()} changed hands before its ACK - left pending")
+            return
         logger.warning(
             f"{self.config.worker_id}: message {msg_id.decode()} on {stream_key.decode()} "
             f"moved to dead letter queue after {deliveries} deliveries")
@@ -253,11 +298,14 @@ class PendingRecoveryMixin:
                 out.append((row[0], row[1], int(row[2]), int(row[3])))
         return out
 
-    async def _read_entry(self, stream_key: bytes, msg_id: bytes) -> Optional[Dict]:
-        rows = await self.redis.xrange(stream_key, min=msg_id, max=msg_id, count=1)
-        if not rows:
-            return None
-        return {
-            (k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
-            for k, v in rows[0][1].items()
-        }
+
+def _fields(flat) -> Dict:
+    """A stream entry's flat [field, value, ...] list as a dict (bytes as Redis gave them)."""
+    if isinstance(flat, dict):
+        return flat
+    return dict(zip(flat[::2], flat[1::2]))
+
+
+def _decoded(data: Dict) -> Dict:
+    return {(k.decode() if isinstance(k, bytes) else k): (v.decode() if isinstance(v, bytes) else v)
+            for k, v in data.items()}

@@ -306,3 +306,195 @@ async def _empty(client, stream):
 
 async def _dead(client, stream, msg_id):
     return bool(await _dead_letters(client, stream, msg_id))
+
+
+# ---------------------------------------------------------------- GPT-45 (M9-15)
+#
+# Two real workers. A's previous run died holding an entry; A restarts and lists
+# its own pending entries; before A acts on that list, B (which saw A dead)
+# takes the entry over. A's drain must then leave it alone: no second handler
+# invocation, no ACK, no dead letter - in the claim, exhaustion and deleted-entry
+# paths. The pauses only delay calls; they change no Redis answer.
+# (Schedule after the second auditor's test_owner_changed_after_listing.)
+
+class _Handoff:
+    def __init__(self, a, b, a_id):
+        self.seen_dead, self.resume_claim = asyncio.Event(), asyncio.Event()
+        self.listed, self.resume_drain, self.drained = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        check_alive, read_page, drain = b._consumer_alive, a._xpending_range, a.drain_own_pending
+
+        async def check(consumer, live):
+            alive = await check_alive(consumer, live)
+            if consumer == a_id and not alive:
+                self.seen_dead.set()
+                await self.resume_claim.wait()
+            return alive
+
+        async def page(*args, **kwargs):
+            rows = await read_page(*args, **kwargs)
+            if rows and kwargs.get("consumer") == a_id.encode() and not self.listed.is_set():
+                self.listed.set()
+                await self.resume_drain.wait()
+            return rows
+
+        async def finish(*args, **kwargs):
+            count = await drain(*args, **kwargs)
+            self.drained.set()
+            return count
+
+        b._consumer_alive, a._xpending_range, a.drain_own_pending = check, page, finish
+
+    def release(self):
+        for e in (self.resume_claim, self.resume_drain):
+            e.set()
+
+
+async def _handoff_setup(client, made, a_max=5, b_max=5, deliveries=1):
+    """An entry pending under A (delivered `deliveries` times), A's process gone."""
+    base, stream = await _new_stream(client, made)
+    suffix = uuid.uuid4().hex[:8]
+    a_id, b_id = "old-" + suffix, "live-" + suffix
+    a = _worker([base], a_id, interval=60, max_deliveries=a_max)
+    b = _worker([base], b_id, interval=60, max_deliveries=b_max)
+    b.CLAIM_MIN_IDLE_MS = 1          # only the takeover's idle wait is shortened
+    mid = await client.xadd(stream, {"kind": "hold"})
+    await client.xreadgroup(GROUP, a_id, {stream: ">"}, count=1)
+    for _ in range(deliveries - 1):
+        await client.xclaim(stream, GROUP, a_id, 0, [mid])
+    assert (await _pending(client, stream))[mid] == (a_id.encode(), deliveries)
+    await asyncio.sleep(0.03)
+    return base, stream, mid, a, b, a_id, b_id
+
+
+@pytest.mark.parametrize("handoff", [False, True])
+async def test_an_entry_taken_over_after_the_listing_is_left_alone(redis_client, handoff):
+    """handoff: B takes the entry over and runs it while A's drain holds a stale
+    list - A neither runs it nor ACKs it. Control (no handoff): A runs and ACKs it."""
+    client, made = redis_client
+    base, stream, mid, a, b, a_id, b_id = await _handoff_setup(client, made)
+    key = (stream.decode(), mid.decode())
+    h = _Handoff(a, b, a_id)
+    arun = brun = adopt = None
+    try:
+        await b.initialize()
+        if handoff:
+            adopt = asyncio.create_task(b.recover_pending_messages())
+            await asyncio.wait_for(h.seen_dead.wait(), 20)
+        a.release.set()                                   # A ACKs any invocation at once
+        arun = await _start(a)
+        await asyncio.wait_for(h.listed.wait(), 20)
+        if handoff:
+            h.resume_claim.set()
+            assert await asyncio.wait_for(adopt, 20) == 1
+            brun = asyncio.create_task(b.run())
+            assert await _until(lambda: _true(key in b.running))
+            before = (await _pending(client, stream))[mid]
+            assert before == (b_id.encode(), 2)
+        h.resume_drain.set()
+        await asyncio.wait_for(h.drained.wait(), 20)
+        after = await _pending(client, stream)
+        seen = f"A calls {a.calls}, B calls {b.calls}, pending {after}"
+        if handoff:
+            assert key in b.running and b.calls == {key: 1}, seen
+            assert a.calls == {}, seen                    # no second invocation
+            assert after == {mid: before}, seen           # no early ACK, still B's
+            b.release.set()
+            assert await _until(lambda: _empty(client, stream))
+            assert b.calls == {key: 1} and a.calls == {}
+        else:
+            assert a.calls == {key: 1} and after == {}, seen
+        assert await _dead_letters(client, stream, mid) == []
+    finally:
+        h.release()
+        b.release.set()
+        a.release.set()
+        if adopt is not None:
+            await asyncio.gather(adopt, return_exceptions=True)
+        if arun is not None:
+            await _stop(a, arun)
+        if brun is not None:
+            await _stop(b, brun)
+        else:
+            await b._cleanup()
+
+
+async def test_an_exhausted_entry_taken_over_is_not_dead_lettered(redis_client):
+    """A lists the entry as exhausted (its MAX_DELIVERIES reached); B, with a
+    higher limit, takes it over and runs it before A acts. A must not
+    dead-letter or ACK it."""
+    client, made = redis_client
+    base, stream, mid, a, b, a_id, b_id = await _handoff_setup(client, made, a_max=2, b_max=5, deliveries=2)
+    key = (stream.decode(), mid.decode())
+    h = _Handoff(a, b, a_id)
+    arun = brun = adopt = None
+    try:
+        await b.initialize()
+        adopt = asyncio.create_task(b.recover_pending_messages())
+        await asyncio.wait_for(h.seen_dead.wait(), 20)
+        arun = await _start(a)
+        await asyncio.wait_for(h.listed.wait(), 20)
+        h.resume_claim.set()
+        assert await asyncio.wait_for(adopt, 20) == 1
+        brun = asyncio.create_task(b.run())
+        assert await _until(lambda: _true(key in b.running))
+        before = (await _pending(client, stream))[mid]
+        assert before == (b_id.encode(), 3)
+        h.resume_drain.set()
+        await asyncio.wait_for(h.drained.wait(), 20)
+        after = await _pending(client, stream)
+        seen = f"A calls {a.calls}, B calls {b.calls}, pending {after}"
+        assert after == {mid: before}, seen
+        assert await _dead_letters(client, stream, mid) == [], seen
+        assert a.calls == {} and b.calls == {key: 1}, seen
+        b.release.set()
+        assert await _until(lambda: _empty(client, stream))
+        assert await _dead_letters(client, stream, mid) == []
+    finally:
+        h.release()
+        b.release.set()
+        a.release.set()
+        if adopt is not None:
+            await asyncio.gather(adopt, return_exceptions=True)
+        if arun is not None:
+            await _stop(a, arun)
+        if brun is not None:
+            await _stop(b, brun)
+        else:
+            await b._cleanup()
+
+
+async def test_a_deleted_entry_taken_over_is_not_acked_by_the_old_owner(redis_client):
+    """The entry is deleted from the stream and taken over by B after A listed
+    it: A must not ACK it (it is B's now); B's own drain then clears it."""
+    client, made = redis_client
+    base, stream, mid, a, b, a_id, b_id = await _handoff_setup(client, made)
+    h = _Handoff(a, b, a_id)
+    arun = adopt = None
+    try:
+        await b.initialize()
+        adopt = asyncio.create_task(b.recover_pending_messages())
+        await asyncio.wait_for(h.seen_dead.wait(), 20)
+        arun = await _start(a)
+        await asyncio.wait_for(h.listed.wait(), 20)
+        h.resume_claim.set()
+        assert await asyncio.wait_for(adopt, 20) == 1
+        await client.xdel(stream, mid)
+        before = (await _pending(client, stream))[mid]
+        assert before[0] == b_id.encode()
+        h.resume_drain.set()
+        await asyncio.wait_for(h.drained.wait(), 20)
+        assert await _pending(client, stream) == {mid: before}
+        assert a.calls == {}
+        b._running = True
+        await b.drain_own_pending(0.0)                   # B's own drain ACKs it
+        assert await _pending(client, stream) == {}
+        assert b.calls == {} and await _dead_letters(client, stream, mid) == []
+    finally:
+        h.release()
+        a.release.set()
+        if adopt is not None:
+            await asyncio.gather(adopt, return_exceptions=True)
+        if arun is not None:
+            await _stop(a, arun)
+        b._running = False
+        await b._cleanup()
