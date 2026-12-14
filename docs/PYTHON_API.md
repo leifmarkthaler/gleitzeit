@@ -308,6 +308,28 @@ reply    = gz.when("category == 'bug'", ticket,               # decided at run t
 `then` / `otherwise` are a `@gz.task` (called with the value) or a function
 that adds tasks and returns the branch's result.
 
+**These combinators add a `python` task.** `gz.when`, `gz.first`,
+`gz.quorum` and `gz.all` collect their result in a small internal `python`
+task (named after the combinator, e.g. `when`, or after `name=`): it picks the
+branch that ran, or lists the results. So a workflow built with them contains
+Python code, though you wrote none - which matters where a workflow should
+contain no code (a review, a policy). Removing that task is planned for
+0.5.10. Built without code, a branch is two validation tasks with
+`on_failure="skip"` and the branches after them; the tasks that use the
+outcome take the branch results directly, with a tolerant join (one branch is
+skipped) - the same as the YAML in [branching](patterns/branching.md):
+
+```python
+order = gz.custom("http", method="http/get", url=..., name="order")
+large = gz.custom("validation", method="validation/evaluate", name="is_large",
+                  conditions=["total >= 100"], context=order, on_failure="skip")
+small = gz.custom("validation", method="validation/evaluate", name="is_small",
+                  conditions=["total < 100"], context=order, on_failure="skip")
+express = ship_express(order, depends_on=[large])      # skipped unless is_large holds
+standard = ship_standard(order, depends_on=[small])    # skipped unless is_small holds
+# a consumer of either: depends on both, join="any_succeeded"
+```
+
 ### Agents
 
 `gz.agent(decide, tools=[...], question=, max_rounds=)` is an agent loop: each
