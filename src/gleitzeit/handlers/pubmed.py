@@ -176,10 +176,11 @@ class PubMedHandler(BaseHandler):
                 return await self._get_once(url, params, timeout, as_json)
             except _Transient400 as e:
                 if attempt == TRANSIENT_ATTEMPTS:
-                    # (status 502), as for other failures of NCBI's own: the retry
-                    # service decides a PROVIDER_ERROR by its status - 4xx is permanent
-                    raise NcbiError("PROVIDER_ERROR", f"NCBI (status 502): a failure of NCBI's own, answered as "
-                                                      f"400, {attempt} attempts: {e}")
+                    # PROVIDER_UNHEALTHY: transient by its code (the retry service
+                    # retries it whatever the text says) - no status that did not
+                    # occur; the text states the real answer, 400
+                    raise NcbiError("PROVIDER_UNHEALTHY", f"NCBI answered 400 with a failure of its own, "
+                                                          f"{attempt} attempts: {e}")
                 delay = TRANSIENT_BACKOFF * 2 ** (attempt - 1)
                 logger.warning(f"NCBI transient error (status 400, attempt {attempt}/{TRANSIENT_ATTEMPTS}), "
                                f"again in {delay:g} s: {e}")
@@ -213,7 +214,8 @@ class PubMedHandler(BaseHandler):
                     try:
                         data = json.loads(body)
                     except ValueError:
-                        raise NcbiError("PROVIDER_ERROR", f"NCBI (status 502): not JSON: {short(body)}")
+                        raise NcbiError("PROVIDER_UNHEALTHY", f"NCBI answered {response.status} with a body "
+                                                              f"that is not JSON: {short(body)}")
                     error = data.get("error") if isinstance(data, dict) else None
                     if error:
                         raise NcbiError("TASK_PARAMETER_ERROR", f"NCBI: {short(str(error))}")

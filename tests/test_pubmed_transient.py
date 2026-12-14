@@ -84,10 +84,21 @@ def test_after_the_last_attempt_it_is_a_retryable_provider_error(handler):
     attempts = getattr(pm, "TRANSIENT_ATTEMPTS", 3)
     result, requests, _ = run(handler, task("pubmed/search", query="x"), [(400, SEEN)] * attempts)
     assert result.status == TaskStatus.FAILED
-    assert result.error.startswith("[PROVIDER_ERROR]"), result.error
+    assert result.error.startswith("[PROVIDER_UNHEALTHY]"), result.error   # transient by its code (MT-1)
     assert f"{attempts} attempts" in result.error
+    assert "400" in result.error                # the status that occurred
+    assert "502" not in result.error and "(status " not in result.error   # none that did not
     assert requests == attempts
     assert retryable(result.error)              # the task's `retry` can still help
+
+
+def test_an_answer_that_is_not_json_names_no_status_it_did_not_get(handler):
+    """MT-1: a 200 whose body is not JSON was reported as "(status 502)"."""
+    result, requests, _ = run(handler, task("pubmed/search", query="x"), [(200, "<html>maintenance</html>")])
+    assert result.status == TaskStatus.FAILED
+    assert result.error.startswith("[PROVIDER_UNHEALTHY]"), result.error
+    assert "NCBI answered 200" in result.error and "502" not in result.error, result.error
+    assert retryable(result.error)
 
 
 @pytest.mark.parametrize("body", ['{"error":"Invalid uid 12x at position=0"}',
