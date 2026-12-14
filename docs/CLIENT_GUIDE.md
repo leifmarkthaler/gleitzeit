@@ -71,8 +71,14 @@ error, a timeout or a 5xx answer are retried with exponential backoff
 (defaults: `max_retries: 3`, `initial_delay: 1.0`, `max_delay: 30.0`,
 `exponential_base: 2`, `jitter: True`); a 429 waits for `Retry-After`.
 
+Reads and writes are told apart by what a request does, not by its HTTP
+verb: `export_run` and the batch lookups behind `list_workflows(full_data=True)`
+and `list_tasks(full_data=True)` are POSTs that only read - they are retried
+like any read, and with `max_retries: 1` their error is an ordinary error.
+
 **Writes** - submit, replay (of a run or a task), add tasks, signals, cancel,
-pause, resume and every other POST - are sent **at most once** (since 0.5.9):
+pause, resume, archive, and task or run retry and cancel - are sent **at most
+once** (since 0.5.9):
 the server may have acted on a request whose answer was lost or late, and a
 second send would create a second run or deliver a signal twice. So a write
 is not retried, a 429 is reported instead of waited out, and a redirect
@@ -92,7 +98,8 @@ The expensive reads - `get_workflow_report`, `get_workflow_history(verify=True)`
 `diff_runs`, `diff_task` - take minutes on runs of thousands of tasks; they
 accept `timeout=` (seconds, default: the client's) and are **never retried**:
 an abandoned request keeps the server computing, so a retry would add the
-same work again.
+same work again. On the command line: `gleitzeit report`, `gleitzeit diff` and
+`gleitzeit history --verify` take `--timeout` (also `GLEITZEIT_REQUEST_TIMEOUT`).
 
 | Error | When |
 |---|---|

@@ -13,14 +13,17 @@ was planned as 0.5.9 is now 0.5.10.
   handler went on. The drain now leaves running messages alone (no re-read, no
   dead letter, no ACK; their delivery count stays), tracked by stream and
   message id (one worker reads several shard streams); the others are listed
-  page by page and re-read by id. A message really delivered 5 times while not
+  page by page and re-read by id - each one only while the worker still owns
+  it, checked and claimed in one atomic step (another worker may have taken
+  it over since the listing; it is then left alone - not run again, not
+  ACKed, not dead-lettered). A message really delivered 5 times while not
   running still goes to the dead letter queue.
 - **Changed: a write is sent at most once (F18).** The client retried every
   request on a timeout or 5xx, so a submit, replay or signal whose answer was
   late could act two or three times while the CLI reported failure (three
   duplicate replay runs were seen). Now submit, replay (of a run or a task),
-  add tasks, signals, cancel, pause, resume and every other POST are sent
-  once: no retry, no wait-and-resend on 429, no redirect followed. If the
+  add tasks, signals, cancel, pause, resume and every other write (archive,
+  task and run retry and cancel) are sent once: no retry, no wait-and-resend on 429, no redirect followed. If the
   outcome is unknown (no answer, connection lost after sending, a 5xx), the
   client raises `OutcomeUnknownError` with the check (`.run_id` of a submit,
   `.checks`); the CLI prints "outcome unknown", warns not to repeat the command
@@ -30,12 +33,13 @@ was planned as 0.5.9 is now 0.5.10.
   get `OutcomeUnknownError` instead** - e.g. an experiment runner submitting
   through the client: check the run before submitting again. Batch submits
   keep each run's id on failure (status `outcome_unknown`). Reads retry as
-  before. A 409 for a taken run id stays a conflict.
+  before - decided by what a request does, not its HTTP verb: an export and
+  the batch lookups are reads although they are POSTs. A 409 for a taken run id stays a conflict.
 - **Changed: reports, history verification and diffs wait as long as you say
   and are not retried (F19a).** They take minutes on runs of thousands of
   tasks, but the client gave up after 30 s and asked again - up to three
-  times the server's work. `gleitzeit report` and `gleitzeit diff` take
-  `--timeout` (seconds, default 600; also `GLEITZEIT_REQUEST_TIMEOUT`); the
+  times the server's work. `gleitzeit report`, `gleitzeit diff` and the new
+  `gleitzeit history --verify` take `--timeout` (seconds, default 600; also `GLEITZEIT_REQUEST_TIMEOUT`); the
   client's `get_workflow_report`, `get_workflow_history(verify=True)`,
   `diff_runs` and `diff_task` take `timeout=`. None of them is retried.
 - **Fixed: the Python builder ignored `GLEITZEIT_API_URL` (F12).** `.run()`,
@@ -49,8 +53,10 @@ was planned as 0.5.9 is now 0.5.10.
   viewer error: Empty Response"); the PubMed handler took it for a bad request
   and never retried it, so a record was lost from a map. Such a 400 (decided
   by the body; an empty body too) is tried again up to 3 times with backoff
-  within the shared rate limit, then a provider error the task's `retry`
-  retries. A bad query or id still fails at once.
+  within the shared rate limit, then `PROVIDER_UNHEALTHY` ("NCBI answered
+  400 with a failure of its own"), which the task's `retry` retries. An
+  answer that is not JSON is also `PROVIDER_UNHEALTHY` with its real status
+  (it said "status 502"). A bad query or id still fails at once.
 - **Fixed: `gz.validate_json` took only a literal schema (B1).** A schema
   produced by a task - loaded from a file - raised `DefinitionError`. A task's
   result is accepted now.
@@ -62,11 +68,18 @@ was planned as 0.5.9 is now 0.5.10.
   internal `python` task (B3)** to collect their result, and how to branch
   without code (docs/PYTHON_API.md).
 - **Fixed: the Docker compose file tagged the image `gleitzeit:0.5.4` (D1).**
-  It names the release's version now; a test fails when they differ.
+  It names the release's version now; a test fails when they differ. The
+  Python handler's container image was pinned to `gleitzeit:0.5.0` in the
+  packaged configuration (written by `gleitzeit docker init`) and to
+  `gleitzeit:0.5.3` in the repository's: the pins are gone, the handler uses
+  the image of its own version unless you set one.
 - **Tests:** `scripts/test_stack.sh` runs the suite in a Docker stack of its
   own (its Redis, `gleitzeit serve` in the test container, an internal
   network) and checks first that every Redis URL the tests use reaches that
-  stack's Redis - never a developer's. Each run writes a record.
+  stack's Redis - never a developer's. Each run writes a record. The
+  RO-Crate checks validate offline there, from documents fetched when the
+  test image is built; a validator error fails the test with its output.
+  CI sets `REDIS_URL` to its own Redis service.
 
 **Known limitations, targeted for 0.5.10** (present in 0.5.8 and 0.5.9; not
 fixed until verified there):
@@ -85,6 +98,26 @@ fixed until verified there):
   and cancellation is not decided together with the run's other outcomes.
 - Submit and replay are not idempotent: after an unknown outcome a repeated
   command can create another run (0.5.9 no longer repeats it on its own).
+- F2: a worker stopped while it claims a task and sends it on leaves the task
+  claimed and never sent; the run waits for good.
+- F5: a worker without the task's handler marks it failed and dies before
+  acknowledging it; another worker then runs it and completes it, so the
+  task counts as both failed and completed.
+- F6: pending recovery can take over a message from a worker that restarted
+  and is running it, so the task runs twice.
+- F7: a DependencyWorker more than 10 minutes behind can fail a healthy run
+  as a zombie, with no fault.
+- GPT-42: a run can be sealed while an older attempt of a task is still
+  running; when that attempt finishes, the seal no longer verifies.
+- F8: a worker that dies after recording an attempt as completed, before its
+  result is accepted, leaves that attempt completed for good - the history
+  shows two completed attempts for one result.
+- F9: a failed, ignored write that finishes an attempt keeps it "running",
+  and the run is never sealed.
+- F10: a failed, ignored write that starts an attempt lets the run be sealed
+  without that attempt in its history.
+- F11: an interrupted attempt that no later attempt closes keeps the run from
+  ever being sealed.
 
 ## 0.5.8 (2026-12-11)
 
