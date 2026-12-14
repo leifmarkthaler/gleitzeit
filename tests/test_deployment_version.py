@@ -10,6 +10,7 @@ releases old - so `docker compose build` labelled a 0.5.8 image 0.5.4. Every
 import re
 from pathlib import Path
 
+import pytest
 import yaml
 
 import gleitzeit
@@ -49,3 +50,45 @@ def test_docker_init_writes_the_package_version():
     """`gleitzeit docker init`'s compose template takes the version at init time."""
     template = ROOT / "src" / "gleitzeit" / "deploy" / "docker" / "docker-compose.yml"
     assert _gleitzeit_images(template) == {"gleitzeit": "gleitzeit:@GLEITZEIT_VERSION@"}
+
+
+# ---------------------------------------------------------------- GPT-47 (M9-17)
+# The Python handler's container image: no shipped or generated configuration
+# pins an older one (the packaged default said gleitzeit:0.5.0, both checked-in
+# configurations gleitzeit:0.5.3); without a pin the handler uses the image of
+# its own version. An operator's own setting is kept.
+
+from gleitzeit.handlers.python import PythonHandler
+
+_PACKAGED = ROOT / "src" / "gleitzeit" / "config" / "gleitzeit.yaml.default"
+
+
+def _container_image(config_text):
+    handler = yaml.safe_load(config_text)["handlers"]["python"]
+    handler["execution"]["mode"] = "container"      # selected in memory only; no Docker call
+    return PythonHandler(handler).replay_defaults()["always"]["image"]
+
+
+@pytest.mark.parametrize("path", [_PACKAGED, ROOT / "gleitzeit.yaml", ROOT / "config" / "gleitzeit.yaml"],
+                         ids=["packaged default", "gleitzeit.yaml", "config/gleitzeit.yaml"])
+def test_a_shipped_configuration_uses_the_handler_image_of_this_version(path):
+    assert _container_image(path.read_text()) == f"gleitzeit:{gleitzeit.__version__}"
+
+
+def test_docker_init_configuration_uses_the_handler_image_of_this_version(tmp_path):
+    from gleitzeit.cli.docker_command import write_setup
+    write_setup(tmp_path)
+    compose = yaml.safe_load((tmp_path / "docker-compose.yml").read_text())["services"]["gleitzeit"]["image"]
+    assert _container_image((tmp_path / "gleitzeit.yaml").read_text()) == compose == f"gleitzeit:{gleitzeit.__version__}"
+
+
+def test_an_operator_image_is_kept(tmp_path):
+    data = yaml.safe_load(_PACKAGED.read_text())
+    data["handlers"]["python"]["execution"].setdefault("container", {})["image"] = "registry.example/own:7"
+    text = yaml.safe_dump(data)
+    assert _container_image(text) == "registry.example/own:7"
+    # docker init keeps an existing gleitzeit.yaml (the operator's) as it is
+    from gleitzeit.cli.docker_command import write_setup
+    (tmp_path / "gleitzeit.yaml").write_text(text)
+    write_setup(tmp_path, force=True)
+    assert _container_image((tmp_path / "gleitzeit.yaml").read_text()) == "registry.example/own:7"

@@ -32,7 +32,7 @@ handlers:
       #   code"). Fails the task if Docker / the image is not available.
       mode: subprocess
       container:
-        image: gleitzeit:0.5.3   # docker compose -f docker/docker-compose.yml build
+        # image: gleitzeit:<version>   # default: the image of this Gleitzeit version (docker compose -f docker/docker-compose.yml build); set it to use another
         network: none            # no network; e.g. "bridge" to allow outbound access
         memory: 512m
         cpus: 1.0
