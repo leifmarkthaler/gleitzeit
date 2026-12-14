@@ -836,6 +836,78 @@ def report(workflow_id, as_json, api_url, request_timeout):
     click.echo(_json.dumps(result, indent=2, ensure_ascii=False) if as_json else result)
 
 
+@cli.command('history')
+@click.argument('workflow_id')
+@click.option('--verify', is_flag=True,
+              help="Re-hash the run's history and check its evidence against its seals (an expensive read)")
+@click.option('--json', 'as_json', is_flag=True, help='The answer as JSON')
+@click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
+@click.option('--timeout', 'request_timeout', type=float, envvar='GLEITZEIT_REQUEST_TIMEOUT', default=600,
+              show_default=True,
+              help='Seconds to wait for a verified history (also GLEITZEIT_REQUEST_TIMEOUT); not retried after a timeout')
+def history(workflow_id, verify, as_json, api_url, request_timeout):
+    """A run's history: v0 (as submitted) and each version on top - its cause,
+    time and tasks. With --verify the history is re-hashed and the run's
+    evidence checked against its seals; exit 1 if a problem is found. The
+    verification takes minutes on large runs: it waits --timeout seconds and
+    is sent once (not retried - the server may still be computing it).
+
+    \b
+      gleitzeit history workflow-41c0...
+      gleitzeit history workflow-41c0... --verify --timeout 1800
+    """
+    import json as _json
+    from ..client import GleitzeitClient
+
+    async def fetch():
+        async with GleitzeitClient(api_url) as client:
+            if verify:
+                return await client.get_workflow_history(workflow_id, verify=True, timeout=request_timeout)
+            return {"versions": await client.get_workflow_history(workflow_id)}
+    try:
+        result = asyncio.run(fetch())
+    except asyncio.TimeoutError:
+        click.echo(f"❌ {_timeout_text(request_timeout)}", err=True)
+        raise SystemExit(1)
+    except Exception as e:
+        raise click.ClickException(_error_text(e))
+    if as_json:
+        click.echo(_json.dumps(result, indent=2, ensure_ascii=False))
+    else:
+        for v in result.get("versions") or []:
+            cause = v.get("cause")
+            if isinstance(cause, dict):
+                cause = ", ".join(f"{k} {val}" for k, val in cause.items() if val not in (None, "", []))
+            tasks = v.get("tasks") or []
+            click.echo(f"v{v.get('version')}  {str(v.get('time') or '')[:19].replace('T', ' ')}  "
+                       f"{cause or '-'}  ({len(tasks)} task{'s' if len(tasks) != 1 else ''})")
+        if verify:
+            problems = result.get("problems") or []
+            if result.get("verified") and not problems:
+                click.echo("✅ history verified: every version re-hashed and chained")
+            else:
+                click.echo("❌ history not verified:")
+                for problem in problems:
+                    click.echo(f"   - {problem}")
+            evidence = result.get("evidence") or {}
+            if evidence.get("verified") is True:
+                click.echo("✅ evidence verified against its seal")
+            elif evidence.get("verified") is False:
+                click.echo("❌ evidence not verified:")
+                for problem in evidence.get("problems") or []:
+                    click.echo(f"   - {problem}")
+            elif evidence:
+                click.echo(f"   evidence not checked: {evidence.get('reason') or evidence.get('state') or '-'}")
+    if verify and _history_failed(result):
+        raise SystemExit(1)
+
+
+def _history_failed(result: dict) -> bool:
+    """A verified history with a problem: the history itself, or its evidence."""
+    return (not result.get("verified") or bool(result.get("problems"))
+            or (result.get("evidence") or {}).get("verified") is False)
+
+
 @cli.command('token')
 @click.option('--create', is_flag=True, help='Create the token file if no token is configured yet')
 def token(create: bool):

@@ -388,6 +388,31 @@ def test_cli_diff_timeout(server, monkeypatch):
     assert len(server.requests) == 1, server.requests
 
 
+# M9-22: `gleitzeit history --verify` with the configurable timeout
+
+def test_cli_history_verify_timeout_option_and_variable(server, monkeypatch):
+    _cli_client_timeout(monkeypatch)
+    server.reset()
+    server.slow = 1.0
+    result = _cli("history", "w-1", "--verify", "--api-url", server.url, "--timeout", "0.3")
+    assert result.exit_code == 1 and "no answer within 0.3 s" in result.output, result.output
+    assert server.requests == [("GET", "/workflows/w-1/history")], server.requests   # sent once
+
+    server.reset()
+    server.slow = 1.0                           # longer than the client's own 0.5 s
+    result = _cli("history", "w-1", "--verify", "--api-url", server.url, env={"GLEITZEIT_REQUEST_TIMEOUT": "3"})
+    assert result.exit_code == 0 and "verified" in result.output, result.output
+    assert len(server.requests) == 1
+
+
+def test_cli_history_without_verify(server, monkeypatch):
+    _cli_client_timeout(monkeypatch)
+    server.reset()
+    result = _cli("history", "w-1", "--api-url", server.url, "--json")
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"versions": []}
+
+
 def test_cli_submit_refused_is_reported_not_a_traceback(server, tmp_path, monkeypatch):
     _cli_client_timeout(monkeypatch)
     server.reset("429")

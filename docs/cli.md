@@ -336,6 +336,18 @@ to wait for the report - minutes on runs of thousands of tasks. It is not
 retried after a timeout (exit 1): an abandoned request keeps the server
 computing, a retry would add the same work again.
 
+### history
+
+`gleitzeit history <run id>` - the run's versions: v0 (as submitted) and each
+version on top, with its cause, time and tasks; `--json` the answer as JSON.
+
+`--verify` re-hashes the history (every object, the chain of versions) and
+checks the run's evidence against its seal ([features/evidence.md](features/evidence.md));
+exit 1 if a problem is found. On runs of thousands of tasks this takes
+minutes: `--timeout SECONDS` (default 600; also `GLEITZEIT_REQUEST_TIMEOUT`)
+is how long to wait. It is not retried after a timeout (exit 1): an abandoned
+request keeps the server computing, a retry would add the same work again.
+
 ### export
 
 `gleitzeit export <run>` writes the run as W3C PROV or a Workflow Run
