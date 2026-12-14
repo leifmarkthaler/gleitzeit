@@ -33,6 +33,9 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       GLEITZEIT_TEST_INSTALLED: "1"          # conftest.py: test the installed package, not src/
+      # The job's own Redis (the service above), set explicitly: tests that
+      # need Redis read REDIS_URL and have no default (never a developer's Redis)
+      REDIS_URL: "redis://localhost:6379"
     steps:
       - uses: actions/checkout@v4
 
