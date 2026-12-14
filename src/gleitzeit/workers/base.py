@@ -11,7 +11,7 @@ import signal
 import socket
 import json
 from abc import ABC, abstractmethod
-from typing import Dict, Any, Optional, List, Set
+from typing import Dict, Any, Optional, List, Set, Tuple
 from dataclasses import dataclass
 from datetime import datetime
 import uuid
@@ -140,7 +140,9 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         self._running = False
         self._semaphore = asyncio.Semaphore(config.max_concurrent)
         self._waiting = 0                    # in flight, but waiting for an endpoint slot
-        self._in_flight: Dict[str, asyncio.Task] = {}      # message id -> its processing
+        # (stream, message id) -> its processing; by stream too: one worker reads
+        # several shard streams, and the same id can occur on two of them
+        self._in_flight: Dict[Tuple[str, str], asyncio.Task] = {}
         self._tasks: Dict[str, asyncio.Task] = {}
         self.messages_processed = 0
         self.messages_failed = 0
@@ -494,8 +496,9 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
     def _start(self, stream: str, msg_id: str, data) -> None:
         """Process a message in the background; it is "in flight" until done."""
         task = asyncio.create_task(self._process_with_semaphore(stream, msg_id, data))
-        self._in_flight[msg_id] = task
-        task.add_done_callback(lambda _t, m=msg_id: self._in_flight.pop(m, None))
+        key = (stream, msg_id)
+        self._in_flight[key] = task
+        task.add_done_callback(lambda _t, k=key: self._in_flight.pop(k, None))
 
     async def _ensure_consumer_groups(self, streams: Dict[bytes, bytes]):
         """Create consumer groups if they don't exist"""

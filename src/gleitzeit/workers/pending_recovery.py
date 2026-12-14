@@ -15,16 +15,20 @@ Delivery model (Redis Streams consumer groups, at-least-once):
     * every OWN_PENDING_INTERVAL seconds - retries messages whose processing
       returned False or raised.
   Messages are processed continuously (up to max_concurrent at a time), so some
-  are always in flight: the drain skips those (they stay pending until they are
-  acknowledged), so a message is never processed twice concurrently.
+  are always in flight: the drain leaves those alone - identified by (stream,
+  message id), as one worker reads several shard streams - so a message is never
+  processed twice concurrently, and a long-running one is neither re-delivered
+  (its delivery count stays), nor dead-lettered, nor ACKed before it finishes.
+  The own PEL is listed with XPENDING (all pages) and only the other entries are
+  re-read, by id (XCLAIM to this consumer, which counts the delivery).
 
 - Messages held by a dead consumer (no worker registry entry, i.e. no heartbeat
   for 60s, and idle for at least CLAIM_MIN_IDLE_MS) are XCLAIMed by a live worker
   of the same group and then processed through the same own-pending path. Live
   consumers' messages are never claimed - they may still be working on them.
 
-- A message delivered more than MAX_DELIVERIES times is a poison message: it is
-  copied to the dead letter stream and ACKed so it stops blocking.
+- A message delivered MAX_DELIVERIES times and not in flight is a poison message:
+  it is copied to the dead letter stream and ACKed so it stops blocking.
 """
 
 import asyncio
@@ -81,8 +85,10 @@ class PendingRecoveryMixin:
     # ------------------------------------------------------------------ own PEL
 
     async def drain_own_pending(self, now: float, skip=frozenset()) -> int:
-        """Re-process this consumer's pending messages - except those in `skip`
-        (running right now: pending until they are acknowledged).
+        """Re-process this consumer's pending messages - except those in `skip`,
+        a set of (stream, message id) running right now: they are pending until
+        they are acknowledged, and the drain must not touch them - no dead
+        letter, no ACK, no re-read (a re-read raises the delivery count).
 
         Returns the number of messages handed to processing.
         """
@@ -93,57 +99,74 @@ class PendingRecoveryMixin:
         handled = 0
 
         for stream_key in self.get_stream_patterns().keys():
-            # 1. Poison messages: delivered too often -> dead letter queue + ACK
-            await self._dead_letter_exhausted(stream_key, group, consumer)
+            stream = stream_key.decode()
+            # The own PEL, every page, without the running entries. Listing with
+            # XPENDING changes neither delivery counts nor idle times.
+            retry = []
+            for msg_id, _consumer, _idle, deliveries in await self._own_pending(stream_key, group, consumer):
+                if (stream, msg_id.decode()) in skip:
+                    continue                      # running right now
+                if deliveries >= self.MAX_DELIVERIES:
+                    # 1. Poison message: delivered too often -> dead letter queue + ACK
+                    await self._dead_letter(stream_key, group, msg_id, deliveries)
+                else:
+                    retry.append(msg_id)
 
-            # 2. Re-read everything still pending for us, page by page
-            last_id = b"0"
-            while self._running:
-                try:
-                    result = await self.redis.xreadgroup(
-                        group, consumer, {stream_key: last_id}, count=self.PENDING_BATCH
-                    )
-                except Exception as e:
-                    if "NOGROUP" in str(e):
-                        break  # group not created yet - nothing pending
-                    raise
-                entries = result[0][1] if result else []
-                if not entries:
+            # 2. Re-read only the others, by id: XCLAIM to ourselves counts the
+            #    delivery (so a failing message still reaches MAX_DELIVERIES)
+            for i in range(0, len(retry), self.PENDING_BATCH):
+                if not self._running:
                     break
+                ids = retry[i:i + self.PENDING_BATCH]
+                claimed = await self.redis.execute_command(
+                    b"XCLAIM", stream_key, group, consumer, b"0", *ids) or []
                 tasks = []
-                for msg_id, data in entries:
-                    last_id = msg_id
-                    if (msg_id.decode() if isinstance(msg_id, bytes) else msg_id) in skip:
-                        continue                  # running right now
+                returned = set()
+                for entry in claimed:
+                    if not entry:
+                        continue
+                    msg_id, data = entry[0], entry[1]
+                    returned.add(msg_id)
                     if not data:
                         # Entry was deleted from the stream (XDEL/trim) - just ACK it
                         await self.redis.xack(stream_key, group, msg_id)
                         continue
-                    tasks.append(self._process_with_semaphore(
-                        stream_key.decode(), msg_id.decode(), data))
+                    if isinstance(data, (list, tuple)):
+                        data = dict(zip(data[::2], data[1::2]))
+                    tasks.append(self._process_with_semaphore(stream, msg_id.decode(), data))
+                for msg_id in ids:
+                    if msg_id not in returned:
+                        # Deleted from the stream: Redis 7 drops it from the PEL
+                        # on XCLAIM, older versions return nothing for it
+                        await self.redis.xack(stream_key, group, msg_id)
                 if tasks:
                     handled += len(tasks)
                     await asyncio.gather(*tasks, return_exceptions=True)
-                if len(entries) < self.PENDING_BATCH:
-                    break
 
         if handled:
             logger.info(f"{self.config.worker_id}: re-processed {handled} pending message(s)")
         return handled
 
-    async def _dead_letter_exhausted(self, stream_key: bytes, group: bytes, consumer: bytes):
-        pending = await self._xpending_range(stream_key, group, consumer=consumer)
-        for msg_id, _consumer, _idle, deliveries in pending:
-            if deliveries < self.MAX_DELIVERIES:
-                continue
-            data = await self._read_entry(stream_key, msg_id)
-            await self._emit_to_dead_letter_queue(
-                stream_key.decode(), msg_id.decode(), data or {},
-                f"Gave up after {deliveries} deliveries")
-            await self.redis.xack(stream_key, group, msg_id)
-            logger.warning(
-                f"{self.config.worker_id}: message {msg_id.decode()} on {stream_key.decode()} "
-                f"moved to dead letter queue after {deliveries} deliveries")
+    async def _own_pending(self, stream_key: bytes, group: bytes, consumer: bytes) -> List[tuple]:
+        """This consumer's whole PEL on the stream, page by page (a page full of
+        running entries does not hide the ones after it)."""
+        rows, start = [], b"-"
+        while True:
+            page = await self._xpending_range(stream_key, group, consumer=consumer, start=start)
+            rows += page
+            if len(page) < self.PENDING_BATCH:
+                return rows
+            start = b"(" + page[-1][0]
+
+    async def _dead_letter(self, stream_key: bytes, group: bytes, msg_id: bytes, deliveries: int):
+        data = await self._read_entry(stream_key, msg_id)
+        await self._emit_to_dead_letter_queue(
+            stream_key.decode(), msg_id.decode(), data or {},
+            f"Gave up after {deliveries} deliveries")
+        await self.redis.xack(stream_key, group, msg_id)
+        logger.warning(
+            f"{self.config.worker_id}: message {msg_id.decode()} on {stream_key.decode()} "
+            f"moved to dead letter queue after {deliveries} deliveries")
 
     # ------------------------------------------------------------------ dead consumers
 
@@ -207,12 +230,12 @@ class PendingRecoveryMixin:
 
     async def _xpending_range(self, stream_key: bytes, group: bytes,
                               consumer: Optional[bytes] = None,
-                              min_idle_ms: int = 0) -> List[tuple]:
+                              min_idle_ms: int = 0, start: bytes = b"-") -> List[tuple]:
         """[(msg_id, consumer, idle_ms, deliveries)] from XPENDING's extended form."""
         args = [b"XPENDING", stream_key, group]
         if min_idle_ms:
             args += [b"IDLE", str(min_idle_ms).encode()]
-        args += [b"-", b"+", str(self.PENDING_BATCH).encode()]
+        args += [start, b"+", str(self.PENDING_BATCH).encode()]
         if consumer is not None:
             args.append(consumer)
         try:
