@@ -12,7 +12,15 @@ COPY pyproject.toml uv.lock README.md MANIFEST.in ./
 COPY src ./src
 RUN uv sync --frozen --no-dev --extra test --extra s3 --extra prov
 ENV PATH="/opt/gleitzeit/.venv/bin:${PATH}"
+# The RO-Crate validator's remote documents (profile resources and the JSON-LD
+# contexts the exported crates use), fetched here, at build time: the stack's
+# network is internal, so the tests validate offline, from this cache only
+# (tests/test_export_e2e.py passes --offline when GLEITZEIT_ROCRATE_CACHE is set).
+# (--cache-path is a prefix: the cache is the SQLite file /opt/rocrate-cache/http.sqlite)
+ENV GLEITZEIT_ROCRATE_CACHE=/opt/rocrate-cache/http
+RUN mkdir -p /opt/rocrate-cache && rocrate-validator cache warm --cache-path "$GLEITZEIT_ROCRATE_CACHE" -p provenance-run-crate-0.6 \
+      -u https://w3id.org/ro/crate/1.3/context -u https://w3id.org/ro/terms/workflow-run/context
 COPY . /opt/gleitzeit
-RUN useradd --create-home --uid 1000 gleitzeit && chown -R gleitzeit:gleitzeit /opt/gleitzeit
+RUN useradd --create-home --uid 1000 gleitzeit && chown -R gleitzeit:gleitzeit /opt/gleitzeit /opt/rocrate-cache
 USER gleitzeit
 WORKDIR /opt/gleitzeit

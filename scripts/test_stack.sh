@@ -125,6 +125,11 @@ print('preflight: all Redis URLs reach the marked stack Redis; the host is unrea
 PY
     python --version > /tmp/record/python.txt 2>&1
     uv pip freeze > /tmp/record/dependencies.txt 2>/dev/null || pip freeze > /tmp/record/dependencies.txt
+    # the validator cache baked into the image (what the offline RO-Crate checks read)
+    if [ -n \"\${GLEITZEIT_ROCRATE_CACHE:-}\" ]; then
+      { sha256sum \"\$GLEITZEIT_ROCRATE_CACHE.sqlite\"
+        COLUMNS=250 rocrate-validator cache list --cache-path \"\$GLEITZEIT_ROCRATE_CACHE\"; } > /tmp/record/rocrate-cache.txt 2>&1
+    fi
     gleitzeit serve --api-host 127.0.0.1 --ui-host 127.0.0.1 > /tmp/record/serve.log 2>&1 &
     for i in \$(seq 1 90); do curl -s -o /dev/null http://127.0.0.1:8000/health && break; sleep 1; done
     curl -s -o /dev/null http://127.0.0.1:8000/health || { tail -40 /tmp/record/serve.log; exit 1; }
