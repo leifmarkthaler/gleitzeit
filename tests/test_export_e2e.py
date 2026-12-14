@@ -205,8 +205,17 @@ def _validate_crate(zip_bytes, tmp_path, name):
     if not tool.exists():
         pytest.skip("roc-validator is not installed (a test dependency)")
     report = tmp_path / f"{name}.json"
-    subprocess.run([str(tool), "validate", "-p", "provenance-run-crate-0.6", "-l", "required", "-v", "--no-paging",
-                    "-f", "json", "-o", str(report), str(folder)], capture_output=True, timeout=300)
+    command = [str(tool), "validate", "-p", "provenance-run-crate-0.6", "-l", "required", "-v", "--no-paging",
+               "-f", "json", "-o", str(report)]
+    cache = os.environ.get("GLEITZEIT_ROCRATE_CACHE")
+    if cache:   # the test stack: no network, the documents come from the image's cache only
+        command += ["--cache-path", cache, "--cache-max-age", "-1", "--offline"]
+    done = subprocess.run(command + [str(folder)], capture_output=True, text=True, timeout=300)
+    if done.returncode != 0 or not report.exists():
+        pytest.fail(f"roc-validator exited {done.returncode} on the {name} crate"
+                    f"{' (offline, cache ' + cache + ')' if cache else ''}:\n"
+                    f"stdout:\n{done.stdout[-4000:]}\nstderr:\n{done.stderr[-4000:]}\n"
+                    f"report:\n{report.read_text()[-4000:] if report.exists() else '(none written)'}")
     return folder, json.loads(report.read_text())
 
 
