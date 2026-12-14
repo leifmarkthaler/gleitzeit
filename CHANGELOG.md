@@ -1,5 +1,91 @@
 # Changelog
 
+## 0.5.9 (maintenance release; date set at release)
+
+A maintenance release on 0.5.8: only the fixes below. The lifecycle work that
+was planned as 0.5.9 is now 0.5.10.
+
+- **Fixed: a long-running task lost its pending entry while it ran (GPT-41).**
+  The own-pending drain (every 30 s) re-read the worker's whole pending list,
+  which raised the delivery count of messages still running, and moved any
+  entry with 5 deliveries to the dead letter queue and ACKed it - so a task
+  running longer than about 2-2.5 minutes lost its pending entry while its
+  handler went on. The drain now leaves running messages alone (no re-read, no
+  dead letter, no ACK; their delivery count stays), tracked by stream and
+  message id (one worker reads several shard streams); the others are listed
+  page by page and re-read by id. A message really delivered 5 times while not
+  running still goes to the dead letter queue.
+- **Changed: a write is sent at most once (F18).** The client retried every
+  request on a timeout or 5xx, so a submit, replay or signal whose answer was
+  late could act two or three times while the CLI reported failure (three
+  duplicate replay runs were seen). Now submit, replay (of a run or a task),
+  add tasks, signals, cancel, pause, resume and every other POST are sent
+  once: no retry, no wait-and-resend on 429, no redirect followed. If the
+  outcome is unknown (no answer, connection lost after sending, a 5xx), the
+  client raises `OutcomeUnknownError` with the check (`.run_id` of a submit,
+  `.checks`); the CLI prints "outcome unknown", warns not to repeat the command
+  before checking, prints the check (`gleitzeit workflow status <id>
+  --api-url <url>`, or after a replay `gleitzeit workflow list` and the
+  lineage) and exits 1. **Callers that relied on the client retrying writes
+  get `OutcomeUnknownError` instead** - e.g. an experiment runner submitting
+  through the client: check the run before submitting again. Batch submits
+  keep each run's id on failure (status `outcome_unknown`). Reads retry as
+  before. A 409 for a taken run id stays a conflict.
+- **Changed: reports, history verification and diffs wait as long as you say
+  and are not retried (F19a).** They take minutes on runs of thousands of
+  tasks, but the client gave up after 30 s and asked again - up to three
+  times the server's work. `gleitzeit report` and `gleitzeit diff` take
+  `--timeout` (seconds, default 600; also `GLEITZEIT_REQUEST_TIMEOUT`); the
+  client's `get_workflow_report`, `get_workflow_history(verify=True)`,
+  `diff_runs` and `diff_task` take `timeout=`. None of them is retried.
+- **Fixed: the Python builder ignored `GLEITZEIT_API_URL` (F12).** `.run()`,
+  `.submit()`, `run_file` and the run's later calls always reached
+  `http://localhost:8000` unless `api_url=` was given - the wrong server could
+  receive the workflow and the token. They follow the client's order now:
+  `api_url=`, `GLEITZEIT_API_URL`, the default; the token as before
+  (`api_key=`, `GLEITZEIT_API_TOKEN`, `auth.token`, the token file).
+- **Fixed: a transient NCBI failure answered as 400 failed the task for good
+  (F15).** NCBI sometimes answers trouble of its own with 400 ("External
+  viewer error: Empty Response"); the PubMed handler took it for a bad request
+  and never retried it, so a record was lost from a map. Such a 400 (decided
+  by the body; an empty body too) is tried again up to 3 times with backoff
+  within the shared rate limit, then a provider error the task's `retry`
+  retries. A bad query or id still fails at once.
+- **Fixed: `gz.validate_json` took only a literal schema (B1).** A schema
+  produced by a task - loaded from a file - raised `DefinitionError`. A task's
+  result is accepted now.
+- **Changed: a builder task `timeout=` above 3600 s is a `DefinitionError`
+  (B2)** naming the limit; on `signal/wait` it points to
+  `gz.approval(signal, timeout=...)`, whose timeout is the wait's own (a long
+  wait was easily put on the task's limit).
+- **Documented: `gz.when`, `gz.first`, `gz.quorum` and `gz.all` add an
+  internal `python` task (B3)** to collect their result, and how to branch
+  without code (docs/PYTHON_API.md).
+- **Fixed: the Docker compose file tagged the image `gleitzeit:0.5.4` (D1).**
+  It names the release's version now; a test fails when they differ.
+- **Tests:** `scripts/test_stack.sh` runs the suite in a Docker stack of its
+  own (its Redis, `gleitzeit serve` in the test container, an internal
+  network) and checks first that every Redis URL the tests use reaches that
+  stack's Redis - never a developer's. Each run writes a record.
+
+**Known limitations, targeted for 0.5.10** (present in 0.5.8 and 0.5.9; not
+fixed until verified there):
+
+- GPT-31: a completion error caught after the task's status was written can
+  leave the result uncounted.
+- GPT-32 to GPT-36: an interrupted unpause can let two workers run one task;
+  an interrupted graph edit can land after the run was sealed; a once-only
+  signal depends on the stream's last 1,000 entries; an interrupted pause can
+  hide a live run from status scans; a partial per-run task set can let a run
+  be sealed early.
+- GPT-37: a lost slot-grant reply can bypass a shared capacity limit.
+- F3: a DependencyWorker more than 2 minutes behind can make reconciliation
+  complete a run with a result not yet counted.
+- Cancelling: a cancel racing a completion can overturn an accepted result,
+  and cancellation is not decided together with the run's other outcomes.
+- Submit and replay are not idempotent: after an unknown outcome a repeated
+  command can create another run (0.5.9 no longer repeats it on its own).
+
 ## 0.5.8 (2026-12-11)
 
 - **Fixed: a frozen process counted as running.** A worker stopped by a
