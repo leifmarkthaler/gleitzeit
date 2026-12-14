@@ -1314,7 +1314,9 @@ class Run:
 
 def _client(api_url, api_key):
     from .client import GleitzeitClient
-    return GleitzeitClient(api_url or "http://localhost:8000", api_key=api_key)
+    # both passed through unchanged: the client applies the one order - the
+    # argument, then GLEITZEIT_API_URL / the token sources, then the default
+    return GleitzeitClient(api_url, api_key=api_key)
 
 
 async def _submit(definition: Dict[str, Any], api_url, api_key) -> str:

@@ -355,6 +355,19 @@ run.tasks                                 # {task name: its status, error, times
 run.workflow_id                           # for the UI, the client, replay
 ```
 
+Which server and token: the same order as the client and the CLI (since
+0.5.9 for the address - before, the builder always used
+`http://localhost:8000` unless `api_url=` was given):
+
+- address: `api_url=`, else `GLEITZEIT_API_URL`, else `http://localhost:8000`;
+- token: `api_key=`, else `GLEITZEIT_API_TOKEN`, else `auth.token` in the
+  configuration (`GLEITZEIT_CONFIG`, else `./gleitzeit.yaml`), else the token
+  file (`GLEITZEIT_TOKEN_FILE`, else `~/.gleitzeit/api_token`)
+  ([authentication](authentication.md)).
+
+This holds for `run`, `submit`, `run_file` and the run's later calls
+(`run.report`, ...).
+
 `run()` submits, waits up to `timeout` seconds (default 300) and collects the
 results. A run that is still going then has the status `"timeout"` - it goes
 on running; look at it later in the UI or with the client. The statuses a run
