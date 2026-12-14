@@ -81,9 +81,10 @@ def _show_result(result) -> str:
 async def _submit_files(api_url: str, files, file_format=None, wait: bool = False, timeout: int = 300,
                         show_result: bool = False):
     """Submit workflow files through the API (the same way the Python client does)."""
-    from ..client import GleitzeitClient
+    from ..client import GleitzeitClient, OutcomeUnknownError
     import aiohttp
 
+    unknown = 0
     try:
         async with GleitzeitClient(api_url) as client:
             for path in files:
@@ -92,7 +93,12 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
                 except (OSError, ValueError, yaml.YAMLError) as e:
                     click.echo(f"❌ {path}: cannot read workflow: {e}")
                     continue
-                response = await client.submit_workflow(workflow)
+                try:
+                    response = await client.submit_workflow(workflow)
+                except OutcomeUnknownError as e:      # sent once, not answered: it may run
+                    unknown += 1
+                    click.echo(f"❓ {path}: {_unknown_text(e)}", err=True)
+                    continue
                 click.echo(f"✅ {path} -> {response.workflow_id}")
                 if wait:
                     try:
@@ -121,6 +127,21 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
         click.echo(f"❌ Cannot reach the Gleitzeit API at {api_url}")
         click.echo("   Start it with: gleitzeit serve")
         sys.exit(1)
+    if unknown:
+        sys.exit(1)
+
+
+def _unknown_text(e) -> str:
+    """An unknown outcome (OutcomeUnknownError) for the terminal: what was sent,
+    that it was not repeated, and the commands that show what happened."""
+    return f"{e}\n   Do not submit or send it again before checking - it may have taken effect."
+
+
+def _error_text(e) -> str:
+    from ..client import OutcomeUnknownError
+    if isinstance(e, OutcomeUnknownError):
+        return _unknown_text(e)
+    return str(getattr(e, "message", "") or e).removeprefix("Client error: ")
 
 
 @cli.command('submit')
@@ -250,8 +271,9 @@ def _run_action(workflow_ids, api_url, call, done) -> None:
                     click.echo(done(wid, await call(client, wid)))
                 except Exception as e:
                     failed += 1
-                    text = str(getattr(e, "message", "") or e).removeprefix("Client error: ")
-                    click.echo(f"❌ {wid}: {text}", err=True)
+                    from ..client import OutcomeUnknownError
+                    mark = "❓" if isinstance(e, OutcomeUnknownError) else "❌"
+                    click.echo(f"{mark} {wid}: {_error_text(e)}", err=True)
         return failed
     if asyncio.run(act()):
         raise SystemExit(1)
@@ -409,7 +431,7 @@ def signal_send(workflow_id, name, payload, sender, api_url):
     try:
         result = asyncio.run(send())
     except Exception as e:
-        raise click.ClickException(str(e))
+        raise click.ClickException(_error_text(e))
     click.echo(f"✅ Signal '{name}' sent to {workflow_id}: {result.get('message')}")
 
 
@@ -469,7 +491,7 @@ def workflow_replay(workflow_id, from_task, version, workflow_file, reuse_items,
     try:
         final = asyncio.run(act())
     except Exception as e:
-        raise click.ClickException(str(getattr(e, "message", "") or e).removeprefix("Client error: "))
+        raise click.ClickException(_error_text(e))
     from ..core.statuses import WORKFLOW_SUCCEEDED
     if final is not None and final not in WORKFLOW_SUCCEEDED:
         raise SystemExit(1)
@@ -547,6 +569,11 @@ CLASS_LABEL = {"only_in_a": "only in A", "only_in_b": "only in B", "local_modifi
                "files_only": "written files only", "incomplete": "not finished - unknown"}
 
 
+def _timeout_text(seconds) -> str:
+    return (f"no answer within {seconds:g} s - not retried (the server may still be computing it). "
+            f"Large runs take minutes: raise --timeout or GLEITZEIT_REQUEST_TIMEOUT.")
+
+
 def _diff_text(d: dict) -> str:
     """The comparison as text: roots first, then the other differences."""
     a, b = d["a"], d["b"]
@@ -590,7 +617,10 @@ def _diff_text(d: dict) -> str:
 @click.option('--task', 'task_key', help='Show the values of one task in both runs and how they differ')
 @click.option('--json', 'as_json', is_flag=True, help='The comparison as JSON')
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
-def diff(run_a, run_b, scope, ignore, show_all, task_key, as_json, api_url):
+@click.option('--timeout', 'request_timeout', type=float, envvar='GLEITZEIT_REQUEST_TIMEOUT', default=600,
+              show_default=True,
+              help='Seconds to wait for the answer (also GLEITZEIT_REQUEST_TIMEOUT); not retried after a timeout')
+def diff(run_a, run_b, scope, ignore, show_all, task_key, as_json, api_url, request_timeout):
     """Compare two runs task by task - live or archived. With one run: it
     against the run it replays. Exit code: 0 the same (in --scope), 1
     different, 2 inconclusive or an error.
@@ -613,13 +643,17 @@ def diff(run_a, run_b, scope, ignore, show_all, task_key, as_json, api_url):
                     raise click.UsageError(f"{run_a} is not a replay - name the run to compare it with")
                 a, b = ancestors[-1]["workflow_id"], run_a
             if task_key:
-                return await client.diff_task(a, b, task_key), None
-            d = await client.diff_runs(a, b, scope=scope, ignore=list(ignore), only_changed=not show_all)
+                return await client.diff_task(a, b, task_key, timeout=request_timeout), None
+            d = await client.diff_runs(a, b, scope=scope, ignore=list(ignore), only_changed=not show_all,
+                                       timeout=request_timeout)
             return d, d["exit_code"]
     try:
         result, code = asyncio.run(act())
     except click.UsageError:
         raise
+    except asyncio.TimeoutError:
+        click.echo(f"❌ {_timeout_text(request_timeout)}", err=True)
+        raise SystemExit(2)
     except Exception as e:
         click.echo(f"❌ {str(getattr(e, 'message', '') or e).removeprefix('Client error: ')}", err=True)
         raise SystemExit(2)
@@ -777,7 +811,10 @@ def prov_validate(path):
 @click.argument('workflow_id')
 @click.option('--json', 'as_json', is_flag=True, help='The report object as JSON (default: Markdown)')
 @click.option('--api-url', envvar='GLEITZEIT_API_URL', default='http://127.0.0.1:8000', show_default=True)
-def report(workflow_id, as_json, api_url):
+@click.option('--timeout', 'request_timeout', type=float, envvar='GLEITZEIT_REQUEST_TIMEOUT', default=600,
+              show_default=True,
+              help='Seconds to wait for the answer (also GLEITZEIT_REQUEST_TIMEOUT); not retried after a timeout')
+def report(workflow_id, as_json, api_url, request_timeout):
     """A run's report: the result, the outcome, every task, the history - as
     Markdown (`> run.md`) or JSON. Live or archived runs."""
     import json as _json
@@ -785,8 +822,13 @@ def report(workflow_id, as_json, api_url):
 
     async def fetch():
         async with GleitzeitClient(api_url) as client:
-            return await client.get_workflow_report(workflow_id, format="json" if as_json else "markdown")
-    result = asyncio.run(fetch())
+            return await client.get_workflow_report(workflow_id, format="json" if as_json else "markdown",
+                                                    timeout=request_timeout)
+    try:
+        result = asyncio.run(fetch())
+    except asyncio.TimeoutError:
+        click.echo(f"❌ {_timeout_text(request_timeout)}", err=True)
+        raise SystemExit(1)
     click.echo(_json.dumps(result, indent=2, ensure_ascii=False) if as_json else result)
 
 

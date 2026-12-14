@@ -7,12 +7,74 @@ and rate limit handling.
 
 import logging
 import asyncio
+from contextlib import contextmanager
 from typing import Any, Optional, Dict
 
 import aiohttp
 
 logger = logging.getLogger(__name__)
 
+# Methods that change nothing on the server: retried on a timeout or 5xx.
+# Any other request is a write and is sent at most once (see _request).
+SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class OutcomeUnknownError(aiohttp.ClientError):
+    """A write was sent once and its outcome is unknown: no answer (timeout,
+    connection lost) or a server error (5xx) after it was sent - it may have
+    taken effect. It is not sent again automatically (a retry could submit,
+    replay or signal twice); check before repeating it. `checks` are the
+    commands that show what happened; `run_id` the run a submit created, if any."""
+
+    def __init__(self, method: str, endpoint: str, api_url: str, reason: str, status: Optional[int] = None):
+        self.method, self.endpoint, self.api_url, self.reason, self.status = method, endpoint, api_url, reason, status
+        self.operation = f"{method} {endpoint}"
+        self.run_id: Optional[str] = None
+        self.checks: list = []
+        super().__init__(self.operation)
+
+    def __str__(self) -> str:
+        text = (f"outcome unknown: {self.operation} was sent once and not answered ({self.reason}) - "
+                f"it may have taken effect. It was not sent again; do not repeat it before checking")
+        if self.run_id:
+            text += f" (run id {self.run_id})"
+        return text + "".join(f"\n   {c}" for c in self.checks) if self.checks else text + "."
+
+
+
+@contextmanager
+def _check_run(client, workflow_id: str):
+    """An unknown outcome of a write to one run: its status shows what happened."""
+    try:
+        yield
+    except OutcomeUnknownError as e:
+        e.checks = [f"gleitzeit workflow status {workflow_id} --api-url {client.api_url}"]
+        raise
+
+
+@contextmanager
+def _check_replay(client, source: str, source_run: Optional[str] = None):
+    """An unknown outcome of a replay: the server chooses the new run's id, so
+    the new run is found by listing (and by the source run's lineage)."""
+    try:
+        yield
+    except OutcomeUnknownError as e:
+        e.checks = [f"replay of {source}: a new run may exist",
+                    f"gleitzeit workflow list --api-url {client.api_url}"]
+        if source_run:
+            e.checks.append(f"its replays: GET {client.api_url}/workflows/{source_run}/lineage "
+                            f"(client.get_lineage('{source_run}'))")
+        raise
+
+
+def _slow_read(timeout: Optional[float]) -> Dict[str, Any]:
+    """Request options of an expensive read (report, history verify, diff):
+    never retried - an abandoned request keeps the server computing, so a retry
+    would double the load - and an own timeout if one is given."""
+    options: Dict[str, Any] = {"retry": False}
+    if timeout:
+        options["timeout"] = aiohttp.ClientTimeout(total=timeout)
+    return options
 
 
 def _readable(error_text: str) -> str:
@@ -69,11 +131,22 @@ class RetryMixin:
         """
         await self.ensure_connected()
         raw = kwargs.pop("_raw", False)          # the body's bytes as they are (exports)
+        # Retried on a timeout or 5xx: reads (GET, HEAD) by default; a read-only
+        # POST says retry=True, an expensive read retry=False. A write (any
+        # other method) is sent at most once: no retry, no 429 wait-and-resend,
+        # no redirect followed (aiohttp would send it again to the new address).
+        write = method.upper() not in SAFE_METHODS
+        retry = kwargs.pop("retry", None)
+        if retry is None:
+            retry = not write
+        if write and not retry:
+            kwargs.setdefault("allow_redirects", False)
+        attempts = self.retry_config["max_retries"] if retry else 1
 
         url = f"{self.api_url}{endpoint}"
         last_exception = None
 
-        for attempt in range(self.retry_config["max_retries"]):
+        for attempt in range(attempts):
             try:
                 async with self._session.request(
                     method,
@@ -93,12 +166,26 @@ class RetryMixin:
                         from .auth import AuthorizationError
                         raise AuthorizationError("Authorization failed")
 
-                    # Handle rate limiting
+                    # Handle rate limiting (a request that is sent once: reported -
+                    # the server refused it, nothing happened)
+                    elif resp.status == 429 and attempts == 1:
+                        raise aiohttp.ClientResponseError(
+                            request_info=resp.request_info, history=resp.history, status=429,
+                            message=f"Client error: rate limited - the server did not process {method} {endpoint}; "
+                                    f"not sent again (Retry-After: {resp.headers.get('Retry-After', '-')} s)")
                     elif resp.status == 429:
                         retry_after = int(resp.headers.get("Retry-After", "60"))
                         logger.warning(f"Rate limited, retry after {retry_after} seconds")
                         await asyncio.sleep(retry_after)
                         continue
+
+                    # A redirect not followed (a write): refused here, nothing happened
+                    elif 300 <= resp.status < 400:
+                        raise aiohttp.ClientResponseError(
+                            request_info=resp.request_info, history=resp.history, status=resp.status,
+                            message=f"Client error: the server redirected {method} {endpoint} to "
+                                    f"{resp.headers.get('Location', '?')} - a write is not sent again to another "
+                                    f"address; use that address as the API URL")
 
                     # Retry on server errors
                     elif resp.status >= 500:
@@ -132,8 +219,8 @@ class RetryMixin:
                 if e.__class__.__name__ in ['AuthenticationError', 'AuthorizationError']:
                     raise  # Don't retry auth errors
 
-                # A 4xx answer won't change on retry (it is a ClientError too)
-                if isinstance(e, aiohttp.ClientResponseError) and 400 <= e.status < 500:
+                # A 3xx/4xx answer won't change on retry (it is a ClientError too)
+                if isinstance(e, aiohttp.ClientResponseError) and e.status < 500:
                     raise
 
                 # Handle client/timeout errors with retry
@@ -141,7 +228,17 @@ class RetryMixin:
                     raise  # Don't retry unexpected errors
                 last_exception = e
 
-                if attempt < self.retry_config["max_retries"] - 1:
+                if write and attempts == 1:
+                    if isinstance(e, aiohttp.ClientConnectorError):
+                        raise            # no connection: the request was not sent
+                    if isinstance(e, aiohttp.ClientResponseError):
+                        raise OutcomeUnknownError(method, endpoint, self.api_url,
+                                                  f"server error {e.status}", status=e.status) from e
+                    reason = ("no answer within the timeout" if isinstance(e, asyncio.TimeoutError)
+                              else f"{type(e).__name__}: {e}")
+                    raise OutcomeUnknownError(method, endpoint, self.api_url, reason) from e
+
+                if attempt < attempts - 1:
                     delay = await self._calculate_retry_delay(attempt)
                     logger.warning(
                         f"Request to {endpoint} failed (attempt {attempt + 1}/{self.retry_config['max_retries']}), "
@@ -149,9 +246,7 @@ class RetryMixin:
                     )
                     await asyncio.sleep(delay)
                 else:
-                    logger.error(
-                        f"Request to {endpoint} failed after {self.retry_config['max_retries']} attempts"
-                    )
+                    logger.error(f"Request to {endpoint} failed after {attempts} attempt(s)")
                     raise
 
         if last_exception:
@@ -161,7 +256,7 @@ class RetryMixin:
         self,
         method: str,
         endpoint: str,
-        timeout: Optional[int] = None,
+        timeout: Optional[float] = None,
         **kwargs
     ) -> Any:
         """

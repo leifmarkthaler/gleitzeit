@@ -66,15 +66,40 @@ The API token is taken from `api_key=`, else `$GLEITZEIT_API_TOKEN`,
 `auth.token` in `gleitzeit.yaml` or `~/.gleitzeit/api_token` - on the machine
 running Gleitzeit nothing has to be passed ([authentication.md](authentication.md)).
 
-Requests that fail with a network error, a timeout or a 5xx answer are
-retried with exponential backoff (defaults: `max_retries: 3`,
-`initial_delay: 1.0`, `max_delay: 30.0`, `exponential_base: 2`,
-`jitter: True`); a 429 waits for `Retry-After`. Other answers raise:
+**Reads** (GET, and the read-only batch lookups) that fail with a network
+error, a timeout or a 5xx answer are retried with exponential backoff
+(defaults: `max_retries: 3`, `initial_delay: 1.0`, `max_delay: 30.0`,
+`exponential_base: 2`, `jitter: True`); a 429 waits for `Retry-After`.
+
+**Writes** - submit, replay (of a run or a task), add tasks, signals, cancel,
+pause, resume and every other POST - are sent **at most once** (since 0.5.9):
+the server may have acted on a request whose answer was lost or late, and a
+second send would create a second run or deliver a signal twice. So a write
+is not retried, a 429 is reported instead of waited out, and a redirect
+(307/308) is not followed. When its outcome is unknown - no answer within the
+timeout, the connection lost after sending, or a 5xx - the client raises
+`OutcomeUnknownError` instead: check before repeating it.
+`submit_workflow` chooses the run's id before sending (`.run_id` on the
+error); `.checks` lists the commands that show what happened (for a submit
+`gleitzeit workflow status <id> --api-url <url>`; for a replay, whose new id
+the server chooses, `gleitzeit workflow list` and the source run's lineage;
+for a write to a run, its status). A 409 for a taken run id is a conflict: it
+proves neither that your earlier submission arrived nor that the run is the
+same work. Idempotent submit and replay (a repeat that returns the same run)
+are planned for 0.5.10.
+
+The expensive reads - `get_workflow_report`, `get_workflow_history(verify=True)`,
+`diff_runs`, `diff_task` - take minutes on runs of thousands of tasks; they
+accept `timeout=` (seconds, default: the client's) and are **never retried**:
+an abandoned request keeps the server computing, so a retry would add the
+same work again.
 
 | Error | When |
 |---|---|
 | `gleitzeit.client.AuthenticationError` | 401: the token is missing or wrong |
-| `aiohttp.ClientResponseError` | any other 4xx (not retried), or a 5xx after the retries; `.status` is the code |
+| `gleitzeit.client.OutcomeUnknownError` | a write was sent once and its outcome is unknown (above); `.run_id`, `.checks`, `.status` (a 5xx) |
+| `aiohttp.ClientResponseError` | any other 4xx (not retried), a 429 or 3xx answer to a write (nothing happened), or a 5xx to a read after the retries; `.status` is the code |
+| `asyncio.TimeoutError` | a read got no answer within its timeout (after the retries; an expensive read: at once) |
 
 These are request retries. Retries of a task in a workflow are set on the task
 (`retry:`, [features/retries.md](features/retries.md)).
@@ -84,7 +109,7 @@ These are request retries. Retries of a task in a workflow are set on the task
 | Method | Returns |
 |---|---|
 | `submit_workflow(workflow, workflow_id=None, priority=None, metadata=None, labels=None)` | `WorkflowResponse`: `.workflow_id`, `.status` (`"submitted"`), `.message`, `.submitted_at` |
-| `submit_workflows_batch(workflows, max_concurrent=5)` | a list of `WorkflowResponse`; a submission that failed has `status="failed"`, the error in `.message` |
+| `submit_workflows_batch(workflows, max_concurrent=5)` | a list of `WorkflowResponse`; each run's id is chosen before it is sent and kept on failure: `status="outcome_unknown"` (it may exist - check it) or `"failed"`, the error in `.message` |
 
 `labels`: up to 10, kept with the run (e.g. `test` - lists can leave those
 out: `exclude_label`); `GLEITZEIT_LABELS` (comma-separated) adds them to every
@@ -144,13 +169,13 @@ methods also accept `workflow_id=` (unused by the server).
 | `get_lineage(workflow_id)` | where a run comes from and its replays |
 | `add_tasks(workflow_id, tasks, author=None)` | adds tasks to a running workflow - a new version of its graph. Returns `{"version", "commit", "tasks": [{"name", "task_id"}], "warnings"}` |
 | `get_workflow_history(workflow_id, verify=False)` | its versions (as submitted, then each commit); with `verify=True` `{"versions", "verified", "problems", "backup", "evidence"}` - `evidence`: the run's records against its seal ([evidence](features/evidence.md)) |
-| `diff_runs(a, b, scope="outputs", ignore=None, only_changed=True)` | compare two runs task by task ([diff](features/diff.md)): `outcome` same / different / inconclusive, `roots`, `tasks` with their classification |
-| `diff_task(a, b, key)` | one task's values in both runs and how they differ |
+| `diff_runs(a, b, scope="outputs", ignore=None, only_changed=True, timeout=None)` | compare two runs task by task ([diff](features/diff.md)): `outcome` same / different / inconclusive, `roots`, `tasks` with their classification |
+| `diff_task(a, b, key, timeout=None)` | one task's values in both runs and how they differ |
 | `archive_workflow(workflow_id)` | archive one finished run now ([archive](features/archive.md)) |
 | `archive_workflows(workflow_ids=None, finished_after=None, finished_before=None, older_than_hours=None, status=None, all_finished=False, dry_run=False, limit=100)` | archive finished runs now, by id or by finish time and status; `remaining` says how many are left for another call |
 | `export_run(workflow_id, format="prov-json", profile="metadata", key=None, license=None, redaction=None)` | the run as W3C PROV or an RO-Crate (bytes) - profiles, your own key, the `redacted` profile's rules ([export](features/export.md)) |
 | `get_workflow_graph(workflow_id, version=None)` | its tasks at a version (default: the latest) |
-| `get_workflow_report(workflow_id, format="json")` | the run's report ([reports](features/reports.md)); `format="markdown"` as text |
+| `get_workflow_report(workflow_id, format="json", timeout=None)` | the run's report ([reports](features/reports.md)); `format="markdown"` as text |
 
 The files of a run have no client method yet: `GET /workflows/{id}/files`,
 `GET /files/{sha256}` ([api](api.md#files), [files](features/files.md)).

@@ -6,7 +6,7 @@ composed together to create the full client.
 """
 
 from .auth import AuthMixin, AuthenticationError, AuthorizationError
-from .retry import RetryMixin
+from .retry import RetryMixin, OutcomeUnknownError
 from .workflows import WorkflowMixin, WorkflowResponse, WorkflowStatus
 from .tasks import TaskMixin, TaskStatus
 from .monitoring import MonitoringMixin, SystemHealth, WorkerStatus
@@ -20,6 +20,7 @@ __all__ = [
 
     # Retry
     'RetryMixin',
+    'OutcomeUnknownError',
 
     # Workflows
     'WorkflowMixin',

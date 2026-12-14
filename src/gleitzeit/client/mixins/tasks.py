@@ -9,6 +9,7 @@ from typing import Dict, Any, Optional, List
 from dataclasses import dataclass
 
 from ...core.statuses import TASK_FINAL
+from .retry import _check_replay
 
 logger = logging.getLogger(__name__)
 
@@ -103,8 +104,9 @@ class TaskMixin:
         Returns:
             {"workflow_id": <new run>, "replay_of": ..., "replay_of_task": ...}
         """
-        return await self._request("POST", f"/tasks/{task_id}/replay",
-                                   json_data={"params": params} if params else {})
+        with _check_replay(self, f"task {task_id}"):
+            return await self._request("POST", f"/tasks/{task_id}/replay",
+                                       json_data={"params": params} if params else {})
 
     async def get_task_events(self, task_id: str) -> List[Dict[str, Any]]:
         """The task's events (ready, started, completed/failed, retries, ...)."""
@@ -239,7 +241,8 @@ class TaskMixin:
         tasks_response = await self._request(
             "POST",
             "/tasks/",
-            json_data={"task_ids": task_ids}
+            json_data={"task_ids": task_ids},
+            retry=True                       # reads only
         )
 
         return tasks_response.get("tasks", [])

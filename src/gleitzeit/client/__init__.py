@@ -10,6 +10,7 @@ from .client import GleitzeitClient
 from .mixins import (
     AuthenticationError,
     AuthorizationError,
+    OutcomeUnknownError,
     WorkflowResponse,
     WorkflowStatus,
     TaskStatus,
@@ -24,6 +25,7 @@ __all__ = [
     # Exceptions
     'AuthenticationError',
     'AuthorizationError',
+    'OutcomeUnknownError',
 
     # Data classes
     'WorkflowResponse',

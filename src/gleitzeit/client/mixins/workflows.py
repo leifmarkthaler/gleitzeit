@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional, List
 from dataclasses import dataclass
 
 from ...core.statuses import WORKFLOW_FINAL
+from .retry import OutcomeUnknownError, _check_replay, _check_run, _slow_read
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,11 @@ class WorkflowMixin:
             logger.info(f"Submitted workflow {workflow_id}: {response.get('status')}")
             return WorkflowResponse(**response)
 
+        except OutcomeUnknownError as e:
+            e.run_id = workflow_id
+            e.checks = [f"gleitzeit workflow status {workflow_id} --api-url {self.api_url}"]
+            logger.error(f"Submitting workflow {workflow_id}: {e}")
+            raise
         except Exception as e:
             logger.error(f"Failed to submit workflow {workflow_id}: {e}")
             raise
@@ -145,21 +151,25 @@ class WorkflowMixin:
         """
         semaphore = asyncio.Semaphore(max_concurrent)
 
-        async def submit_with_semaphore(workflow: Dict[str, Any]) -> WorkflowResponse:
-            async with semaphore:
-                return await self.submit_workflow(workflow)
+        # each run's id chosen before it is sent: a failed item keeps it, so an
+        # unknown outcome can be checked (each item is sent at most once)
+        ids = [f"workflow-{uuid.uuid4()}" for _ in workflows]
 
-        tasks = [submit_with_semaphore(w) for w in workflows]
+        async def submit_with_semaphore(workflow: Dict[str, Any], workflow_id: str) -> WorkflowResponse:
+            async with semaphore:
+                return await self.submit_workflow(workflow, workflow_id=workflow_id)
+
+        tasks = [submit_with_semaphore(w, i) for w, i in zip(workflows, ids)]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         responses = []
         for i, result in enumerate(results):
             if isinstance(result, Exception):
-                logger.error(f"Failed to submit workflow {i}: {result}")
+                logger.error(f"Failed to submit workflow {i} ({ids[i]}): {result}")
                 # Create error response
                 responses.append(WorkflowResponse(
-                    workflow_id=f"error-{i}",
-                    status="failed",
+                    workflow_id=ids[i],
+                    status="outcome_unknown" if isinstance(result, OutcomeUnknownError) else "failed",
                     message=str(result),
                     submitted_at=""
                 ))
@@ -239,28 +249,36 @@ class WorkflowMixin:
         [{"name", "task_id"}], "warnings"}; raises if they are invalid or the
         workflow is not running.
         """
-        return await self._request("POST", f"/workflows/{workflow_id}/tasks",
-                                   json_data={"tasks": tasks, "author": author})
+        with _check_run(self, workflow_id):
+            return await self._request("POST", f"/workflows/{workflow_id}/tasks",
+                                       json_data={"tasks": tasks, "author": author})
 
     async def send_signal(self, workflow_id: str, name: str, payload: Optional[Dict[str, Any]] = None,
                           sender: Optional[str] = None) -> Dict[str, Any]:
         """Send a signal to a running workflow (e.g. approve a step a
         `signal/wait` task waits for). Kept until a task waits for it."""
-        return await self._request("POST", f"/workflows/{workflow_id}/signals/{name}",
-                                   json_data={"payload": payload or {}, "sender": sender})
+        with _check_run(self, workflow_id):
+            return await self._request("POST", f"/workflows/{workflow_id}/signals/{name}",
+                                       json_data={"payload": payload or {}, "sender": sender})
 
-    async def get_workflow_history(self, workflow_id: str, verify: bool = False) -> List[Dict[str, Any]]:
+    async def get_workflow_history(self, workflow_id: str, verify: bool = False,
+                                   timeout: Optional[float] = None) -> List[Dict[str, Any]]:
         """The workflow's versions: v0 (as submitted) and each commit on top
         (cause, author, time, tasks). With verify=True the history is re-hashed
-        and the result is {"versions", "verified", "problems"}."""
+        and the result is {"versions", "verified", "problems"} - an expensive
+        read: `timeout` seconds (default: the client's), not retried."""
         response = await self._request("GET", f"/workflows/{workflow_id}/history",
-                                       params={"verify": "true"} if verify else None)
+                                       params={"verify": "true"} if verify else None,
+                                       **(_slow_read(timeout) if verify else {}))
         return response if verify else response.get("versions", [])
 
-    async def get_workflow_report(self, workflow_id: str, format: str = "json"):
+    async def get_workflow_report(self, workflow_id: str, format: str = "json", timeout: Optional[float] = None):
         """The run's report (docs/decisions/reports.md): the result, the outcome, every
-        task, the history - a dict; format="markdown" gives the Markdown text."""
-        return await self._request("GET", f"/workflows/{workflow_id}/report", params={"format": format})
+        task, the history - a dict; format="markdown" gives the Markdown text.
+        An expensive read (minutes on large runs): `timeout` seconds (default:
+        the client's), not retried - a retry would compute it again."""
+        return await self._request("GET", f"/workflows/{workflow_id}/report", params={"format": format},
+                                   **_slow_read(timeout))
 
     async def get_workflow_graph(self, workflow_id: str, version: Optional[int] = None) -> Dict[str, Any]:
         """The workflow's graph at a version (default: the latest)."""
@@ -277,10 +295,11 @@ class WorkflowMixin:
         Returns:
             Cancellation result
         """
-        response = await self._request(
-            "POST",
-            f"/workflows/{workflow_id}/cancel"
-        )
+        with _check_run(self, workflow_id):
+            response = await self._request(
+                "POST",
+                f"/workflows/{workflow_id}/cancel"
+            )
         logger.info(f"Cancelled workflow {workflow_id}")
         return response
 
@@ -288,12 +307,14 @@ class WorkflowMixin:
                              by: Optional[str] = None) -> Dict[str, Any]:
         """Pause a running workflow: no new task of it starts until resume_workflow.
         Tasks running now finish; timers keep running, signals are received."""
-        return await self._request("POST", f"/workflows/{workflow_id}/pause",
-                                   json_data={"reason": reason, "by": by})
+        with _check_run(self, workflow_id):
+            return await self._request("POST", f"/workflows/{workflow_id}/pause",
+                                       json_data={"reason": reason, "by": by})
 
     async def resume_workflow(self, workflow_id: str, by: Optional[str] = None) -> Dict[str, Any]:
         """Resume a paused workflow (a failed one: retry_workflow)."""
-        return await self._request("POST", f"/workflows/{workflow_id}/resume", json_data={"by": by})
+        with _check_run(self, workflow_id):
+            return await self._request("POST", f"/workflows/{workflow_id}/resume", json_data={"by": by})
 
     async def archive_workflow(self, workflow_id: str) -> Dict[str, Any]:
         """Archive one finished run now (instead of after keep_in_redis_days):
@@ -438,21 +459,24 @@ class WorkflowMixin:
             body["from_task"] = from_task
         if workflow is not None:
             body["workflow"] = workflow
-        return await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
+        with _check_replay(self, f"run {workflow_id}", workflow_id):
+            return await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
 
     async def diff_runs(self, a: str, b: str, scope: str = "outputs", ignore: Optional[List[str]] = None,
-                        only_changed: bool = True) -> Dict[str, Any]:
+                        only_changed: bool = True, timeout: Optional[float] = None) -> Dict[str, Any]:
         """Compare run `a` with run `b` task by task (docs/decisions/diff.md):
         `outcome` same / different / inconclusive for `scope` (result, checks,
         outputs, all), `roots`, `tasks` with their classification."""
         params = [("scope", scope), ("only", "changed" if only_changed else "all")]
         params += [("ignore", p) for p in ignore or []]
-        return await self._request("GET", f"/workflows/{a}/diff/{b}", params=params)
+        # an expensive read: `timeout` seconds (default: the client's), not retried
+        return await self._request("GET", f"/workflows/{a}/diff/{b}", params=params, **_slow_read(timeout))
 
-    async def diff_task(self, a: str, b: str, key: str) -> Dict[str, Any]:
+    async def diff_task(self, a: str, b: str, key: str, timeout: Optional[float] = None) -> Dict[str, Any]:
         """The values of one task (by name) in both runs and how they differ."""
         from urllib.parse import quote
-        return await self._request("GET", f"/workflows/{a}/diff/{b}/tasks/{quote(key, safe='')}")
+        return await self._request("GET", f"/workflows/{a}/diff/{b}/tasks/{quote(key, safe='')}",
+                                   **_slow_read(timeout))
 
     async def export_run(self, workflow_id: str, format: str = "prov-json", profile: str = "metadata",
                          key: Optional[bytes] = None, license: Optional[str] = None,
@@ -488,7 +512,8 @@ class WorkflowMixin:
         Returns:
             {"workflow_id", "status": "retrying", "retried_tasks": [...]}
         """
-        return await self._request("POST", f"/workflows/{workflow_id}/retry")
+        with _check_run(self, workflow_id):
+            return await self._request("POST", f"/workflows/{workflow_id}/retry")
 
     async def list_workflows(
         self,
@@ -530,7 +555,8 @@ class WorkflowMixin:
         workflows_response = await self._request(
             "POST",
             "/workflows/",
-            json_data={"workflow_ids": workflow_ids}
+            json_data={"workflow_ids": workflow_ids},
+            retry=True                       # reads only
         )
 
         return workflows_response.get("workflows", [])

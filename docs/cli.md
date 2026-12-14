@@ -100,6 +100,15 @@ gleitzeit docker init --up
 
 ## Workflows
 
+**Writes are sent once.** `submit`, `workflow replay`, `cancel`, `pause`,
+`resume` and `signal send` send their request once (since 0.5.9). If no
+answer comes - a timeout, a lost connection or a server error after sending -
+the outcome is unknown: the command says so (❓, "outcome unknown"), exits 1
+and prints how to check, e.g. `gleitzeit workflow status <id> --api-url <url>`
+with the run id chosen before a submit, or `gleitzeit workflow list` after a
+replay (the server chooses a replay's id). Check before repeating the command:
+it may have taken effect, and a repeated submit creates another run.
+
 ### submit
 
 Submits workflow files (YAML or JSON) to a running Gleitzeit and prints each
@@ -322,6 +331,11 @@ command: one `serve` - or one container running it - starts all workers.)
 errors, tasks, history, the definition); `--json` the report object. Live or
 archived runs. [features/reports.md](features/reports.md)
 
+`--timeout SECONDS` (default 600; also `GLEITZEIT_REQUEST_TIMEOUT`): how long
+to wait for the report - minutes on runs of thousands of tasks. It is not
+retried after a timeout (exit 1): an abandoned request keeps the server
+computing, a retry would add the same work again.
+
 ### export
 
 `gleitzeit export <run>` writes the run as W3C PROV or a Workflow Run
@@ -363,6 +377,7 @@ same, 1 different, 2 inconclusive or an error. See
 | `--task NAME` | the values of one task in both runs |
 | `--json` | the comparison as JSON |
 | `--api-url URL` | the API |
+| `--timeout SECONDS` | how long to wait for the answer (default 600; also `GLEITZEIT_REQUEST_TIMEOUT`); a comparison of large runs takes minutes. Not retried after a timeout (exit 2) - the server may still be computing it |
 
 ### clean
 
