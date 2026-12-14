@@ -103,7 +103,7 @@ gleitzeit docker init --up
 **Writes are sent once.** `submit`, `workflow replay`, `cancel`, `pause`,
 `resume` and `signal send` send their request once (since 0.5.9). If no
 answer comes - a timeout, a lost connection or a server error after sending -
-the outcome is unknown: the command says so (❓, "outcome unknown"), exits 1
+the outcome is unknown: the command says so ("outcome unknown"), exits 1
 and prints how to check, e.g. `gleitzeit workflow status <id> --api-url <url>`
 with the run id chosen before a submit, or `gleitzeit workflow list` after a
 replay (the server chooses a replay's id). Check before repeating the command:
