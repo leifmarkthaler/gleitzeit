@@ -75,3 +75,45 @@ def test_a_schema_loaded_from_a_file_validates_at_run_time(tmp_path):
     assert run.ok, run.errors
     assert run["good"]["valid"] is True
     assert run["bad"]["valid"] is False and run["bad"]["errors"]
+
+
+# ---------------------------------------------------------------- B2
+
+def test_the_task_time_limit_is_accepted():
+    @gz.workflow
+    def at_limit():
+        return gz.custom("timer", method="timer/sleep", duration=1, timeout=3600, name="t")
+
+    assert _tasks(at_limit)["t"]["timeout"] == 3600
+
+
+def test_above_the_limit_is_refused_naming_it():
+    @gz.workflow
+    def above():
+        return gz.custom("timer", method="timer/sleep", duration=1, timeout=3601, name="t")
+
+    with pytest.raises(DefinitionError, match="at most 3600 s") as raised:
+        above.to_dict()
+    assert "gz.approval" not in str(raised.value)
+
+
+def test_a_long_wait_on_signal_wait_points_to_approval():
+    @gz.workflow
+    def wait():
+        return gz.custom("signal", method="signal/wait", signal_name="go", timeout=2592000, name="w")
+
+    with pytest.raises(DefinitionError) as raised:
+        wait.to_dict()
+    text = str(raised.value)
+    assert "at most 3600 s" in text and "gz.approval(signal, timeout=...)" in text
+
+
+def test_approval_puts_a_long_wait_on_the_wait_parameter():
+    @gz.workflow
+    def person():
+        return gz.approval("go", timeout=2592000, name="w")
+
+    task = _tasks(person)["w"]
+    assert task["method"] == "signal/wait"
+    assert task["params"]["timeout"] == 2592000
+    assert "timeout" not in task                # not the task's own limit

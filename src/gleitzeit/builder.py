@@ -51,6 +51,11 @@ _ARGS = "__args__"                     # key of a task function's arguments in `
 _REF = re.compile(r"(?<!\$)\$\{([^}.\[\]]+)")
 
 
+# A task's own time limit (timeout=), as core.models.Task allows it; a longer
+# wait is a handler's parameter (e.g. signal/wait's timeout: gz.approval).
+TASK_TIMEOUT_LIMIT = 3600
+
+
 class DefinitionError(Exception):
     """The workflow cannot be built as written."""
 
@@ -215,6 +220,11 @@ def _add_task(graph: _Graph, task_id: str, task_type: str, params: Dict[str, Any
     if deps:
         task["depends_on"] = deps
     if timeout is not None:
+        if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > TASK_TIMEOUT_LIMIT:
+            hint = (" - the wait for a signal has its own timeout: gz.approval(signal, timeout=...) "
+                    "(a parameter of signal/wait, a day by default)") if method == "signal/wait" else ""
+            raise DefinitionError(f"task '{task_id}': timeout={timeout:g} s is the task's time limit, at most "
+                                  f"{TASK_TIMEOUT_LIMIT} s{hint}")
         task["timeout"] = timeout
     if retry is not None:
         task["retry"] = retry if isinstance(retry, dict) else {"max_attempts": int(retry) + 1}

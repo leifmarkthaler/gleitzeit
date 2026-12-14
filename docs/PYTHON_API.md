@@ -135,7 +135,8 @@ All of them, and task functions, accept `name=`, `depends_on=[...]` (order
 without passing data) and `join=`, `optional=`, `cancel_remaining=`
 ([join rules](patterns/join_rules.md)). The task types (but `repair_json`
 and `validate_json`) also take `timeout=`
-(seconds, 1-3600; default: the handler's configured default, else 300) and
+(seconds, 1-3600; default: the handler's configured default, else 300 -
+above 3600 is a `DefinitionError` naming the limit, since 0.5.9) and
 `retry=` (the number of retries of transient errors) - for task functions
 these go on the decorator.
 
@@ -301,7 +302,7 @@ reply    = gz.when("category == 'bug'", ticket,               # decided at run t
 | `gz.first(fn, items)` / `gz.first(*results)` | the first result that completes; the others are stopped | map or tasks + `first_succeeded` + `cancel_remaining` |
 | `gz.quorum(n, fn, items)` / `gz.quorum(n, *results)` | the first `n` results that succeed (a list); the others are stopped (`cancel_remaining=False` lets them finish). A quorum, not a vote: the `n` answers may disagree - for a vote, collect all answers and count them ([quorum, consensus, voting](patterns/join_rules.md#quorum-consensus-voting)) | `{min_succeeded: n}` |
 | `gz.all(*results, tolerate=False)` | the results as a list, in order; with `tolerate=True` a failed one is `None` and the run continues (`completed_with_failures`) | `all_done` |
-| `gz.approval(signal, after=, timeout=86400)` | the signal's payload; the run is `waiting` until it arrives (`gleitzeit signal send`, `client.send_signal`) | `signal/wait` |
+| `gz.approval(signal, after=, timeout=86400)` | the signal's payload; the run is `waiting` until it arrives (`gleitzeit signal send`, `client.send_signal`). `timeout` is the wait's own (seconds; may be days) - not a task's `timeout=`, which is at most 3600 s: `gz.custom("signal", method="signal/wait", timeout=...)` sets the task's limit and is refused above 3600 s | `signal/wait` |
 | `gz.when(condition, value, then=, otherwise=)` | the result of the branch that ran; the condition is over the value's fields (`"score > 0.8"`) or `value` itself; without `otherwise` it is skipped when false | validation tasks (skip) + `any_succeeded` |
 
 `then` / `otherwise` are a `@gz.task` (called with the value) or a function
