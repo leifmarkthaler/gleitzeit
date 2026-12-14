@@ -87,9 +87,21 @@ handlers:
 
 - NCBI busy (429) or failing (5xx), a timeout, no network - retried with the
   task's `retry`.
-- A query or id NCBI refuses (4xx), `pmids` that are not ids, a paper outside
-  the open-access subset - fail at once (`[TASK_PARAMETER_ERROR]`), retrying
-  would not change it.
+- NCBI's own trouble answered as **400** (since 0.5.9): a 400 whose body shows
+  a failure of NCBI's backend - "External viewer error", "Empty Response", or
+  an empty body - is not a bad request. The handler tries the request again,
+  up to 3 attempts with backoff (2 s, then 4 s), each waiting its turn in the
+  shared rate limit; if all fail it is a provider error
+  (`[PROVIDER_ERROR] NCBI (status 502): a failure of NCBI's own, answered as
+  400, 3 attempts: ...`), which the task's `retry` retries. The rule decides
+  by the body, not the status alone.
+- A query or id NCBI refuses (any other 4xx), `pmids` that are not ids, a
+  paper outside the open-access subset - fail at once
+  (`[TASK_PARAMETER_ERROR]`), retrying would not change it.
+
+OpenAlex and Crossref (`academic`, `openalex`, `crossref`) keep their rule: a
+4xx is a parameter error. No transient 400 is known from them; the PubMed
+source of `academic/search` goes through this handler and gets the rule above.
 
 ## In Python
 

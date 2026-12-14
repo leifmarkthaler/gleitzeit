@@ -58,6 +58,25 @@ RATE_WITHOUT_KEY = 2.5           # NCBI allows 3/s - a little below, across all 
 RATE_WITH_KEY = 9.0              # NCBI allows 10/s with an API key
 OPEN_ACCESS = "pubmed pmc open access[filter]"
 NOT_RETRIED = "[TASK_PARAMETER_ERROR]"
+# NCBI sometimes answers trouble of its own backend with status 400 (F15: "Error:
+# External viewer error: Empty Response. Bytes read: " - the same PMID loaded a
+# minute before). Such a 400 - recognised by its body, not the status - is a
+# provider error: tried again here (each attempt waits its turn in the shared
+# rate limit), then retryable with the task's `retry`. A 400 for a bad query or
+# id has a body that says so and fails at once.
+TRANSIENT_400 = ("external viewer error", "empty response")
+TRANSIENT_ATTEMPTS = 3           # attempts of one request with a transient 400
+TRANSIENT_BACKOFF = 2.0          # seconds before the 2nd attempt, doubled after
+
+
+def transient_400(body: str) -> bool:
+    """A 400 whose body shows a failure of NCBI's backend, not of the request."""
+    text = (body or "").strip().lower()
+    return not text or any(p in text for p in TRANSIENT_400)
+
+
+class _Transient400(Exception):
+    """NCBI's 400 for a failure of its own (transient_400) - tried again."""
 
 
 class NcbiError(Exception):
@@ -149,7 +168,24 @@ class PubMedHandler(BaseHandler):
             await asyncio.sleep(start - now)
 
     async def _get(self, url: str, params: Dict[str, Any], timeout: float, as_json: bool):
-        """One NCBI request - the key added here, never into the record."""
+        """One NCBI request - the key added here, never into the record. A 400
+        that is NCBI's own transient failure (transient_400) is tried again up
+        to TRANSIENT_ATTEMPTS times with backoff, within the rate limit."""
+        for attempt in range(1, TRANSIENT_ATTEMPTS + 1):
+            try:
+                return await self._get_once(url, params, timeout, as_json)
+            except _Transient400 as e:
+                if attempt == TRANSIENT_ATTEMPTS:
+                    # (status 502), as for other failures of NCBI's own: the retry
+                    # service decides a PROVIDER_ERROR by its status - 4xx is permanent
+                    raise NcbiError("PROVIDER_ERROR", f"NCBI (status 502): a failure of NCBI's own, answered as "
+                                                      f"400, {attempt} attempts: {e}")
+                delay = TRANSIENT_BACKOFF * 2 ** (attempt - 1)
+                logger.warning(f"NCBI transient error (status 400, attempt {attempt}/{TRANSIENT_ATTEMPTS}), "
+                               f"again in {delay:g} s: {e}")
+                await asyncio.sleep(delay)
+
+    async def _get_once(self, url: str, params: Dict[str, Any], timeout: float, as_json: bool):
         key = self._api_key()
         query = {**params, "tool": self.tool, **({"email": self.email} if self.email else {}),
                  **({"api_key": key} if key else {})}
@@ -167,6 +203,8 @@ class PubMedHandler(BaseHandler):
                         raise NcbiError("RATE_LIMIT_EXCEEDED", "NCBI: too many requests (429)")
                     if response.status >= 500:
                         raise NcbiError("PROVIDER_ERROR", f"NCBI (status {response.status}): {short(body)}")
+                    if response.status == 400 and transient_400(body):
+                        raise _Transient400(short(body) or "(empty answer)")
                     if response.status >= 400:
                         raise NcbiError("TASK_PARAMETER_ERROR", f"NCBI refused the request "
                                                                f"(status {response.status}): {short(body)}")
