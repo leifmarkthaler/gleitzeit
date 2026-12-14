@@ -99,6 +99,10 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
                     unknown += 1
                     click.echo(f"❓ {path}: {_unknown_text(e)}", err=True)
                     continue
+                except aiohttp.ClientResponseError as e:   # refused (409, 429, ...): nothing happened
+                    unknown += 1
+                    click.echo(f"❌ {path}: {_error_text(e)}", err=True)
+                    continue
                 click.echo(f"✅ {path} -> {response.workflow_id}")
                 if wait:
                     try:
@@ -127,7 +131,7 @@ async def _submit_files(api_url: str, files, file_format=None, wait: bool = Fals
         click.echo(f"❌ Cannot reach the Gleitzeit API at {api_url}")
         click.echo("   Start it with: gleitzeit serve")
         sys.exit(1)
-    if unknown:
+    if unknown:                               # an unknown outcome or a refusal
         sys.exit(1)
 
 

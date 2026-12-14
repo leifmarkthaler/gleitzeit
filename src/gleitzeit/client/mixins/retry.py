@@ -179,8 +179,8 @@ class RetryMixin:
                         await asyncio.sleep(retry_after)
                         continue
 
-                    # A redirect not followed (a write): refused here, nothing happened
-                    elif 300 <= resp.status < 400:
+                    # A redirect not followed (a write sent once): refused here, nothing happened
+                    elif 300 <= resp.status < 400 and write and attempts == 1:
                         raise aiohttp.ClientResponseError(
                             request_info=resp.request_info, history=resp.history, status=resp.status,
                             message=f"Client error: the server redirected {method} {endpoint} to "

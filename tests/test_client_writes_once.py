@@ -101,6 +101,8 @@ class ControlledServer:
         return web.json_response(_answer(path))
 
     async def _read(self, request, path):
+        if path == "/workflows/moved":                     # a read that is redirected
+            raise web.HTTPTemporaryRedirect("/workflows/w-1")
         if self.slow:
             await asyncio.sleep(self.slow)
         if self.mode == "5xx" and len([r for r in self.requests if r[1] == path]) < 3:
@@ -324,3 +326,21 @@ def test_cli_diff_timeout(server, monkeypatch):
     result = _cli("diff", "w-1", "w-2", "--api-url", server.url, "--timeout", "0.3")
     assert result.exit_code == 2 and "no answer within 0.3 s" in result.output, result.output
     assert len(server.requests) == 1, server.requests
+
+
+def test_cli_submit_refused_is_reported_not_a_traceback(server, tmp_path, monkeypatch):
+    _cli_client_timeout(monkeypatch)
+    server.reset("429")
+    path = tmp_path / "w.yaml"
+    path.write_text("name: w\ntasks:\n  - name: a\n    type: python\n    code: 'x = 1'\n")
+    result = _cli("submit", str(path), "--api-url", server.url)
+    assert len(server.requests) == 1, server.requests
+    assert result.exit_code == 1, result.output
+    assert "rate limited" in result.output and "outcome unknown" not in result.output
+
+
+def test_a_read_still_follows_a_redirect(server):
+    """Not following redirects applies to writes; reads follow them as before."""
+    server.reset()
+    assert _call(server, lambda c: c.get_workflow("moved"))["workflow_id"] == "w-1"
+    assert server.requests == [("GET", "/workflows/moved"), ("GET", "/workflows/w-1")]
