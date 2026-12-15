@@ -131,13 +131,22 @@ def pytest_collection_modifyitems(config, items):
     _mark_known_defects(items)
 
 
-# The second auditor's regression tests (tests/test_auditor2_*.py, tests/test_a2_*.py) are kept
+# The second auditor's regression tests (tests/test_auditor2_*.py, tests/test_a2_*.py; and the probe
+# cases tests/test_m91_*.py with tests/v059_signals.py and tests/old-*.json, M91-18) are kept
 # byte-identical to the auditors' copies (hashes: claude-auditor-1
-# evidence/gleitzeit-0.5.9-gpt-reproduction/overlay-hashes.txt). Their cases for defects this
+# evidence/gleitzeit-0.5.9-gpt-reproduction/overlay-hashes.txt; the 0.5.9.1 candidate report). Their cases for defects this
 # release does not fix are marked here as strict expected failures, by node ID, with the finding:
 # a case that starts passing fails the run, so the list has to be updated with the fix.
 KNOWN_DEFECTS = {
     # fixed in this release, one commit per finding (the entries are removed by the fix)
+    # the second auditor's probe cases on 416653666 (M91-18), fixed in this revision
+    "tests/test_m91_reader.py::test_real_archived_manifest[old-blob.json]": "GPT-125 (M91-12)",
+    "tests/test_m91_independent.py::test_blob_or_document[digest-only]": "GPT-124 (M91-13)",
+    "tests/test_m91_independent.py::test_queue_reply[True-before-queue]": "GPT-126 (M91-14)",
+    "tests/test_m91_independent.py::test_queue_reply[True-after-queue]": "GPT-126 (M91-14)",
+    "tests/test_m91_independent.py::test_upgrade_expiry[True]": "GPT-127 (M91-15)",
+    "tests/test_m91_independent.py::test_recorded_deadline[restart]": "GPT-128 (M91-16)",
+    "tests/test_m91_independent.py::test_ci_collection[False]": "GPT-129 (M91-17)",
     # known limitations of 0.5.9.1, targeted for 0.5.10 (M91-9)
     "tests/test_a2_settlement.py::test_failure_redelivery[2-True]": "GPT-103, targeted for 0.5.10",
     "tests/test_a2_settlement.py::test_failure_redelivery[3-True]": "GPT-103, targeted for 0.5.10",
