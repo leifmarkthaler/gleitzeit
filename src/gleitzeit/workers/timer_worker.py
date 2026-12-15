@@ -13,6 +13,8 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime
 import time
 
+from redis import exceptions as redis_exceptions
+
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.timers import due_index_key, index_existing_timers
@@ -200,13 +202,14 @@ class TimerWorker(BaseWorker):
         """
         try:
             # Use Lua script for atomic check-and-delete
-            result = await self.redis.evalsha(
-                self.lua_script_sha,
-                2,
-                key,
-                index,
-                str(current_time).encode()
-            )
+            args = (2, key, index, str(current_time).encode())
+            try:
+                result = await self.redis.evalsha(self.lua_script_sha, *args)
+            except redis_exceptions.NoScriptError:
+                # Redis lost its script cache (a restart, a failover, SCRIPT FLUSH):
+                # send the script itself - EVAL also caches it again - instead of
+                # failing every timer of the page on every scan (GPT-109)
+                result = await self.redis.eval(self.lua_script, *args)
 
             if not result:
                 # Timer not expired or already deleted by another worker
