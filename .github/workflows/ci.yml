@@ -37,7 +37,7 @@ jobs:
       # need Redis read REDIS_URL and have no default (never a developer's Redis)
       REDIS_URL: "redis://localhost:6379"
       # ... and it is an isolated test Redis: the regression modules that refuse any other
-      # collect and run here (GPT-129; conftest.py also derives this from the two lines above)
+      # collect and run here (GPT-129). Only this explicit declaration counts (GPT-134).
       GLEITZEIT_REQUIRE_TEST_REDIS: "1"
       # The job is a disposable, isolated test environment like scripts/test_stack.sh's stack:
       # the stack-only regression modules (tests/test_m91_*.py) collect and run here too (M91-17),

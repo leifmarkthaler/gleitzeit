@@ -19,27 +19,49 @@ from test_auditor2_progress import (
 )
 
 
-@pytest.mark.parametrize("flag", [True, False])
-def test_ci_collection(flag):
-    # Both subprocesses are inside the same isolated Docker network as the tests.
+# Replaced with the owner's authorization (release register cdeb9e1, GPT-134): the former
+# test_ci_collection[False] simulated a CI job without the test-Redis declaration and required it to
+# collect; CI now declares it explicitly and nothing derives it implicitly. Two explicit controls,
+# built from the job environment .github/workflows/ci.yml actually declares, replace it.
+def _ci_job_env():
+    import yaml
+    jobs = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())["jobs"]
+    declared = {k: str(v) for job in jobs.values() for k, v in (job.get("env") or {}).items()}
     env = dict(os.environ)
-    env.pop("TEST_STACK_ID", None)
-    env.pop("GLEITZEIT_REQUIRE_TEST_REDIS", None)
-    env["GLEITZEIT_TEST_INSTALLED"] = "1"
-    if flag:
-        env["GLEITZEIT_REQUIRE_TEST_REDIS"] = "1"
+    for k in ("GITHUB_ACTIONS", "CI", "TEST_STACK_ID", "GLEITZEIT_REQUIRE_TEST_REDIS",
+              "GLEITZEIT_TEST_INSTALLED", "GLEITZEIT_ROCRATE_CACHE"):
+        env.pop(k, None)
+    for k, v in declared.items():
+        if k in ("REDIS_URL", "GLEITZEIT_ROCRATE_CACHE"):
+            continue          # keep the stack's isolated Redis; the cache is not needed to collect
+        env[k] = v.replace("${{ github.run_id }}", "0").replace("${{ matrix.python }}", "3")
+    return declared, env
+
+
+def _collect_nine(env):
     files = sorted(str(p) for pat in ("test_a2_*.py", "test_auditor2_*.py")
                    for p in Path("tests").glob(pat))
     assert len(files) == 9
-    cmd = [sys.executable, "-m", "pytest", "-n", "0", "-o", "pythonpath=",
-           "--collect-only", "-q", *files]
-    p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=90)
-    print("extra explicit Redis marker", flag, "exit", p.returncode)
-    print("\n".join(l for l in p.stdout.splitlines()
-                    if "RuntimeError" in l or "ERROR " in l or "collected" in l)[-1500:])
-    if p.returncode and not p.stdout:
-        print(p.stderr[-500:])
+    return subprocess.run([sys.executable, "-m", "pytest", "-n", "0", "-o", "pythonpath=",
+                           "--collect-only", "-q", *files], env=env, text=True,
+                          capture_output=True, timeout=90)
+
+
+def test_ci_declared_environment_collects():
+    declared, env = _ci_job_env()
+    assert declared.get("GLEITZEIT_REQUIRE_TEST_REDIS") == "1" and declared.get("TEST_STACK_ID")
+    p = _collect_nine(env)
+    print("CI's declared job environment: exit", p.returncode)
     assert p.returncode == 0 and "63 tests collected" in p.stdout
+
+
+def test_an_undeclared_environment_is_refused():
+    _, env = _ci_job_env()
+    for k in ("GLEITZEIT_REQUIRE_TEST_REDIS", "TEST_STACK_ID"):
+        env.pop(k, None)          # the installed package and REDIS_URL alone declare nothing
+    p = _collect_nine(env)
+    print("undeclared environment: exit", p.returncode)
+    assert p.returncode == 2 and "RuntimeError" in p.stdout
 
 
 @pytest.mark.api
