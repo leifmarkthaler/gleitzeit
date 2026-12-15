@@ -53,6 +53,14 @@ end
 return 0
 """
 
+# The task waits for a slot: `queued` - only if it is still running, in one step, so a cancel
+# accepted before the mark is not overwritten (GPT-104). 1 if marked, else 0.
+_QUEUE = """
+if redis.call('HGET', KEYS[1], 'status') ~= 'running' then return 0 end
+redis.call('HSET', KEYS[1], 'status', 'queued', 'queued_at', ARGV[1])
+return 1
+"""
+
 # The task is running now - unless it was cancelled while it waited.
 _START = """
 if redis.call('HGET', KEYS[1], 'status') ~= 'queued' then return 0 end
@@ -108,8 +116,9 @@ class Slots:
         worker_slot, gave_back = WORKER_SLOT.get(), False
         while not await self._redis.eval(_ACQUIRE, 1, PREFIX + key, limit, lease_ms, holder):
             if not queued and task_key:
-                await self._redis.hset(task_key, mapping={b"status": b"queued",
-                                                          b"queued_at": datetime.utcnow().isoformat().encode()})
+                if not await self._redis.eval(_QUEUE, 1, task_key, datetime.utcnow().isoformat()):
+                    # no longer running - cancelled before it began to wait: do not wait, do not run
+                    raise CancelledWhileQueued("the task was cancelled before it began to wait for a free slot")
                 queued = True
             if worker_slot is not None and not gave_back:
                 worker_slot.wait_outside()              # the worker runs other tasks meanwhile
