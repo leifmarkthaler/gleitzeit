@@ -148,8 +148,6 @@ KNOWN_DEFECTS = {
     # fixed in this release, one commit per finding (the entries are removed by the fix)
     # the second auditor's probe cases on 416653666 (M91-18), fixed in this revision
     # the second auditor's boundary cases on 3b0d1c715 (test_revision_boundaries.py) and GPT-133
-    "tests/test_revision_boundaries.py::test_adjacent_reply[True-acquire]": "GPT-130 (M91-2/M91-14)",
-    "tests/test_revision_boundaries.py::test_adjacent_reply[True-release]": "GPT-130 (M91-2/M91-14)",
     "tests/test_revision_boundaries.py::test_collection_outside_ci[installed]": "GPT-134 (M91-17)",
     # known limitations of 0.5.9.1, targeted for 0.5.10 (M91-9)
     "tests/test_a2_settlement.py::test_failure_redelivery[2-True]": "GPT-103, targeted for 0.5.10",

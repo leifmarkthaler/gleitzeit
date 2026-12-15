@@ -94,7 +94,15 @@ class Slots:
                 await self._acquire(key, int(limit), holder, task, timeout)
             except (asyncio.CancelledError, CancelledWhileQueued, SlotDecisionUnknown):
                 raise                           # never a local fallback for an uncertain decision
-            except Exception as e:                       # Redis unreachable: limit this process
+            except Exception as e:
+                if _task_key(task) is not None:
+                    # A task that can be cancelled runs only with a confirmed shared decision: a
+                    # failed or lost reply anywhere on the slot path - a grant whose reply was
+                    # lost included - is no permission (GPT-130). Give back whatever this holder
+                    # may hold and do not run.
+                    await self._give_back(key, holder)
+                    raise SlotDecisionUnknown(f"the slot decision is unknown: {e}") from e
+                # Redis unreachable for work no one can cancel: limit this process
                 if not self._failed:
                     logger.warning(f"Shared concurrency limit unavailable ({e}) - limiting per process")
                     self._failed = True
@@ -132,38 +140,53 @@ class Slots:
             try:
                 await worker_slot.take()                # a worker slot again before it runs
             except BaseException:
-                await self._redis.zrem(PREFIX + key, holder)
+                await self._give_back(key, holder)
                 raise
         if queued and task_key:
             try:
                 started = await self._decision(_START, task_key, datetime.utcnow().isoformat(), f"{waited:.1f}")
             except BaseException:
-                with contextlib.suppress(Exception):     # undecided: no run, and the slot goes back
-                    await self._redis.zrem(PREFIX + key, holder)
+                await self._give_back(key, holder)        # undecided: no run, and the slot goes back
                 raise
             if not started:                 # cancelled while it waited: give the slot back, do not run
-                await self._redis.zrem(PREFIX + key, holder)
+                await self._give_back(key, holder)
                 raise CancelledWhileQueued("the task was cancelled while it waited for a free slot")
 
+    async def _give_back(self, key: str, holder: str) -> None:
+        """Remove this holder from the slot set - idempotent, so it is repeated until a reply
+        confirms it (a lost reply to a removal that took effect is harmless). If Redis cannot be
+        reached at all the holder's lease ends it (the task's timeout plus LEASE_MARGIN_S)."""
+        for _ in range(3):
+            try:
+                await self._redis.zrem(PREFIX + key, holder)
+                return
+            except Exception:
+                await asyncio.sleep(0.05)
+
     async def _decision(self, script: str, task_key: bytes, *args) -> int:
-        """Run _QUEUE or _START. When its reply is lost (GPT-126), read the decision back from the
-        task's status instead of taking the error for permission: the step took effect (1), the
-        task is no longer runnable - cancelled (0), or the step did not run and is tried again.
-        Undecided after that: SlotDecisionUnknown - the task does not run."""
+        """Run _QUEUE or _START; only a reply that arrived is permission (GPT-126, GPT-130).
+
+        When the reply is lost, the task's status tells what happened. The step did not run
+        (status unchanged): it is sent again, and only that new reply can give permission. The
+        task is no longer runnable - cancelled: 0. _QUEUE took effect: 1 - the task only waits.
+        _START took effect, or nothing can be read: SlotDecisionUnknown - the permission was
+        never confirmed, so the task does not run."""
         effect, before = (b"queued", b"running") if script == _QUEUE else (b"running", b"queued")
         for _ in range(3):
             try:
                 return await self._redis.eval(script, 1, task_key, *args)
             except Exception as lost:
                 try:
-                    status, started_at = await self._redis.hmget(task_key, [b"status", b"started_at"])
+                    status = await self._redis.hget(task_key, b"status")
                 except Exception:
                     raise SlotDecisionUnknown(f"the slot decision is unknown: {lost}") from lost
-                if status == effect and (script == _QUEUE or started_at == args[0].encode()):
-                    return 1
-                if status != before:
-                    return 0                    # cancelled (or otherwise no longer waiting)
-                # unchanged: the step did not run - try it again
+                if status == before:
+                    continue                    # provably not run: send it again
+                if status == effect and script == _QUEUE:
+                    return 1                    # it waits now - no permission to run is implied
+                if status == effect:
+                    raise SlotDecisionUnknown(f"the start was recorded but its reply was lost: {lost}") from lost
+                return 0                        # cancelled (or otherwise no longer waiting)
         raise SlotDecisionUnknown("the slot decision is unknown after three attempts")
 
 
