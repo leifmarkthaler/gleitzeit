@@ -1040,6 +1040,9 @@ class TaskExecutionWorker(BaseWorker):
         timeout = result.metadata.get('timeout')
         if timeout:
             timeout_time = time.time() + timeout
+            # the deadline also in the wait's own record: the timeout index entry is removed
+            # before the timeout is settled, and a late signal must still see it (GPT-128)
+            await self.redis.hset(metadata_key.encode(), b"deadline", repr(timeout_time).encode())
             await self.redis.zadd(
                 default_sharding.get_global_key("signal:timeouts").encode(),
                 {f"{workflow_id}:{task_id}".encode(): timeout_time}

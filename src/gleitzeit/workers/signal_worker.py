@@ -233,11 +233,19 @@ class SignalWorker(BaseWorker):
             await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)
 
     async def _too_late(self, workflow_id: str, task_id: str, arrived: Optional[float]) -> bool:
-        """The signal arrived after this waiter's recorded deadline (GPT-90)."""
+        """The signal arrived after this waiter's recorded deadline (GPT-90) - from the timeout
+        index, or, once the timeout check removed it there, from the wait's own record (GPT-128)."""
         if arrived is None:
             return False
         deadline = await self.redis.zscore(default_sharding.get_global_key("signal:timeouts").encode(),
                                            f"{workflow_id}:{task_id}".encode())
+        if deadline is None:
+            raw = await self.redis.hget(
+                default_sharding.get_signal_key("metadata", workflow_id, task_id).encode(), b"deadline")
+            try:
+                deadline = float(raw) if raw else None
+            except ValueError:
+                deadline = None
         return deadline is not None and arrived > deadline
 
     async def _in_time_for_any(self, workflow_id: str, signal_name: str, msg_id) -> bool:
@@ -334,58 +342,76 @@ class SignalWorker(BaseWorker):
         return run is not None and run.decode() == "cancelled"
 
     async def _check_signal_timeouts(self):
-        """Fail signal tasks whose timeout has passed."""
+        """Fail signal tasks whose timeout has passed.
+
+        A due entry is put into the settling set before it leaves the timeout index, and leaves
+        the settling set only once its timeout is settled: a pass interrupted in between is
+        finished by the next one, from that set (GPT-128) - the timeout is never lost."""
         timeouts_key = default_sharding.get_global_key("signal:timeouts").encode()
+        settling_key = default_sharding.get_global_key("signal:timeouts:settling").encode()
         try:
-            expired = await self.redis.zrangebyscore(timeouts_key, 0, time.time(), start=0, num=50)
+            unfinished = list(await self.redis.srandmember(settling_key, 50) or [])
+            expired = unfinished + [raw for raw in await self.redis.zrangebyscore(
+                timeouts_key, 0, time.time(), start=0, num=50) if raw not in unfinished]
             for raw in expired:
                 entry = raw.decode() if isinstance(raw, bytes) else raw
+                await self.redis.sadd(settling_key, raw)
                 await self.redis.zrem(timeouts_key, raw)
-                # "<workflow_id>:<task_id>" (old format: "signal:task:<workflow_id>:<task_id>")
-                parts = entry.split(":")
-                if len(parts) < 2:
-                    continue
-                workflow_id, task_id = parts[-2], parts[-1]
-
-                meta_key = default_sharding.get_signal_key("metadata", workflow_id, task_id).encode()
-                meta = {k.decode(): v.decode() for k, v in (await self.redis.hgetall(meta_key)).items()}
-                if not meta:
-                    continue  # already received its signal (or cleaned up)
-
-                logger.warning(f"Signal timeout for task {task_id} in workflow {workflow_id}")
-                for name in json.loads(meta.get("signal_names") or "[]"):
-                    await self.redis.srem(default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
-                await self.redis.delete(meta_key)
-                if await self._cancelled(workflow_id, task_id):
-                    continue            # registrations removed; it stays cancelled
-
-                await self.event_store.store_event(
-                    event_type=EventType.SIGNAL_TIMEOUT,
-                    workflow_id=workflow_id,
-                    task_id=task_id,
-                    level=EventLevel.IMPORTANT,
-                    data={'error': 'Signal wait timed out'}
-                )
-                await self.redis.hset(
-                    default_sharding.get_task_key(task_id, workflow_id).encode(),
-                    mapping={
-                        b"status": b"failed",
-                        b"error": b"Signal wait timed out",
-                        b"failed_at": datetime.utcnow().isoformat().encode()
-                    }
-                )
-                await self.redis.xadd(
-                    default_sharding.get_stream_key("task:failed", workflow_id).encode(),
-                    {
-                        b"workflow_id": workflow_id.encode(),
-                        b"task_id": task_id.encode(),
-                        b"error": b"Signal wait timed out",
-                        b"error_type": b"SignalTimeoutError",  # final outcome, not retried
-                        b"timestamp": datetime.utcnow().isoformat().encode()
-                    }
-                )
+                await self._settle_timeout(entry)
+                await self.redis.srem(settling_key, raw)
         except Exception as e:
             logger.error(f"Error checking signal timeouts: {e}", exc_info=True)
+
+    async def _settle_timeout(self, entry: str) -> None:
+        """Fail one wait whose deadline passed - unless it already received its signal in time
+        or was cancelled. Safe to repeat: the settling set retries it after an interruption."""
+        # "<workflow_id>:<task_id>" (old format: "signal:task:<workflow_id>:<task_id>")
+        parts = entry.split(":")
+        if len(parts) < 2:
+            return
+        workflow_id, task_id = parts[-2], parts[-1]
+        task_key = default_sharding.get_task_key(task_id, workflow_id).encode()
+
+        meta_key = default_sharding.get_signal_key("metadata", workflow_id, task_id).encode()
+        meta = {k.decode(): v.decode() for k, v in (await self.redis.hgetall(meta_key)).items()}
+        if not meta:
+            # received its signal (or cleaned up) - or an earlier pass was interrupted after
+            # removing the registration: then the task still waits, and it times out now
+            if await self.redis.hget(task_key, b"status") != b"waiting":
+                return
+        else:
+            logger.warning(f"Signal timeout for task {task_id} in workflow {workflow_id}")
+            for name in json.loads(meta.get("signal_names") or "[]"):
+                await self.redis.srem(default_sharding.get_signal_key("waiters", workflow_id, name), task_id)
+            await self.redis.delete(meta_key)
+        if await self._cancelled(workflow_id, task_id):
+            return            # registrations removed; it stays cancelled
+
+        await self.event_store.store_event(
+            event_type=EventType.SIGNAL_TIMEOUT,
+            workflow_id=workflow_id,
+            task_id=task_id,
+            level=EventLevel.IMPORTANT,
+            data={'error': 'Signal wait timed out'}
+        )
+        await self.redis.hset(
+            task_key,
+            mapping={
+                b"status": b"failed",
+                b"error": b"Signal wait timed out",
+                b"failed_at": datetime.utcnow().isoformat().encode()
+            }
+        )
+        await self.redis.xadd(
+            default_sharding.get_stream_key("task:failed", workflow_id).encode(),
+            {
+                b"workflow_id": workflow_id.encode(),
+                b"task_id": task_id.encode(),
+                b"error": b"Signal wait timed out",
+                b"error_type": b"SignalTimeoutError",  # final outcome, not retried
+                b"timestamp": datetime.utcnow().isoformat().encode()
+            }
+        )
 
     async def _release_leadership(self):
         """Release leadership when shutting down"""

@@ -140,7 +140,6 @@ def pytest_collection_modifyitems(config, items):
 KNOWN_DEFECTS = {
     # fixed in this release, one commit per finding (the entries are removed by the fix)
     # the second auditor's probe cases on 416653666 (M91-18), fixed in this revision
-    "tests/test_m91_independent.py::test_recorded_deadline[restart]": "GPT-128 (M91-16)",
     "tests/test_m91_independent.py::test_ci_collection[False]": "GPT-129 (M91-17)",
     # known limitations of 0.5.9.1, targeted for 0.5.10 (M91-9)
     "tests/test_a2_settlement.py::test_failure_redelivery[2-True]": "GPT-103, targeted for 0.5.10",
