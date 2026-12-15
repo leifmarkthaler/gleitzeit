@@ -36,6 +36,14 @@ jobs:
       # The job's own Redis (the service above), set explicitly: tests that
       # need Redis read REDIS_URL and have no default (never a developer's Redis)
       REDIS_URL: "redis://localhost:6379"
+      # ... and it is an isolated test Redis: the regression modules that refuse any other
+      # collect and run here (GPT-129; conftest.py also derives this from the two lines above)
+      GLEITZEIT_REQUIRE_TEST_REDIS: "1"
+      # The job is a disposable, isolated test environment like scripts/test_stack.sh's stack:
+      # the stack-only regression modules (tests/test_m91_*.py) collect and run here too (M91-17),
+      # and the RO-Crate validator works offline from a cache warmed below, as in the stack image
+      TEST_STACK_ID: "github-actions-${{ github.run_id }}-${{ matrix.python }}"
+      GLEITZEIT_ROCRATE_CACHE: "${{ github.workspace }}/.rocrate-cache/http"
     steps:
       - uses: actions/checkout@v4
 
@@ -53,6 +61,14 @@ jobs:
           python -m venv "$RUNNER_TEMP/gz"
           "$RUNNER_TEMP/gz/bin/pip" install "$(ls dist/*.whl)[test]"
           "$RUNNER_TEMP/gz/bin/gleitzeit" --help > /dev/null
+
+      - name: Warm the RO-Crate validator cache
+        run: |
+          mkdir -p "$(dirname "$GLEITZEIT_ROCRATE_CACHE")"
+          "$RUNNER_TEMP/gz/bin/rocrate-validator" cache warm --cache-path "$GLEITZEIT_ROCRATE_CACHE" \
+            -p provenance-run-crate-0.6 \
+            -u https://w3id.org/ro/crate/1.3/context -u https://w3id.org/ro/terms/workflow-run/context
+          test -f "$GLEITZEIT_ROCRATE_CACHE.sqlite"
 
       - name: Build the PROV validator
         if: matrix.python == '3.12'

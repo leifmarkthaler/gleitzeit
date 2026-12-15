@@ -33,6 +33,13 @@ os.environ.setdefault("GLEITZEIT_LABELS", "test")
 
 REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379")
 
+# CI's declared environment (.github/workflows/ci.yml: the installed wheel, GLEITZEIT_TEST_INSTALLED=1,
+# with the job's own Redis service set explicitly in REDIS_URL) is an isolated test Redis: say so
+# for the regression modules that refuse any other (GLEITZEIT_REQUIRE_TEST_REDIS, GPT-129). Without
+# both declarations nothing changes - a developer's Redis is never assumed to be a test Redis.
+if os.environ.get("GLEITZEIT_TEST_INSTALLED") == "1" and os.environ.get("REDIS_URL"):
+    os.environ.setdefault("GLEITZEIT_REQUIRE_TEST_REDIS", "1")
+
 # The Redis database tests may empty: one per test process, so parallel runs
 # (pytest -n 4, pytest-xdist) do not wipe each other's data - gw0 -> 15, gw1 -> 14,
 # ...; a running `serve` uses database 0.
@@ -140,7 +147,6 @@ def pytest_collection_modifyitems(config, items):
 KNOWN_DEFECTS = {
     # fixed in this release, one commit per finding (the entries are removed by the fix)
     # the second auditor's probe cases on 416653666 (M91-18), fixed in this revision
-    "tests/test_m91_independent.py::test_ci_collection[False]": "GPT-129 (M91-17)",
     # known limitations of 0.5.9.1, targeted for 0.5.10 (M91-9)
     "tests/test_a2_settlement.py::test_failure_redelivery[2-True]": "GPT-103, targeted for 0.5.10",
     "tests/test_a2_settlement.py::test_failure_redelivery[3-True]": "GPT-103, targeted for 0.5.10",

@@ -43,3 +43,15 @@ def test_the_new_redis_tests_still_have_no_default():
     source = (ROOT / "tests" / "test_pending_in_flight.py").read_text()
     assert 'REDIS_URL = os.environ["REDIS_URL"]' in source
     assert "os.environ.get(\"REDIS_URL\"" not in source
+
+
+def test_every_job_that_runs_pytest_declares_its_redis_a_test_redis():
+    """GPT-129 (M91-17): the regression modules refuse a Redis not declared as a test Redis."""
+    checked = 0
+    for name, job in _jobs().items():
+        for step in job.get("steps", []):
+            if _runs_pytest(step):
+                checked += 1
+                env = {**job.get("env", {}), **step.get("env", {})}
+                assert env.get("GLEITZEIT_REQUIRE_TEST_REDIS") == "1", f"job {name}, step {step.get('name')}"
+    assert checked >= 2
