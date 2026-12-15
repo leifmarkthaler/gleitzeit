@@ -73,11 +73,20 @@ def handler_input(params: Any, protocol: Optional[str] = None, rules: int = CURR
             # such a key was taken for the same input, and replay reused the old answer)
             if blobs.is_ref(value):
                 return {"$blob": value["$blob"]}
-            return {k: plain(v) for k, v in value.items()}
+            # ... and an ordinary dict never looks like one: its `$blob` key (and `$$blob`, ...)
+            # gets one `$` more, so a literal {"$blob": <digest>} differs from a real reference
+            # to that digest, nested inputs included (GPT-124) - one-to-one, no other key changes
+            return {_literal_key(k): plain(v) for k, v in value.items()}
         if isinstance(value, list):
             return [plain(v) for v in value]
         return value
     return plain_v2(params) if rules == FORMAT_V2_RULES else plain(params)
+
+
+def _literal_key(key: Any) -> Any:
+    if isinstance(key, str) and key.endswith("blob") and key[:-4] and set(key[:-4]) == {"$"}:
+        return "$" + key
+    return key
 
 
 def same_input(params: Any, protocol: Optional[str] = None) -> str:
