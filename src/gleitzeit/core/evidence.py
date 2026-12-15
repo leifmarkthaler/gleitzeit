@@ -33,7 +33,16 @@ logger = logging.getLogger(__name__)
 # checked with the records of its own schema.
 SEAL_SCHEMA = 2
 RULES = {"seal_schema": SEAL_SCHEMA, "canonicalization": canonical.CANONICALIZATION,
-         "hash": canonical.HASH, "merkle": canonical.MERKLE}
+         "hash": canonical.HASH, "merkle": canonical.MERKLE,
+         # the input-fingerprint rules the records were computed with (GPT-125); a seal
+         # without this field (v0.5.9 and earlier) is checked with rules 2
+         "input_fingerprint": fingerprint.FORMAT}
+
+
+def input_rules(envelope: Dict[str, Any]) -> int:
+    """The input-fingerprint rules a seal was made with: 3 if it says so, else v0.5.9's 2."""
+    return (fingerprint.CURRENT_RULES if envelope.get("input_fingerprint") == fingerprint.FORMAT
+            else fingerprint.FORMAT_V2_RULES)
 
 STATES = ("pending", "sealed", "anchored", "verified", "mismatch")
 SETTLE_SECONDS = 60          # a run that has not settled by then is sealed later (the archive worker)
@@ -74,7 +83,8 @@ def _json_field(raw: Any) -> Any:
 # --------------------------------------------------------------------------- records
 
 async def task_record(reader, workflow_id: str, node: Dict[str, Any], state: Dict[str, Any],
-                      attempts: List[Dict[str, Any]], schema: int = SEAL_SCHEMA) -> Dict[str, Any]:
+                      attempts: List[Dict[str, Any]], schema: int = SEAL_SCHEMA,
+                      rules: int = fingerprint.CURRENT_RULES) -> Dict[str, Any]:
     """One task's record (design section 1). A field without a value is absent;
     an explicit null result stays null."""
     from .files import records_of
@@ -89,7 +99,7 @@ async def task_record(reader, workflow_id: str, node: Dict[str, Any], state: Dic
     if state.get("error"):
         rec["error"] = _text_digest(str(state["error"]))
     if status in TASK_FINAL:
-        rec["input"] = await fingerprint.recorded(reader, workflow_id, node, state)
+        rec["input"] = await fingerprint.recorded(reader, workflow_id, node, state, rules)
     recorded = [a.get("input_fingerprint") for a in attempts if a.get("input_fingerprint")]
     if recorded:
         rec["input_recorded"] = recorded[-1]                 # what the handler was given
@@ -143,7 +153,8 @@ async def run_record(manifest: Dict[str, Any], reader, archive=None) -> Dict[str
 
 
 async def records_of(manifest: Dict[str, Any], blobs=None, archive=None,
-                     schema: int = SEAL_SCHEMA) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+                     schema: int = SEAL_SCHEMA,
+                     rules: int = fingerprint.CURRENT_RULES) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """(run record, task records sorted by task id) of a run's manifest - live
     (`blobs`: the Redis it is in) or archived, the same code. `schema`: the
     records of that seal schema (a seal is checked with its own)."""
@@ -157,7 +168,7 @@ async def records_of(manifest: Dict[str, Any], blobs=None, archive=None,
     for node in sorted(nodes, key=lambda n: n["id"]):
         entry = entries.get(node["id"]) or {}
         tasks.append(await task_record(reader, wf, node, entry.get("state") or {}, entry.get("attempts") or [],
-                                       schema))
+                                       schema, rules))
     return await run_record(manifest, reader, archive), tasks
 
 
@@ -426,7 +437,8 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
 
     # 2. the current records against the latest seal - of the seal's own schema
     schema = int(latest["envelope"].get("seal_schema") or 1)
-    run_rec, task_recs = await records_of(manifest, blobs=live, archive=archive, schema=schema)
+    run_rec, task_recs = await records_of(manifest, blobs=live, archive=archive, schema=schema,
+                                          rules=input_rules(latest["envelope"]))
     root, leaves = root_of(run_rec, task_recs)
     names = {r["id"]: r["task"] for r in task_recs}
     names["run"] = "(the run)"
@@ -464,7 +476,8 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
             earlier.append({"version": v, "verified": None, "reason": "no snapshot"})
         else:
             s_run, s_tasks = await records_of(snap, archive=archive,
-                                              schema=int(obj["envelope"].get("seal_schema") or 1))
+                                              schema=int(obj["envelope"].get("seal_schema") or 1),
+                                              rules=input_rules(obj["envelope"]))
             earlier.append({"version": v, "verified": root_of(s_run, s_tasks)[0] == obj["envelope"]["evidence_root"]})
     # an earlier seal its snapshot no longer matches is a finding too (audit 0.5.6, V7)
     if any(e.get("verified") is False for e in earlier):

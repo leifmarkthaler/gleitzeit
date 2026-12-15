@@ -17,7 +17,17 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from . import blobs
 
-FORMAT = "gleitzeit-input-fingerprint/2"
+# The rules a fingerprint is computed with (GPT-125). Rules 2 are v0.5.9's: any dict with a
+# `$blob` key stood for that key's value alone. Rules 3 (0.5.9.1) compare such a value in full
+# unless it is a genuine blob reference. A rules-3 fingerprint is computed exactly as a rules-2
+# one whenever the two representations agree - for nearly every input - so ordinary fingerprints
+# do not change; only an input the rules treat differently gets the rules-3 format. A seal records
+# the rules it was made with (evidence.RULES); a seal without them (v0.5.9 and earlier) is checked
+# with rules 2, so historical evidence verifies under its original rules.
+FORMAT_V2 = "gleitzeit-input-fingerprint/2"
+FORMAT = "gleitzeit-input-fingerprint/3"
+CURRENT_RULES = 3
+FORMAT_V2_RULES = 2
 
 # handlers that read params["inputs"] (the dependencies' results, injected
 # for every task) - for the others it is not part of what they receive
@@ -40,11 +50,21 @@ def takes_inputs(protocol: Optional[str]) -> bool:
 NOT_RUN = "not-run"
 
 
-def handler_input(params: Any, protocol: Optional[str] = None) -> Any:
+def handler_input(params: Any, protocol: Optional[str] = None, rules: int = CURRENT_RULES) -> Any:
     """What the handler reads: `inputs` only for READS_INPUTS; a large value by
-    its blob digest (the run it is stored under does not matter)."""
+    its blob digest (the run it is stored under does not matter). `rules`: 3
+    (current) or 2 (v0.5.9's, for evidence sealed under them)."""
     if isinstance(params, dict) and not takes_inputs(protocol):
         params = {k: v for k, v in params.items() if k != "inputs"}
+
+    def plain_v2(value):
+        if isinstance(value, dict):
+            if "$blob" in value:
+                return {"$blob": value["$blob"]}
+            return {k: plain_v2(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [plain_v2(v) for v in value]
+        return value
 
     def plain(value):
         if isinstance(value, dict):
@@ -57,11 +77,11 @@ def handler_input(params: Any, protocol: Optional[str] = None) -> Any:
         if isinstance(value, list):
             return [plain(v) for v in value]
         return value
-    return plain(params)
+    return plain_v2(params) if rules == FORMAT_V2_RULES else plain(params)
 
 
 def same_input(params: Any, protocol: Optional[str] = None) -> str:
-    """The handler's input as canonical text - equal text, equal input."""
+    """The handler's input as canonical text - equal text, equal input (current rules)."""
     return json.dumps(handler_input(params, protocol), sort_keys=True, separators=(",", ":"),
                       ensure_ascii=False, default=str)
 
@@ -71,14 +91,22 @@ def files_read(records: Iterable[Dict[str, Any]]) -> List[List[Any]]:
     return sorted([r.get("task"), r.get("name"), r.get("sha256")] for r in records or ())
 
 
-def fingerprint(params: Any, protocol: Optional[str], files: Iterable[Iterable[Any]] = ()) -> str:
-    """sha256 of the canonical recorded input."""
-    body = {"format": FORMAT, "params": handler_input(params, protocol), "files": sorted(list(f) for f in files)}
+def fingerprint(params: Any, protocol: Optional[str], files: Iterable[Iterable[Any]] = (),
+                rules: int = CURRENT_RULES) -> str:
+    """sha256 of the canonical recorded input, under `rules` (see FORMAT)."""
+    v2 = handler_input(params, protocol, FORMAT_V2_RULES)
+    if rules == FORMAT_V2_RULES:
+        fmt, value = FORMAT_V2, v2
+    else:
+        value = handler_input(params, protocol)
+        fmt = FORMAT_V2 if value == v2 else FORMAT       # unchanged where the rules agree
+    body = {"format": fmt, "params": value, "files": sorted(list(f) for f in files)}
     data = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str).encode()
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-async def recorded(reader, workflow_id: str, node: Dict[str, Any], state: Dict[str, Any]) -> Optional[str]:
+async def recorded(reader, workflow_id: str, node: Dict[str, Any], state: Dict[str, Any],
+                   rules: int = CURRENT_RULES) -> Optional[str]:
     """A finished task's fingerprint from the run's records (`reader`: Redis or
     a ManifestRedis - read only). NOT_RUN for a task that never ran (skipped,
     blocked, cancelled before it started); None without evidence (a reference
@@ -100,7 +128,7 @@ async def recorded(reader, workflow_id: str, node: Dict[str, Any], state: Dict[s
         records = json.loads(raw) if isinstance(raw, (str, bytes)) else (raw or [])
     except ValueError:
         return None
-    return fingerprint(resolved.get("params") or {}, node.get("protocol"), files_read(records))
+    return fingerprint(resolved.get("params") or {}, node.get("protocol"), files_read(records), rules)
 
 
 def first_difference(a: Any, b: Any, protocol: Optional[str] = None) -> str:
