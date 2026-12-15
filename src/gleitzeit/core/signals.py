@@ -61,6 +61,10 @@ async def deliver(redis, target_workflow: str, name: str, payload: Optional[Dict
         entry = await redis.eval(_DELIVER_ONCE, 2, sent_key(target_workflow, once).encode(), stream,
                                  SENT_TTL, *[x for kv in fields.items() for x in kv])
     registry_entry_key = f"signal:registry:{target_workflow}:{name}"
+    if not await redis.exists(registry_entry_key):
+        # re-announcing a name whose registry entry expired: entries of it written by v0.5.9
+        # (no expiry of their own) expired with it - never let one win over this payload (GPT-127)
+        await drop_unexpiring(redis, target_workflow, name, keep=entry)
     await redis.setex(registry_entry_key, registry_ttl, "1")
     await redis.sadd(SIGNALS_ANNOUNCED, registry_entry_key)
     if entry is None:
@@ -77,3 +81,16 @@ def expired(data: Dict[bytes, bytes], now: Optional[float] = None) -> bool:
         return float(raw) <= (time.time() if now is None else now)
     except ValueError:
         return False
+
+
+async def drop_unexpiring(redis, workflow_id: str, name: str, keep=None) -> int:
+    """Remove the mailbox entries of `name` that carry no expiry (written by v0.5.9) - called
+    when the name's registry entry is gone: under v0.5.9's rules they expired with it (GPT-127).
+    A still-announced old entry is not touched and is delivered as before. Returns how many."""
+    stream = default_sharding.get_workflow_key("signals", workflow_id).encode()
+    keep = keep.encode() if isinstance(keep, str) else keep
+    old = [mid for mid, data in await redis.xrange(stream, count=1000)
+           if mid != keep and data.get(b"signal", b"").decode() == name and not data.get(b"expires_at")]
+    if old:
+        await redis.xdel(stream, *old)
+    return len(old)

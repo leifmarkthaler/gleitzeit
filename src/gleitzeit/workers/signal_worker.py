@@ -178,6 +178,11 @@ class SignalWorker(BaseWorker):
                 key_str = registry_key.decode() if isinstance(registry_key, bytes) else registry_key
                 if not await self.redis.exists(registry_key):
                     await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)  # delivered or expired
+                    try:   # entries v0.5.9 wrote have no expiry: they expired with the entry (GPT-127)
+                        _, _, wf_id, sig_name = key_str.split(":", 3)
+                        await signals.drop_unexpiring(self.redis, wf_id, sig_name)
+                    except ValueError:
+                        pass
                     continue
                 try:
                     # signal:registry:<workflow_id>:<signal_name>
