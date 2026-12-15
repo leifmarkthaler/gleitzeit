@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 # Set of the `signal:registry:<workflow>:<name>` keys of signals sent but not yet
 # delivered - the SignalWorker reads this instead of scanning the keyspace
 from ..core.signals import SIGNALS_ANNOUNCED  # noqa: E402  (one name for the announce index)
+from ..core import signals  # noqa: E402
 
 
 class SignalWorker(BaseWorker):
@@ -200,6 +201,14 @@ class SignalWorker(BaseWorker):
         # messages stay untouched (they used to be swallowed by a consumer group).
         stream_key = default_sharding.get_workflow_key("signals", workflow_id).encode()
         messages = await self.redis.xrange(stream_key, count=1000)
+        # An expired signal is never delivered to a later wait of the same name, even when a
+        # newer signal re-announced the name (GPT-89): drop it from the mailbox
+        now = time.time()
+        stale = [mid for mid, data in messages
+                 if data.get(b"signal", b"").decode() == signal_name and signals.expired(data, now)]
+        if stale:
+            await self.redis.xdel(stream_key, *stale)
+            messages = [(mid, data) for mid, data in messages if mid not in stale]
         match = next(((mid, data) for mid, data in messages
                       if data.get(b"signal", b"").decode() == signal_name), None)
         if match is None:

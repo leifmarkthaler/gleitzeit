@@ -8,6 +8,7 @@ The SignalWorker picks it up: the run's signal stream, the registry entry
 
 import json
 import re
+import time
 from datetime import datetime
 from typing import Any, Dict, Optional
 
@@ -49,6 +50,9 @@ async def deliver(redis, target_workflow: str, name: str, payload: Optional[Dict
         b"payload": json.dumps(payload or {}).encode(),
         b"sender_workflow": (sender or "").encode(),
         b"timestamp": datetime.utcnow().isoformat().encode(),
+        # the signal's own expiry: the registry entry expires after `registry_ttl`, the
+        # mailbox entry stays - a later wait must not receive it (GPT-89)
+        b"expires_at": f"{time.time() + registry_ttl:.3f}".encode(),
     }
     stream = default_sharding.get_workflow_key("signals", target_workflow).encode()
     if once is None:
@@ -62,3 +66,14 @@ async def deliver(redis, target_workflow: str, name: str, payload: Optional[Dict
     if entry is None:
         return None
     return entry.decode() if isinstance(entry, bytes) else entry
+
+
+def expired(data: Dict[bytes, bytes], now: Optional[float] = None) -> bool:
+    """A mailbox entry past its own expiry (entries written before 0.5.9.1 have none: never)."""
+    raw = data.get(b"expires_at")
+    if not raw:
+        return False
+    try:
+        return float(raw) <= (time.time() if now is None else now)
+    except ValueError:
+        return False

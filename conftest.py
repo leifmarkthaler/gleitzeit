@@ -138,7 +138,6 @@ def pytest_collection_modifyitems(config, items):
 # a case that starts passing fails the run, so the list has to be updated with the fix.
 KNOWN_DEFECTS = {
     # fixed in this release, one commit per finding (the entries are removed by the fix)
-    "tests/test_auditor2_deadlines.py::test_same_name_after_expiry[True]": "GPT-89 (M91-4)",
     "tests/test_auditor2_deadlines.py::test_signal_deadline[late]": "GPT-90 (M91-5)",
     "tests/test_auditor2_progress.py::test_cancel_during_retry_delay[True]": "GPT-87 (M91-6)",
     "tests/test_a2_retry_edges.py::test_cancel_before_scheduling[before]": "GPT-112 (M91-6)",
