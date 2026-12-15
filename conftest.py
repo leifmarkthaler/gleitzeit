@@ -128,3 +128,52 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=f"needs the Gleitzeit API at {API_URL} (gleitzeit serve)"))
         if ({"redis", "api", "ui"} & set(item.keywords)) and not _redis_available():
             item.add_marker(pytest.mark.skip(reason=f"needs Redis at {REDIS_URL}"))
+    _mark_known_defects(items)
+
+
+# The second auditor's regression tests (tests/test_auditor2_*.py, tests/test_a2_*.py) are kept
+# byte-identical to the auditors' copies (hashes: claude-auditor-1
+# evidence/gleitzeit-0.5.9-gpt-reproduction/overlay-hashes.txt). Their cases for defects this
+# release does not fix are marked here as strict expected failures, by node ID, with the finding:
+# a case that starts passing fails the run, so the list has to be updated with the fix.
+KNOWN_DEFECTS = {
+    # fixed in this release, one commit per finding (the entries are removed by the fix)
+    "tests/test_a2_redis_paths.py::test_timer_script_cache[True]": "GPT-109 (M91-1)",
+    "tests/test_a2_retry_edges.py::test_timer_full_page": "GPT-109 (M91-1)",
+    "tests/test_a2_redis_paths.py::test_cancel_at_queue_boundary[before-queue]": "GPT-104 (M91-2)",
+    "tests/test_auditor2_inputs.py::test_replay_changed_document[$blob]": "GPT-88 (M91-3)",
+    "tests/test_auditor2_deadlines.py::test_same_name_after_expiry[True]": "GPT-89 (M91-4)",
+    "tests/test_auditor2_deadlines.py::test_signal_deadline[late]": "GPT-90 (M91-5)",
+    "tests/test_auditor2_progress.py::test_cancel_during_retry_delay[True]": "GPT-87 (M91-6)",
+    "tests/test_a2_retry_edges.py::test_cancel_before_scheduling[before]": "GPT-112 (M91-6)",
+    "tests/test_a2_retry_edges.py::test_cancel_before_scheduling[inside]": "GPT-112 (M91-6)",
+    # known limitations of 0.5.9.1, targeted for 0.5.10 (M91-9)
+    "tests/test_a2_settlement.py::test_failure_redelivery[2-True]": "GPT-103, targeted for 0.5.10",
+    "tests/test_a2_settlement.py::test_failure_redelivery[3-True]": "GPT-103, targeted for 0.5.10",
+    "tests/test_a2_settlement.py::test_cancel_during_handoff[between-timer]": "GPT-105, targeted for 0.5.10",
+    "tests/test_a2_settlement.py::test_cancel_during_handoff[between-signal]": "GPT-105, targeted for 0.5.10",
+    "tests/test_auditor2_progress.py::test_delivery_beyond_prefix[1000]": "GPT-91, targeted for 0.5.10",
+    "tests/test_auditor2_progress.py::test_arrival_during_cleanup[True]": "GPT-92, targeted for 0.5.10",
+    # the same files' cases for findings outside the 0.5.9.1 criteria
+    "tests/test_auditor2_inputs.py::test_result_missing_path[True-True]": "GPT-93, not in 0.5.9.1",
+    "tests/test_auditor2_inputs.py::test_nested_report_contract": "GPT-93, not in 0.5.9.1",
+    "tests/test_auditor2_report_seal.py::test_seal_check_summary[nested-miss]": "GPT-93, not in 0.5.9.1",
+    "tests/test_auditor2_inputs.py::test_remove_task_only": "GPT-96, not in 0.5.9.1",
+    "tests/test_auditor2_inputs.py::test_file_more_on_boundary": "GPT-99, not in 0.5.9.1",
+    "tests/test_auditor2_inputs.py::test_sdk_fields[result]": "GPT-100, not in 0.5.9.1",
+    "tests/test_auditor2_inputs.py::test_sdk_fields[time]": "GPT-100, not in 0.5.9.1",
+    "tests/test_auditor2_inputs.py::test_wait_deadline[True-task]": "GPT-101, not in 0.5.9.1",
+    "tests/test_auditor2_inputs.py::test_wait_deadline[True-workflow]": "GPT-101, not in 0.5.9.1",
+    "tests/test_a2_contracts.py::test_changed_request[vllm-base]": "GPT-106, not in 0.5.9.1",
+    "tests/test_a2_contracts.py::test_changed_request[openai-explicit]": "GPT-106, not in 0.5.9.1",
+    "tests/test_a2_settlement.py::test_heartbeat_with_no_current_spec": "GPT-107, not in 0.5.9.1",
+    "tests/test_a2_contracts.py::test_alias_agreement": "GPT-108, not in 0.5.9.1",
+    "tests/test_a2_retry_edges.py::test_permanent_replay[True]": "GPT-113, not in 0.5.9.1",
+}
+
+
+def _mark_known_defects(items):
+    for item in items:
+        reason = KNOWN_DEFECTS.get(item.nodeid)
+        if reason:
+            item.add_marker(pytest.mark.xfail(strict=True, reason=f"known defect: {reason}"))
