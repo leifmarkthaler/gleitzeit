@@ -3,7 +3,9 @@
 ## 0.5.9.1 (maintenance release; date set at release)
 
 A focused maintenance release on 0.5.9: defects found in the auditors' review of the codebase and
-of the first 0.5.9.1 candidate, each with the auditors' reproduction test as its regression test.
+of the 0.5.9.1 candidates, each with the auditors' reproduction test as its regression test. The
+signal changes of the earlier candidates were withdrawn: signal delivery is as in 0.5.9, and its
+known defects are listed below.
 
 - **Fixed: timers stopped firing after Redis lost its script cache (GPT-109).** The timer
   worker called its check-and-delete script by SHA only; after a Redis restart, failover or
@@ -15,7 +17,9 @@ of the first 0.5.9.1 candidate, each with the auditors' reproduction test as its
   task does not wait and does not run. A lost Redis reply to the queue or start decision is no
   longer taken for permission to run (GPT-126): the decision is read back from the task's status;
   if it cannot be read, the task does not run and its slot is given back - there is no local
-  fallback for an undecided slot.
+  fallback for an undecided slot. A task that can be cancelled never falls back to a per-process
+  limit when a reply on the slot path is lost or fails - the grant and the slot's return
+  included (GPT-130): it runs only with a confirmed permission, and its slot is given back.
 - **Fixed: replay reused an answer although the input had changed (GPT-88).** An input value
   with a `$blob` key that was not a real blob reference was compared by that key only, so a
   changed value next to it counted as unchanged. Only a genuine blob reference stands for its
@@ -23,27 +27,27 @@ of the first 0.5.9.1 candidate, each with the auditors' reproduction test as its
   real reference to that digest, at any depth (GPT-124). Seals made before 0.5.9.1 are verified
   with the fingerprint rules they were made with (GPT-125): new seals record their rules
   (`input_fingerprint` in the envelope), and an ordinary input's fingerprint is unchanged.
-- **Fixed: a new signal revived an expired one (GPT-89).** An expired signal stayed in the
-  run's mailbox; when a newer signal of the same name was sent, a later wait received the
-  expired payload. Each signal records its own expiry and is never delivered after it. Signals
-  sent by 0.5.9 have no expiry of their own; they expire with their registry entry, as before,
-  and are then dropped, while one still announced is delivered (GPT-127).
-- **Fixed: a signal after the wait's deadline completed it (GPT-90).** When the delivery pass
-  ran before the timeout check, a late signal won over the timeout. A signal that arrives after
-  a waiter's recorded deadline does not complete it; the timeout stands. A signal that arrived
-  in time and is processed late still counts. The arrival is Redis's time and the deadline the
-  worker's, so a clock difference between the Redis host and the workers shifts the boundary by
-  that difference. An interrupted timeout check no longer lets a late signal through (GPT-128):
-  the deadline is also kept with the wait, and an unfinished timeout is finished by the next pass.
 - **Fixed: a cancelled task ran again after a retry (GPT-87, GPT-112).** A failure awaiting
   its retry decision scheduled a retry over an accepted cancel, and a retry timer that fell due
   after a cancel put the task back into the queue. Both steps now leave a cancelled task as it is.
-- **CI runs every test module (GPT-129).** The job declares its Redis an isolated test Redis
-  (`GLEITZEIT_REQUIRE_TEST_REDIS`, `TEST_STACK_ID`) and warms the RO-Crate validator's cache like
-  the test stack; a developer's Redis is still never assumed to be a test Redis.
+- **CI runs every test module (GPT-129, GPT-134).** The job declares its Redis an isolated test
+  Redis explicitly (`GLEITZEIT_REQUIRE_TEST_REDIS`, `TEST_STACK_ID`) and warms the RO-Crate
+  validator's cache like the test stack. Nothing declares a test Redis implicitly: a developer's
+  Redis is never assumed to be one.
 
 **Known limitations, targeted for 0.5.10** (present in 0.5.9.1; not fixed until verified there):
 
+- GPT-89: an expired signal stays in the run's mailbox and is delivered to a later wait of the
+  same name once a newer signal re-announces it.
+- GPT-90: a signal that arrives after a wait's deadline can complete the wait when it is handled
+  before the timeout check.
+- GPT-127: a signal sent by 0.5.9 whose registry entry expired can still win over a fresh payload.
+- GPT-128: a timeout check interrupted after it removed the wait's deadline loses that deadline;
+  a late signal can then complete the wait.
+- GPT-131: a signal payload can outlive its registry entry and win over a fresh payload.
+- GPT-132: a wait registered before an upgrade can lose its only deadline.
+- GPT-133 (also in 0.5.9): a timeout interrupted before its failure is published can leave the
+  task failed with no failure message.
 - GPT-103: a failure message delivered again can reverse a retry already scheduled, and one
   failure can be counted twice.
 - GPT-105: a deferred handoff (a timer or signal wait being set up) can overwrite an accepted
