@@ -92,8 +92,8 @@ class Slots:
             holder = f"{getattr(worker_slot, 'owner', None) or '-'}|{uuid.uuid4().hex}"
             try:
                 await self._acquire(key, int(limit), holder, task, timeout)
-            except (asyncio.CancelledError, CancelledWhileQueued):
-                raise
+            except (asyncio.CancelledError, CancelledWhileQueued, SlotDecisionUnknown):
+                raise                           # never a local fallback for an uncertain decision
             except Exception as e:                       # Redis unreachable: limit this process
                 if not self._failed:
                     logger.warning(f"Shared concurrency limit unavailable ({e}) - limiting per process")
@@ -116,7 +116,7 @@ class Slots:
         worker_slot, gave_back = WORKER_SLOT.get(), False
         while not await self._redis.eval(_ACQUIRE, 1, PREFIX + key, limit, lease_ms, holder):
             if not queued and task_key:
-                if not await self._redis.eval(_QUEUE, 1, task_key, datetime.utcnow().isoformat()):
+                if not await self._decision(_QUEUE, task_key, datetime.utcnow().isoformat()):
                     # no longer running - cancelled before it began to wait: do not wait, do not run
                     raise CancelledWhileQueued("the task was cancelled before it began to wait for a free slot")
                 queued = True
@@ -135,10 +135,36 @@ class Slots:
                 await self._redis.zrem(PREFIX + key, holder)
                 raise
         if queued and task_key:
-            started = await self._redis.eval(_START, 1, task_key, datetime.utcnow().isoformat(), f"{waited:.1f}")
+            try:
+                started = await self._decision(_START, task_key, datetime.utcnow().isoformat(), f"{waited:.1f}")
+            except BaseException:
+                with contextlib.suppress(Exception):     # undecided: no run, and the slot goes back
+                    await self._redis.zrem(PREFIX + key, holder)
+                raise
             if not started:                 # cancelled while it waited: give the slot back, do not run
                 await self._redis.zrem(PREFIX + key, holder)
                 raise CancelledWhileQueued("the task was cancelled while it waited for a free slot")
+
+    async def _decision(self, script: str, task_key: bytes, *args) -> int:
+        """Run _QUEUE or _START. When its reply is lost (GPT-126), read the decision back from the
+        task's status instead of taking the error for permission: the step took effect (1), the
+        task is no longer runnable - cancelled (0), or the step did not run and is tried again.
+        Undecided after that: SlotDecisionUnknown - the task does not run."""
+        effect, before = (b"queued", b"running") if script == _QUEUE else (b"running", b"queued")
+        for _ in range(3):
+            try:
+                return await self._redis.eval(script, 1, task_key, *args)
+            except Exception as lost:
+                try:
+                    status, started_at = await self._redis.hmget(task_key, [b"status", b"started_at"])
+                except Exception:
+                    raise SlotDecisionUnknown(f"the slot decision is unknown: {lost}") from lost
+                if status == effect and (script == _QUEUE or started_at == args[0].encode()):
+                    return 1
+                if status != before:
+                    return 0                    # cancelled (or otherwise no longer waiting)
+                # unchanged: the step did not run - try it again
+        raise SlotDecisionUnknown("the slot decision is unknown after three attempts")
 
 
 async def release_stale(redis, worker_id: str) -> int:
@@ -154,6 +180,11 @@ async def release_stale(redis, worker_id: str) -> int:
         if mine:
             freed += await redis.zrem(key, *mine)
     return freed
+
+
+class SlotDecisionUnknown(RuntimeError):
+    """The queue or start decision for a task could not be read (its reply was lost and the
+    status could not be read back): the task does not run, and the slot is given back."""
 
 
 class CancelledWhileQueued(RuntimeError):
