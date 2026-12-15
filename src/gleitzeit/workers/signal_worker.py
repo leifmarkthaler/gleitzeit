@@ -217,6 +217,8 @@ class SignalWorker(BaseWorker):
             return
 
         msg_id, data = match
+        if not await self._in_time_for_any(workflow_id, signal_name, msg_id):
+            return  # it came after every waiter's deadline: their timeouts stand, the signal stays
         await self._handle_signal(workflow_id, msg_id, data)
         await self.redis.xdel(stream_key, msg_id)
         # More signals with the same name may still be waiting in the mailbox
@@ -225,14 +227,39 @@ class SignalWorker(BaseWorker):
             await self.redis.delete(registry_key)
             await self.redis.srem(SIGNALS_ANNOUNCED, registry_key)
 
+    async def _too_late(self, workflow_id: str, task_id: str, arrived: Optional[float]) -> bool:
+        """The signal arrived after this waiter's recorded deadline (GPT-90)."""
+        if arrived is None:
+            return False
+        deadline = await self.redis.zscore(default_sharding.get_global_key("signal:timeouts").encode(),
+                                           f"{workflow_id}:{task_id}".encode())
+        return deadline is not None and arrived > deadline
+
+    async def _in_time_for_any(self, workflow_id: str, signal_name: str, msg_id) -> bool:
+        waiting_key = default_sharding.get_signal_key("waiters", workflow_id, signal_name)
+        arrived = _arrival(msg_id)
+        for raw_task_id in await self.redis.smembers(waiting_key):
+            task_id = raw_task_id.decode() if isinstance(raw_task_id, bytes) else raw_task_id
+            if not await self._too_late(workflow_id, task_id, arrived):
+                return True
+        return False
+
     async def _handle_signal(self, workflow_id: str, msg_id, signal_data: Dict):
-        """Resume the tasks of `workflow_id` waiting for this signal."""
+        """Resume the tasks of `workflow_id` waiting for this signal.
+
+        A signal that arrived after a waiter's recorded deadline does not complete it - its
+        timeout stands, also when the timeout check runs after this pass (GPT-90). Arrival is
+        the mailbox entry's Redis time (its ID); a signal that arrived in time and is processed
+        late still counts."""
         signal_name = signal_data.get(b"signal", b"").decode()
         payload = json.loads(signal_data.get(b"payload", b"{}").decode() or "{}")
         waiting_key = default_sharding.get_signal_key("waiters", workflow_id, signal_name)
+        arrived = _arrival(msg_id)
 
         for raw_task_id in await self.redis.smembers(waiting_key):
             task_id = raw_task_id.decode() if isinstance(raw_task_id, bytes) else raw_task_id
+            if await self._too_late(workflow_id, task_id, arrived):
+                continue                    # too late for this waiter: its timeout decides
             meta_key = default_sharding.get_signal_key("metadata", workflow_id, task_id).encode()
             meta = {k.decode(): v.decode() for k, v in (await self.redis.hgetall(meta_key)).items()}
             names = json.loads(meta.get("signal_names") or "[]") or [signal_name]
@@ -371,3 +398,12 @@ class SignalWorker(BaseWorker):
         # SignalWorker doesn't process stream messages directly
         # It reads directly from signal streams in its leader loop
         return True  # Always ACK since we don't actually process here
+
+
+def _arrival(msg_id) -> Optional[float]:
+    """When a mailbox entry arrived: the milliseconds of its stream ID (Redis time), in seconds."""
+    try:
+        text = msg_id.decode() if isinstance(msg_id, bytes) else str(msg_id)
+        return int(text.split("-", 1)[0]) / 1000.0
+    except (ValueError, AttributeError):
+        return None
