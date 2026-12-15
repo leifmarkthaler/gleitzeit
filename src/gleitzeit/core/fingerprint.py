@@ -15,6 +15,8 @@ import hashlib
 import json
 from typing import Any, Dict, Iterable, List, Optional
 
+from . import blobs
+
 FORMAT = "gleitzeit-input-fingerprint/2"
 
 # handlers that read params["inputs"] (the dependencies' results, injected
@@ -46,7 +48,10 @@ def handler_input(params: Any, protocol: Optional[str] = None) -> Any:
 
     def plain(value):
         if isinstance(value, dict):
-            if "$blob" in value:
+            # only a real blob reference stands for its content by its digest; any other value
+            # with a `$blob` key is data and is compared in full (GPT-88: a changed value next to
+            # such a key was taken for the same input, and replay reused the old answer)
+            if blobs.is_ref(value):
                 return {"$blob": value["$blob"]}
             return {k: plain(v) for k, v in value.items()}
         if isinstance(value, list):
