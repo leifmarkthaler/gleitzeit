@@ -147,6 +147,15 @@ def pytest_collection_modifyitems(config, items):
 KNOWN_DEFECTS = {
     # fixed in this release, one commit per finding (the entries are removed by the fix)
     # the second auditor's probe cases on 416653666 (M91-18), fixed in this revision
+    # the second auditor's boundary cases on 3b0d1c715 (test_revision_boundaries.py) and GPT-133
+    "tests/test_revision_boundaries.py::test_adjacent_reply[True-acquire]": "GPT-130 (M91-2/M91-14)",
+    "tests/test_revision_boundaries.py::test_adjacent_reply[True-release]": "GPT-130 (M91-2/M91-14)",
+    "tests/test_revision_boundaries.py::test_collection_outside_ci[installed]": "GPT-134 (M91-17)",
+    "tests/test_revision_boundaries.py::test_old_payload[both-old]": "GPT-131 (signal, narrowed)",
+    "tests/test_revision_boundaries.py::test_old_payload[at-1000]": "GPT-131 (signal, narrowed)",
+    "tests/test_revision_boundaries.py::test_timeout_interruption[True-index]": "GPT-132 (signal, narrowed)",
+    "tests/test_revision_boundaries.py::test_timeout_interruption[False-before-event]": "GPT-133 (signal, narrowed)",
+    "tests/test_timeout_publication.py::test_failure_notification[before]": "GPT-133 (signal, narrowed)",
     # known limitations of 0.5.9.1, targeted for 0.5.10 (M91-9)
     "tests/test_a2_settlement.py::test_failure_redelivery[2-True]": "GPT-103, targeted for 0.5.10",
     "tests/test_a2_settlement.py::test_failure_redelivery[3-True]": "GPT-103, targeted for 0.5.10",
