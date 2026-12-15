@@ -151,11 +151,6 @@ KNOWN_DEFECTS = {
     "tests/test_revision_boundaries.py::test_adjacent_reply[True-acquire]": "GPT-130 (M91-2/M91-14)",
     "tests/test_revision_boundaries.py::test_adjacent_reply[True-release]": "GPT-130 (M91-2/M91-14)",
     "tests/test_revision_boundaries.py::test_collection_outside_ci[installed]": "GPT-134 (M91-17)",
-    "tests/test_revision_boundaries.py::test_old_payload[both-old]": "GPT-131 (signal, narrowed)",
-    "tests/test_revision_boundaries.py::test_old_payload[at-1000]": "GPT-131 (signal, narrowed)",
-    "tests/test_revision_boundaries.py::test_timeout_interruption[True-index]": "GPT-132 (signal, narrowed)",
-    "tests/test_revision_boundaries.py::test_timeout_interruption[False-before-event]": "GPT-133 (signal, narrowed)",
-    "tests/test_timeout_publication.py::test_failure_notification[before]": "GPT-133 (signal, narrowed)",
     # known limitations of 0.5.9.1, targeted for 0.5.10 (M91-9)
     "tests/test_a2_settlement.py::test_failure_redelivery[2-True]": "GPT-103, targeted for 0.5.10",
     "tests/test_a2_settlement.py::test_failure_redelivery[3-True]": "GPT-103, targeted for 0.5.10",
@@ -178,6 +173,28 @@ KNOWN_DEFECTS = {
     "tests/test_a2_settlement.py::test_heartbeat_with_no_current_spec": "GPT-107, not in 0.5.9.1",
     "tests/test_a2_contracts.py::test_alias_agreement": "GPT-108, not in 0.5.9.1",
     "tests/test_a2_retry_edges.py::test_permanent_replay[True]": "GPT-113, not in 0.5.9.1",
+    # signal changes withdrawn (narrowed, cdeb9e1): genuine defect reproductions, by finding
+    "tests/test_auditor2_deadlines.py::test_same_name_after_expiry[True]": "GPT-89, targeted for 0.5.10",
+    "tests/test_auditor2_deadlines.py::test_signal_deadline[late]": "GPT-90, targeted for 0.5.10",
+    "tests/test_m91_independent.py::test_upgrade_expiry[False]": "GPT-89, targeted for 0.5.10",
+    "tests/test_m91_independent.py::test_upgrade_expiry[True]": "GPT-127, targeted for 0.5.10",
+    "tests/test_m91_independent.py::test_recorded_deadline[shared]": "GPT-90, targeted for 0.5.10",
+    "tests/test_m91_independent.py::test_recorded_deadline[ordinary]": "GPT-90, targeted for 0.5.10",
+    "tests/test_m91_independent.py::test_recorded_deadline[restart]": "GPT-128, targeted for 0.5.10",
+    "tests/test_signal_upgrade.py::test_an_expired_old_entry_never_beats_a_fresh_payload[True]": "GPT-127, targeted for 0.5.10",
+    "tests/test_signal_upgrade.py::test_an_expired_old_entry_never_beats_a_fresh_payload[False]": "GPT-127, targeted for 0.5.10",
+    "tests/test_revision_boundaries.py::test_old_payload[ordinary]": "GPT-89, targeted for 0.5.10",
+    "tests/test_revision_boundaries.py::test_old_payload[both-old]": "GPT-131, targeted for 0.5.10",
+    "tests/test_revision_boundaries.py::test_old_payload[at-999]": "GPT-131, targeted for 0.5.10",
+    "tests/test_revision_boundaries.py::test_old_payload[at-1000]": "GPT-131, targeted for 0.5.10",
+    "tests/test_revision_boundaries.py::test_timeout_interruption[True-none]": "GPT-90, targeted for 0.5.10",
+    "tests/test_timeout_publication.py::test_failure_notification[before]": "GPT-133 (present in v0.5.9), targeted for 0.5.10",
+    # signal changes withdrawn: cases that stop because 0.5.9.1-only metadata is absent (not a defect verdict)
+    "tests/test_signal_timeout_recovery.py::test_a_timeout_cut_after_its_registration_was_removed_still_fails_the_wait": "depends on 0.5.9.1-only recovery metadata, removed with the signal changes (narrowed, cdeb9e1)",
+    "tests/test_revision_boundaries.py::test_timeout_interruption[False-index]": "depends on 0.5.9.1-only recovery metadata, removed with the signal changes (narrowed, cdeb9e1)",
+    "tests/test_revision_boundaries.py::test_timeout_interruption[True-index]": "depends on 0.5.9.1-only recovery metadata, removed with the signal changes (narrowed, cdeb9e1)",
+    "tests/test_revision_boundaries.py::test_timeout_interruption[False-before-event]": "depends on 0.5.9.1-only recovery metadata, removed with the signal changes (narrowed, cdeb9e1)",
+    "tests/test_revision_boundaries.py::test_timeout_interruption[False-after-event]": "depends on 0.5.9.1-only recovery metadata, removed with the signal changes (narrowed, cdeb9e1)",
 }
 
 
