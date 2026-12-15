@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.5.9.1 (maintenance release; date set at release)
+
+A focused maintenance release on 0.5.9: six defects found in the auditors' review of the codebase,
+each with the auditors' reproduction test as its regression test. Nothing else changed.
+
+- **Fixed: timers stopped firing after Redis lost its script cache (GPT-109).** The timer
+  worker called its check-and-delete script by SHA only; after a Redis restart, failover or
+  `SCRIPT FLUSH` every timer of a due page failed with NOSCRIPT on every scan and nothing
+  fired. It sends the script itself (`EVAL`) when Redis no longer has it.
+- **Fixed: a task cancelled just before it waited for an endpoint slot still ran (GPT-104).**
+  The `queued` mark overwrote a cancel accepted a moment before it, and the task then reached
+  the provider. The mark is set only while the task is still running, in one step; a cancelled
+  task does not wait and does not run.
+- **Fixed: replay reused an answer although the input had changed (GPT-88).** An input value
+  with a `$blob` key that was not a real blob reference was compared by that key only, so a
+  changed value next to it counted as unchanged. Only a genuine blob reference stands for its
+  content by its digest now.
+- **Fixed: a new signal revived an expired one (GPT-89).** An expired signal stayed in the
+  run's mailbox; when a newer signal of the same name was sent, a later wait received the
+  expired payload. Each signal records its own expiry and is never delivered after it.
+- **Fixed: a signal after the wait's deadline completed it (GPT-90).** When the delivery pass
+  ran before the timeout check, a late signal won over the timeout. A signal that arrives after
+  a waiter's recorded deadline does not complete it; the timeout stands. A signal that arrived
+  in time and is processed late still counts.
+- **Fixed: a cancelled task ran again after a retry (GPT-87, GPT-112).** A failure awaiting
+  its retry decision scheduled a retry over an accepted cancel, and a retry timer that fell due
+  after a cancel put the task back into the queue. Both steps now leave a cancelled task as it is.
+
+**Known limitations, targeted for 0.5.10** (present in 0.5.9.1; not fixed until verified there):
+
+- GPT-103: a failure message delivered again can reverse a retry already scheduled, and one
+  failure can be counted twice.
+- GPT-105: a deferred handoff (a timer or signal wait being set up) can overwrite an accepted
+  cancellation.
+- GPT-91: a signal can stay undelivered when 1,000 unrelated entries precede it in the run's
+  mailbox.
+- GPT-92: cleaning up an earlier signal of the same name can hide a later one.
+- GPT-93: a missing nested reference in a run's result breaks reporting and omits the sealed
+  checks summary.
+- GPT-96: replaying with a definition that only deletes tasks runs every surviving task again.
+- GPT-99: task and file pagination can report no further page while one exists.
+- GPT-100: the SDK's status objects drop a task's inline result and a run's completion time.
+- GPT-101: the SDK's waits can return success after their advertised timeout.
+- GPT-106: replay can treat two different provider requests as equivalent.
+- GPT-107: an empty handler-defaults publication leaves the previous configuration live.
+- GPT-108: the workflow loader and a restricted worker disagree about which protocol `llm`
+  means.
+- GPT-113: settling a permanent failure a second time changes its timestamp and counters.
+- GPT-49: a no-handler failure that is recorded but not published survives on a task that
+  another worker then completes, so the sealed record is contradictory.
+- GPT-53: a failed append to the dead-letter stream can lose the last pending entry.
+- GPT-54: when a task fails because no handler is available, delayed failure processing can
+  change the recorded error after the run has been sealed; the seal then no longer verifies.
+
+From 0.5.9, unchanged:
+
+- GPT-31: a completion error caught after the task's status was written can
+  leave the result uncounted.
+- GPT-32 to GPT-36: an interrupted unpause can let two workers run one task;
+  an interrupted graph edit can land after the run was sealed; a once-only
+  signal depends on the stream's last 1,000 entries; an interrupted pause can
+  hide a live run from status scans; a partial per-run task set can let a run
+  be sealed early.
+- GPT-37: a lost slot-grant reply can bypass a shared capacity limit.
+- F3: a DependencyWorker more than 2 minutes behind can make reconciliation
+  complete a run with a result not yet counted.
+- Cancelling: a cancel racing a completion can overturn an accepted result,
+  and cancellation is not decided together with the run's other outcomes.
+- Submit and replay are not idempotent: after an unknown outcome a repeated
+  command can create another run (0.5.9 no longer repeats it on its own).
+- F2: a worker stopped while it claims a task and sends it on leaves the task
+  claimed and never sent; the run waits for good.
+- F5: a worker without the task's handler marks it failed and dies before
+  acknowledging it; another worker then runs it and completes it, so the
+  task counts as both failed and completed.
+- F6: pending recovery can take over a message from a worker that restarted
+  and is running it, so the task runs twice.
+- F7: a DependencyWorker more than 10 minutes behind can fail a healthy run
+  as a zombie, with no fault.
+- GPT-42: a run can be sealed while an older attempt of a task is still
+  running; when that attempt finishes, the seal no longer verifies.
+- F8: a worker that dies after recording an attempt as completed, before its
+  result is accepted, leaves that attempt completed for good - the history
+  shows two completed attempts for one result.
+- F9: a failed, ignored write that finishes an attempt keeps it "running",
+  and the run is never sealed.
+- F10: a failed, ignored write that starts an attempt lets the run be sealed
+  without that attempt in its history.
+- F11: an interrupted attempt that no later attempt closes keeps the run from
+  ever being sealed.
+
 ## 0.5.9 (maintenance release; date set at release)
 
 A maintenance release on 0.5.8: only the fixes below. The lifecycle work that
