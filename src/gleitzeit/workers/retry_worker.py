@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 # run's pending-timer set, the run's handled failure messages. ARGV: task id,
 # wake time, n, the failure message (task:stream id - "" if unknown), n task
 # field/value pairs, then the timer's field/value pairs. 1: scheduled; 0: the
-# task completed meanwhile; -1: a retry is scheduled already, or this failure
+# task completed or was cancelled meanwhile (a cancel accepted before the retry
+# decision must stand, GPT-112); -1: a retry is scheduled already, or this failure
 # message scheduled one before (redelivered after its retry started: it counted
 # one attempt more - audit 0.5.6, E8).
 # A task failed for good - unless it completed or was cancelled meanwhile (it
@@ -53,7 +54,7 @@ return ''
 
 _SCHEDULE_RETRY = """
 local status = redis.call('HGET', KEYS[1], 'status')
-if status == 'completed' then return 0 end
+if status == 'completed' or status == 'cancelled' then return 0 end
 if status == 'scheduled' and redis.call('HGET', KEYS[1], 'timer_type') == 'retry'
    and redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
 if ARGV[4] ~= '' and redis.call('SADD', KEYS[5], ARGV[4]) == 0 then return -1 end
@@ -337,7 +338,7 @@ class RetryWorker(BaseWorker):
             *[x for kv in task_fields.items() for x in kv], *[x for kv in timer.items() for x in kv])
         if scheduled != 1:
             logger.info(f"Retry of {task_id} not scheduled: "
-                        f"{'it completed meanwhile' if scheduled == 0 else 'already scheduled'}")
+                        f"{'it completed or was cancelled meanwhile' if scheduled == 0 else 'already scheduled'}")
             return
 
         # Emit retry scheduled event
