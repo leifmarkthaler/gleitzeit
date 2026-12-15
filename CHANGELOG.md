@@ -2,8 +2,8 @@
 
 ## 0.5.9.1 (maintenance release; date set at release)
 
-A focused maintenance release on 0.5.9: six defects found in the auditors' review of the codebase,
-each with the auditors' reproduction test as its regression test. Nothing else changed.
+A focused maintenance release on 0.5.9: defects found in the auditors' review of the codebase and
+of the first 0.5.9.1 candidate, each with the auditors' reproduction test as its regression test.
 
 - **Fixed: timers stopped firing after Redis lost its script cache (GPT-109).** The timer
   worker called its check-and-delete script by SHA only; after a Redis restart, failover or
@@ -12,21 +12,35 @@ each with the auditors' reproduction test as its regression test. Nothing else c
 - **Fixed: a task cancelled just before it waited for an endpoint slot still ran (GPT-104).**
   The `queued` mark overwrote a cancel accepted a moment before it, and the task then reached
   the provider. The mark is set only while the task is still running, in one step; a cancelled
-  task does not wait and does not run.
+  task does not wait and does not run. A lost Redis reply to the queue or start decision is no
+  longer taken for permission to run (GPT-126): the decision is read back from the task's status;
+  if it cannot be read, the task does not run and its slot is given back - there is no local
+  fallback for an undecided slot.
 - **Fixed: replay reused an answer although the input had changed (GPT-88).** An input value
   with a `$blob` key that was not a real blob reference was compared by that key only, so a
   changed value next to it counted as unchanged. Only a genuine blob reference stands for its
-  content by its digest now.
+  content by its digest now, and a literal `{"$blob": <digest>}` object never compares equal to a
+  real reference to that digest, at any depth (GPT-124). Seals made before 0.5.9.1 are verified
+  with the fingerprint rules they were made with (GPT-125): new seals record their rules
+  (`input_fingerprint` in the envelope), and an ordinary input's fingerprint is unchanged.
 - **Fixed: a new signal revived an expired one (GPT-89).** An expired signal stayed in the
   run's mailbox; when a newer signal of the same name was sent, a later wait received the
-  expired payload. Each signal records its own expiry and is never delivered after it.
+  expired payload. Each signal records its own expiry and is never delivered after it. Signals
+  sent by 0.5.9 have no expiry of their own; they expire with their registry entry, as before,
+  and are then dropped, while one still announced is delivered (GPT-127).
 - **Fixed: a signal after the wait's deadline completed it (GPT-90).** When the delivery pass
   ran before the timeout check, a late signal won over the timeout. A signal that arrives after
   a waiter's recorded deadline does not complete it; the timeout stands. A signal that arrived
-  in time and is processed late still counts.
+  in time and is processed late still counts. The arrival is Redis's time and the deadline the
+  worker's, so a clock difference between the Redis host and the workers shifts the boundary by
+  that difference. An interrupted timeout check no longer lets a late signal through (GPT-128):
+  the deadline is also kept with the wait, and an unfinished timeout is finished by the next pass.
 - **Fixed: a cancelled task ran again after a retry (GPT-87, GPT-112).** A failure awaiting
   its retry decision scheduled a retry over an accepted cancel, and a retry timer that fell due
   after a cancel put the task back into the queue. Both steps now leave a cancelled task as it is.
+- **CI runs every test module (GPT-129).** The job declares its Redis an isolated test Redis
+  (`GLEITZEIT_REQUIRE_TEST_REDIS`, `TEST_STACK_ID`) and warms the RO-Crate validator's cache like
+  the test stack; a developer's Redis is still never assumed to be a test Redis.
 
 **Known limitations, targeted for 0.5.10** (present in 0.5.9.1; not fixed until verified there):
 
