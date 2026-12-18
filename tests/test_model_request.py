@@ -156,3 +156,22 @@ async def test_ollama_options_and_format_are_what_is_sent_and_no_format_when_omi
 def test_every_hosted_option_accepted_is_one_the_handler_sends():
     from gleitzeit.handlers.openai_compatible import _PASSED_ON
     assert set(mr.OPTIONS["openai"]) <= set(_PASSED_ON)
+
+
+@pytest.mark.asyncio
+async def test_two_hosted_aliases_with_the_same_slash_model_route_to_their_own_endpoints():
+    first, second = await FakeModels().start(), await FakeModels().start()
+    try:
+        handler = OpenAICompatibleHandler({"endpoints": {"lab": {"base_url": first.url + "/v1"},
+                                                         "lab2": {"base_url": second.url + "/v1"}}})
+        for selector in ("openai:lab/vendor/model-x:2", "openai:lab2/vendor/model-x:2"):
+            target = mr.parse_selector(selector)
+            task = Task(id="t", workflow_id="wf", name="ask", protocol="openai/v1", method="openai/chat",
+                        params={"model": target["model"], "prompt": selector, "endpoint": target["endpoint"]})
+            assert (await handler.execute(task)).status == TaskStatus.COMPLETED
+        assert [r["body"]["messages"][-1]["content"] for r in first.inference()] == ["openai:lab/vendor/model-x:2"]
+        assert [r["body"]["messages"][-1]["content"] for r in second.inference()] == ["openai:lab2/vendor/model-x:2"]
+        assert {r["body"]["model"] for r in first.inference() + second.inference()} == {"vendor/model-x:2"}
+    finally:
+        await first.stop()
+        await second.stop()

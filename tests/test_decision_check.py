@@ -169,3 +169,30 @@ def test_a_failed_model_call_leaves_the_decision_missing(ollama):
     assert not report["verified"]
     assert [d["verdict"] for d in report["decisions"]] == ["missing"]
     assert "model" in report["decisions"][0]["problems"][0]
+
+
+@pytest.mark.parametrize("fault", ["503", "late-reply"])
+def test_an_infrastructure_retry_is_recorded_and_the_decision_still_verifies(ollama, fault):
+    """G10-07: a provider error (503) or an unknown delivery (the reply comes after the task's
+    timeout) - retried by the task's retry policy. Observed attempts and fixture requests are
+    counted apart; the decision verifies against its completed attempt."""
+    if fault == "503":
+        ollama.status = {1: 503}
+    else:
+        ollama.delays = {1: 6.0}
+    ollama.queue("ollama", generate_reply(json.dumps({"choice": "stop", "resource": "bay-3"})),
+                 generate_reply(json.dumps({"choice": "stop", "resource": "bay-3"})))
+
+    @gz.workflow
+    def retried():
+        gz.model_decision("ollama:qwen-synthetic:1b", "Retry me.", CHOICE, timeout=3,
+                          retry={"max_attempts": 2, "delay": 1, "backoff": "fixed", "jitter": False})
+
+    run = retried.run(api_url=API_URL, timeout=120)
+    assert run.ok, run.errors
+    report = _check(asyncio.run(_manifest(run.workflow_id)))
+    d = report["decisions"][0]
+    print("RETRY", fault, "fixture inference requests", len(ollama.inference()), "attempts", d["attempts"])
+    assert d["verdict"] == "verified" and d["status"] == "accepted"
+    assert d["attempts"]["observed"] == 2 and d["attempts"]["completed"] == 1
+    assert len(ollama.inference()) == 2
