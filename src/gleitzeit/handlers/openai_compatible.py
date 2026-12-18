@@ -215,9 +215,16 @@ class OpenAICompatibleHandler(BaseHandler):
 
         choice = (reply.get('choices') or [{}])[0]
         message = dict(choice.get('message') or {})
-        content = message.get('content') or ''
+        delivered = message.get('content') or ''
+        content = delivered
+        transformations: List[str] = []
         if not params.get('keep_thoughts'):
-            content = _THOUGHT.sub('', content).strip()          # Gemma's reasoning, written into the text
+            without = _THOUGHT.sub('', content)                  # Gemma's reasoning, written into the text
+            if without != content:
+                transformations.append("removed <thought> blocks")
+            content = without.strip()
+            if content != without:
+                transformations.append("stripped surrounding whitespace")
         message['content'] = content
         calls = []
         for call in message.get('tool_calls') or []:
@@ -232,9 +239,19 @@ class OpenAICompatibleHandler(BaseHandler):
             message['tool_calls'] = calls
         else:
             message.pop('tool_calls', None)
+        # The completion's evidence (GL-12): what the provider reported, kept apart from what was
+        # requested - a field it did not send stays unknown (None) and is named in `missing`, never
+        # filled in from the request. No hidden reasoning, key or URL in it.
+        missing = [field for field, value in (('id', reply.get('id')), ('model', reply.get('model')),
+                                              ('finish_reason', choice.get('finish_reason')))
+                   if value is None]
+        completion = {'requested_model': params['model'], 'reported_model': reply.get('model'),
+                      'response_id': reply.get('id'), 'finish_reason': choice.get('finish_reason'),
+                      'refusal': message.get('refusal'), 'transformations': transformations,
+                      'missing': missing, 'endpoint': name}
         return {'response': content, 'message': message, 'model': reply.get('model', params['model']),
                 'finish_reason': choice.get('finish_reason'), 'usage': reply.get('usage') or {},
-                'endpoint': name}
+                'endpoint': name, 'completion': completion}
 
     async def _models(self, task: Task, name: str, endpoint: Dict[str, Any]) -> List[str]:
         reply = await self._request('GET', name, endpoint, '/models', task)

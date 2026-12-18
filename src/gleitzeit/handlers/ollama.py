@@ -304,9 +304,11 @@ class OllamaHandler(BaseHandler):
                     if stream:
                         # Collect streamed responses
                         full_response = ""
+                        last: Dict[str, Any] = {}
                         async for line in response.content:
                             if line:
                                 data = json.loads(line)
+                                last = data
                                 if 'response' in data:
                                     full_response += data['response']
                                 if data.get('done'):
@@ -318,8 +320,12 @@ class OllamaHandler(BaseHandler):
                                         'load_duration': data.get('load_duration'),
                                         'prompt_eval_count': data.get('prompt_eval_count'),
                                         'eval_count': data.get('eval_count'),
-                                        'eval_duration': data.get('eval_duration')
+                                        'eval_duration': data.get('eval_duration'),
+                                        'completion': _completion(model, data, stream=True, terminal=True),
                                     }
+                        # the stream ended without its terminal frame: what arrived, marked incomplete
+                        return {'response': full_response, 'model': model,
+                                'completion': _completion(model, last, stream=True, terminal=False)}
                     else:
                         # Non-streaming response
                         result = await response.json()
@@ -331,7 +337,8 @@ class OllamaHandler(BaseHandler):
                             'load_duration': result.get('load_duration'),
                             'prompt_eval_count': result.get('prompt_eval_count'),
                             'eval_count': result.get('eval_count'),
-                            'eval_duration': result.get('eval_duration')
+                            'eval_duration': result.get('eval_duration'),
+                            'completion': _completion(model, result, stream=False, terminal=True),
                         }
 
             except aiohttp.ClientError as e:
@@ -698,3 +705,17 @@ def _parameters(text: Optional[str]) -> Optional[Dict[str, Any]]:
         else:
             out[key] = value
     return out
+
+
+def _completion(requested: str, frame: Dict[str, Any], *, stream: bool, terminal: bool) -> Dict[str, Any]:
+    """A generate's evidence: the requested model and what Ollama reported apart (the old `model`
+    field stays the requested one), whether it said it was done and why. A field it did not send
+    stays unknown (None), named in `missing`; a stream without its terminal frame is incomplete."""
+    reported = frame.get('model')
+    done = bool(frame.get('done')) and terminal
+    missing = [f for f, v in (('model', reported),) if v is None]
+    if terminal and frame.get('done_reason') is None:
+        missing.append('done_reason')
+    return {'requested_model': requested, 'reported_model': reported, 'done': done,
+            'done_reason': frame.get('done_reason') if terminal else None,
+            'stream': stream, 'terminal_frame': terminal, 'missing': missing}
