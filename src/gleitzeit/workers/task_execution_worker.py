@@ -693,9 +693,10 @@ class TaskExecutionWorker(BaseWorker):
         a recorded attempt with its raw answer; then the task fails
         (TASK_RESULT_INVALID - not retried again by the task's own `retry`).
         None if the task was cancelled."""
-        refused = await self._earlier_decision_refusal(handler, task, task_id, workflow_id)
-        if refused is not None:
-            return refused
+        if task.method in ("ollama/generate", "openai/chat"):          # core/decision_contract.MODEL_METHODS
+            refused = await self._earlier_decision_refusal(handler, task, task_id, workflow_id)
+            if refused is not None:
+                return refused
         retries = json_answer.retries(task.params)
         if retries is None:
             return await self._execute_cancellable(handler, task, task_id, workflow_id, execution_id)
