@@ -44,6 +44,14 @@ _THOUGHT = decision_answer.THOUGHT              # the display view (core/decisio
 _PASSED_ON = ("temperature", "max_tokens", "top_p", "stop", "seed", "tools", "tool_choice", "response_format")
 
 
+def _failed(task: Task, exc: BaseException) -> Dict[str, Any]:
+    """A decision's model call (answer_evidence set) that failed: what happened, for its attempt
+    record (core/decision_answer.failure). Nothing for an ordinary call."""
+    if 'answer_evidence' not in task.params:
+        return {}
+    return {'metadata': {'failure': decision_answer.failure(exc, decision_answer.PHASE.get())}}
+
+
 class EndpointTimeout(GleitzeitError):
     """An endpoint that did not answer in time - busy, not down: it does not
     open the circuit breaker (the task is retried)."""
@@ -142,13 +150,18 @@ class OpenAICompatibleHandler(BaseHandler):
 
     async def execute(self, task: Task) -> TaskResult:
         start = asyncio.get_event_loop().time()
+        # how far the call got (core/decision_answer.failure) - for a decision's model call only
+        phase = decision_answer.PHASE.set("before")
         try:
             name, endpoint = self._endpoint(task)
             breaker = self._breaker(name)
             if breaker.is_open():
+                error = GleitzeitError(f"endpoint '{name}' is unavailable (circuit breaker open)",
+                                       code=ErrorCode.PROVIDER_NOT_AVAILABLE)
                 return self.create_result(
                     task=task, status=TaskStatus.FAILED,
-                    error=f"[PROVIDER_NOT_AVAILABLE] endpoint '{name}' is unavailable (circuit breaker open)")
+                    error=f"[PROVIDER_NOT_AVAILABLE] endpoint '{name}' is unavailable (circuit breaker open)",
+                    **_failed(task, error))
             if task.method == 'openai/models':
                 result = await breaker.call(self._models, task, name, endpoint)
             elif task.method == 'openai/chat':
@@ -161,11 +174,13 @@ class OpenAICompatibleHandler(BaseHandler):
                                       duration_seconds=asyncio.get_event_loop().time() - start)
         except GleitzeitError as e:
             return self.create_result(task=task, status=TaskStatus.FAILED, error=str(e),
-                                      duration_seconds=asyncio.get_event_loop().time() - start)
+                                      duration_seconds=asyncio.get_event_loop().time() - start, **_failed(task, e))
         except Exception as e:                                       # the circuit breaker's own error, ...
             return self.create_result(task=task, status=TaskStatus.FAILED,
                                       error=f"[PROVIDER_NOT_AVAILABLE] {type(e).__name__}: {e}",
-                                      duration_seconds=asyncio.get_event_loop().time() - start)
+                                      duration_seconds=asyncio.get_event_loop().time() - start, **_failed(task, e))
+        finally:
+            decision_answer.PHASE.reset(phase)
 
     def _headers(self, endpoint: Dict[str, Any]) -> Dict[str, str]:
         headers = {'Content-Type': 'application/json'}
@@ -180,12 +195,15 @@ class OpenAICompatibleHandler(BaseHandler):
         timeout = aiohttp.ClientTimeout(total=task.timeout or self.timeout)
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.request(method, url, json=body, headers=self._headers(endpoint)) as response:
+                headers = self._headers(endpoint)
+                decision_answer.PHASE.set("sending")
+                async with session.request(method, url, json=body, headers=headers) as response:
                     if response.status != 200:
                         text = (await response.text())[:500]
                         # "(status N)": the retry rules decide by it - 429 and 5xx are retried
                         raise GleitzeitError(f"Endpoint '{name}' answered with an error (status {response.status}): {text}",
                                              code=ErrorCode.PROVIDER_ERROR, data={'status': response.status})
+                    decision_answer.PHASE.set("replied")
                     return await response.json()
         except asyncio.TimeoutError:
             raise EndpointTimeout(f"Endpoint '{name}' did not answer within {timeout.total}s",

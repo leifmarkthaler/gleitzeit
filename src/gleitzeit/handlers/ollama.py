@@ -22,6 +22,14 @@ from ..core.circuit_breaker import CircuitBreaker, CircuitBreakerConfig, Circuit
 logger = logging.getLogger(__name__)
 
 
+def _failure(task: Task, exc) -> Dict[str, Any]:
+    """A decision's model call (answer_evidence set) that failed: what happened, for its attempt
+    record (core/decision_answer.failure). Nothing for an ordinary call."""
+    if 'answer_evidence' not in task.params:
+        return {}
+    return {'failure': decision_answer.failure(exc, decision_answer.PHASE.get())}
+
+
 @HandlerRegistry.register
 class OllamaHandler(BaseHandler):
     """
@@ -125,6 +133,8 @@ class OllamaHandler(BaseHandler):
         """Execute Ollama task"""
         start_time = asyncio.get_event_loop().time()
         metric_start = None
+        # how far the call got (core/decision_answer.failure) - for a decision's model call only
+        phase = decision_answer.PHASE.set("before")
 
         try:
             # Check circuit breaker first - fail fast if service is down
@@ -138,7 +148,9 @@ class OllamaHandler(BaseHandler):
                           f"unavailable (circuit breaker open)",
                     metadata={
                         'circuit_breaker_state': 'open',
-                        'circuit_breaker_stats': self.circuit_breaker.get_status()
+                        'circuit_breaker_stats': self.circuit_breaker.get_status(),
+                        **_failure(task, GleitzeitError("circuit breaker open",
+                                                        code=ErrorCode.PROVIDER_NOT_AVAILABLE)),
                     }
                 )
 
@@ -197,7 +209,8 @@ class OllamaHandler(BaseHandler):
                 task=task,
                 status=TaskStatus.FAILED,
                 error=f"Task timed out after {task.timeout or self.timeout}s",
-                duration_seconds=asyncio.get_event_loop().time() - start_time
+                duration_seconds=asyncio.get_event_loop().time() - start_time,
+                **({'metadata': _failure(task, asyncio.TimeoutError())} if 'answer_evidence' in task.params else {})
             )
 
         except GleitzeitError as e:
@@ -209,7 +222,7 @@ class OllamaHandler(BaseHandler):
                 task=task,
                 status=TaskStatus.FAILED,
                 error=str(e),
-                metadata={'error_code': e.code.value, 'error_data': e.data},
+                metadata={'error_code': e.code.value, 'error_data': e.data, **_failure(task, e)},
                 duration_seconds=asyncio.get_event_loop().time() - start_time
             )
 
@@ -223,9 +236,11 @@ class OllamaHandler(BaseHandler):
                 task=task,
                 status=TaskStatus.FAILED,
                 error=str(e),
-                metadata={'error_type': type(e).__name__},
+                metadata={'error_type': type(e).__name__, **_failure(task, e)},
                 duration_seconds=asyncio.get_event_loop().time() - start_time
             )
+        finally:
+            decision_answer.PHASE.reset(phase)
 
     async def _generate(self, task: Task) -> Dict[str, Any]:
         """Generate text from prompt"""
@@ -299,6 +314,7 @@ class OllamaHandler(BaseHandler):
         # Make request
         async with aiohttp.ClientSession() as session:
             try:
+                decision_answer.PHASE.set("sending")
                 async with session.post(
                     f"{self.base_url}/api/generate",
                     json=request_data,
@@ -311,6 +327,7 @@ class OllamaHandler(BaseHandler):
                             code=ErrorCode.PROVIDER_ERROR,
                             data={'status': response.status, 'model': model}
                         )
+                    decision_answer.PHASE.set("replied")
 
                     if stream:
                         # Collect streamed responses

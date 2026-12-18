@@ -23,6 +23,7 @@ the offline check can confirm it independently of what the handler stored.
 
 import hashlib
 import re
+from contextvars import ContextVar
 from typing import Any, Dict, List, Tuple
 
 EVIDENCE = "visible-v1"
@@ -112,3 +113,45 @@ def display(text: str, keep_thoughts: bool = False) -> Tuple[str, List[str]]:
     if content != without:
         transformations.append(STRIPPED)
     return content, transformations
+
+
+# --------------------------------------------------------------------------- why a call failed
+
+# How far a decision's model call got, set by the handler as it goes: "before" (nothing sent),
+# "sending" (the request is on its way), "replied" (the provider answered with success)
+PHASE: ContextVar[str] = ContextVar("decision_call_phase", default="before")
+
+FAILURE_KINDS = ("worker_refused", "connection_failed", "delivery_uncertain", "http_error", "reply_unusable")
+
+
+def failure(exc: BaseException, phase: str) -> Dict[str, Any]:
+    """What a decision's model call that failed with `exc` at `phase` amounts to - from the
+    exception's type and the call's phase, never from its message:
+
+    worker_refused      the worker refused before sending anything (an unknown endpoint alias, a
+                        missing configuration, an invalid parameter, an open circuit breaker, no
+                        free slot in time) - no request
+    connection_failed   the connection could not be made - the request was not delivered
+    delivery_uncertain  sent, but no complete reply (a timeout, a dropped connection) - the provider
+                        may or may not have received or processed it
+    http_error          the provider answered with an error status (`status`)
+    reply_unusable      the provider answered with success, but the reply could not be used
+    """
+    import aiohttp
+    from .errors import GleitzeitError
+    code = exc.code.name if isinstance(exc, GleitzeitError) else None
+    data = exc.data if isinstance(exc, GleitzeitError) and isinstance(exc.data, dict) else {}
+    cause = (exc.__cause__ or exc.__context__) if isinstance(exc, GleitzeitError) else exc
+    status = data.get("status") if isinstance(data.get("status"), int) else None
+    if phase == "before":
+        kind = "worker_refused"
+    elif status is not None and status != 200:
+        kind = "http_error"
+    elif isinstance(cause, aiohttp.ClientConnectorError):
+        kind = "connection_failed"
+    elif phase == "replied" or isinstance(cause, (aiohttp.ContentTypeError, ValueError)):
+        kind = "reply_unusable"
+    else:
+        kind = "delivery_uncertain"
+    return {"kind": kind, "code": code, "status": status if kind == "http_error" else None,
+            "exception": type(cause if cause is not None else exc).__name__}

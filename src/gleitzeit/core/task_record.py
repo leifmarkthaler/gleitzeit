@@ -139,7 +139,7 @@ async def note_attempt(redis, workflow_id: str, task_id: str, execution_id: Opti
 @_best_effort
 async def finish_attempt(redis, workflow_id: str, task_id: str, status: str,
                          error: Optional[str] = None, answer: Optional[str] = None,
-                         execution_id: Optional[str] = None) -> None:
+                         execution_id: Optional[str] = None, failure: Optional[Dict[str, Any]] = None) -> None:
     """Record how an attempt ended (completed, failed, scheduled, waiting,
     invalid_json, lost) - the attempt this message runs, or `execution_id`.
     `answer`: the raw answer, when it is why the attempt did not count (no
@@ -150,6 +150,10 @@ async def finish_attempt(redis, workflow_id: str, task_id: str, status: str,
         fields["error"] = error[:4000]
     if answer is not None:
         fields["answer"] = answer
+    if failure is not None:
+        # what happened, as the handler of a decision's model call recorded it
+        # (core/decision_answer.failure) - read by the offline check, never from the error text
+        fields["failure"] = failure
     await _update(redis, workflow_id, task_id, execution_id, fields, "running,interrupted")
 
 

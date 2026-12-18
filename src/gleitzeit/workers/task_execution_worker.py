@@ -763,7 +763,8 @@ class TaskExecutionWorker(BaseWorker):
                 task_id, workflow_id,
                 result.error or "Task execution failed",
                 error_type=error_type,
-                task_payload=task_payload
+                task_payload=task_payload,
+                failure=result.metadata.get('failure') if result.metadata else None
             )
             return True  # We handled the failure, don't retry the message
 
@@ -1125,15 +1126,18 @@ class TaskExecutionWorker(BaseWorker):
         workflow_id: str,
         error: str,
         error_type: str = None,
-        task_payload: Optional[str] = None
+        task_payload: Optional[str] = None,
+        failure: Optional[Dict[str, Any]] = None
     ):
-        """Handle task execution failure - emit to retry worker for centralized handling"""
+        """Handle task execution failure - emit to retry worker for centralized handling.
+        `failure`: the structured evidence a decision's model call gives (kept on the attempt)."""
         if await self._was_cancelled(task_id, workflow_id):
             # a cancelled task stays cancelled (no failure, no retry)
             await finish_attempt(self.redis, workflow_id, task_id, "cancelled")
             return
         logger.error(f"Task {task_id} failed: {error}")
-        await finish_attempt(self.redis, workflow_id, task_id, "failed", error)
+        await finish_attempt(self.redis, workflow_id, task_id, "failed", error,
+                             failure=failure if isinstance(failure, dict) else None)
 
         # Use provided error_type or extract from error string if possible
         if not error_type:

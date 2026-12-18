@@ -52,6 +52,28 @@ Ollama's `think` setting is passed as given: `think: false` reproduces a
 caller that already sends it on the plain Ollama path. Leaving it unset sends
 nothing, and the model's default applies.
 
+## Before a request: `decisions.preflight`
+
+```python
+from gleitzeit import decisions
+
+decisions.parse_selector("openai:lab/some-model")
+# {"provider": "openai", "endpoint": "lab", "model": "some-model",
+#  "identity": "openai:lab/some-model"}
+decisions.preflight("ollama:qwen3:4b", schema, {"temperature": 0, "think": False})
+# the request a decision with these inputs would send
+```
+
+Both are thin: they run the same checks as the decision's request step and
+`preflight` returns exactly what that step records - the settings as sent
+(an unset one omitted, and listed), `think`, the schema as given and as sent
+with each translation, and the provider's constraint. Nothing is submitted
+and nothing is resolved: no network, no model list. `preflight` takes the
+selector string. An endpoint alias is checked only for its form; the worker
+that runs the call resolves it from its configuration and refuses an unknown
+one before any request. Anything that cannot be sent faithfully raises
+`decisions.RequestRefused` (a `ValueError`).
+
 ## The tasks
 
 | Task | Type / method | What it does |
@@ -280,6 +302,30 @@ cannot establish what a provider billed, that a request reached the provider
 exactly once (the attempt counts are what Gleitzeit observed, not what a
 provider received), or that a wholly replaced, self-consistent set of records
 is authentic - that is what seals and the archive are for.
+
+### Why a decision was not made
+
+A decision that was not made (`missing`) says why in `failure`, from the
+run's records - the attempt records a decision's model call keeps, live or
+archived, never the error text:
+
+| `failure.kind` | What happened |
+|---|---|
+| `request_refused` | The request step refused before any model task: no provider request. (A refusal found when the workflow is defined raises there and makes no run.) |
+| `worker_refused` | The worker refused before sending: an unknown endpoint alias, a missing configuration, an invalid parameter, an open circuit breaker, no free slot in time. No request. |
+| `connection_failed` | The connection could not be made: the request was not delivered. |
+| `delivery_uncertain` | Sent, but no complete reply (a timeout, a dropped connection): the provider may or may not have received or processed it. |
+| `http_error` | The provider answered with an error status (`status`). |
+| `reply_unusable` | The provider answered with success, but the reply could not be used. |
+| `unclassified` | The call failed without such evidence (for example an attempt ended by its worker). |
+| `step_failed` | The reading, the check or the decision task failed. |
+
+`failure` also names the step, its attempts and each attempt's kind
+(`kinds`). Retries are unchanged and as for any task, decided by the error
+code and status: an unknown alias, an invalid parameter or a 4xx (except 408
+and 429) is not retried; an open circuit breaker, a 5xx, a timeout or a
+connection failure is, within the task's `retry`. A completed rejection (completion, syntax, schema) is a decision,
+not a failure. An ordinary model task's attempts carry no such evidence.
 
 ## For a consumer
 

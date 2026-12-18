@@ -46,6 +46,11 @@ whether the model call ran in this run (`fresh`, with its attempts), was reused 
 answer is the source run's) or did not complete (`missing`). Everything recorded in this run is
 still recomputed; a reused step's attempts are the source run's and are not looked for here.
 
+A decision that was not made says why (`failure`, see _failure_of): the first step that did not
+complete and, for the model call, what each failed attempt recorded - a refusal by the worker
+before sending, a connection that could not be made, delivery uncertain, an HTTP failure, an
+unusable reply - from the attempt records, live or archived.
+
 Verdicts per decision:
   verified      every recomputation matches; the model call, if any, ran in this run
   inconsistent  a contradiction (each named in `problems`)
@@ -132,7 +137,7 @@ async def check(manifest: Dict[str, Any]) -> Dict[str, Any]:
             result = await _check_one(reader, wf, node, nodes, entries)
         except Exception as e:                                  # malformed evidence: diagnose, go on
             result = {"decision_id": f"{wf}/{node['id']}", "task": node["id"], "steps": {}, "status": None,
-                      "contract": None,
+                      "contract": None, "failure": None,
                       "verdict": "incomplete", "problems": [f"the decision's records are malformed: "
                                                             f"{type(e).__name__}: {e}"]}
         out["decisions"].append(result)
@@ -213,7 +218,7 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     steps = {name: _step(node, nodes, methods) for name, methods in STEP_METHODS.items()}
     out: Dict[str, Any] = {"decision_id": f"{wf}/{did}", "task": did, "steps": steps,
                            "verdict": "verified", "status": None, "contract": None, "problems": [], "attempts": {},
-                           "model_execution": None, "reused_steps": {}}
+                           "model_execution": None, "reused_steps": {}, "failure": None}
     problems: List[str] = out["problems"]
 
     def finish(verdict: str) -> Dict[str, Any]:
@@ -246,6 +251,7 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
                   for k in ("request", "model", "read", "check") if states[k].get("status") != "completed"]
         problems.append("no decision was made" + (f": {'; '.join(failed)}" if failed else
                                                   f" (decision task {states['decision'].get('status') or 'not recorded'})"))
+        out["failure"] = _failure_of(all_steps, states, entries)
         return finish("missing")
     for k in ("request", "model", "read", "check"):
         if states[k].get("status") != "completed":
@@ -381,6 +387,37 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
                         "call in this run; its execution evidence is that run's: verify it there")
         return finish("reused")
     return finish("verified")
+
+
+def _failure_of(all_steps: Dict[str, str], states: Dict[str, Dict[str, Any]],
+                entries: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Why a decision was not made: its first step that did not complete, and - for the model call -
+    what its attempts recorded (core/decision_answer.failure), never read from an error text.
+
+    request_refused   the request step refused before any model task: no provider request
+    worker_refused, connection_failed, delivery_uncertain, http_error, reply_unusable
+                      the model call's last attempt (`kinds`: every attempt's, in order)
+    unclassified      the model call failed without structured evidence (an attempt ended by
+                      its worker, or recorded before such evidence existed)
+    step_failed       the reading, the check or the decision task itself failed
+    not_run           the step has no attempt"""
+    for step in ("request", "model", "read", "check", "decision"):
+        if states[step].get("status") == "completed":
+            continue
+        entry = entries.get(all_steps[step]) or {}
+        attempts = [a for a in (entry.get("attempts") or []) if isinstance(a, dict)]
+        found: Dict[str, Any] = {"step": step, "task_status": states[step].get("status"), "attempts": len(attempts)}
+        if not attempts:
+            return {**found, "kind": "not_run"}
+        if step == "request":
+            return {**found, "kind": "request_refused"}
+        if step != "model":
+            return {**found, "kind": "step_failed"}
+        recorded = [a.get("failure") if isinstance(a.get("failure"), dict) else {} for a in attempts]
+        kinds = [r.get("kind") if r.get("kind") in decision_answer.FAILURE_KINDS else "unclassified" for r in recorded]
+        last = recorded[-1]
+        return {**found, "kind": kinds[-1], "kinds": kinds, "code": last.get("code"), "status": last.get("status")}
+    return {"step": None, "kind": "not_run", "task_status": None, "attempts": 0}
 
 
 def _contract_problems(contract, model_input: Dict[str, Any], read_input: Dict[str, Any],
