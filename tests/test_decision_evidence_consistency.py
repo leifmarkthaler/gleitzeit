@@ -20,7 +20,10 @@ is not verified, for a named reason, and its intact neighbours are:
 
 import asyncio
 import copy
+import fcntl
 import json
+import os
+from pathlib import Path
 
 import pytest
 import redis.asyncio as aioredis
@@ -55,10 +58,25 @@ def _named(manifest, key):
     return next(e for e in manifest["tasks"] if e.get("key") == key)
 
 
-# Each run below is made once per test process and its manifests reused: several model-call
-# failures in a row through the stack's shared workers would open their circuit breaker for the
-# tests running beside them.
+# Each run below is made once per test session - shared by the parallel test processes through a
+# locked file - and its manifests reused: several model-call failures in a row through the stack's
+# shared workers would open their circuit breaker for the tests running beside them (one run per
+# process was still too many at eight workers).
 _RUNS = {}
+_STORE = f"/tmp/gleitzeit-evidence-runs-{os.environ.get('TEST_STACK_ID') or os.getppid()}.json"
+
+
+def _shared(key, make):
+    """The manifests of run `key`, made by `make` once per session."""
+    if key not in _RUNS:
+        with open(_STORE + ".lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = json.loads(Path(_STORE).read_text()) if os.path.exists(_STORE) else {}
+            if key not in data:
+                data[key] = make()
+                Path(_STORE).write_text(json.dumps(data))
+        _RUNS[key] = data[key]
+    return _RUNS[key]
 
 
 def _live_and_archived(run_id):
@@ -89,8 +107,10 @@ def four_decisions():
 def decided(ollama):
     """hosted: accepted after a 503 and a retry; local: accepted after a 503 and a retry; rejected:
     a syntax rejection; refused: a real refusal of a legal object (a completed rejection)."""
-    if "decided" in _RUNS:
-        return _RUNS["decided"]
+    return _shared("decided", lambda: _make_decided(ollama))
+
+
+def _make_decided(ollama):
     ollama.status = {1: 503, 3: 503}
     ollama.routes = {"hosted": (0, chat_reply(OBJECT)), "local": (0, generate_reply(OBJECT)),
                      "rejected": (0, generate_reply("Here: " + OBJECT)),
@@ -106,7 +126,6 @@ def decided(ollama):
             first, second = _named(m, f"{name}_model")["attempts"]
             assert first["status"] == "failed" and first["failure"]["kind"] == "http_error"
             assert first["failure"]["status"] == 503 and second["status"] == "completed" and "failure" not in second
-    _RUNS["decided"] = manifests
     return manifests
 
 
@@ -173,9 +192,11 @@ def test_a_failed_attempt_without_a_failure_record_is_unclassified_not_a_contrad
 
 # --------------------------------------------------------------------------- missing decisions
 
-def _missing(ollama, selector, *, status=None):
-    if selector in _RUNS:
-        return _RUNS[selector]
+def _missing(ollama, selector, kind, *, status=None):
+    return _shared(selector, lambda: _make_missing(ollama, selector, kind, status))
+
+
+def _make_missing(ollama, selector, kind, status):
     if status:
         ollama.status = {1: status}
 
@@ -184,18 +205,20 @@ def _missing(ollama, selector, *, status=None):
         gz.model_decision(selector, "decide", FLAG, name="d", retry={"max_attempts": 1})
     run = one.run(api_url=API_URL, timeout=90)
     assert not run.ok
-    _RUNS[selector] = _live_and_archived(run.workflow_id)
-    return _RUNS[selector]
+    manifests = _live_and_archived(run.workflow_id)
+    (attempt,) = _named(manifests["live"], "d_model")["attempts"]
+    assert attempt["failure"]["kind"] == kind, attempt            # the evidence these tests change
+    return manifests
 
 
 @pytest.fixture
 def refused_by_worker(ollama):
-    return _missing(ollama, "openai:no-such-endpoint/m")
+    return _missing(ollama, "openai:no-such-endpoint/m", "worker_refused")
 
 
 @pytest.fixture
 def http_failure(ollama):
-    return _missing(ollama, "ollama:qwen-synthetic:1b", status=400)
+    return _missing(ollama, "ollama:qwen-synthetic:1b", "http_error", status=400)
 
 
 @pytest.mark.parametrize("source", ["live", "archived"])
