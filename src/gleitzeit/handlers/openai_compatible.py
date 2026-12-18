@@ -61,7 +61,8 @@ class OpenAICompatibleHandler(BaseHandler):
                 'openai/chat': {
                     'description': 'A chat completion: a prompt or messages, optionally with tools',
                     'required': ['model'],
-                    'optional': ['prompt', 'messages', 'system', 'endpoint', 'keep_thoughts', 'images'] + list(_PASSED_ON),
+                    'optional': ['prompt', 'messages', 'system', 'endpoint', 'keep_thoughts', 'images', 'options']
+                    + list(_PASSED_ON),
                 },
                 'openai/models': {
                     'description': 'The models an endpoint offers',
@@ -210,6 +211,12 @@ class OpenAICompatibleHandler(BaseHandler):
             last['content'] = parts + [{'type': 'image_url', 'image_url': {'url': f"data:{i['mime']};base64,{i['base64']}"}}
                                        for i in images]
         body = {'model': params['model'], 'messages': messages}
+        # settings as one mapping (`options`, e.g. a decision's per-item settings) or one by one;
+        # only the keys passed on, only those set
+        options = params.get('options') or {}
+        if not isinstance(options, dict):
+            raise GleitzeitError("options must be a mapping", code=ErrorCode.TASK_PARAMETER_ERROR)
+        body.update({key: options[key] for key in _PASSED_ON if options.get(key) is not None})
         body.update({key: params[key] for key in _PASSED_ON if params.get(key) is not None})
         reply = await self._request('POST', name, endpoint, '/chat/completions', task, body)
 

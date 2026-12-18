@@ -260,8 +260,8 @@ class OllamaHandler(BaseHandler):
         # which is much faster; unset leaves the model's default
         if 'think' in task.params:
             request_data['think'] = task.params['think']
-        # "json" (or a JSON schema): the model's answer is valid JSON
-        if 'format' in task.params:
+        # "json" (or a JSON schema): the model's answer is valid JSON; none when it is unset or None
+        if task.params.get('format') is not None:
             request_data['format'] = task.params['format']
 
         # Execute request through circuit breaker

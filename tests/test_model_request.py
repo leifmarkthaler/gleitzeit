@@ -151,3 +151,8 @@ async def test_ollama_options_and_format_are_what_is_sent_and_no_format_when_omi
     assert sent[0]["options"] == {"temperature": 0, "seed": 3, "num_predict": 32}
     assert sent[0]["format"]["properties"]["choice"]["type"] == "string"
     assert "format" not in sent[1]
+
+
+def test_every_hosted_option_accepted_is_one_the_handler_sends():
+    from gleitzeit.handlers.openai_compatible import _PASSED_ON
+    assert set(mr.OPTIONS["openai"]) <= set(_PASSED_ON)
