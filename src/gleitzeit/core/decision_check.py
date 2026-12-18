@@ -20,14 +20,26 @@ them, with no model call, comparing by JSON type (true is never 1, false never 0
   ended without a result (failed, interrupted, lost, discarded). The model task's completed
   attempt carries the input fingerprint of its reconstructed input.
 
+- the execution facts recorded twice: the model task's result against its completion record and
+  the request - Ollama's recorded effective options and model; the hosted endpoint, finish reason,
+  delivered message content and reported model (the requested and the reported model are kept
+  apart; a fact the provider did not send stays unknown; documented transformations are part of
+  the record) - and each step's own run id.
+
+A replay can reuse some of a decision's steps from its source run. Each step is classified from
+its own record: `reused_steps` names the reused ones with their source; `model_execution` says
+whether the model call ran in this run (`fresh`, with its attempts), was reused (`reused`: the
+answer is the source run's) or did not complete (`missing`). Everything recorded in this run is
+still recomputed; a reused step's attempts are the source run's and are not looked for here.
+
 Verdicts per decision:
-  verified      every recomputation matches
+  verified      every recomputation matches; the model call, if any, ran in this run
   inconsistent  a contradiction (each named in `problems`)
   incomplete    a record the check needs is missing or malformed (never verified)
   missing       the decision was never made - its model call or another step failed (named)
-  reused        the decision was reused from another run (replay): not a fresh model call here;
-                its evidence is the source run's - check that run (cross-run verification is
-                not done here)
+  reused        consistent, but the model answer was reused from another run (replay): not a
+                fresh model call here - its evidence is the source run's; check that run
+                (cross-run verification is not done here)
 
 The run is verified only when it has evidence (a graph and its task records), every graph task is
 recorded, no task is recorded twice, and every decision is verified. A run whose map had no items
@@ -116,13 +128,22 @@ async def check(manifest: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _execution_owners(entries: Dict[str, Dict[str, Any]]) -> Dict[str, set]:
+    """Which tasks record each execution id - well-formed ids only; a malformed attempt or id is
+    diagnosed with its own decision (_attempt_problems), never here."""
     owners: Dict[str, set] = {}
     for tid, entry in entries.items():
-        for attempt in (entry or {}).get("attempts") or []:
-            ex = (attempt or {}).get("execution_id") if isinstance(attempt, dict) else None
-            if ex:
+        attempts = (entry or {}).get("attempts") if isinstance(entry, dict) else None
+        for attempt in attempts if isinstance(attempts, list) else []:
+            ex = attempt.get("execution_id") if isinstance(attempt, dict) else None
+            if isinstance(ex, str) and ex:
                 owners.setdefault(ex, set()).add(tid)
     return owners
+
+
+def _source(reused_from: Any) -> Dict[str, Any]:
+    """`reused_from` is "<run>/<task>"."""
+    run, _, task = str(reused_from).partition("/")
+    return {"run": run, "task": task or None}
 
 
 def _step(node: Dict[str, Any], nodes: Dict[str, Dict[str, Any]], methods) -> Optional[str]:
@@ -142,15 +163,16 @@ def _attempt_problems(name: str, entry: Dict[str, Any], fingerprint_of: Optional
     if not all(isinstance(a, dict) for a in attempts):
         return [f"{name}: an attempt record is malformed"]
     numbers = [a.get("attempt") for a in attempts]
-    if numbers != list(range(1, len(attempts) + 1)):
+    if not same(numbers, list(range(1, len(attempts) + 1))):          # true is not 1
         found.append(f"{name}: attempts are numbered {numbers}, not 1..{len(attempts)}")
     counter = state.get("attempts")
     if counter is None or str(counter) != str(len(attempts)):
         found.append(f"{name}: the task counted {counter} attempts, {len(attempts)} are recorded")
     ids = [a.get("execution_id") for a in attempts]
-    if any(not i for i in ids):
-        found.append(f"{name}: an attempt has no execution id")
-    if len(set(i for i in ids if i)) != len([i for i in ids if i]):
+    if any(not isinstance(i, str) or not i for i in ids):
+        found.append(f"{name}: an attempt has no well-formed execution id: {[i for i in ids if not isinstance(i, str) or not i]}")
+    good = [i for i in ids if isinstance(i, str) and i]
+    if len(set(good)) != len(good):
         found.append(f"{name}: one execution is recorded as several attempts")
     completed = [a for a in attempts if a.get("status") == "completed"]
     if len(completed) != 1:
@@ -160,7 +182,7 @@ def _attempt_problems(name: str, entry: Dict[str, Any], fingerprint_of: Optional
     others = [a.get("status") for a in attempts[:-1]]
     if any(s not in ENDED_WITHOUT_RESULT for s in others):
         found.append(f"{name}: an earlier attempt ended {others} - not without a result")
-    if completed and state.get("execution_id") != completed[-1].get("execution_id"):
+    if completed and not same(state.get("execution_id"), completed[-1].get("execution_id")):
         found.append(f"{name}: the completed attempt is not the task's recorded execution")
     if fingerprint_of is not None and completed:
         recorded = completed[-1].get("input_fingerprint")
@@ -175,7 +197,8 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     did = node["id"]
     steps = {name: _step(node, nodes, methods) for name, methods in STEP_METHODS.items()}
     out: Dict[str, Any] = {"decision_id": f"{wf}/{did}", "task": did, "steps": steps,
-                           "verdict": "verified", "status": None, "problems": [], "attempts": {}}
+                           "verdict": "verified", "status": None, "problems": [], "attempts": {},
+                           "model_execution": None, "reused_steps": {}}
     problems: List[str] = out["problems"]
 
     def finish(verdict: str) -> Dict[str, Any]:
@@ -189,12 +212,19 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     all_steps = dict(steps, decision=did)
     states = {k: ((entries.get(t) or {}).get("state") or {}) for k, t in all_steps.items()}
 
-    reused = {k: s.get("reused_from") for k, s in states.items() if s.get("reused_from")}
-    if reused:
-        out["status"] = (_result(entries.get(did)) or {}).get("status") if isinstance(_result(entries.get(did)), dict) else None
-        problems.append("reused from run(s) " + ", ".join(sorted(set(map(str, reused.values()))))
-                        + " - not a fresh model call in this run; verify the source run's evidence")
-        return finish("reused")
+    # each step from its own record: reused from a source run, or run here
+    reused = {k: _source(s["reused_from"]) for k, s in states.items() if s.get("reused_from")}
+    out["reused_steps"] = reused
+    if "model" in reused:
+        out["model_execution"] = "reused"
+    elif states["model"].get("status") == "completed":
+        out["model_execution"] = "fresh"
+    else:
+        out["model_execution"] = "missing"
+    for k, tid in all_steps.items():
+        own = states[k].get("workflow_id")
+        if own is not None and own != wf:
+            problems.append(f"{k}: the task's record belongs to run {own}, not {wf}")
 
     if states["decision"].get("status") != "completed":
         failed = [f"{k} {all_steps[k]} {states[k].get('status') or 'not recorded'}"
@@ -269,8 +299,14 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     if not same(check_again, validation):
         problems.append("the stored validation differs from a validation against the original schema")
 
+    # the execution facts the model task's result records twice
+    problems.extend(_handler_problems(target, again, model_result))
+
     # the decision record, assembled again and compared field by field
-    expected = decision_record.assemble(wf, did, again, model_result, read_again, check_again,
+    # a reused decision task keeps its source's identity: "<source run>/<source task>"
+    origin = reused.get("decision")
+    run_of, task_of = (origin["run"], origin["task"]) if origin else (wf, did)
+    expected = decision_record.assemble(run_of, task_of, again, model_result, read_again, check_again,
                                         model_input.get("prompt"), primary)
     for key in sorted(set(expected) | set(recorded)):
         if not same(expected.get(key), recorded.get(key)):
@@ -284,10 +320,52 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     for k, tid in all_steps.items():
         entry = entries.get(tid) or {}
         atts = entry.get("attempts") if isinstance(entry.get("attempts"), list) else []
-        out["attempts"][k] = {"observed": len(atts),
-                              "completed": sum(1 for a in atts if isinstance(a, dict) and a.get("status") == "completed")}
-        problems.extend(_attempt_problems(k, entry, model_fp if k == "model" else None))
-    return finish("inconsistent" if problems else "verified")
+        counts: Dict[str, Any] = {"observed": len(atts),
+                                  "completed": sum(1 for a in atts if isinstance(a, dict) and a.get("status") == "completed")}
+        if k in reused:
+            # its execution is the source run's: none of its own is expected here
+            counts["reused_from"] = reused[k]["run"]
+            if atts:
+                problems.append(f"{k}: reused from run {reused[k]['run']} but records attempts in this run")
+        else:
+            problems.extend(_attempt_problems(k, entry, model_fp if k == "model" else None))
+        out["attempts"][k] = counts
+    if problems:
+        return finish("inconsistent")
+    if out["model_execution"] == "reused":
+        problems.append(f"the model answer was reused from run {reused['model']['run']} - not a fresh model "
+                        "call in this run; its execution evidence is that run's: verify it there")
+        return finish("reused")
+    return finish("verified")
+
+
+def _handler_problems(target: Dict[str, Any], request: Dict[str, Any], result: Dict[str, Any]) -> List[str]:
+    """The model task's result against its own completion record and the request: each fact the
+    result records twice must agree. Requested and reported model stay apart; a fact the provider
+    did not send stays unknown (None) and is not compared."""
+    found: List[str] = []
+    completion = result.get("completion")
+    if not isinstance(completion, dict):
+        return ["model: the result has no completion record"]
+    if completion.get("requested_model") != target["model"]:
+        found.append("model: the completion's requested model is not the decision's model")
+    reported = completion.get("reported_model")
+    if target["provider"] == "ollama":
+        if result.get("model") != target["model"]:
+            found.append("model: the result names another model than the request")
+        if "options" in result and not same(result.get("options"), request["options"]):
+            found.append("model: the effective options the result records differ from the request")
+        return found
+    if not same(result.get("endpoint"), target["endpoint"]) or not same(completion.get("endpoint"), target["endpoint"]):
+        found.append("model: the recorded endpoint is not the decision's endpoint")
+    if not same(result.get("finish_reason"), completion.get("finish_reason")):
+        found.append("model: the result's finish reason differs from its completion record")
+    message = result.get("message")
+    if not isinstance(message, dict) or not same(message.get("content"), result.get("response")):
+        found.append("model: the delivered message content differs from the recorded response")
+    if not same(result.get("model"), reported if reported is not None else target["model"]):
+        found.append("model: the result's model is neither the reported nor, unreported, the requested model")
+    return found
 
 
 async def check_run(redis, workflow_id: str) -> Dict[str, Any]:

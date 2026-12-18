@@ -3,8 +3,8 @@ gz.model_decision run by Gleitzeit itself.
 
 Against `gleitzeit serve` in the isolated test stack, whose workers call Ollama at
 localhost:11434: a synthetic Ollama listens there (tests/model_fakes.py) - no real model. The
-hosted path has no endpoint configured in the stack's gleitzeit.yaml and is covered at handler and
-graph level (test_model_request.py, test_model_decision_graph.py).
+hosted path is covered at handler and graph level (test_model_request.py,
+test_model_decision_graph.py) and through serve (test_decision_replay_evidence.py).
 
 - a standalone workflow: one decision, accepted, with its evidence;
 - a map over items with per-item schemas and settings: each request carries its own, an empty map

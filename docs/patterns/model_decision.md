@@ -164,25 +164,48 @@ call, and compares by JSON type (`true` is never `1`, `false` never `0`):
   completed attempt - the last, and the task's recorded execution - and
   earlier ones ended without a result (failed, interrupted, lost). The model
   task's completed attempt carries the fingerprint of its own input; two
-  requests with identical inputs are told apart by their executions.
+  requests with identical inputs are told apart by their executions;
+- the execution facts the model task's result records twice, against its
+  completion record and the request: Ollama's recorded effective options and
+  model; the hosted endpoint, finish reason, delivered message content and
+  model (the reported model if the provider sent one, else the requested
+  one). A fact the provider did not send stays unknown and is not compared;
+  documented text transformations are part of the record. Every step's
+  record must belong to this run.
 
 Verdicts: `verified`, `inconsistent` (each problem named), `incomplete` (a
 needed record is missing or malformed; never verified), `missing` (the
 decision was never made; the failed step is named) or `reused` (below). The
 decision's own status is reported apart, so a legitimate rejection verifies
 like an acceptance. Each decision reports every step's attempts
-(`observed`, `completed`). A malformed decision gets its own diagnostic; the
-others are still checked.
+(`observed`, `completed`). A malformed decision - a malformed attempt or
+execution id included - gets its own diagnostic; the others are still checked.
 
 The run verifies only when it has evidence - its graph and task records, each
 graph task recorded once - and every decision verifies. A map over no items
 has no decisions and verifies; a run id without records does not.
 
-**Reuse.** A replay that reuses a decision's tasks from an earlier run makes
-no model call. Such a decision is reported as `reused`, with its source run,
-and never verified as a fresh call: its evidence is the source run's. Check
-the source run (keep its records or archive) - the check does not follow
-reuse across runs.
+**Reuse.** A replay can reuse some or all of a decision's tasks from its
+source run. The check classifies each step from its own record and reports:
+
+- `reused_steps` - the reused steps, each with its source run and task;
+- `model_execution` - `fresh` (the model call ran in this run; its attempts
+  are counted and checked), `reused` (the answer is the source run's) or
+  `missing` (it did not complete).
+
+| Replayed from | Model calls | `model_execution` | Verdict |
+|---|---:|---|---|
+| the decision's request task | 1 | `fresh` | `verified` |
+| its model task (the request reused) | 1 | `fresh` | `verified`, `request` named as reused |
+| its read task (request and answer reused) | 0 | `reused` | `reused` |
+| a downstream task (the whole decision reused) | 0 | `reused` | `reused` |
+
+A reused step's attempts belong to the source run and are not looked for in
+this one; everything recorded in this run is still recomputed, and a
+contradiction makes the decision `inconsistent` whatever was reused. A reused
+model answer is never verified as a fresh call: check the source run (keep its
+records or archive). The check does not follow reuse across runs. A fully
+reused decision keeps its source's `decision_id`.
 
 The check establishes the internal consistency of the stored records. It
 cannot establish what a provider billed, that a request reached the provider
@@ -209,9 +232,9 @@ not recomputed.
 
 ## Limitations
 
-- The hosted path is exercised against synthetic services at handler and
-  graph level; the isolated test stack configures no OpenAI-compatible
-  endpoint for its workers.
+- The hosted path is exercised against synthetic services only: at handler
+  and graph level, and through `serve` in the isolated test stack, which adds
+  one loopback endpoint (`stack-hosted`) for its workers.
 - Ollama chat (`ollama/chat`) results keep their existing fields; the
   decision uses generate.
 - The slot-path corrections of the 0.5.9.1 maintenance line are not part of

@@ -122,7 +122,7 @@ def test_a_replay_reports_what_ran_in_this_run(ollama, parent, start):
     assert d["verdict"] == verdict, d
     assert d["model_execution"] == execution
     assert sorted(d["reused_steps"]) == sorted(reused)
-    assert all(src == parent for src in d["reused_steps"].values())
+    assert all(src["run"] == parent for src in d["reused_steps"].values())
     model_attempts = d["attempts"]["model"]
     if execution == "fresh":
         assert model_attempts == {"observed": 1, "completed": 1}
