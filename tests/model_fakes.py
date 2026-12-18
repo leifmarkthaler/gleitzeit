@@ -18,11 +18,19 @@ INFERENCE_PATHS = ("/v1/chat/completions", "/api/generate")
 METADATA_PATHS = ("/api/tags", "/api/show")
 
 
-def chat_reply(content: Optional[str], *, model: Optional[str] = "synthetic-model", finish_reason="stop",
+OMIT = object()          # a field the reply leaves out entirely (not null)
+
+
+def chat_reply(content: Any, *, model: Optional[str] = "synthetic-model", finish_reason="stop",
                reply_id: Optional[str] = "chatcmpl-synthetic-1", refusal: Optional[str] = None,
-               drop: tuple = ()) -> Dict[str, Any]:
-    """An OpenAI-compatible chat completion; `drop`: top-level fields to leave out."""
-    message: Dict[str, Any] = {"role": "assistant", "content": content}
+               drop: tuple = (), message_extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """An OpenAI-compatible chat completion; `drop`: top-level fields to leave out; `content` may be
+    OMIT (no content key), None, a text or anything else (content parts); `message_extra`: more
+    message fields (separate reasoning fields, for instance)."""
+    message: Dict[str, Any] = {"role": "assistant"}
+    if content is not OMIT:
+        message["content"] = content
+    message.update(message_extra or {})
     if refusal is not None:
         message["refusal"] = refusal
     reply = {"id": reply_id, "object": "chat.completion", "model": model,
@@ -33,10 +41,17 @@ def chat_reply(content: Optional[str], *, model: Optional[str] = "synthetic-mode
     return reply
 
 
-def generate_reply(response: str, *, model: Optional[str] = "qwen-synthetic:1b", done=True,
-                   done_reason: Optional[str] = "stop") -> Dict[str, Any]:
+def generate_reply(response: Any, *, model: Optional[str] = "qwen-synthetic:1b", done=True,
+                   done_reason: Optional[str] = "stop", extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """An Ollama generate reply; `response` may be OMIT (no response key), None, a text or anything
+    else; `extra`: more fields (Ollama's separate `thinking`, for instance); done=OMIT leaves it out."""
     reply = {"model": model, "created_at": "2026-12-18T00:00:00Z", "response": response, "done": done,
              "total_duration": 1000, "eval_count": 5}
+    reply.update(extra or {})
+    if response is OMIT:
+        reply.pop("response")
+    if done is OMIT:
+        reply.pop("done")
     if done_reason is not None:
         reply["done_reason"] = done_reason
     if model is None:
