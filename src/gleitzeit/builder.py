@@ -559,6 +559,83 @@ def validate_json(data, schema, *, on_invalid: Optional[str] = None, name: Optio
                      options=_options(join, optional, cancel_remaining))
 
 
+def model_decision(model: str, prompt, schema, *, options=None, reader: str = "strict-v1",
+                   constraints: str = "require", system=None, name: Optional[str] = None,
+                   timeout=None, retry=None, depends_on=None, join=None, optional=None) -> Ref:
+    """One structured decision from a local or hosted model, as ordinary tasks of this workflow.
+
+    `model`: "ollama:<model>" or "openai:<endpoint>/<model>" (an endpoint configured on the worker,
+    by its alias). `prompt`, `schema` (a JSON Schema object, a pydantic model class or a task's
+    result) and `options` (per-invocation settings, e.g. {"temperature": 0, "seed": 1,
+    "num_predict": 64} for Ollama, {"max_tokens": 128} hosted) may be references - in a map body
+    each item's own. `reader`: the primary whole-message reader, "strict-v1" (default) or
+    "compat-v0"; both are recorded. `constraints`: "require" (default) sends the schema as the
+    provider's structured-output constraint; "omit" is an explicit, recorded choice not to.
+
+    Tasks: the request (checked before inference), the model call (the existing Ollama generate or
+    OpenAI-compatible chat task), the whole-message reading, gz.validate_json against the original
+    schema (on_invalid="keep"), and the decision. Result (the decision task's whole result):
+    .status "accepted" (with .proposal) or "rejected" (with .rejection.stage "completion" |
+    "syntax" | "schema" and .rejection.reason) - never a proposal from a rejected answer - and the
+    evidence: .readings, .validation, .model, .completion, .request, .hashes, .decision_id.
+    An execution failure (the model call fails) fails that task as any task fails: the tasks after
+    it do not run, and gleitzeit.decisions.check reports the decision missing. No repair, no
+    fallback reader, no second model call.
+
+        decision = gz.model_decision("ollama:qwen3:4b", prompt, CHOICE, options={"temperature": 0})
+    """
+    from .core import model_request
+    graph = _graph("model_decision()")
+    try:
+        target = model_request.parse_selector(model)
+        if options is not None and not isinstance(options, Ref):
+            model_request.check_options(str(target["provider"]), _plain(options, "gz.model_decision options"))
+    except model_request.RequestError as e:
+        raise DefinitionError(f"gz.model_decision: {e}") from None
+    if reader not in ("strict-v1", "compat-v0"):
+        raise DefinitionError(f"gz.model_decision: reader must be 'strict-v1' or 'compat-v0', not {reader!r}")
+    if constraints not in model_request.CONSTRAINTS:
+        raise DefinitionError(f"gz.model_decision: constraints must be 'require' or 'omit', not {constraints!r}")
+    if isinstance(schema, type) and hasattr(schema, "model_json_schema"):
+        schema = schema.model_json_schema()
+    if isinstance(schema, dict):
+        try:
+            model_request.wire_schema(schema)
+        except model_request.RequestError as e:
+            raise DefinitionError(f"gz.model_decision: {e}") from None
+    elif not isinstance(schema, Ref):
+        raise DefinitionError("gz.model_decision: schema must be a JSON Schema (a dict), a pydantic model "
+                              f"class or a task's result, not {type(schema).__name__}")
+    base = name or "decision"
+    explicit = name is not None
+    request = _add_task(graph, graph.new_id(f"{base}_request" if explicit else None, f"{base}_request", explicit),
+                        "json", {"model": model, "schema": schema, "options": options if options is not None else {},
+                                 "constraints": constraints},
+                        method="json/model_request", depends_on=depends_on,
+                        options=_options(join, optional))
+    call: Dict[str, Any] = {"prompt": prompt, "model": target["model"], "options": request.options}
+    if system is not None:
+        call["system"] = system
+    if target["provider"] == "ollama":
+        call.update(format=request.format, stream=False)
+        answer = _add_task(graph, graph.new_id(f"{base}_model" if explicit else None, f"{base}_model", explicit),
+                           "ollama", call, method="ollama/generate", timeout=timeout, retry=retry)
+    else:
+        call.update(endpoint=target["endpoint"], response_format=request.response_format)
+        answer = _add_task(graph, graph.new_id(f"{base}_model" if explicit else None, f"{base}_model", explicit),
+                           "openai", call, method="openai/chat", timeout=timeout, retry=retry)
+    reading = _add_task(graph, graph.new_id(f"{base}_read" if explicit else None, f"{base}_read", explicit),
+                        "json", {"text": answer.response, "completion": answer.completion, "reader": reader},
+                        method="json/read")
+    checked = _add_task(graph, graph.new_id(f"{base}_check" if explicit else None, f"{base}_check", explicit),
+                        "json", {"data": reading.value, "schema": schema, "on_invalid": "keep"},
+                        method="json/validate")
+    return _add_task(graph, graph.new_id(name, base, explicit), "json",
+                     {"request": request, "answer": answer, "read": reading, "validation": checked,
+                      "prompt": prompt, "reader": reader},
+                     method="json/decision")
+
+
 def python(code: str, *, name: Optional[str] = None, timeout=None,
            retry=None, depends_on=None,
            env=None, join=None, optional=None, cancel_remaining=None, **inputs) -> Ref:

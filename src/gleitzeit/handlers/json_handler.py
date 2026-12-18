@@ -35,12 +35,14 @@ Result: {"json": ..., "repaired": true, "changes": ["trailing comma removed (lin
 (`repaired: false`, no changes, if the text was valid JSON already.)
 """
 
+import hashlib
+import json
 import logging
 from typing import Any, Dict
 
 from .base import BaseHandler
 from .registry import HandlerRegistry
-from ..core import json_answer
+from ..core import json_answer, model_request, decision_reader
 from ..core.models import Task, TaskResult, TaskStatus
 
 logger = logging.getLogger(__name__)
@@ -69,12 +71,35 @@ class JsonHandler(BaseHandler):
                     'required': ['data', 'schema'],
                     'optional': ['on_invalid'],
                 },
+                # the three steps of gz.model_decision around its model task (0.5.10)
+                'json/model_request': {
+                    'description': "A decision's request: selector, options and schema checked, the "
+                                   "provider's constraint prepared - before inference",
+                    'required': ['model', 'schema'],
+                    'optional': ['options', 'constraints'],
+                },
+                'json/read': {
+                    'description': "A decision's answer read whole: strict-v1 and compat-v0, one primary",
+                    'required': ['reader'],
+                    'optional': ['text', 'completion'],
+                },
+                'json/decision': {
+                    'description': 'A structured decision: accepted proposal or rejection, with its evidence',
+                    'required': ['request', 'answer', 'read', 'validation', 'reader'],
+                    'optional': ['prompt'],
+                },
             },
         }
 
     async def execute(self, task: Task) -> TaskResult:
         if task.method == 'json/validate':
             return self._validate(task)
+        if task.method == 'json/model_request':
+            return self._model_request(task)
+        if task.method == 'json/read':
+            return self._read(task)
+        if task.method == 'json/decision':
+            return self._decision(task)
         if task.method != 'json/repair':
             return self.create_result(task=task, status=TaskStatus.FAILED,
                                       error=f"[METHOD_NOT_SUPPORTED] Unknown method: {task.method}")
@@ -110,3 +135,76 @@ class JsonHandler(BaseHandler):
                                       metadata={'errors': errors})
         return self.create_result(task=task, status=TaskStatus.COMPLETED,
                                   result={'valid': not errors, 'json': data, 'errors': errors})
+
+    # ------------------------------------------------------------------ gz.model_decision (0.5.10)
+
+    def _model_request(self, task: Task) -> TaskResult:
+        """The request: refused here - before inference - if it cannot be sent faithfully."""
+        p = task.params
+        try:
+            request = model_request.prepare(p.get('model'), p.get('schema'), p.get('options'),
+                                            p.get('constraints') or 'require')
+        except model_request.RequestError as e:
+            return self.create_result(task=task, status=TaskStatus.FAILED,
+                                      error=f"{NOT_RETRIED} decision request refused: {e}")
+        return self.create_result(task=task, status=TaskStatus.COMPLETED, result=request)
+
+    def _read(self, task: Task) -> TaskResult:
+        p = task.params
+        try:
+            reading = decision_reader.read_both(p.get('text'), p.get('reader'), p.get('completion'))
+        except ValueError as e:
+            return self.create_result(task=task, status=TaskStatus.FAILED, error=f"{NOT_RETRIED} {e}")
+        return self.create_result(task=task, status=TaskStatus.COMPLETED, result=reading)
+
+    def _decision(self, task: Task) -> TaskResult:
+        """The decision: accepted (with the proposal) or rejected (with the stage and the reason) -
+        never a proposal made up from a rejected answer - and the evidence to check it offline."""
+        p = task.params
+        request, answer, reading, validation = (p.get(k) or {} for k in ('request', 'answer', 'read', 'validation'))
+        primary = p.get('reader')
+        text = answer.get('response')
+        completion = answer.get('completion')
+        reached = bool(reading.get('accepted'))
+        valid = bool(validation.get('valid')) if reached else None
+        if not reached:
+            primary_reading = (reading.get('readings') or {}).get(primary) or {}
+            status = 'rejected'
+            rejection = {'stage': 'completion' if primary_reading.get('syntax_ok') else 'syntax',
+                         'reason': reading.get('reason')}
+        elif not valid:
+            status = 'rejected'
+            rejection = {'stage': 'schema', 'reason': '; '.join(validation.get('errors') or []) or 'not valid'}
+        else:
+            status, rejection = 'accepted', None
+        result = {
+            'decision_id': f"{task.workflow_id}/{task.id}",
+            'status': status,
+            'proposal': reading.get('value') if status == 'accepted' else None,
+            'rejection': rejection,
+            'reader': primary,
+            'readings': reading.get('readings'),
+            'readers_agree': reading.get('agree'),
+            'validation': {'reached': reached, 'valid': valid,
+                           'errors': (validation.get('errors') or []) if reached else []},
+            'model': {**(request.get('target') or {}),
+                      'reported_model': (completion or {}).get('reported_model'),
+                      'response_id': (completion or {}).get('response_id')},
+            'completion': completion,
+            'request': {'options': request.get('options'), 'constraints': request.get('constraints'),
+                        'schema': request.get('schema'), 'wire_schema': request.get('wire_schema'),
+                        'translations': request.get('translations')},
+            'hashes': {'prompt_sha256': _sha256(p.get('prompt')), 'answer_sha256': _sha256(text),
+                       'schema_sha256': _sha256(request.get('schema')),
+                       'wire_schema_sha256': _sha256(request.get('wire_schema'))},
+            'answer_chars': len(text) if isinstance(text, str) else None,
+        }
+        return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result)
+
+
+def _sha256(value: Any):
+    """SHA-256 of the exact UTF-8 bytes of a text; of the canonical JSON of anything else; None for None."""
+    if value is None:
+        return None
+    data = value if isinstance(value, str) else model_request.canonical(value)
+    return hashlib.sha256(data.encode('utf-8')).hexdigest()

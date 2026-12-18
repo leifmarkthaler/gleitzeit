@@ -11,6 +11,7 @@ from .core.sharding import ShardingStrategy, default_sharding
 
 # Writing workflows in Python (see gleitzeit/builder.py)
 from .builder import (task, workflow, shell, http, ollama, embed, openai, repair_json, validate_json, python, custom, loop,
+                      model_decision,
                       item, item_index, iteration,
                       run_file, run_file_async, Run, DefinitionError, TaskFailed)
 from .builder import map_ as map  # gz.map(fn, items) - like Python's map; import gleitzeit as gz
@@ -22,6 +23,7 @@ from .builder import openalex, arxiv, crossref, academic  # scholarly sources, a
 
 __all__ = [
     "task", "workflow", "shell", "http", "ollama", "embed", "openai", "repair_json", "validate_json", "python", "custom", "map", "loop",
+    "model_decision",
     "first", "quorum", "all", "approval", "when", "agent", "tool_specs", "pubmed", "kev", "openalex", "arxiv", "crossref", "academic",
     "item", "item_index", "iteration",
     "run_file", "run_file_async", "Run", "DefinitionError", "TaskFailed",
