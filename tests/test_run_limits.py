@@ -12,7 +12,7 @@ applies. What can be stated and checked instead:
   server and workers started from it (gleitzeit serve: its workers inherit its environment) apply
   the defaults;
 - through `gleitzeit serve` in the isolated stack: the server's loader holds a loop to the default
-  limit (the limit accepted, one more refused, the message naming the limit).
+  limit (the limit accepted; one more refused - the run fails, its error naming the limit).
 """
 
 import json
@@ -85,9 +85,8 @@ def _loop(max_iterations):
 async def test_the_servers_loader_holds_a_loop_to_the_default_limit():
     async with GleitzeitClient(API_URL) as c:
         limit = limits.DEFAULTS["loop_iterations"]
-        with pytest.raises(Exception) as refused:
-            await c.submit_workflow(_loop(limit + 1))
-        assert str(limit) in str(refused.value)
-        accepted = await c.submit_workflow(_loop(limit))
-        assert accepted.workflow_id
-        await c.wait_for_workflow(accepted.workflow_id, timeout=60)
+        # the loader checks a definition after it is submitted: a refused one ends as a failed run
+        over = await c.wait_for_workflow((await c.submit_workflow(_loop(limit + 1))).workflow_id, timeout=60)
+        assert over.status == "failed" and f"from 1 to {limit}" in (over.error or ""), over
+        at = await c.wait_for_workflow((await c.submit_workflow(_loop(limit))).workflow_id, timeout=60)
+        assert at.status == "completed", at
