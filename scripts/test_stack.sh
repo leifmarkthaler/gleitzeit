@@ -130,7 +130,11 @@ PY
       { sha256sum \"\$GLEITZEIT_ROCRATE_CACHE.sqlite\"
         COLUMNS=250 rocrate-validator cache list --cache-path \"\$GLEITZEIT_ROCRATE_CACHE\"; } > /tmp/record/rocrate-cache.txt 2>&1
     fi
-    gleitzeit serve --api-host 127.0.0.1 --ui-host 127.0.0.1 > /tmp/record/serve.log 2>&1 &
+    # serve's config: the repository's, plus one OpenAI-compatible endpoint on the loopback
+    # (stack-hosted -> 127.0.0.1:11434/v1, where tests start a synthetic model) - so a hosted
+    # decision runs through serve's own workers; recorded with the run
+    python -I -c 'import yaml; c = yaml.safe_load(open(\"gleitzeit.yaml\")); o = c[\"handlers\"][\"openai\"][\"config\"]; o[\"endpoints\"] = dict(o.get(\"endpoints\") or {}, **{\"stack-hosted\": {\"base_url\": \"http://127.0.0.1:11434/v1\"}}); yaml.safe_dump(c, open(\"/tmp/record/serve-config.yaml\", \"w\"), sort_keys=False)' || exit 1
+    gleitzeit serve --config-file /tmp/record/serve-config.yaml --api-host 127.0.0.1 --ui-host 127.0.0.1 > /tmp/record/serve.log 2>&1 &
     for i in \$(seq 1 90); do curl -s -o /dev/null http://127.0.0.1:8000/health && break; sleep 1; done
     curl -s -o /dev/null http://127.0.0.1:8000/health || { tail -40 /tmp/record/serve.log; exit 1; }
     sleep 5
