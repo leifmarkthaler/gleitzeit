@@ -21,6 +21,7 @@ from ..core.models import Task, TaskResult, TaskStatus
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
 from ..core import json_answer
+from ..core import run_graph
 from ..core import handler_defaults
 from ..core import files as run_files
 from ..core.task_record import discard_attempt, finish_attempt, get_attempts, note_attempt, start_attempt
@@ -667,6 +668,24 @@ class TaskExecutionWorker(BaseWorker):
                 return entry["input_fingerprint"]
         return None
 
+    async def _earlier_decision_refusal(self, handler, task, task_id: str, workflow_id: str):
+        """A model call that is the model step of a decision of the earlier form (no contract) is not
+        made again (core/decision_contract.py): refused here, before the handler - so only what
+        actually runs is refused, never a reused answer. None: go on. A decision's model call of
+        the current contract is marked (answer_evidence) and never one."""
+        from ..core import decision_contract
+        if task.method not in decision_contract.MODEL_METHODS or not isinstance(task.params, dict) \
+                or 'answer_evidence' in task.params:
+            return None
+        graph = await run_graph.load(self.redis, workflow_id)
+        decision = decision_contract.earlier_form_decision_of(graph.tasks if graph else [], task_id)
+        if decision is None:
+            return None
+        return handler.create_result(task=task, status=TaskStatus.FAILED,
+                                     error=decision_contract.model_step_refusal(decision),
+                                     metadata={'error_code': 'TASK_PARAMETER_ERROR',
+                                               'failure': dict(decision_contract.REFUSED)})
+
     async def _execute_checked(self, handler, task, task_id: str, workflow_id: str, execution_id: str):
         """Run the handler - and, for a task with `extract: json`, find the JSON
         in its answer (core/json_answer.py). An answer without valid JSON is
@@ -674,6 +693,9 @@ class TaskExecutionWorker(BaseWorker):
         a recorded attempt with its raw answer; then the task fails
         (TASK_RESULT_INVALID - not retried again by the task's own `retry`).
         None if the task was cancelled."""
+        refused = await self._earlier_decision_refusal(handler, task, task_id, workflow_id)
+        if refused is not None:
+            return refused
         retries = json_answer.retries(task.params)
         if retries is None:
             return await self._execute_cancellable(handler, task, task_id, workflow_id, execution_id)

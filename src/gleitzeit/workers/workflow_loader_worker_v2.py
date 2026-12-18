@@ -226,6 +226,14 @@ class WorkflowLoaderWorkerV2(BaseWorker):
                                               validation_errors=[f"the definition could not be checked: {e}"])
             for warning in self.last_warnings:
                 logger.warning(f"Workflow {workflow_id}: {warning}")
+            if not stored and not validation_errors:
+                # a decision of the earlier form (no contract) is not made again: refused in a new
+                # submission; a replay may reuse its recorded answer (core/decision_contract.py)
+                from ..core import decision_contract
+                from ..core.replay import plan_key
+                earlier = decision_contract.earlier_form_decisions(workflow.get('tasks'))
+                if earlier and not await self.redis.hget(plan_key(workflow_id), b"replay_of"):
+                    validation_errors = [decision_contract.submission_refusal(earlier)]
             if validation_errors:
                 raise WorkflowValidationError(
                     workflow_id=workflow_id,

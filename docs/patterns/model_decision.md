@@ -14,7 +14,8 @@ CHOICE = {"type": "object", "required": ["choice"], "additionalProperties": Fals
 
 @gz.workflow
 def moment(items):
-    gz.map(lambda it: gz.model_decision("ollama:qwen3:4b", it.prompt, it.schema, options=it.options),
+    gz.map(lambda it: gz.model_decision("ollama:qwen3:4b", it.prompt, it.schema, options=it.options,
+                                        name="choice"),
            items, name="decisions")
 ```
 
@@ -83,6 +84,19 @@ one before any request. Anything that cannot be sent faithfully raises
 | `<name>_read` | `json` / `json/read` | Reads the original visible content with both readers, and applies the completion rule. |
 | `<name>_check` | `json` / `json/validate` | The existing validator, against the original schema, `on_invalid: keep`. |
 | `<name>` | `json` / `json/decision` | The decision (below). Its whole result is the call's result, as a map body requires. |
+
+### Step names
+
+With `name="choice"` the five tasks are `choice_request`, `choice_model`,
+`choice_read`, `choice_check` and `choice` - the same in every run, in a
+restored or replayed graph, and when another decision is added before it.
+Without a name they are numbered in the order the graph is built
+(`decision_request`, `decision_request_2`, ...): adding a decision earlier
+renames the later ones. Give explicit names whenever anything reads step
+names - a replay's `from_task`, a check's report, your own records. In a map
+body the names carry the item's position (`choice[0]`, `choice_model[0]`), so
+two maps in one workflow need different names: name each decision by its role
+(`red_choice`, `blue_choice`), not only each map.
 
 The read and decision tasks name the decision contract in their definition
 (`contract: 2`); the record says `format: 2`. The definition decides which
@@ -187,11 +201,23 @@ and no second model call is made.
 A decision names its contract in its definition: the read and decision tasks
 carry `contract: 2`, the model call `answer_evidence: visible-v1`, and the
 record `format: 2`. A decision defined before the contract was versioned has
-none of them; it reads the display text (`text: ${<name>_model.response}`),
-applies the completion rule only under `strict-v1`, and its record has no
-`format`. Such a definition still runs, also when a run made with it is
-replayed, and the offline check verifies its records under those earlier
-rules, without rewriting them. The definition, not the record, decides which
+none of them; it read the display text (`text: ${<name>_model.response}`),
+applied the completion rule only under `strict-v1`, and its record has no
+`format`.
+
+Such decisions are kept, not made again:
+
+- their records - live, archived or exported - verify offline under those
+  earlier rules, and are never rewritten;
+- a replay from the reading step or later reuses the recorded model answer
+  (no provider request) and the check names the run it came from;
+- a new submission whose definition holds one (also in a map or loop body)
+  is refused before anything runs, and a replay that would run such a
+  decision's model step again - from its request or model step, or a map or
+  loop around it that runs again - fails that step before inference. Both say
+  how to migrate: build the workflow again with `gz.model_decision`, which
+  defines a new decision under the current contract. Ordinary model tasks and
+  other JSON tasks are not affected. The definition, not the record, decides which
 rules apply: a record of contract 2 without its format, or a definition
 without a contract whose parts are of contract 2, is a contradiction.
 
@@ -302,6 +328,24 @@ cannot establish what a provider billed, that a request reached the provider
 exactly once (the attempt counts are what Gleitzeit observed, not what a
 provider received), or that a wholly replaced, self-consistent set of records
 is authentic - that is what seals and the archive are for.
+
+What else it does not cover:
+
+- **Upstream binding:** it checks each decision from its own five tasks. It
+  does not bind a mapped item's decision to the upstream task that produced
+  the item (its prompt, schema or options) - that binding is the caller's to
+  verify.
+- **Other reads of text:** text read anywhere other than `gz.model_decision` -
+  `extract: json`, `gz.repair_json`, a task of your own - is not covered.
+- **Source runs:** a reused answer's source run is a run of its own; verify it
+  separately (the report names it per step).
+
+Contradictions it names besides recomputed values: a hosted refusal that
+differs between the message and the completion record; an attempt whose
+status contradicts the failure record it carries (a completed attempt that
+also failed, a worker refusal with an HTTP status, an HTTP failure without
+one), on decided and on missing decisions; and a decision record whose field
+set is not its contract's - a deleted `null` field counts.
 
 ### Why a decision was not made
 

@@ -46,6 +46,12 @@ whether the model call ran in this run (`fresh`, with its attempts), was reused 
 answer is the source run's) or did not complete (`missing`). Everything recorded in this run is
 still recomputed; a reused step's attempts are the source run's and are not looked for here.
 
+Contradictions the check also names: a hosted message's refusal that is not its completion
+record's; an attempt whose status contradicts the structured failure record it carries
+(_failure_record_problems) - on decided decisions and on missing ones, whose verdict is then
+`inconsistent`; a decision record whose field set is not its contract's (compared before the
+values, so a deleted null field is not mistaken for an unchanged one).
+
 A decision that was not made says why (`failure`, see _failure_of): the first step that did not
 complete and, for the model call, what each failed attempt recorded - a refusal by the worker
 before sending, a connection that could not be made, delivery uncertain, an HTTP failure, an
@@ -160,6 +166,43 @@ def _execution_owners(entries: Dict[str, Dict[str, Any]]) -> Dict[str, set]:
     return owners
 
 
+FAILURE_FIELDS = ("kind", "code", "status", "exception")
+
+
+def _failure_record_problems(name: str, attempts: Any) -> List[str]:
+    """Each attempt's status against the structured failure record it carries
+    (core/decision_answer.failure): only a decision's model call records one, only on a failed
+    attempt, with exactly its fields, a known kind, and an HTTP status exactly when the provider
+    answered with an error. An attempt without such a record (recorded before it existed, or ended
+    by its worker) is unclassified - not a contradiction."""
+    found: List[str] = []
+    for n, a in enumerate(attempts if isinstance(attempts, list) else [], start=1):
+        if not isinstance(a, dict) or "failure" not in a:
+            continue
+        f = a["failure"]
+        where = f"{name}: attempt {n}'s failure record"
+        if name != "model":
+            found.append(f"{where}: only a decision's model call records one")
+        if not isinstance(f, dict) or set(f) != set(FAILURE_FIELDS):
+            found.append(f"{where} does not have exactly the fields {', '.join(FAILURE_FIELDS)}")
+            continue
+        if a.get("status") != "failed":
+            found.append(f"{where}: the attempt is {a.get('status')!r}, but it records how it failed")
+        kind, status = f.get("kind"), f.get("status")
+        if kind not in decision_answer.FAILURE_KINDS:
+            found.append(f"{where}: unknown kind {kind!r}")
+        elif kind == "http_error":
+            if type(status) is not int or not 100 <= status <= 599 or status == 200:
+                found.append(f"{where}: an HTTP failure needs the provider's error status, not {status!r}")
+        elif status is not None:
+            found.append(f"{where}: {kind} has no HTTP status, but {status!r} is recorded")
+        if f.get("code") is not None and not isinstance(f.get("code"), str):
+            found.append(f"{where}: the code is not a text")
+        if not isinstance(f.get("exception"), str):
+            found.append(f"{where}: the exception is not named")
+    return found
+
+
 def _source(reused_from: Any) -> Dict[str, Any]:
     """`reused_from` is "<run>/<task>"."""
     run, _, task = str(reused_from).partition("/")
@@ -204,6 +247,7 @@ def _attempt_problems(name: str, entry: Dict[str, Any], fingerprint_of: Optional
         found.append(f"{name}: an earlier attempt ended {others} - not without a result")
     if completed and not same(state.get("execution_id"), completed[-1].get("execution_id")):
         found.append(f"{name}: the completed attempt is not the task's recorded execution")
+    found.extend(_failure_record_problems(name, attempts))
     if fingerprint_of is not None and completed:
         recorded = completed[-1].get("input_fingerprint")
         if not recorded:
@@ -252,7 +296,10 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
         problems.append("no decision was made" + (f": {'; '.join(failed)}" if failed else
                                                   f" (decision task {states['decision'].get('status') or 'not recorded'})"))
         out["failure"] = _failure_of(all_steps, states, entries)
-        return finish("missing")
+        contradictions = [p for k, tid in all_steps.items()
+                          for p in _failure_record_problems(k, (entries.get(tid) or {}).get("attempts"))]
+        problems.extend(contradictions)
+        return finish("inconsistent" if contradictions else "missing")
     for k in ("request", "model", "read", "check"):
         if states[k].get("status") != "completed":
             problems.append(f"the decision completed but its {k} step is {states[k].get('status') or 'not recorded'}")
@@ -358,7 +405,12 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     assemble = decision_record.assemble_v2 if contract == 2 else decision_record.assemble
     expected = assemble(run_of, task_of, again, model_result, read_again, check_again,
                         model_input.get("prompt"), primary)
-    for key in sorted(set(expected) | set(recorded)):
+    absent, extra = sorted(set(expected) - set(recorded)), sorted(set(recorded) - set(expected))
+    if absent or extra:
+        problems.append(f"the decision's fields are not those of its contract ({out['contract']}): "
+                        + "; ".join(([f"missing {', '.join(absent)}"] if absent else [])
+                                    + ([f"unexpected {', '.join(extra)}"] if extra else [])))
+    for key in sorted(set(expected) & set(recorded)):
         if not same(expected.get(key), recorded.get(key)):
             problems.append(f"the decision's {key} does not match its recomputation")
     if recorded.get("status") == "accepted":
@@ -492,6 +544,9 @@ def _handler_problems(target: Dict[str, Any], request: Dict[str, Any], result: D
         found.append("model: the recorded endpoint is not the decision's endpoint")
     if not same(result.get("finish_reason"), completion.get("finish_reason")):
         found.append("model: the result's finish reason differs from its completion record")
+    message_refusal = result.get("message").get("refusal") if isinstance(result.get("message"), dict) else None
+    if not same(message_refusal, completion.get("refusal")):
+        found.append("model: the message's refusal differs from its completion record's")
     message = result.get("message")
     if not isinstance(message, dict) or not same(message.get("content"), result.get("response")):
         found.append("model: the delivered message content differs from the recorded response")
