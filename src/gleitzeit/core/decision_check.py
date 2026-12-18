@@ -26,6 +26,20 @@ them, with no model call, comparing by JSON type (true is never 1, false never 0
   apart; a fact the provider did not send stays unknown; documented transformations are part of
   the record) - and each step's own run id.
 
+The contract: a decision names its contract in its own definition (`contract: 2`, every decision
+gz.model_decision defines) - the source decides which rules apply, never the record. Contract 2:
+the model task is marked as the decision's call, the reading reads its visible content, and the
+record says `format: 2`; the visible content is checked within itself (state, text, the SHA-256 of
+its UTF-8 bytes, length), the display text and its transformations are derived again from it
+(core/decision_answer.display), no separate reasoning field is in the stored result, and both
+readings and the completion rule are recomputed from the visible content. A decision without a
+contract is the earlier form (recorded before the contract was versioned): it is checked under the
+rules it was made with - its display text read, no format field - and never rewritten. Any part of
+one form in a decision of the other (a marked model call, a visible reading, a format field where
+the source names no contract; a record without its format, or a model result without its visible
+content, where it names contract 2) is a contradiction. `contract` in the report: 2, or 1 for the
+earlier form.
+
 A replay can reuse some of a decision's steps from its source run. Each step is classified from
 its own record: `reused_steps` names the reused ones with their source; `model_execution` says
 whether the model call ran in this run (`fresh`, with its attempts), was reused (`reused`: the
@@ -55,7 +69,7 @@ what Gleitzeit observed.
 
 from typing import Any, Dict, List, Optional
 
-from . import decision_reader, decision_record, fingerprint, json_answer, model_request, run_graph
+from . import decision_answer, decision_reader, decision_record, fingerprint, json_answer, model_request, run_graph
 from .task_record import get_input
 
 MODEL_METHODS = ("ollama/generate", "openai/chat")
@@ -118,6 +132,7 @@ async def check(manifest: Dict[str, Any]) -> Dict[str, Any]:
             result = await _check_one(reader, wf, node, nodes, entries)
         except Exception as e:                                  # malformed evidence: diagnose, go on
             result = {"decision_id": f"{wf}/{node['id']}", "task": node["id"], "steps": {}, "status": None,
+                      "contract": None,
                       "verdict": "incomplete", "problems": [f"the decision's records are malformed: "
                                                             f"{type(e).__name__}: {e}"]}
         out["decisions"].append(result)
@@ -197,7 +212,7 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     did = node["id"]
     steps = {name: _step(node, nodes, methods) for name, methods in STEP_METHODS.items()}
     out: Dict[str, Any] = {"decision_id": f"{wf}/{did}", "task": did, "steps": steps,
-                           "verdict": "verified", "status": None, "problems": [], "attempts": {},
+                           "verdict": "verified", "status": None, "contract": None, "problems": [], "attempts": {},
                            "model_execution": None, "reused_steps": {}}
     problems: List[str] = out["problems"]
 
@@ -245,16 +260,26 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     params, missing = await get_input(reader, wf, did)
     request_input, missing_r = await get_input(reader, wf, steps["request"])
     model_input, missing_m = await get_input(reader, wf, steps["model"])
-    if params is None or missing or request_input is None or missing_r or model_input is None or missing_m:
+    read_input, missing_d = await get_input(reader, wf, steps["read"])
+    if params is None or missing or request_input is None or missing_r or model_input is None or missing_m \
+            or read_input is None or missing_d:
+        gone = missing + missing_r + missing_m + missing_d
         problems.append("the decision's inputs cannot be reconstructed"
-                        + (f" (missing results: {', '.join(missing + missing_r + missing_m)})"
-                           if (missing or missing_r or missing_m) else ""))
+                        + (f" (missing results: {', '.join(gone)})" if gone else ""))
         return finish("incomplete")
     request, answer, reading, validation = (params.get(k) for k in ("request", "answer", "read", "validation"))
     if not all(isinstance(v, dict) for v in (request, answer, reading, validation)):
         problems.append("a step's record is missing or unreadable")
         return finish("incomplete")
     primary = params.get("reader")
+
+    # the contract, from the decision's own definition (its source) - never from its record
+    contract = params.get("contract")
+    if contract not in (None, 2):
+        problems.append(f"the decision names an unknown contract {contract!r}")
+        return finish("inconsistent")
+    out["contract"] = 2 if contract == 2 else 1
+    problems.extend(_contract_problems(contract, model_input, read_input, recorded))
 
     # the request, re-prepared from the request task's own input
     try:
@@ -288,10 +313,28 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     if not isinstance(model_result, dict):
         problems.append("the model task's result is not readable")
         return finish("incomplete")
-    if not same(model_result.get("response"), answer.get("response")) or \
-            not same(model_result.get("completion"), answer.get("completion")):
-        problems.append("the answer the decision read is not the model task's stored result")
-    read_again = decision_reader.read_both(model_result.get("response"), primary, model_result.get("completion"))
+    if contract == 2:
+        if not same(model_result, answer):
+            problems.append("the answer the decision read is not the model task's stored result")
+        visible = model_result.get("visible")
+        found = decision_answer.problems(visible)
+        if found:
+            problems.extend(f"model: {p}" for p in found)
+        if not isinstance(visible, dict):
+            return finish("inconsistent")
+        if not same(read_input.get("visible"), visible):
+            problems.append("the reading was given other content than the model task's visible content")
+        problems.extend(_derived_problems(target, model_input, model_result, visible))
+        try:
+            read_again = decision_reader.read_visible(visible, primary, model_result.get("completion"))
+        except ValueError as e:
+            problems.append(f"the visible content cannot be read: {e}")
+            return finish("inconsistent")
+    else:
+        if not same(model_result.get("response"), answer.get("response")) or \
+                not same(model_result.get("completion"), answer.get("completion")):
+            problems.append("the answer the decision read is not the model task's stored result")
+        read_again = decision_reader.read_both(model_result.get("response"), primary, model_result.get("completion"))
     if not same(read_again, reading):
         problems.append("the stored reading differs from a reading of the stored answer")
     errors = json_answer.validate(read_again["value"], again["schema"])
@@ -306,8 +349,9 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     # a reused decision task keeps its source's identity: "<source run>/<source task>"
     origin = reused.get("decision")
     run_of, task_of = (origin["run"], origin["task"]) if origin else (wf, did)
-    expected = decision_record.assemble(run_of, task_of, again, model_result, read_again, check_again,
-                                        model_input.get("prompt"), primary)
+    assemble = decision_record.assemble_v2 if contract == 2 else decision_record.assemble
+    expected = assemble(run_of, task_of, again, model_result, read_again, check_again,
+                        model_input.get("prompt"), primary)
     for key in sorted(set(expected) | set(recorded)):
         if not same(expected.get(key), recorded.get(key)):
             problems.append(f"the decision's {key} does not match its recomputation")
@@ -337,6 +381,57 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
                         "call in this run; its execution evidence is that run's: verify it there")
         return finish("reused")
     return finish("verified")
+
+
+def _contract_problems(contract, model_input: Dict[str, Any], read_input: Dict[str, Any],
+                       recorded: Dict[str, Any]) -> List[str]:
+    """Every part of the decision is of the contract its definition names."""
+    found: List[str] = []
+    marked = model_input.get("answer_evidence")
+    if contract == 2:
+        if marked != decision_answer.EVIDENCE:
+            found.append("contract 2: the model task is not marked as the decision's model call")
+        if read_input.get("contract") != 2 or "visible" not in read_input or "text" in read_input:
+            found.append("contract 2: the reading does not read the visible content")
+        if recorded.get("format") != 2:
+            found.append(f"contract 2: the record's format is {recorded.get('format')!r}, not 2")
+    else:
+        if marked is not None:
+            found.append("no contract (the earlier form), but the model task is marked as a decision's call")
+        if read_input.get("contract") is not None or "visible" in read_input:
+            found.append("no contract (the earlier form), but the reading is of a later contract")
+        if "format" in recorded:
+            found.append("no contract (the earlier form), but the record has a format field")
+    return found
+
+
+def _derived_problems(target: Dict[str, Any], model_input: Dict[str, Any], result: Dict[str, Any],
+                      visible: Dict[str, Any]) -> List[str]:
+    """Contract 2: the display view derived again from the original, independently of what the
+    handler stored; no separate reasoning field in the stored result; the withheld names well-formed."""
+    found: List[str] = []
+    text = visible.get("text") if decision_answer.is_text(visible) and isinstance(visible.get("text"), str) else None
+    if target["provider"] == "openai":
+        shown, transformations = decision_answer.display(text if text is not None else "",
+                                                         bool(model_input.get("keep_thoughts")))
+        if not same(result.get("response"), shown):
+            found.append("model: the display text is not the one the original content gives")
+        completion = result.get("completion") if isinstance(result.get("completion"), dict) else {}
+        if not same(completion.get("transformations"), transformations):
+            found.append("model: the recorded transformations are not those the original content gives")
+        message = result.get("message") if isinstance(result.get("message"), dict) else {}
+        if any(k in message for k in decision_answer.REASONING_FIELDS):
+            found.append("model: a separate reasoning field is in the stored result")
+    else:
+        if not same(result.get("response"), text):
+            found.append("model: the response is not the visible content")
+    if any(k in result for k in decision_answer.REASONING_FIELDS):
+        found.append("model: a separate reasoning field is in the stored result")
+    held = result.get("withheld")
+    if not isinstance(held, list) or not all(isinstance(h, str) and h in decision_answer.REASONING_FIELDS for h in held) \
+            or held != sorted(set(held)):
+        found.append("model: the withheld field names are not well-formed")
+    return found
 
 
 def _handler_problems(target: Dict[str, Any], request: Dict[str, Any], result: Dict[str, Any]) -> List[str]:

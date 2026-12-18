@@ -1,6 +1,17 @@
 """
 The versioned whole-message readers of a structured decision (gz.model_decision, 0.5.10).
 
+Decision contract 2 (every decision gz.model_decision defines): read_visible(). Both readers read
+the original visible content as delivered (core/decision_answer.py) and apply their syntax rule
+only. The completion rule is a step of its own, independent of either reader: an explicit
+completion failure the provider reported - a non-empty refusal, a length stop, a content filter,
+an answer reported not done, a stream without its end - prevents a proposal whichever reader
+governs (stage `completion`); both readings stay recorded. An unknown completion fact stays
+unknown and does not reject. Nothing is repaired, and no reader stands in for the other.
+
+The earlier form (a decision defined before the contract was versioned - no contract): read() and
+read_both() below, unchanged, so such records verify under the rules they were made with.
+
 A reader gets the complete handler-delivered answer (after the handler's documented
 transformations, before any extraction or repair) and the completion's evidence, and returns a
 reading: accepted or not, the value, the reason. Readers never repair; one reading is primary
@@ -95,6 +106,11 @@ def _strict(text: Any, completion: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if problem:
         out.update(reason=problem, stage="completion")
         return out
+    return _strict_syntax(text, out)
+
+
+def _strict_syntax(text: Any, out: Dict[str, Any]) -> Dict[str, Any]:
+    """The syntax rule of strict-v1 alone, written into `out`."""
     out["stage"] = "syntax"
     if not isinstance(text, str):
         out["reason"] = f"not JSON: no text ({type(text).__name__})"
@@ -174,3 +190,72 @@ def read_both(text: Any, primary: str, completion: Optional[Dict[str, Any]] = No
             "reason": chosen["reason"], "stage": chosen.get("stage") if not chosen["accepted"] else None,
             "readings": readings,
             "agree": readings["strict-v1"]["value"] == readings["compat-v0"]["value"]}
+
+
+# --------------------------------------------------------------------------- decision contract 2
+
+def completion_gate(completion: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """{failed, kind, reason, known}: an explicit completion failure (kind: refusal, incomplete,
+    length, content_filter) or none; `known`: the service said why the answer ended."""
+    c = completion if isinstance(completion, dict) else {}
+    kind = None
+    if c.get("refusal"):
+        kind = "refusal"
+    elif c.get("terminal_frame") is False:
+        kind = "incomplete"
+    elif any(c.get(k) == "length" for k in ("finish_reason", "done_reason")):
+        kind = "length"
+    elif any(c.get(k) == "content_filter" for k in ("finish_reason", "done_reason")):
+        kind = "content_filter"
+    elif c.get("done") is False:
+        kind = "incomplete"
+    reason = _completion_problem(c) if kind else None
+    return {"failed": kind is not None, "kind": kind, "reason": reason, "known": _completion_known(c)}
+
+
+def _no_text(state: str, visible: Dict[str, Any]) -> str:
+    if state == "not_text":
+        return f"no text: the content is not text ({visible.get('kind') or 'unknown'})"
+    return f"no text: the content is {state}"
+
+
+def _strict_v2(text: Any, state: str, visible: Dict[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"reader": "strict-v1", "accepted": False, "value": None, "reason": None, "stage": "syntax"}
+    if text is None:
+        out["reason"] = _no_text(state, visible)
+        return out
+    return _strict_syntax(text, out)
+
+
+def _compat_v2(text: Any, state: str, visible: Dict[str, Any]) -> Dict[str, Any]:
+    out = _compat(text)
+    if text is None:
+        out["reason"] = _no_text(state, visible)
+    return out
+
+
+def read_visible(visible: Any, primary: str, completion: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Both readings of the original visible content; the completion rule; one reader governs."""
+    from .decision_answer import STATES, is_text
+    from .decision_record import same
+    if primary not in READERS:
+        raise ValueError(f"unknown reader {primary!r} (known: {', '.join(READERS)})")
+    state = visible.get("state") if isinstance(visible, dict) else None
+    if state not in STATES:
+        raise ValueError("the visible content has no valid state - it is not a decision's answer evidence")
+    text = visible.get("text") if is_text(visible) else None
+    if is_text(visible) and not isinstance(text, str):
+        raise ValueError(f"the visible content is {state} but has no text")
+    readings = {"strict-v1": _strict_v2(text, state, visible), "compat-v0": _compat_v2(text, state, visible)}
+    gate = completion_gate(completion)
+    chosen = readings[primary]
+    out: Dict[str, Any] = {"contract": 2, "primary": primary, "answer": {"state": state}, "completion": gate,
+                           "readings": readings,
+                           "agree": same(readings["strict-v1"]["value"], readings["compat-v0"]["value"])}
+    if gate["failed"]:
+        out.update(accepted=False, value=None, reason=gate["reason"], stage="completion")
+    elif chosen["accepted"]:
+        out.update(accepted=True, value=chosen["value"], reason=None, stage=None)
+    else:
+        out.update(accepted=False, value=None, reason=chosen["reason"], stage=chosen.get("stage") or "syntax")
+    return out

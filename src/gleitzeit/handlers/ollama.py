@@ -15,6 +15,7 @@ from .base import BaseHandler
 from .registry import HandlerRegistry
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.errors import GleitzeitError, ErrorCode
+from ..core import decision_answer
 from ..core.concurrency import Slots
 from ..core.circuit_breaker import CircuitBreaker, CircuitBreakerConfig, CircuitOpenError
 
@@ -49,7 +50,9 @@ class OllamaHandler(BaseHandler):
                 'ollama/generate': {
                     'description': 'Generate text from a prompt',
                     'required': ['prompt', 'model'],
-                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw', 'think', 'format', 'images']
+                    # answer_evidence: set by gz.model_decision on its model call (core/decision_answer.py)
+                    'optional': ['options', 'system', 'template', 'context', 'stream', 'raw', 'think', 'format', 'images',
+                                 'answer_evidence']
                 },
                 'ollama/chat': {
                     'description': 'Chat completion with conversation history',
@@ -234,6 +237,13 @@ class OllamaHandler(BaseHandler):
         context = task.params.get('context')
         stream = task.params.get('stream', False)
         raw = task.params.get('raw', False)
+        # a decision's model call (gz.model_decision): the visible content is kept as delivered
+        evidence = 'answer_evidence' in task.params
+        if evidence and task.params['answer_evidence'] != decision_answer.EVIDENCE:
+            raise GleitzeitError(f"answer_evidence must be {decision_answer.EVIDENCE!r}",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR)
+        if evidence and stream:
+            raise GleitzeitError("a decision's model call is not streamed", code=ErrorCode.TASK_PARAMETER_ERROR)
 
         timeout = task.timeout or self.timeout
 
@@ -271,7 +281,8 @@ class OllamaHandler(BaseHandler):
                 request_data,
                 model,
                 timeout,
-                stream
+                stream,
+                evidence
             )
         except CircuitOpenError as e:
             # Circuit is open - fail immediately
@@ -283,7 +294,7 @@ class OllamaHandler(BaseHandler):
             )
 
     async def _make_generate_request(self, request_data: Dict[str, Any], model: str,
-                                    timeout: float, stream: bool) -> Dict[str, Any]:
+                                    timeout: float, stream: bool, evidence: bool = False) -> Dict[str, Any]:
         """Make the actual HTTP request to Ollama (called through circuit breaker)"""
         # Make request
         async with aiohttp.ClientSession() as session:
@@ -337,7 +348,7 @@ class OllamaHandler(BaseHandler):
                     else:
                         # Non-streaming response
                         result = await response.json()
-                        return {
+                        out = {
                             'response': result.get('response'),
                             'model': model,
                             'created_at': result.get('created_at'),
@@ -348,6 +359,15 @@ class OllamaHandler(BaseHandler):
                             'eval_duration': result.get('eval_duration'),
                             'completion': _completion(model, result, stream=False, terminal=True),
                         }
+                        if evidence:
+                            # a decision's call: the visible content as delivered, and the names of
+                            # separate reasoning fields (never their values); `response` is the text
+                            # only when the content is one
+                            seen = decision_answer.visible(result, 'response')
+                            out['response'] = seen['text'] if decision_answer.is_text(seen) else None
+                            out['visible'] = seen
+                            out['withheld'] = decision_answer.withheld(result)
+                        return out
 
             except aiohttp.ClientError as e:
                 raise GleitzeitError(

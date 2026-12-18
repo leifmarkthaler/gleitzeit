@@ -57,16 +57,21 @@ nothing, and the model's default applies.
 | Task | Type / method | What it does |
 |---|---|---|
 | `<name>_request` | `json` / `json/model_request` | Checks selector, options and the actual schema; prepares the provider constraint. Fails before inference when the request cannot be sent faithfully. |
-| `<name>_model` | `ollama` / `ollama/generate` or `openai` / `openai/chat` | The existing model handlers. The endpoint alias is resolved on the worker; an unknown one fails before any request. |
-| `<name>_read` | `json` / `json/read` | Reads the complete delivered text with both readers. |
+| `<name>_model` | `ollama` / `ollama/generate` or `openai` / `openai/chat` | The existing model handlers, the call marked as a decision's (`answer_evidence: visible-v1`): it also keeps the visible content as delivered. The endpoint alias is resolved on the worker; an unknown one fails before any request. |
+| `<name>_read` | `json` / `json/read` | Reads the original visible content with both readers, and applies the completion rule. |
 | `<name>_check` | `json` / `json/validate` | The existing validator, against the original schema, `on_invalid: keep`. |
 | `<name>` | `json` / `json/decision` | The decision (below). Its whole result is the call's result, as a map body requires. |
+
+The read and decision tasks name the decision contract in their definition
+(`contract: 2`); the record says `format: 2`. The definition decides which
+rules apply - see [Contract](#contract).
 
 ## The result
 
 ```text
 .status            "accepted" | "rejected"
 .proposal          the parsed object - only when accepted (None otherwise)
+.format            2 - the decision contract the record was made under
 .rejection         None, or {stage: "completion" | "syntax" | "schema", reason}
 .decision_id       "<run id>/<decision task id>"
 .reader            the primary reader
@@ -74,11 +79,15 @@ nothing, and the model's default applies.
 .validation        {reached, valid, errors} - reached false when the reading rejected
 .model             {provider, endpoint, model, identity, reported_model, response_id}
 .completion        the handler's completion evidence (below)
+.completion_check  the completion rule's outcome: {failed, kind, reason, known}
+.answer            {state, original_sha256, original_chars, derived_sha256,
+                   transformations, transformed, withheld} (below)
 .request           {options (as sent), think, omitted, constraints, schema,
                    wire_schema, translations}
-.hashes            SHA-256 of the exact UTF-8 prompt and answer, of the canonical
-                   original and wire schema
-.answer_chars      the length of the delivered answer
+.hashes            SHA-256 of the exact UTF-8 prompt, of the original answer
+                   (answer_sha256) and of the display text (derived_sha256),
+                   of the canonical original and wire schema
+.answer_chars      the length of the original answer
 ```
 
 A rejected answer is a completed decision without a proposal: a refusal, a
@@ -92,18 +101,42 @@ run, and the offline check reports the decision as missing. A retry of the
 model task is an infrastructure retry, recorded as an attempt; it is not a
 new decision.
 
+## The answer a decision reads
+
+Both readers read the visible content exactly as the provider delivered it:
+the decoded content string, before any stripping or removal of inline blocks.
+The model call records it as `visible`:
+
+```text
+state    present | empty | null | missing | not_text
+text     the content string, unchanged (present and empty only)
+sha256   SHA-256 of its exact UTF-8 bytes (present and empty only)
+chars    its length (present and empty only)
+kind     for not_text: what it was (array, object, number, ...)
+```
+
+Missing (no content field), `null`, empty and anything that is not a text are
+kept apart; content parts are never joined. Separate reasoning fields the
+provider sends (`reasoning`, `reasoning_content`, `thinking`, ...) are not part
+of the answer: the decision's stored model result leaves them out and lists
+only their names (`withheld`). The hosted handler's display text (`.response`,
+with `.completion.transformations`) is a derived view; a decision whose display
+text differs from its original says so (`.answer.transformed`). An ordinary
+`gz.ollama` / `gz.openai` task's result is unchanged.
+
+The same original content with equivalent completion facts reads the same
+through Ollama and through an OpenAI-compatible endpoint. JSON whitespace
+around the object is legal; other whitespace (U+00A0, U+2028, U+3000) and a
+byte order mark (U+FEFF) are not, nor is an inline `<thought>` or `<think>`
+block - even where the display text has them removed or stripped.
+
 ## Readers
 
 `strict-v1` accepts one complete JSON object with only JSON whitespace
 around it. It rejects duplicate keys at any depth, `NaN` and infinities, a
 float beyond the double range or an integer beyond signed 64 bits, a
 top-level array or scalar, code fences, prose, a trailing value and
-incomplete input. A refusal, a length stop, a content filter, a `done: false`
-reported by the service or a stream that ended without its terminal frame
-prevents acceptance even when the JSON is valid; that cause is the rejection
-(stage `completion`), also when the text is empty or not JSON - a refusal
-without content is rejected as a refusal. Unknown completion metadata does
-not reject; it is reported (`completion_known: false`).
+incomplete input.
 
 `compat-v0` is the historical reading, for comparison: from the first `{`
 through the last `}`, decoded once (a duplicate key: the last wins). A span
@@ -111,6 +144,34 @@ that is no object keeps the original text. Non-finite numbers are kept as
 `None` in the value, each listed in `nonfinite` as `{path, value}`: the path
 is a list of keys and array indexes, so a key `"a.b"` (`["a.b"]`) and a key
 `b` inside `a` (`["a", "b"]`) stay distinct.
+
+Both readings are recorded for every decision; the primary one governs,
+chosen before execution. Neither stands in for the other.
+
+## The completion rule
+
+Independent of the readers: an explicit completion failure the provider
+reported - a non-empty refusal, a length stop, a content filter, an answer
+reported not done (`done: false`), a stream that ended without its terminal
+frame - prevents a proposal whichever reader governs. The decision is
+rejected at stage `completion` with that cause, also when the text is empty or
+not JSON; both readings stay recorded with their own syntax results. A
+completion fact the provider did not send stays unknown
+(`.completion_check.known: false`) and does not reject. Nothing is repaired,
+and no second model call is made.
+
+## Contract
+
+A decision names its contract in its definition: the read and decision tasks
+carry `contract: 2`, the model call `answer_evidence: visible-v1`, and the
+record `format: 2`. A decision defined before the contract was versioned has
+none of them; it reads the display text (`text: ${<name>_model.response}`),
+applies the completion rule only under `strict-v1`, and its record has no
+`format`. Such a definition still runs, also when a run made with it is
+replayed, and the offline check verifies its records under those earlier
+rules, without rewriting them. The definition, not the record, decides which
+rules apply: a record of contract 2 without its format, or a definition
+without a contract whose parts are of contract 2, is a contradiction.
 
 ## Completion evidence
 
@@ -151,7 +212,14 @@ call, and compares by JSON type (`true` is never `1`, `false` never `0`):
 - the request, re-prepared from the request task's own input, whole;
 - the model, endpoint, settings, `think` and constraint the model task was
   actually given;
-- both readings of the model task's stored answer and completion, whole;
+- the decision's contract, from its definition, and every part of the
+  decision of that contract (`contract` in the report: 2, or 1 for the
+  earlier form);
+- the visible content within itself (state, text, the SHA-256 of its UTF-8
+  bytes, length), the display text and its transformations derived again
+  from it, and no separate reasoning field in the stored result;
+- both readings of the model task's stored answer and completion, and the
+  completion rule, whole;
 - the validation of the read object against the original schema, whole
   (an accepted proposal must satisfy that schema);
 - the decision record assembled again from those parts - every published
@@ -227,8 +295,10 @@ domain. A schema-valid proposal can still be rejected by the caller.
 `gz.ollama`, `gz.openai`, `gz.validate_json`, `gz.repair_json`, `extract:
 json` with its re-ask rounds and the tool-using `gz.agent` are unchanged. The
 model handlers' old result fields are unchanged; `openai/chat` additionally
-accepts its settings as one `options` mapping. Historical runs and seals are
-not recomputed.
+accepts its settings as one `options` mapping. Only a decision's model call
+(marked `answer_evidence: visible-v1`) adds `visible` and `withheld` to its
+result. Historical runs and seals are not recomputed; decisions recorded
+before the contract was versioned keep their rules (see [Contract](#contract)).
 
 ## Limitations
 

@@ -79,12 +79,12 @@ class JsonHandler(BaseHandler):
                 'json/read': {
                     'description': "A decision's answer read whole: strict-v1 and compat-v0, one primary",
                     'required': ['reader'],
-                    'optional': ['text', 'completion'],
+                    'optional': ['text', 'completion', 'visible', 'contract'],
                 },
                 'json/decision': {
                     'description': 'A structured decision: accepted proposal or rejection, with its evidence',
                     'required': ['request', 'answer', 'read', 'validation', 'reader'],
-                    'optional': ['prompt'],
+                    'optional': ['prompt', 'contract'],
                 },
             },
         }
@@ -148,9 +148,17 @@ class JsonHandler(BaseHandler):
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=request)
 
     def _read(self, task: Task) -> TaskResult:
+        """Contract 2 (`contract: 2`): the original visible content, both readings and the completion
+        rule (core/decision_reader.read_visible). No contract: the earlier form, unchanged."""
         p = task.params
         try:
-            reading = decision_reader.read_both(p.get('text'), p.get('reader'), p.get('completion'))
+            contract = p.get('contract')
+            if contract == 2:
+                reading = decision_reader.read_visible(p.get('visible'), p.get('reader'), p.get('completion'))
+            elif contract is None and 'visible' not in p:
+                reading = decision_reader.read_both(p.get('text'), p.get('reader'), p.get('completion'))
+            else:
+                raise ValueError(f"unknown decision contract {contract!r}")
         except ValueError as e:
             return self.create_result(task=task, status=TaskStatus.FAILED, error=f"{NOT_RETRIED} {e}")
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=reading)
@@ -160,7 +168,14 @@ class JsonHandler(BaseHandler):
         with its stage and reason - with the evidence the offline check recomputes."""
         p = task.params
         parts = [p.get(k) or {} for k in ('request', 'answer', 'read', 'validation')]
-        result = decision_record.assemble(task.workflow_id, task.id, *parts, p.get('prompt'), p.get('reader'))
+        contract = p.get('contract')
+        if contract == 2:
+            result = decision_record.assemble_v2(task.workflow_id, task.id, *parts, p.get('prompt'), p.get('reader'))
+        elif contract is None:
+            result = decision_record.assemble(task.workflow_id, task.id, *parts, p.get('prompt'), p.get('reader'))
+        else:
+            return self.create_result(task=task, status=TaskStatus.FAILED,
+                                      error=f"{NOT_RETRIED} unknown decision contract {contract!r}")
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result)
 
 

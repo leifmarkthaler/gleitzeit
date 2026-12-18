@@ -34,12 +34,13 @@ from .base import BaseHandler
 from .registry import HandlerRegistry
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.errors import GleitzeitError, ErrorCode
+from ..core import decision_answer
 from ..core.concurrency import Slots
 from ..core.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
 
 logger = logging.getLogger(__name__)
 
-_THOUGHT = re.compile(r"<thought>.*?</thought>\s*", re.S)
+_THOUGHT = decision_answer.THOUGHT              # the display view (core/decision_answer.display)
 _PASSED_ON = ("temperature", "max_tokens", "top_p", "stop", "seed", "tools", "tool_choice", "response_format")
 
 
@@ -61,8 +62,9 @@ class OpenAICompatibleHandler(BaseHandler):
                 'openai/chat': {
                     'description': 'A chat completion: a prompt or messages, optionally with tools',
                     'required': ['model'],
-                    'optional': ['prompt', 'messages', 'system', 'endpoint', 'keep_thoughts', 'images', 'options']
-                    + list(_PASSED_ON),
+                    # answer_evidence: set by gz.model_decision on its model call (core/decision_answer.py)
+                    'optional': ['prompt', 'messages', 'system', 'endpoint', 'keep_thoughts', 'images', 'options',
+                                 'answer_evidence'] + list(_PASSED_ON),
                 },
                 'openai/models': {
                     'description': 'The models an endpoint offers',
@@ -194,6 +196,11 @@ class OpenAICompatibleHandler(BaseHandler):
 
     async def _chat(self, task: Task, name: str, endpoint: Dict[str, Any]) -> Dict[str, Any]:
         params = task.params
+        # a decision's model call (gz.model_decision): the visible content is kept as delivered
+        evidence = 'answer_evidence' in params
+        if evidence and params['answer_evidence'] != decision_answer.EVIDENCE:
+            raise GleitzeitError(f"answer_evidence must be {decision_answer.EVIDENCE!r}",
+                                 code=ErrorCode.TASK_PARAMETER_ERROR)
         messages = params.get('messages')
         if messages is None:
             if params.get('prompt') is None:
@@ -222,16 +229,19 @@ class OpenAICompatibleHandler(BaseHandler):
 
         choice = (reply.get('choices') or [{}])[0]
         message = dict(choice.get('message') or {})
-        delivered = message.get('content') or ''
-        content = delivered
-        transformations: List[str] = []
-        if not params.get('keep_thoughts'):
-            without = _THOUGHT.sub('', content)                  # Gemma's reasoning, written into the text
-            if without != content:
-                transformations.append("removed <thought> blocks")
-            content = without.strip()
-            if content != without:
-                transformations.append("stripped surrounding whitespace")
+        if evidence:
+            # a decision's call: the content exactly as delivered (core/decision_answer.py) - content
+            # parts are never joined - and separate reasoning fields left out (their names kept)
+            seen = decision_answer.visible(choice.get('message'), 'content')
+            delivered = seen['text'] if decision_answer.is_text(seen) else ''
+            held = decision_answer.withheld(message)
+            for field in held:
+                message.pop(field)
+        else:
+            delivered = message.get('content') or ''
+        # the display text (the ordinary result's response): Gemma's <thought> blocks, written into
+        # the text, removed and surrounding whitespace stripped, each change listed
+        content, transformations = decision_answer.display(delivered, bool(params.get('keep_thoughts')))
         message['content'] = content
         calls = []
         for call in message.get('tool_calls') or []:
@@ -256,9 +266,13 @@ class OpenAICompatibleHandler(BaseHandler):
                       'response_id': reply.get('id'), 'finish_reason': choice.get('finish_reason'),
                       'refusal': message.get('refusal'), 'transformations': transformations,
                       'missing': missing, 'endpoint': name}
-        return {'response': content, 'message': message, 'model': reply.get('model', params['model']),
-                'finish_reason': choice.get('finish_reason'), 'usage': reply.get('usage') or {},
-                'endpoint': name, 'completion': completion}
+        out = {'response': content, 'message': message, 'model': reply.get('model', params['model']),
+               'finish_reason': choice.get('finish_reason'), 'usage': reply.get('usage') or {},
+               'endpoint': name, 'completion': completion}
+        if evidence:
+            out['visible'] = seen
+            out['withheld'] = held
+        return out
 
     async def _models(self, task: Task, name: str, endpoint: Dict[str, Any]) -> List[str]:
         reply = await self._request('GET', name, endpoint, '/models', task)

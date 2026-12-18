@@ -559,6 +559,11 @@ def validate_json(data, schema, *, on_invalid: Optional[str] = None, name: Optio
                      options=_options(join, optional, cancel_remaining))
 
 
+# the decision contract every gz.model_decision names in its definition and its record
+# (core/decision_reader.py, core/decision_record.py); a decision without one is the earlier form
+DECISION_CONTRACT = 2
+
+
 def model_decision(model: str, prompt, schema, *, options=None, reader: str = "strict-v1",
                    constraints: str = "require", system=None, name: Optional[str] = None,
                    timeout=None, retry=None, depends_on=None, join=None, optional=None) -> Ref:
@@ -577,14 +582,18 @@ def model_decision(model: str, prompt, schema, *, options=None, reader: str = "s
     schema (on_invalid="keep"), and the decision. Result (the decision task's whole result):
     .status "accepted" (with .proposal) or "rejected" (with .rejection.stage "completion" |
     "syntax" | "schema" and .rejection.reason) - never a proposal from a rejected answer - and the
-    evidence: .readings, .validation, .model, .completion, .request, .hashes, .decision_id.
+    evidence: .format (the decision contract, 2), .readings, .validation, .model, .completion,
+    .completion_check, .answer, .request, .hashes, .decision_id. Both readers read the visible
+    content exactly as delivered; an explicit completion failure (refusal, length stop, content
+    filter, not done) rejects at stage "completion" whichever reader governs
+    (docs/patterns/model_decision.md).
     An execution failure (the model call fails) fails that task as any task fails: the tasks after
     it do not run, and gleitzeit.decisions.check reports the decision missing. No repair, no
     fallback reader, no second model call.
 
         decision = gz.model_decision("ollama:qwen3:4b", prompt, CHOICE, options={"temperature": 0})
     """
-    from .core import model_request
+    from .core import decision_answer, model_request
     graph = _graph("model_decision()")
     try:
         target = model_request.parse_selector(model)
@@ -613,7 +622,9 @@ def model_decision(model: str, prompt, schema, *, options=None, reader: str = "s
                                  "constraints": constraints},
                         method="json/model_request", depends_on=depends_on,
                         options=_options(join, optional))
-    call: Dict[str, Any] = {"prompt": prompt, "model": target["model"], "options": request.options}
+    # the decision's model call, marked so: its handler keeps the visible content as delivered
+    call: Dict[str, Any] = {"prompt": prompt, "model": target["model"], "options": request.options,
+                            "answer_evidence": decision_answer.EVIDENCE}
     if system is not None:
         call["system"] = system
     if target["provider"] == "ollama":
@@ -625,14 +636,15 @@ def model_decision(model: str, prompt, schema, *, options=None, reader: str = "s
         answer = _add_task(graph, graph.new_id(f"{base}_model" if explicit else None, f"{base}_model", explicit),
                            "openai", call, method="openai/chat", timeout=timeout, retry=retry)
     reading = _add_task(graph, graph.new_id(f"{base}_read" if explicit else None, f"{base}_read", explicit),
-                        "json", {"text": answer.response, "completion": answer.completion, "reader": reader},
+                        "json", {"visible": answer.visible, "completion": answer.completion, "reader": reader,
+                                 "contract": DECISION_CONTRACT},
                         method="json/read")
     checked = _add_task(graph, graph.new_id(f"{base}_check" if explicit else None, f"{base}_check", explicit),
                         "json", {"data": reading.value, "schema": schema, "on_invalid": "keep"},
                         method="json/validate")
     return _add_task(graph, graph.new_id(name, base, explicit), "json",
                      {"request": request, "answer": answer, "read": reading, "validation": checked,
-                      "prompt": prompt, "reader": reader},
+                      "prompt": prompt, "reader": reader, "contract": DECISION_CONTRACT},
                      method="json/decision")
 
 
