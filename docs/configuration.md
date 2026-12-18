@@ -219,6 +219,29 @@ A variable that is set (and not empty) wins over the configuration file.
 | `GLEITZEIT_MAX_COMMITS_PER_RUN` | most graph versions a run may have - each loop iteration, map expansion and set of added tasks is one (default 200); an agent loop with a map per round uses two per round |
 | `GLEITZEIT_ALLOWED_PATHS`, `GLEITZEIT_MAX_FILE_SIZE_MB`, `GLEITZEIT_MAX_WORKFLOW_SIZE_MB`, `GLEITZEIT_BLOCKED_EXTENSIONS` | limits for file access by `file` tasks (`type: file`: reads files on the worker - an older task type; for files of a run see [features/files.md](features/files.md)) and the workflow loader (comma-separated paths / extensions; sizes in MB) |
 
+### Run limits as a fixed profile: `gleitzeit.limits`
+
+The three run-limit variables above are read by each process from its own
+environment when it starts - the server when a definition is submitted, each
+worker when it adds a map's items or a loop's iteration - and no process
+reports its limits to another. So no single query states what every process of
+a deployment applies. `gleitzeit.limits` states what can be checked:
+
+```python
+from gleitzeit import limits
+
+limits.DEFAULTS     # {"graph_versions": 200, "loop_iterations": 100, "map_items": 1000,
+                    #  "map_items_default": 100, "run_tasks": 10000, "nesting_depth": 3}
+limits.OVERRIDES    # the variable that changes each limit, where there is one
+limits.effective()  # this process's limits, from the code that enforces them
+limits.fixed_profile_problems()   # [] exactly when none of the variables is set here
+```
+
+A server and workers started from an environment where
+`fixed_profile_problems()` is empty apply `DEFAULTS`; `gleitzeit serve` starts
+its workers with its own environment. Workers started elsewhere (`serve
+--workers-only` on another host) are outside what this can establish.
+
 `serve` itself sets `LOG_LEVEL` for its workers; you do not set it. There is no
 `GLEITZEIT_LOG_LEVEL`; use `gleitzeit serve --log-level debug`.
 
