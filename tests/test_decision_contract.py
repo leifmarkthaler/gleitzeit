@@ -8,10 +8,9 @@ stack's Ollama and the loopback hosted endpoint `stack-hosted`):
   the reading of the visible content, contract 2) and its record says format 2; the answer hash is
   the hash of the original content; a transformed hosted answer is marked;
 - an ordinary model task in the same run, given the same reply, keeps its ordinary result;
-- a decision defined in the earlier form (no contract, as recorded before the contract was
-  versioned) still runs and verifies under its own rules; its record is not rewritten and has no
-  format field;
-- a replay of such a run verifies under the earlier rules; a replay of a new run under the new;
+- a genuine record of the earlier form (no contract, recorded before the contract was versioned)
+  given a format field is a contradiction (its other behaviour: test_decision_earlier_records.py);
+- a replay of a new run keeps the new contract;
 - single changes to a recorded decision fail for a named reason on live records and on the same
   run read back from the archive, while the neighbouring decision still verifies: the original
   content (also when the display text stays identical), its state, its hash, the display text,
@@ -241,33 +240,28 @@ def test_a_contract_removed_from_the_source_is_not_verified(recorded, source):
 
 # --------------------------------------------------------------------------- the earlier form
 
-def _earlier_form(definition):
-    """The definition as decisions were defined before the contract was versioned: no contract, the
-    model call unmarked, the reading of the display text."""
-    d = copy.deepcopy(definition)
-    for t in d["tasks"]:
-        params = t.get("params") or {}
-        params.pop("answer_evidence", None)
-        params.pop("contract", None)
-        if t.get("method") == "json/read":
-            visible = params.pop("visible")
-            params["text"] = visible.replace(".visible}", ".response}")
-    return d
+# Decisions recorded before the contract was versioned are no longer made: their behaviour (offline
+# verification, reuse by replay, refusal of a new call) is tested on genuine archives of such runs in
+# test_decision_earlier_records.py. Here: a genuine earlier record given a format is a contradiction.
+
+def _earlier_archive():
+    from pathlib import Path
+    data = Path(__file__).parent / "data" / "decision_contract1_archives.json"
+    return next(m for m in json.loads(data.read_text()) if m["name"] == "contract1_single")
+
+
+def test_an_earlier_form_record_given_a_format_is_not_verified():
+    altered = copy.deepcopy(_earlier_archive())
+    _edit_result(_named(altered, "choice"), lambda v: v.update(format=2))
+    report = _check(altered)
+    assert not report["verified"] and _by_key(altered, report)["choice"]["verdict"] == "inconsistent"
+    assert _by_key(altered, report)["hosted"]["verdict"] == "verified"
 
 
 @gz.workflow
 def choose_then_consume():
     d = gz.model_decision("ollama:qwen-synthetic:1b", "choose", FLAG, reader="compat-v0", name="choice")
     gz.python("result = inputs['d']['status']", d=d, name="consumer")
-
-
-def _submit(definition):
-    async def go():
-        async with GleitzeitClient(API_URL) as c:
-            wf = (await c.submit_workflow(definition)).workflow_id
-            await c.wait_for_workflow(wf, timeout=120)
-            return wf
-    return asyncio.run(go())
 
 
 def _replay(parent, from_task):
@@ -277,47 +271,6 @@ def _replay(parent, from_task):
             await c.wait_for_workflow(plan["workflow_id"], timeout=120)
             return plan["workflow_id"]
     return asyncio.run(go())
-
-
-@pytest.fixture
-def earlier(ollama):
-    # a legal object with a length stop: the earlier compatibility reading accepted it
-    ollama.queue("ollama", generate_reply(OBJECT, done_reason="length"))
-    wf = _submit(_earlier_form(choose_then_consume.to_dict()))
-    manifest = asyncio.run(_manifest(wf))
-    return wf, manifest
-
-
-def test_an_earlier_form_decision_runs_and_verifies_under_its_own_rules(earlier):
-    wf, manifest = earlier
-    record = _result(_named(manifest, "choice"))
-    assert "format" not in record and "answer" not in record          # the earlier record shape
-    assert record["status"] == "accepted"                             # the earlier rule, kept for it
-    before = json.dumps(manifest, sort_keys=True)
-    report = _check(manifest)
-    assert report["verified"], report
-    assert report["decisions"][0]["contract"] == 1
-    assert json.dumps(manifest, sort_keys=True) == before              # nothing rewritten
-
-
-def test_an_earlier_form_record_given_a_format_is_not_verified(earlier):
-    _, manifest = earlier
-    altered = copy.deepcopy(manifest)
-    _edit_result(_named(altered, "choice"), lambda v: v.update(format=2))
-    report = _check(altered)
-    assert not report["verified"] and report["decisions"][0]["verdict"] == "inconsistent"
-
-
-@pytest.mark.parametrize("start,verdict,calls", [("choice_model", "verified", 1), ("choice_read", "reused", 0)])
-def test_replays_keep_the_rules_of_their_source(ollama, earlier, start, verdict, calls):
-    parent, _ = earlier
-    before = len(ollama.inference())
-    ollama.queue("ollama", generate_reply('{"ok": false}'))
-    child = _replay(parent, start)
-    assert len(ollama.inference()) - before == calls
-    report = _check(asyncio.run(_manifest(child)))
-    d = report["decisions"][0]
-    assert d["contract"] == 1 and d["verdict"] == verdict, d
 
 
 def test_a_replay_of_a_new_run_keeps_the_new_contract(ollama):
