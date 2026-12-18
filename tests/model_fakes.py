@@ -61,6 +61,9 @@ class FakeModels:
         self.replies: Dict[str, List[Any]] = {"openai": [], "ollama": []}
         self.delays: Dict[int, float] = {}          # n-th inference request (1-based) -> seconds
         self.status: Dict[int, int] = {}            # n-th inference request -> HTTP status
+        # by the prompt a request carries: prompt -> (delay seconds, reply); first match wins
+        self.routes: Dict[str, Any] = {}
+        self.replied: List[str] = []                # routed prompts, in the order their replies went out
         self._runner: Optional[web.AppRunner] = None
         self.url = ""
 
@@ -110,19 +113,36 @@ class FakeModels:
         return None
 
     async def _chat(self, request):
-        await self._record(request)
+        entry = await self._record(request)
         failed = await self._before_inference()
         if failed is not None:
             return failed
-        reply = self.replies["openai"].pop(0) if self.replies["openai"] else chat_reply("{}")
+        reply = await self._routed(entry["body"])
+        if reply is None:
+            reply = self.replies["openai"].pop(0) if self.replies["openai"] else chat_reply("{}")
         return web.json_response(reply)
+
+    async def _routed(self, body: Optional[Dict[str, Any]]):
+        prompt = (body or {}).get("prompt")
+        if prompt is None:
+            messages = (body or {}).get("messages") or []
+            prompt = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), None)
+        if prompt in self.routes:
+            delay, reply = self.routes[prompt]
+            if delay:
+                await asyncio.sleep(delay)
+            self.replied.append(prompt)
+            return reply
+        return None
 
     async def _generate(self, request):
         entry = await self._record(request)
         failed = await self._before_inference()
         if failed is not None:
             return failed
-        reply = self.replies["ollama"].pop(0) if self.replies["ollama"] else generate_reply("{}")
+        reply = await self._routed(entry["body"])
+        if reply is None:
+            reply = self.replies["ollama"].pop(0) if self.replies["ollama"] else generate_reply("{}")
         if (entry["body"] or {}).get("stream") and isinstance(reply, list):
             response = web.StreamResponse()
             await response.prepare(request)
@@ -139,3 +159,22 @@ class FakeModels:
     async def _show(self, request):
         await self._record(request)
         return web.json_response({"parameters": "temperature 0.8", "details": {"family": "synthetic"}})
+
+
+class PortLock:
+    """One synthetic service on a fixed port across parallel test processes (an flock)."""
+
+    def __init__(self, port: int):
+        self.path = f"/tmp/gleitzeit-fake-{port}.lock"
+        self._f = None
+
+    def __enter__(self):
+        import fcntl
+        self._f = open(self.path, "w")
+        fcntl.flock(self._f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *exc):
+        import fcntl
+        fcntl.flock(self._f, fcntl.LOCK_UN)
+        self._f.close()
