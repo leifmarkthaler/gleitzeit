@@ -66,13 +66,25 @@ def _by_key(manifest, report):
     return {keys[d["task"]]: d for d in report["decisions"]}
 
 
-def _graph_task(manifest, key):
-    """The task's definition as the run's graph stores it (its source)."""
+def _graph_copies(manifest, key):
+    """Every stored copy of the task's definition (its source): the graph's node objects and the
+    definitions the manifest and its commits keep."""
+    def named(t):
+        return isinstance(t, dict) and "params" in t and key in (t.get("key"), t.get("name"))
+    found = []
     for obj in manifest["graph"]["objects"].values():
+        if named(obj):
+            found.append(obj)
         for t in (obj.get("tasks") or []) if isinstance(obj, dict) else []:
-            if isinstance(t, dict) and (t.get("key") or t.get("name")) == key:
-                return t
-    raise AssertionError(f"{key} is not in the graph objects")
+            if named(t):
+                found.append(t)
+    found += [t for t in (manifest.get("definition") or {}).get("tasks", []) if named(t)]
+    assert found, f"{key} is not in the graph"
+    return found
+
+
+def _graph_task(manifest, key):
+    return _graph_copies(manifest, key)[0]
 
 
 # --------------------------------------------------------------------------- the run
@@ -219,7 +231,8 @@ def test_a_single_change_fails_for_a_named_reason_and_the_neighbours_verify(olla
 def test_a_contract_removed_from_the_source_is_not_verified(recorded, source):
     _, manifests = recorded
     altered = copy.deepcopy(manifests[source])
-    _graph_task(altered, "local")["params"].pop("contract")
+    for copy_ in _graph_copies(altered, "local"):
+        copy_["params"].pop("contract", None)
     report = _check(altered)
     assert not report["verified"]
     found = _by_key(altered, report).get("local")
