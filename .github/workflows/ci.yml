@@ -60,7 +60,10 @@ jobs:
 
       - name: Start gleitzeit serve
         run: |
-          "$RUNNER_TEMP/gz/bin/gleitzeit" serve > "$RUNNER_TEMP/serve.log" 2>&1 &
+          # the repository's config plus the loopback test endpoint - the same helper as the
+          # isolated stack (scripts/test_stack.sh); tests start the synthetic model there
+          "$RUNNER_TEMP/gz/bin/python" scripts/test_serve_config.py gleitzeit.yaml "$RUNNER_TEMP/serve-config.yaml"
+          "$RUNNER_TEMP/gz/bin/gleitzeit" serve --config-file "$RUNNER_TEMP/serve-config.yaml" > "$RUNNER_TEMP/serve.log" 2>&1 &
           for i in $(seq 1 90); do
             curl -sfL -o /dev/null http://localhost:8000/health && break
             sleep 2
