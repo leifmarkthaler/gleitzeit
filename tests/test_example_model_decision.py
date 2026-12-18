@@ -1,5 +1,5 @@
 """
-0.5.10 (G10-08): examples/model_decision.py runs in the isolated stack against a synthetic Ollama -
+examples/model_decision.py runs in the isolated stack against a synthetic Ollama -
 two actors, the caller's allocation, and the offline check of the recorded decisions.
 """
 

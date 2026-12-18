@@ -1,5 +1,5 @@
 """
-0.5.10, stage C (G10-02, G10-03): one model selector and the request a decision sends.
+One model selector and the request a decision sends.
 
 Selectors `ollama:<model>` and `openai:<endpoint>/<model>`; per-invocation options checked per
 provider; the item's schema translated losslessly for the provider's constraint or refused. Every
@@ -20,7 +20,7 @@ CHOICE = {"type": "object", "required": ["choice"], "additionalProperties": Fals
           "properties": {"choice": {"enum": ["open", "defer", "stop"]}}}
 
 
-# --------------------------------------------------------------------------- selectors (G10-02)
+# --------------------------------------------------------------------------- selectors
 
 def test_ollama_selector():
     assert mr.parse_selector("ollama:qwen3:4b") == {"provider": "ollama", "endpoint": None,
@@ -58,7 +58,7 @@ def test_conflicting_or_unknown_options_are_refused(provider, options):
         mr.check_options(provider, options)
 
 
-# --------------------------------------------------------------------------- schema (G10-03)
+# --------------------------------------------------------------------------- schema
 
 def test_a_homogeneous_string_enum_gets_its_implied_type_losslessly():
     wire, notes = mr.wire_schema(CHOICE)

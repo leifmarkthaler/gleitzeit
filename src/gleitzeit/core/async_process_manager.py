@@ -969,7 +969,7 @@ class AsyncServiceManager:
         logging_config = self.config_manager.get_value('logging') or {}
         loki_config = logging_config.get('loki', {})
         if loki_config.get('enabled', False):
-            logger.info("🚀 Starting Loki exporter...")
+            logger.info("Starting Loki exporter...")
             try:
                 await self.start_loki_exporter(loki_config)
                 result["loki_exporter"] = "started"
@@ -982,7 +982,7 @@ class AsyncServiceManager:
         redis_config = self.config_manager.get_value('redis') or {}
         monitor_config = redis_config.get('monitoring') or {}
         if monitor_config.get('enabled', True):
-            logger.info("🚀 Starting Redis monitor...")
+            logger.info("Starting Redis monitor...")
             try:
                 await self.start_redis_monitor(monitor_config)
                 result["redis_monitor"] = "started"

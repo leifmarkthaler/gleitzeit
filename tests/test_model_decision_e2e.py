@@ -1,5 +1,5 @@
 """
-0.5.10 (G10-01, G10-03, G10-05, G10-07): gz.model_decision run by Gleitzeit itself.
+gz.model_decision run by Gleitzeit itself.
 
 Against `gleitzeit serve` in the isolated test stack, whose workers call Ollama at
 localhost:11434: a synthetic Ollama listens there (tests/model_fakes.py) - no real model. The

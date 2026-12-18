@@ -246,7 +246,7 @@ class OpenAICompatibleHandler(BaseHandler):
             message['tool_calls'] = calls
         else:
             message.pop('tool_calls', None)
-        # The completion's evidence (GL-12): what the provider reported, kept apart from what was
+        # The completion's evidence: what the provider reported, kept apart from what was
         # requested - a field it did not send stays unknown (None) and is named in `missing`, never
         # filled in from the request. No hidden reasoning, key or URL in it.
         missing = [field for field, value in (('id', reply.get('id')), ('model', reply.get('model')),
