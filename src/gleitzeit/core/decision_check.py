@@ -1,47 +1,60 @@
 """
-The offline check of structured decisions (gz.model_decision, 0.5.10).
+The offline check of structured decisions (gz.model_decision).
 
 check(manifest) takes a run's manifest - its primary records: the graph, each task's state and
-attempts (core/archive.build_manifest, also an archived run) - and recomputes every decision from
-them, with no model call:
+attempts (core/archive.build_manifest, also an archived run) - and rebuilds every decision from
+them, with no model call, comparing by JSON type (true is never 1, false never 0):
 
-- the decision's inputs are reconstructed as replay does (task_record.get_input): the request,
-  the model task's result (the full delivered text and the completion), the reading, the
-  validation;
-- the prompt is the model task's own reconstructed input;
-- recomputed: the SHA-256 of prompt, answer, original and wire schema; both readings; the
-  validation against the original schema; the status and the proposal; the settings and the
-  constraint actually in the model task's input; the completion evidence;
-- joined to the model task's attempts: a completed attempt whose recorded input fingerprint is
-  the model task's input.
+- the request: re-prepared from the request task's own reconstructed input, compared whole;
+- the model call: the model, endpoint, settings, think, constraint the model task was actually
+  given (its reconstructed input) against the request;
+- the reading: both readers rerun on the model task's stored answer and completion, compared
+  whole with the read task's result;
+- the validation: the parsed proposal validated again against the original schema, compared whole
+  with the check task's result;
+- the decision record: assembled again from those parts (core/decision_record.py) and compared
+  whole with the stored record - every published field;
+- the attempts of all five steps: each completed step has its attempts, numbered 1..n without a
+  gap, n equal to the task's attempt counter, each with its execution id (unique in the run),
+  exactly one completed attempt - the last one, the task's own recorded execution; earlier ones
+  ended without a result (failed, interrupted, lost, discarded). The model task's completed
+  attempt carries the input fingerprint of its reconstructed input.
 
-Verdict per decision: "verified" (every recomputation matches), "inconsistent" (a mismatch -
-each named in `problems`), "incomplete" (a record it needs is missing - never verified), or
-"missing" (the decision was never made: its model call or another step failed; the failed step
-is named). The decision's own status - accepted or rejected - is reported apart: a legitimate
-rejection verifies like an acceptance.
+Verdicts per decision:
+  verified      every recomputation matches
+  inconsistent  a contradiction (each named in `problems`)
+  incomplete    a record the check needs is missing or malformed (never verified)
+  missing       the decision was never made - its model call or another step failed (named)
+  reused        the decision was reused from another run (replay): not a fresh model call here;
+                its evidence is the source run's - check that run (cross-run verification is
+                not done here)
 
-What it rests on: the run's records as stored (Redis or the archive). It cannot establish what
-the provider billed, that a request reached the provider exactly once, or that a wholly replaced
-set of records is authentic - internal consistency only; seals and the archive (core/evidence.py)
-are the integrity layer for that.
+The run is verified only when it has evidence (a graph and its task records), every graph task is
+recorded, no task is recorded twice, and every decision is verified. A run whose map had no items
+has no decisions and verifies; a run id without records does not. A malformed decision is reported
+on its own; the others are still checked.
+
+Limits: internal consistency of the stored records. It cannot establish what a provider billed,
+that a request reached the provider exactly once, or that a wholly replaced, self-consistent set of
+records is authentic - seals and the archive (core/evidence.py) are the integrity layer for that.
+Fixture-level request counts (what a provider saw) are not in the records; the attempt counts are
+what Gleitzeit observed.
 """
 
-import json
 from typing import Any, Dict, List, Optional
 
-from . import decision_reader, fingerprint, json_answer, model_request, run_graph
+from . import decision_reader, decision_record, fingerprint, json_answer, model_request, run_graph
 from .task_record import get_input
 
 MODEL_METHODS = ("ollama/generate", "openai/chat")
-
-
-def _sha(value: Any) -> Optional[str]:
-    from ..handlers.json_handler import _sha256
-    return _sha256(value)
+STEP_METHODS = {"request": ("json/model_request",), "model": MODEL_METHODS, "read": ("json/read",),
+                "check": ("json/validate",)}
+ENDED_WITHOUT_RESULT = ("failed", "interrupted", "lost", "discarded", "cancelled", "invalid_json")
+same = decision_record.same
 
 
 def _result(entry: Optional[Dict[str, Any]]) -> Any:
+    import json
     raw = ((entry or {}).get("state") or {}).get("result")
     if isinstance(raw, str):
         try:
@@ -53,29 +66,63 @@ def _result(entry: Optional[Dict[str, Any]]) -> Any:
 
 async def check(manifest: Dict[str, Any]) -> Dict[str, Any]:
     from .archive import ManifestRedis
-    wf = manifest["workflow_id"]
+    wf = manifest.get("workflow_id")
+    out: Dict[str, Any] = {"run": wf, "decisions": [], "problems": [], "verified": False, "counts": {}}
+    problems: List[str] = out["problems"]
+    if not wf:
+        problems.append("the manifest names no run")
+        return out
     reader = ManifestRedis(manifest)
-    graph = await run_graph.load(reader, wf, cached=False)
+    try:
+        graph = await run_graph.load(reader, wf, cached=False)
+    except Exception as e:                                      # malformed graph records
+        graph = None
+        problems.append(f"the run's graph cannot be read: {type(e).__name__}: {e}")
+    tasks = manifest.get("tasks")
+    if graph is None or not isinstance(tasks, list) or not tasks:
+        problems.append("no evidence for this run: no graph or no task records")
+        return out
     entries: Dict[str, Dict[str, Any]] = {}
-    run_problems: List[str] = []
-    for entry in manifest.get("tasks") or []:
-        tid = entry.get("task_id")
+    for entry in tasks:
+        tid = (entry or {}).get("task_id")
         if tid in entries:
-            run_problems.append(f"task {tid} is recorded twice")
+            problems.append(f"task {tid} is recorded twice")
         entries[tid] = entry
-    nodes = {n["id"]: n for n in (graph.tasks if graph else [])}
+    nodes = {n["id"]: n for n in graph.tasks}
     for tid in entries:
         if tid not in nodes:
-            run_problems.append(f"task {tid} is recorded but not in the run's graph")
-    decisions = []
+            problems.append(f"task {tid} is recorded but not in the run's graph")
+    for tid in nodes:
+        if tid not in entries:
+            problems.append(f"task {tid} is in the graph but has no record")
+    executions = _execution_owners(entries)
+    for tid, owners in executions.items():
+        if len(owners) > 1:
+            problems.append(f"execution {tid} is recorded for several tasks: {', '.join(sorted(owners))}")
     for node in nodes.values():
         if node.get("method") != "json/decision":
             continue
-        decisions.append(await _check_one(reader, wf, node, nodes, entries))
-    verdicts = [d["verdict"] for d in decisions]
-    return {"run": wf, "decisions": decisions, "problems": run_problems,
-            "verified": not run_problems and all(v == "verified" for v in verdicts),
-            "counts": {v: verdicts.count(v) for v in sorted(set(verdicts))}}
+        try:
+            result = await _check_one(reader, wf, node, nodes, entries)
+        except Exception as e:                                  # malformed evidence: diagnose, go on
+            result = {"decision_id": f"{wf}/{node['id']}", "task": node["id"], "steps": {}, "status": None,
+                      "verdict": "incomplete", "problems": [f"the decision's records are malformed: "
+                                                            f"{type(e).__name__}: {e}"]}
+        out["decisions"].append(result)
+    verdicts = [d["verdict"] for d in out["decisions"]]
+    out["counts"] = {v: verdicts.count(v) for v in sorted(set(verdicts))}
+    out["verified"] = not problems and all(v == "verified" for v in verdicts)
+    return out
+
+
+def _execution_owners(entries: Dict[str, Dict[str, Any]]) -> Dict[str, set]:
+    owners: Dict[str, set] = {}
+    for tid, entry in entries.items():
+        for attempt in (entry or {}).get("attempts") or []:
+            ex = (attempt or {}).get("execution_id") if isinstance(attempt, dict) else None
+            if ex:
+                owners.setdefault(ex, set()).add(tid)
+    return owners
 
 
 def _step(node: Dict[str, Any], nodes: Dict[str, Dict[str, Any]], methods) -> Optional[str]:
@@ -85,13 +132,50 @@ def _step(node: Dict[str, Any], nodes: Dict[str, Dict[str, Any]], methods) -> Op
     return None
 
 
+def _attempt_problems(name: str, entry: Dict[str, Any], fingerprint_of: Optional[str] = None) -> List[str]:
+    """The task's attempts bound to its own winning execution (see the module doc)."""
+    state = entry.get("state") or {}
+    attempts = entry.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        return [f"{name}: no attempt is recorded"]
+    found: List[str] = []
+    if not all(isinstance(a, dict) for a in attempts):
+        return [f"{name}: an attempt record is malformed"]
+    numbers = [a.get("attempt") for a in attempts]
+    if numbers != list(range(1, len(attempts) + 1)):
+        found.append(f"{name}: attempts are numbered {numbers}, not 1..{len(attempts)}")
+    counter = state.get("attempts")
+    if counter is None or str(counter) != str(len(attempts)):
+        found.append(f"{name}: the task counted {counter} attempts, {len(attempts)} are recorded")
+    ids = [a.get("execution_id") for a in attempts]
+    if any(not i for i in ids):
+        found.append(f"{name}: an attempt has no execution id")
+    if len(set(i for i in ids if i)) != len([i for i in ids if i]):
+        found.append(f"{name}: one execution is recorded as several attempts")
+    completed = [a for a in attempts if a.get("status") == "completed"]
+    if len(completed) != 1:
+        found.append(f"{name}: {len(completed)} completed attempts - exactly one is required")
+    elif completed[0] is not attempts[-1]:
+        found.append(f"{name}: the completed attempt is not the last one")
+    others = [a.get("status") for a in attempts[:-1]]
+    if any(s not in ENDED_WITHOUT_RESULT for s in others):
+        found.append(f"{name}: an earlier attempt ended {others} - not without a result")
+    if completed and state.get("execution_id") != completed[-1].get("execution_id"):
+        found.append(f"{name}: the completed attempt is not the task's recorded execution")
+    if fingerprint_of is not None and completed:
+        recorded = completed[-1].get("input_fingerprint")
+        if not recorded:
+            found.append(f"{name}: the completed attempt has no input fingerprint")
+        elif recorded != fingerprint_of:
+            found.append(f"{name}: the completed attempt was given another input")
+    return found
+
+
 async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
     did = node["id"]
-    model_id = _step(node, nodes, MODEL_METHODS)
-    steps = {"request": _step(node, nodes, ("json/model_request",)), "model": model_id,
-             "read": _step(node, nodes, ("json/read",)), "check": _step(node, nodes, ("json/validate",))}
+    steps = {name: _step(node, nodes, methods) for name, methods in STEP_METHODS.items()}
     out: Dict[str, Any] = {"decision_id": f"{wf}/{did}", "task": did, "steps": steps,
-                           "verdict": "verified", "status": None, "problems": []}
+                           "verdict": "verified", "status": None, "problems": [], "attempts": {}}
     problems: List[str] = out["problems"]
 
     def finish(verdict: str) -> Dict[str, Any]:
@@ -102,106 +186,107 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
         problems.append("the decision's steps are not all in the graph: "
                         + ", ".join(k for k, v in steps.items() if v is None))
         return finish("incomplete")
-    entry = entries.get(did)
-    state = (entry or {}).get("state") or {}
-    if state.get("status") != "completed":
-        failed = [f"{k} {steps[k]} {((entries.get(steps[k]) or {}).get('state') or {}).get('status') or 'not recorded'}"
-                  for k in ("request", "model", "read", "check")
-                  if ((entries.get(steps[k]) or {}).get("state") or {}).get("status") != "completed"]
+    all_steps = dict(steps, decision=did)
+    states = {k: ((entries.get(t) or {}).get("state") or {}) for k, t in all_steps.items()}
+
+    reused = {k: s.get("reused_from") for k, s in states.items() if s.get("reused_from")}
+    if reused:
+        out["status"] = (_result(entries.get(did)) or {}).get("status") if isinstance(_result(entries.get(did)), dict) else None
+        problems.append("reused from run(s) " + ", ".join(sorted(set(map(str, reused.values()))))
+                        + " - not a fresh model call in this run; verify the source run's evidence")
+        return finish("reused")
+
+    if states["decision"].get("status") != "completed":
+        failed = [f"{k} {all_steps[k]} {states[k].get('status') or 'not recorded'}"
+                  for k in ("request", "model", "read", "check") if states[k].get("status") != "completed"]
         problems.append("no decision was made" + (f": {'; '.join(failed)}" if failed else
-                                                  f" (decision task {state.get('status') or 'not recorded'})"))
+                                                  f" (decision task {states['decision'].get('status') or 'not recorded'})"))
         return finish("missing")
-    recorded = _result(entry)
+    for k in ("request", "model", "read", "check"):
+        if states[k].get("status") != "completed":
+            problems.append(f"the decision completed but its {k} step is {states[k].get('status') or 'not recorded'}")
+
+    recorded = _result(entries.get(did))
     if not isinstance(recorded, dict):
         problems.append("the decision's record is not readable")
         return finish("incomplete")
     out["status"] = recorded.get("status")
 
     params, missing = await get_input(reader, wf, did)
-    if params is None or missing:
+    request_input, missing_r = await get_input(reader, wf, steps["request"])
+    model_input, missing_m = await get_input(reader, wf, steps["model"])
+    if params is None or missing or request_input is None or missing_r or model_input is None or missing_m:
         problems.append("the decision's inputs cannot be reconstructed"
-                        + (f" (missing results: {', '.join(missing)})" if missing else ""))
+                        + (f" (missing results: {', '.join(missing + missing_r + missing_m)})"
+                           if (missing or missing_r or missing_m) else ""))
         return finish("incomplete")
     request, answer, reading, validation = (params.get(k) for k in ("request", "answer", "read", "validation"))
     if not all(isinstance(v, dict) for v in (request, answer, reading, validation)):
         problems.append("a step's record is missing or unreadable")
         return finish("incomplete")
-    model_input, model_missing = await get_input(reader, wf, model_id)
-    if model_input is None or model_missing:
-        problems.append("the model task's input cannot be reconstructed")
-        return finish("incomplete")
-
-    # identity
-    if recorded.get("decision_id") != out["decision_id"]:
-        problems.append(f"decision_id {recorded.get('decision_id')!r} is not this run's task {did}")
     primary = params.get("reader")
-    if recorded.get("reader") != primary:
-        problems.append("the recorded reader is not the one the task was given")
 
-    # the request and what the model task was actually given
-    target = model_request.parse_selector(((request.get("target") or {}).get("identity")) or "")
+    # the request, re-prepared from the request task's own input
     try:
-        again = model_request.prepare(target["identity"], request.get("schema"), request.get("options"),
-                                      request.get("constraints") or "require")
+        again = model_request.prepare(request_input.get("model"), request_input.get("schema"),
+                                      request_input.get("options"), request_input.get("constraints") or "require")
     except model_request.RequestError as e:
-        problems.append(f"the recorded request is not one the decision would send: {e}")
-        again = None
-    if again is not None and again != request:
-        problems.append("the recorded request differs from the one its own inputs give")
-    if (model_input.get("options") or {}) != (request.get("options") or {}):
-        problems.append("the settings the model task was given differ from the decision's request")
-    if target["provider"] == "ollama":
-        if model_input.get("format") != request.get("format"):
-            problems.append("the constraint the model task was given differs from the request")
-    elif model_input.get("response_format") != request.get("response_format") or \
-            model_input.get("endpoint") != target["endpoint"]:
-        problems.append("the constraint or endpoint the model task was given differs from the request")
+        problems.append(f"the request task's input is not one a decision would send: {e}")
+        return finish("inconsistent")
+    if not same(again, request):
+        problems.append("the stored request differs from the one its own input gives")
+    target = again["target"]
+
+    # what the model task was actually given
     if model_input.get("model") != target["model"]:
-        problems.append("the model the task asked for is not the decision's")
-
-    # hashes from the primary records
-    text = answer.get("response")
-    expected = {"prompt_sha256": _sha(model_input.get("prompt")), "answer_sha256": _sha(text),
-                "schema_sha256": _sha(request.get("schema")), "wire_schema_sha256": _sha(request.get("wire_schema"))}
-    for key, value in expected.items():
-        if (recorded.get("hashes") or {}).get(key) != value:
-            problems.append(f"{key} does not match the recorded {key.split('_')[0]}")
-    if recorded.get("answer_chars") != (len(text) if isinstance(text, str) else None):
-        problems.append("answer_chars does not match the recorded answer")
-    if recorded.get("completion") != answer.get("completion"):
-        problems.append("the completion evidence differs from the model task's result")
-
-    # readings, validation, status and proposal - recomputed
-    read_again = decision_reader.read_both(text, primary, answer.get("completion"))
-    if read_again != reading:
-        problems.append("the stored reading differs from a reading of the recorded answer")
-    if read_again["readings"] != recorded.get("readings"):
-        problems.append("the decision's readings differ from a reading of the recorded answer")
-    reached = read_again["accepted"]
-    errors = json_answer.validate(read_again["value"], request.get("schema")) if reached else []
-    if reached and bool(validation.get("valid")) != (not errors):
-        problems.append("the stored validation differs from a validation against the original schema")
-    status = "accepted" if reached and not errors else "rejected"
-    if recorded.get("status") != status:
-        problems.append(f"status {recorded.get('status')!r} - the recorded answer gives {status!r}")
-    if recorded.get("proposal") != (read_again["value"] if status == "accepted" else None):
-        problems.append("the proposal is not the recorded answer's")
-    if (recorded.get("validation") or {}).get("reached") != reached:
-        problems.append("validation.reached does not match the reading")
-
-    # the model task's attempts
-    attempts = (entries.get(model_id) or {}).get("attempts") or []
-    done = [a for a in attempts if a.get("status") == "completed"]
-    out["attempts"] = {"observed": len(attempts), "completed": len(done)}
-    if not done:
-        problems.append("the model task has no completed attempt")
+        problems.append("the model task asked for another model than the decision's")
+    if not same(model_input.get("options") or {}, again["options"]):
+        problems.append("the settings the model task was given differ from the request")
+    if target["provider"] == "ollama":
+        if not same(model_input.get("format"), again["format"]):
+            problems.append("the constraint the model task was given differs from the request")
+        if not same(model_input.get("think"), again["think"]):
+            problems.append("the think setting the model task was given differs from the request")
     else:
-        fp = fingerprint.fingerprint(model_input, "ollama/v1" if target["provider"] == "ollama" else "openai/v1")
-        recorded_fp = done[-1].get("input_fingerprint")
-        if recorded_fp and recorded_fp != fp:
-            problems.append("the model task's completed attempt was given another input (attempt record mismatch)")
-    if (_result(entries.get(model_id)) or {}).get("response") != text:
-        problems.append("the model task's stored result is not the answer the decision read")
+        if not same(model_input.get("response_format"), again["response_format"]):
+            problems.append("the constraint the model task was given differs from the request")
+        if model_input.get("endpoint") != target["endpoint"]:
+            problems.append("the model task was sent to another endpoint than the decision's")
+
+    # the reading and the validation, recomputed from the model task's stored answer
+    model_result = _result(entries.get(steps["model"]))
+    if not isinstance(model_result, dict):
+        problems.append("the model task's result is not readable")
+        return finish("incomplete")
+    if not same(model_result.get("response"), answer.get("response")) or \
+            not same(model_result.get("completion"), answer.get("completion")):
+        problems.append("the answer the decision read is not the model task's stored result")
+    read_again = decision_reader.read_both(model_result.get("response"), primary, model_result.get("completion"))
+    if not same(read_again, reading):
+        problems.append("the stored reading differs from a reading of the stored answer")
+    errors = json_answer.validate(read_again["value"], again["schema"])
+    check_again = {"valid": not errors, "json": read_again["value"], "errors": errors}
+    if not same(check_again, validation):
+        problems.append("the stored validation differs from a validation against the original schema")
+
+    # the decision record, assembled again and compared field by field
+    expected = decision_record.assemble(wf, did, again, model_result, read_again, check_again,
+                                        model_input.get("prompt"), primary)
+    for key in sorted(set(expected) | set(recorded)):
+        if not same(expected.get(key), recorded.get(key)):
+            problems.append(f"the decision's {key} does not match its recomputation")
+    if recorded.get("status") == "accepted":
+        if json_answer.validate(recorded.get("proposal"), again["schema"]):
+            problems.append("the recorded proposal does not satisfy the original schema")
+
+    # the attempts of every step, bound to the task's own execution
+    model_fp = fingerprint.fingerprint(model_input, "ollama/v1" if target["provider"] == "ollama" else "openai/v1")
+    for k, tid in all_steps.items():
+        entry = entries.get(tid) or {}
+        atts = entry.get("attempts") if isinstance(entry.get("attempts"), list) else []
+        out["attempts"][k] = {"observed": len(atts),
+                              "completed": sum(1 for a in atts if isinstance(a, dict) and a.get("status") == "completed")}
+        problems.extend(_attempt_problems(k, entry, model_fp if k == "model" else None))
     return finish("inconsistent" if problems else "verified")
 
 

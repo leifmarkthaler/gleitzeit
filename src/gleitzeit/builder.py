@@ -617,7 +617,7 @@ def model_decision(model: str, prompt, schema, *, options=None, reader: str = "s
     if system is not None:
         call["system"] = system
     if target["provider"] == "ollama":
-        call.update(format=request.format, stream=False)
+        call.update(format=request.format, think=request.think, stream=False)
         answer = _add_task(graph, graph.new_id(f"{base}_model" if explicit else None, f"{base}_model", explicit),
                            "ollama", call, method="ollama/generate", timeout=timeout, retry=retry)
     else:

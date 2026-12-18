@@ -1,15 +1,18 @@
 """
-0.5.10, stage B (G10-05; GL-12): the model handlers keep the evidence of a completion.
+The model handlers keep the evidence of a completion.
 
 Against a synthetic service (tests/model_fakes.py), never a real provider. The old result fields
 stay as they were; the new evidence is under `completion`:
 - hosted (OpenAI-compatible chat): requested and reported model apart, the provider's response
   id, the finish reason, an explicit refusal, and the transformations of the delivered text;
 - Ollama generate: requested and reported model apart, done and done_reason for an ordinary and
-  a streamed answer, and a stream that ends without its terminal frame.
+  a streamed answer, and a stream that ends without its terminal frame (the task fails, and the
+  failure keeps the evidence).
 A field the service did not send stays unknown, named in `missing` - never filled in from the
 request.
 """
+
+import json
 
 import pytest
 import pytest_asyncio
@@ -48,7 +51,7 @@ def generate_task(**params):
                 params={"model": "qwen-synthetic:1b", "prompt": "Choose.", **params})
 
 
-# --------------------------------------------------------------------------- hosted (GL-12)
+# --------------------------------------------------------------------------- hosted
 
 @pytest.mark.asyncio
 async def test_hosted_requested_and_reported_model_id_and_finish_reason(fake):
@@ -127,12 +130,15 @@ async def test_ollama_streamed_answer_keeps_the_final_frame(fake):
 
 @pytest.mark.asyncio
 async def test_ollama_stream_without_its_terminal_frame_is_incomplete(fake):
+    """The task fails - partial text is never a result - and the failure keeps the evidence."""
     fake.queue("ollama", generate_stream('{"choice": "open"}', terminal=False))
     result = await local(fake).execute(generate_task(stream=True))
-    assert result.status == TaskStatus.COMPLETED and result.result is not None
-    c = result.result["completion"]
+    assert result.status == TaskStatus.FAILED and result.result is None
+    assert "[TASK_RESULT_INVALID]" in result.error and "terminal frame" in result.error
+    evidence = json.loads(result.error.split("evidence: ", 1)[1])
+    assert evidence["response_chars"] == len('{"choice": "open"}')
+    c = evidence["completion"]
     assert c["terminal_frame"] is False and c["done"] is False
-    assert result.result["response"] == '{"choice": "open"}'      # what arrived, kept
 
 
 @pytest.mark.asyncio

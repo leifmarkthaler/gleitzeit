@@ -243,13 +243,27 @@ def test_a_malformed_decision_is_diagnosed_and_the_others_are_still_checked(mixe
 
 # --------------------------------------------------------------------------- reuse
 
-def test_a_reused_decision_is_never_certified_as_a_fresh_call(mixed, ollama):
-    run, _, _ = mixed
+@gz.task
+def consume(decision):
+    return decision["status"]
+
+
+@gz.workflow
+def decide_then_consume():
+    d = gz.model_decision("ollama:qwen-synthetic:1b", "one", FLAG, name="moment")
+    consume(d, name="consumer")
+
+
+def test_a_reused_decision_is_never_certified_as_a_fresh_call(ollama):
+    ollama.queue("ollama", _answer(True))
+    run = decide_then_consume.run(api_url=API_URL, timeout=120)
+    assert run.ok, run.errors
+    assert _check(asyncio.run(_manifest(run.workflow_id)))["verified"]
     calls = len(ollama.inference())
 
     async def replay():
         async with GleitzeitClient(API_URL) as c:
-            plan = await c.replay_workflow(run.workflow_id)
+            plan = await c.replay_workflow(run.workflow_id, from_task="consumer")
             await c.wait_for_workflow(plan["workflow_id"], timeout=120)
             return plan["workflow_id"]
     replay_id = asyncio.run(replay())

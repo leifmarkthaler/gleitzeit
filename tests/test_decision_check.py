@@ -1,5 +1,5 @@
 """
-0.5.10, stage E (G10-06, G10-07): the offline check of structured decisions.
+The offline check of structured decisions.
 
 A real run through serve in the isolated stack (a synthetic Ollama on localhost:11434), its
 manifest built from Redis, then checked - intact and with one record altered at a time. The check
@@ -173,7 +173,7 @@ def test_a_failed_model_call_leaves_the_decision_missing(ollama):
 
 @pytest.mark.parametrize("fault", ["503", "late-reply"])
 def test_an_infrastructure_retry_is_recorded_and_the_decision_still_verifies(ollama, fault):
-    """G10-07: a provider error (503) or an unknown delivery (the reply comes after the task's
+    """A provider error (503) or an unknown delivery (the reply comes after the task's
     timeout) - retried by the task's retry policy. Observed attempts and fixture requests are
     counted apart; the decision verifies against its completed attempt."""
     if fault == "503":
@@ -194,5 +194,5 @@ def test_an_infrastructure_retry_is_recorded_and_the_decision_still_verifies(oll
     d = report["decisions"][0]
     print("RETRY", fault, "fixture inference requests", len(ollama.inference()), "attempts", d["attempts"])
     assert d["verdict"] == "verified" and d["status"] == "accepted"
-    assert d["attempts"]["observed"] == 2 and d["attempts"]["completed"] == 1
+    assert d["attempts"]["model"] == {"observed": 2, "completed": 1}
     assert len(ollama.inference()) == 2

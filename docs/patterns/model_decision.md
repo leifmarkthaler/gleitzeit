@@ -31,18 +31,26 @@ gz.model_decision(model, prompt, schema, *, options=None, reader="strict-v1",
 | `model` | `"ollama:<model>"` (the worker's Ollama) or `"openai:<endpoint>/<model>"` (an OpenAI-compatible endpoint configured on the worker, by its alias; split at the first slash, so the model keeps further slashes and tags). Known when the graph is built. No URL, no default endpoint, no substitution. |
 | `prompt` | The text the model sees. A value or a reference (`item.prompt`). |
 | `schema` | A JSON Schema object (root `type: object`), a pydantic model class or a reference to a task's result (each item's own). |
-| `options` | Per-invocation settings, sent as given. Ollama: `temperature`, `seed`, `num_predict`, `top_p`, `top_k`, `num_ctx`, `repeat_penalty`, `min_p`, `stop`. Hosted: `temperature`, `seed`, `max_tokens`, `top_p`, `stop`. The other provider's name for a setting is refused, not translated. |
+| `options` | Per-invocation settings, sent as given. Ollama: `temperature`, `seed`, `num_predict`, `top_p`, `top_k`, `num_ctx`, `repeat_penalty`, `min_p`, `stop`, and `think` (true or false; sent as Ollama's request-level `think`, not inside its options). Hosted: `temperature`, `seed`, `max_tokens`, `top_p`, `stop`. Each value must have the setting's JSON type (a number; an integer for `seed`, `num_predict`, `top_k`, `num_ctx`, `max_tokens`; a text or list of texts for `stop`; a boolean for `think` - `true` is never a number). The other provider's name for a setting is refused, not translated. A setting given as `None` is not sent; the request records it under `omitted`. |
 | `reader` | The primary whole-message reader, `"strict-v1"` (default) or `"compat-v0"`. Both readings are recorded; only the primary decides. |
 | `constraints` | `"require"` (default): the schema is sent as the provider's structured-output constraint (Ollama `format`; hosted `response_format` of type `json_schema`, named, `strict: true`). `"omit"`: an explicit, recorded choice to send none. The answer is validated against your original schema either way. |
 | `timeout`, `retry` | The model task's limit and its infrastructure retry policy. |
 
-Refused when the workflow is defined: a malformed selector or URL, an unknown
-or conflicting option given literally, an unknown reader, a literal schema
-that cannot be sent faithfully (conditional keywords such as `if`/`then`,
-`oneOf`, `not`, `patternProperties`, `$ref`; an unsupported keyword; a root
-that is not an object). The same checks run again on the worker before
-inference for values given by reference. A homogeneous string `enum` without
-a `type` gets `type: string` added in the wire schema (lossless, recorded).
+Refused when the workflow is defined: a malformed selector or URL, an unknown,
+conflicting or ill-typed option given literally, an unknown reader, a schema
+that is not a valid JSON Schema (for example `required` that is not a list),
+or one that cannot be sent faithfully (conditional keywords such as
+`if`/`then`, `oneOf`, `not`, `patternProperties`, `$ref`, or an unsupported
+keyword - at any depth, including under a schema-valued
+`additionalProperties`; a root that is not an object). The same checks run on
+the worker before inference for values given by reference, so a refused
+per-item schema or setting makes no model call. A homogeneous string `enum`
+without a `type` gets `type: string` added in the wire schema (lossless,
+recorded).
+
+Ollama's `think` setting is passed as given: `think: false` reproduces a
+caller that already sends it on the plain Ollama path. Leaving it unset sends
+nothing, and the model's default applies.
 
 ## The tasks
 
@@ -66,7 +74,8 @@ a `type` gets `type: string` added in the wire schema (lossless, recorded).
 .validation        {reached, valid, errors} - reached false when the reading rejected
 .model             {provider, endpoint, model, identity, reported_model, response_id}
 .completion        the handler's completion evidence (below)
-.request           {options, constraints, schema, wire_schema, translations}
+.request           {options (as sent), think, omitted, constraints, schema,
+                   wire_schema, translations}
 .hashes            SHA-256 of the exact UTF-8 prompt and answer, of the canonical
                    original and wire schema
 .answer_chars      the length of the delivered answer
@@ -89,15 +98,19 @@ new decision.
 around it. It rejects duplicate keys at any depth, `NaN` and infinities, a
 float beyond the double range or an integer beyond signed 64 bits, a
 top-level array or scalar, code fences, prose, a trailing value and
-incomplete input. A refusal, a length stop, a content filter or a stream that
-ended without its terminal frame prevents acceptance even when the JSON is
-valid. Unknown completion metadata does not reject; it is reported
-(`completion_known: false`).
+incomplete input. A refusal, a length stop, a content filter, a `done: false`
+reported by the service or a stream that ended without its terminal frame
+prevents acceptance even when the JSON is valid; that cause is the rejection
+(stage `completion`), also when the text is empty or not JSON - a refusal
+without content is rejected as a refusal. Unknown completion metadata does
+not reject; it is reported (`completion_known: false`).
 
 `compat-v0` is the historical reading, for comparison: from the first `{`
 through the last `}`, decoded once (a duplicate key: the last wins). A span
 that is no object keeps the original text. Non-finite numbers are kept as
-`None` in the value, with their paths and spelling in `nonfinite`.
+`None` in the value, each listed in `nonfinite` as `{path, value}`: the path
+is a list of keys and array indexes, so a key `"a.b"` (`["a.b"]`) and a key
+`b` inside `a` (`["a", "b"]`) stay distinct.
 
 ## Completion evidence
 
@@ -108,9 +121,16 @@ The model handlers keep, beside their unchanged result fields, a
   `response_id`, `finish_reason`, `refusal`, `transformations` of the
   delivered text (`removed <thought> blocks`, `stripped surrounding
   whitespace`), `endpoint`, `missing`.
-- Ollama generate: `requested_model`, `reported_model`, `done`,
-  `done_reason`, `stream`, `terminal_frame`, `missing`. A stream that ends
-  without its terminal frame returns what arrived, marked incomplete.
+- Ollama generate: `requested_model`, `reported_model`, `done` (`true`,
+  `false`, or `None` when the service did not say), `done_reason`, `stream`,
+  `terminal_frame`, `missing`.
+
+An ordinary streamed `gz.ollama(..., stream=True)` whose stream ends before
+its terminal frame fails its task (`[TASK_RESULT_INVALID]`, not retried, as
+before): nothing downstream receives the partial text as an answer. The
+failure's error text keeps the evidence - the characters that arrived and the
+completion record. A complete stream is unchanged. `gz.model_decision` itself
+never streams.
 
 A field the service did not send stays `None` and is named in `missing`; it is
 never filled in from the request. No hidden reasoning, key or endpoint URL is
@@ -125,23 +145,50 @@ report = await decisions.check(manifest)           # an archived or exported run
 report = await decisions.check_run(redis, run_id)  # a live run's records
 ```
 
-For every decision it recomputes from the run's primary records, with no
-model call: the request from its own inputs; the settings, constraint,
-endpoint and model the model task was actually given; the hashes of prompt,
-answer and schemas; both readings; the validation against the original
-schema; the status and the proposal; the completion evidence; and the model
-task's completed attempt (joined by its recorded input fingerprint).
+For every decision it rebuilds from the run's primary records, with no model
+call, and compares by JSON type (`true` is never `1`, `false` never `0`):
+
+- the request, re-prepared from the request task's own input, whole;
+- the model, endpoint, settings, `think` and constraint the model task was
+  actually given;
+- both readings of the model task's stored answer and completion, whole;
+- the validation of the read object against the original schema, whole
+  (an accepted proposal must satisfy that schema);
+- the decision record assembled again from those parts - every published
+  field: status, proposal, rejection stage and reason, readings and their
+  agreement, validation, model identity and reported model, completion,
+  request, hashes, answer length;
+- the attempts of all five steps, bound to each task's own execution: numbered
+  1..n without a gap, n equal to the task's attempt counter, each with its
+  execution id, no execution recorded twice or for another task, exactly one
+  completed attempt - the last, and the task's recorded execution - and
+  earlier ones ended without a result (failed, interrupted, lost). The model
+  task's completed attempt carries the fingerprint of its own input; two
+  requests with identical inputs are told apart by their executions.
 
 Verdicts: `verified`, `inconsistent` (each problem named), `incomplete` (a
-needed record is missing; never verified) or `missing` (the decision was never
-made; the failed step is named). The decision's own status is reported apart,
-so a legitimate rejection verifies like an acceptance. Each decision also
-reports its model task's attempts (`observed`, `completed`).
+needed record is missing or malformed; never verified), `missing` (the
+decision was never made; the failed step is named) or `reused` (below). The
+decision's own status is reported apart, so a legitimate rejection verifies
+like an acceptance. Each decision reports every step's attempts
+(`observed`, `completed`). A malformed decision gets its own diagnostic; the
+others are still checked.
+
+The run verifies only when it has evidence - its graph and task records, each
+graph task recorded once - and every decision verifies. A map over no items
+has no decisions and verifies; a run id without records does not.
+
+**Reuse.** A replay that reuses a decision's tasks from an earlier run makes
+no model call. Such a decision is reported as `reused`, with its source run,
+and never verified as a fresh call: its evidence is the source run's. Check
+the source run (keep its records or archive) - the check does not follow
+reuse across runs.
 
 The check establishes the internal consistency of the stored records. It
 cannot establish what a provider billed, that a request reached the provider
-exactly once, or that a wholly replaced set of records is authentic - that is
-what seals and the archive are for.
+exactly once (the attempt counts are what Gleitzeit observed, not what a
+provider received), or that a wholly replaced, self-consistent set of records
+is authentic - that is what seals and the archive are for.
 
 ## For a consumer
 

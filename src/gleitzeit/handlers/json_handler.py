@@ -35,14 +35,12 @@ Result: {"json": ..., "repaired": true, "changes": ["trailing comma removed (lin
 (`repaired: false`, no changes, if the text was valid JSON already.)
 """
 
-import hashlib
-import json
 import logging
 from typing import Any, Dict
 
 from .base import BaseHandler
 from .registry import HandlerRegistry
-from ..core import json_answer, model_request, decision_reader
+from ..core import json_answer, model_request, decision_reader, decision_record
 from ..core.models import Task, TaskResult, TaskStatus
 
 logger = logging.getLogger(__name__)
@@ -158,53 +156,13 @@ class JsonHandler(BaseHandler):
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=reading)
 
     def _decision(self, task: Task) -> TaskResult:
-        """The decision: accepted (with the proposal) or rejected (with the stage and the reason) -
-        never a proposal made up from a rejected answer - and the evidence to check it offline."""
+        """The decision record (core/decision_record.py) - accepted with the proposal, or rejected
+        with its stage and reason - with the evidence the offline check recomputes."""
         p = task.params
-        request, answer, reading, validation = (p.get(k) or {} for k in ('request', 'answer', 'read', 'validation'))
-        primary = p.get('reader')
-        text = answer.get('response')
-        completion = answer.get('completion')
-        reached = bool(reading.get('accepted'))
-        valid = bool(validation.get('valid')) if reached else None
-        if not reached:
-            primary_reading = (reading.get('readings') or {}).get(primary) or {}
-            status = 'rejected'
-            rejection = {'stage': 'completion' if primary_reading.get('syntax_ok') else 'syntax',
-                         'reason': reading.get('reason')}
-        elif not valid:
-            status = 'rejected'
-            rejection = {'stage': 'schema', 'reason': '; '.join(validation.get('errors') or []) or 'not valid'}
-        else:
-            status, rejection = 'accepted', None
-        result = {
-            'decision_id': f"{task.workflow_id}/{task.id}",
-            'status': status,
-            'proposal': reading.get('value') if status == 'accepted' else None,
-            'rejection': rejection,
-            'reader': primary,
-            'readings': reading.get('readings'),
-            'readers_agree': reading.get('agree'),
-            'validation': {'reached': reached, 'valid': valid,
-                           'errors': (validation.get('errors') or []) if reached else []},
-            'model': {**(request.get('target') or {}),
-                      'reported_model': (completion or {}).get('reported_model'),
-                      'response_id': (completion or {}).get('response_id')},
-            'completion': completion,
-            'request': {'options': request.get('options'), 'constraints': request.get('constraints'),
-                        'schema': request.get('schema'), 'wire_schema': request.get('wire_schema'),
-                        'translations': request.get('translations')},
-            'hashes': {'prompt_sha256': _sha256(p.get('prompt')), 'answer_sha256': _sha256(text),
-                       'schema_sha256': _sha256(request.get('schema')),
-                       'wire_schema_sha256': _sha256(request.get('wire_schema'))},
-            'answer_chars': len(text) if isinstance(text, str) else None,
-        }
+        parts = [p.get(k) or {} for k in ('request', 'answer', 'read', 'validation')]
+        result = decision_record.assemble(task.workflow_id, task.id, *parts, p.get('prompt'), p.get('reader'))
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result)
 
 
 def _sha256(value: Any):
-    """SHA-256 of the exact UTF-8 bytes of a text; of the canonical JSON of anything else; None for None."""
-    if value is None:
-        return None
-    data = value if isinstance(value, str) else model_request.canonical(value)
-    return hashlib.sha256(data.encode('utf-8')).hexdigest()
+    return decision_record.sha256(value)

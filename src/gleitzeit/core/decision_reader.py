@@ -19,13 +19,14 @@ compat-v0
     The historical declared-action reading, for comparison: the span from the first `{` through
     the last `}`, decoded once with Python's json (duplicate keys: the last wins). A span that
     decodes to no object keeps the original text (value None). Non-finite numbers are kept as
-    None in the value, with their paths and spelling in `nonfinite` - JSON-safe and unambiguous;
+    None in the value, each listed in `nonfinite` with its path (a list of keys and array
+    indexes) and spelling - JSON-safe and unambiguous;
     quoted strings are never rewritten.
 """
 
 import json
 import math
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 READERS = ("strict-v1", "compat-v0")
 _WS = " \t\n\r"
@@ -74,8 +75,8 @@ def _completion_problem(completion: Optional[Dict[str, Any]]) -> Optional[str]:
             return "length stop: the answer was cut at the token limit"
         if c.get(key) == "content_filter":
             return "content_filter: the provider withheld or cut the answer"
-    if c.get("done") is False and "done" in c:
-        return "incomplete: the service did not report the answer done"
+    if c.get("done") is False:                   # said so explicitly (unknown is None)
+        return "incomplete: the service reported the answer not done"
     return None
 
 
@@ -87,7 +88,14 @@ def _completion_known(completion: Optional[Dict[str, Any]]) -> bool:
 
 def _strict(text: Any, completion: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {"reader": "strict-v1", "accepted": False, "value": None, "reason": None,
-                           "completion_known": _completion_known(completion)}
+                           "stage": None, "completion_known": _completion_known(completion)}
+    # the provider's own cause comes first: a refusal, a length stop or an incomplete answer is
+    # why there is no proposal - also when the text is empty or not JSON as well
+    problem = _completion_problem(completion)
+    if problem:
+        out.update(reason=problem, stage="completion")
+        return out
+    out["stage"] = "syntax"
     if not isinstance(text, str):
         out["reason"] = f"not JSON: no text ({type(text).__name__})"
         return out
@@ -106,29 +114,27 @@ def _strict(text: Any, completion: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not isinstance(value, dict):
         out["reason"] = f"not an object: the answer is {type(value).__name__}"
         return out
-    problem = _completion_problem(completion)
-    if problem:
-        out["reason"] = problem
-        out["syntax_ok"] = True
-        return out
-    out.update(accepted=True, value=value)
+    out.update(accepted=True, value=value, stage=None)
     return out
 
 
-def _safe(value: Any, path: str, nonfinite: Dict[str, str]) -> Any:
+def _safe(value: Any, path: List[Any], nonfinite: List[Dict[str, Any]]) -> Any:
+    """The value with non-finite numbers as None; each recorded with its path as a list of keys
+    and array indexes - so "a.b" (one key) and a -> b (two levels) never collide."""
     if isinstance(value, float) and not math.isfinite(value):
-        nonfinite[path or "(root)"] = "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+        nonfinite.append({"path": list(path),
+                          "value": "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")})
         return None
     if isinstance(value, dict):
-        return {k: _safe(v, f"{path}.{k}" if path else k, nonfinite) for k, v in value.items()}
+        return {k: _safe(v, path + [k], nonfinite) for k, v in value.items()}
     if isinstance(value, list):
-        return [_safe(v, f"{path}[{i}]", nonfinite) for i, v in enumerate(value)]
+        return [_safe(v, path + [i], nonfinite) for i, v in enumerate(value)]
     return value
 
 
 def _compat(text: Any) -> Dict[str, Any]:
     out: Dict[str, Any] = {"reader": "compat-v0", "accepted": False, "value": None, "reason": None,
-                           "text": text, "nonfinite": {}}
+                           "stage": "syntax", "text": text, "nonfinite": []}
     if not isinstance(text, str):
         out["reason"] = "no text"
         return out
@@ -144,8 +150,8 @@ def _compat(text: Any) -> Dict[str, Any]:
     if not isinstance(value, dict):
         out["reason"] = "the span is not an object"
         return out
-    nonfinite: Dict[str, str] = {}
-    out.update(accepted=True, value=_safe(value, "", nonfinite), nonfinite=nonfinite)
+    nonfinite: List[Dict[str, Any]] = []
+    out.update(accepted=True, value=_safe(value, [], nonfinite), nonfinite=nonfinite, stage=None)
     out.pop("text")                                   # kept only when nothing was read
     return out
 
@@ -165,5 +171,6 @@ def read_both(text: Any, primary: str, completion: Optional[Dict[str, Any]] = No
     readings = {name: read(text, name, completion) for name in READERS}
     chosen = readings[primary]
     return {"primary": primary, "accepted": chosen["accepted"], "value": chosen["value"],
-            "reason": chosen["reason"], "readings": readings,
+            "reason": chosen["reason"], "stage": chosen.get("stage") if not chosen["accepted"] else None,
+            "readings": readings,
             "agree": readings["strict-v1"]["value"] == readings["compat-v0"]["value"]}

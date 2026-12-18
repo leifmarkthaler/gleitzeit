@@ -1,5 +1,5 @@
 """
-0.5.10, stage D (G10-04): the versioned whole-message readers of a decision.
+The versioned whole-message readers of a decision.
 
 strict-v1 accepts one complete JSON object with only JSON whitespace around it; compat-v0
 reproduces the historical declared-action reading (first `{` to last `}`, decoded once) for
@@ -106,7 +106,8 @@ def test_compat_keeps_non_finite_values_unambiguously_without_touching_strings()
     r = compat('{"a": NaN, "b": [Infinity, -Infinity], "c": "NaN"}')
     assert r["accepted"] is True
     assert r["value"]["c"] == "NaN"                                   # the quoted string untouched
-    assert r["nonfinite"] == {"a": "NaN", "b[0]": "Infinity", "b[1]": "-Infinity"}
+    assert r["nonfinite"] == [{"path": ["a"], "value": "NaN"}, {"path": ["b", 0], "value": "Infinity"},
+                              {"path": ["b", 1], "value": "-Infinity"}]
     assert all(v is None for v in (r["value"]["a"], r["value"]["b"][0], r["value"]["b"][1]))
     import json
     json.dumps(r, allow_nan=False)                                    # JSON-safe

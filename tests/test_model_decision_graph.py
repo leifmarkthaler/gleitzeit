@@ -1,5 +1,5 @@
 """
-0.5.10, stage D (G10-01, G10-08): gz.model_decision composes ordinary tasks in the caller's graph.
+gz.model_decision composes ordinary tasks in the caller's graph.
 
 No services: the generated definition is inspected, and the decision task's assembly is run
 through the JSON handler directly. One call = request, model, read, check, decision - no nested
@@ -106,11 +106,9 @@ def _decide(read, validation, answer=None, reader="strict-v1"):
     return asyncio.run(JsonHandler().execute(task))
 
 
-def _reading(accepted, value=None, reason=None, syntax_ok=None):
-    primary = {"accepted": accepted, "value": value, "reason": reason}
-    if syntax_ok:
-        primary["syntax_ok"] = True
-    return {"primary": "strict-v1", "accepted": accepted, "value": value, "reason": reason,
+def _reading(accepted, value=None, reason=None, stage=None):
+    primary = {"accepted": accepted, "value": value, "reason": reason, "stage": stage}
+    return {"primary": "strict-v1", "accepted": accepted, "value": value, "reason": reason, "stage": stage,
             "readings": {"strict-v1": primary, "compat-v0": {"accepted": True, "value": {"choice": "stop"}}},
             "agree": accepted}
 
@@ -125,8 +123,8 @@ def test_an_accepted_decision_carries_the_proposal_and_its_evidence():
 
 
 @pytest.mark.parametrize("read,validation,stage", [
-    (_reading(False, reason="not JSON: x"), {"valid": False, "errors": ["not an object"]}, "syntax"),
-    (_reading(False, reason="length stop", syntax_ok=True), {"valid": False, "errors": []}, "completion"),
+    (_reading(False, reason="not JSON: x", stage="syntax"), {"valid": False, "errors": ["not an object"]}, "syntax"),
+    (_reading(False, reason="length stop", stage="completion"), {"valid": False, "errors": []}, "completion"),
     (_reading(True, {"choice": "jump"}), {"valid": False, "errors": ["choice: not one of"]}, "schema"),
 ])
 def test_a_rejected_decision_has_no_proposal_and_says_where_it_was_rejected(read, validation, stage):

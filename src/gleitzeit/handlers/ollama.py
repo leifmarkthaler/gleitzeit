@@ -258,7 +258,7 @@ class OllamaHandler(BaseHandler):
             request_data['raw'] = raw
         # Reasoning models (qwen3, deepseek-r1, ...): think=False answers directly,
         # which is much faster; unset leaves the model's default
-        if 'think' in task.params:
+        if task.params.get('think') is not None:
             request_data['think'] = task.params['think']
         # "json" (or a JSON schema): the model's answer is valid JSON; none when it is unset or None
         if task.params.get('format') is not None:
@@ -323,9 +323,17 @@ class OllamaHandler(BaseHandler):
                                         'eval_duration': data.get('eval_duration'),
                                         'completion': _completion(model, data, stream=True, terminal=True),
                                     }
-                        # the stream ended without its terminal frame: what arrived, marked incomplete
-                        return {'response': full_response, 'model': model,
-                                'completion': _completion(model, last, stream=True, terminal=False)}
+                        # The stream ended without its terminal frame: the task fails - nothing
+                        # downstream may take partial text for an answer - and the failure keeps
+                        # the incomplete completion's evidence (how much arrived, not the text).
+                        # Not retried, as before 0.5.10 (one request); the evidence is in the
+                        # error text, which the task and its attempt record keep.
+                        evidence = {'response_chars': len(full_response),
+                                    'completion': _completion(model, last, stream=True, terminal=False)}
+                        raise GleitzeitError(
+                            "Ollama's stream ended before its terminal frame - the answer is incomplete "
+                            f"and is not passed on; evidence: {json.dumps(evidence, sort_keys=True)}",
+                            code=ErrorCode.TASK_RESULT_INVALID, data=evidence)
                     else:
                         # Non-streaming response
                         result = await response.json()
@@ -712,8 +720,12 @@ def _completion(requested: str, frame: Dict[str, Any], *, stream: bool, terminal
     field stays the requested one), whether it said it was done and why. A field it did not send
     stays unknown (None), named in `missing`; a stream without its terminal frame is incomplete."""
     reported = frame.get('model')
-    done = bool(frame.get('done')) and terminal
+    # done: True / False as reported, None when the service did not say (unknown, not false);
+    # an observed early end of a stream is false
+    done = (frame.get('done') if 'done' in frame else None) if terminal else False
     missing = [f for f, v in (('model', reported),) if v is None]
+    if terminal and 'done' not in frame:
+        missing.append('done')
     if terminal and frame.get('done_reason') is None:
         missing.append('done_reason')
     return {'requested_model': requested, 'reported_model': reported, 'done': done,
