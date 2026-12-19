@@ -22,11 +22,21 @@ with an explicit null contract, a current definition with the earlier reading st
 definition whose model step carries the current marker, an unsupported contract) is refused the
 same two ways: at submission, and before its model step would run.
 
+A replay is checked once more before anything is dispatched (historical_replay_problems): a
+decision defined before the current contract that the replay would run again is allowed only on
+the playback path - its final, reading and model steps unchanged from the source, the reading
+reading its own model step's answer, and that model step reused from the source run with a
+recorded result. Anything else - an intermediate task between model and reading, another model
+method, a changed step, a map or loop of such decisions that runs again - declines the replay at
+the request, with the reason. Checking later (at the reading, the final step or offline) would be
+too late: a provider request could already have been made.
+
 The way forward is a new decision: build the workflow again with gz.model_decision, which defines
 it under the current contract. Nothing rewrites an earlier graph or reinterprets a recorded one.
 """
 
 import json
+import re
 from typing import Any, Dict, Iterable, List, Optional
 
 from .decision_answer import EVIDENCE
@@ -133,3 +143,95 @@ def model_step_problems(graph_tasks: Iterable[Dict[str, Any]], task_id: str) -> 
             if problems:
                 return "[TASK_PARAMETER_ERROR] this model call belongs to " + refusal(_ref(t), problems)
     return None
+
+
+# --------------------------------------------------------------------------- historical playback
+
+_ANSWER_OF = re.compile(r"^\$\{([^.{}]+)\.response\}$")
+
+
+def _shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
+    return {"method": task.get("method"), "protocol": task.get("protocol"), "params": task.get("params"),
+            "depends_on": sorted(key_of.get(d, d) for d in task.get("dependencies") or [])}
+
+
+def _holds_disagreeing(tasks: Optional[Iterable[Dict[str, Any]]]) -> bool:
+    """Whether a body (at any depth) holds a decision whose steps do not agree on the current contract."""
+    tasks = [t for t in (tasks or []) if isinstance(t, dict)]
+    for t in tasks:
+        if t.get("method") == "json/decision":
+            steps = steps_of(t, tasks)
+            if disagreements(t, steps["read"], steps["model"]):
+                return True
+        if isinstance(t.get("tasks"), list) and _holds_disagreeing(t["tasks"]):
+            return True
+        if isinstance(t.get("loop"), dict) and _holds_disagreeing(t["loop"].get("tasks")):
+            return True
+    return False
+
+
+def historical_replay_problems(original: Dict[str, Any], new: Dict[str, Any], reused: Iterable[str],
+                               recorded: Iterable[str]) -> List[str]:
+    """Why a replay cannot establish, before anything is dispatched, that every decision defined
+    before the current contract which it would run again reuses its recorded answer (empty: it can).
+
+    `original`, `new`: the source run's and the replay's definitions (loaded form); `reused`: the
+    keys the replay plan reuses from the source run; `recorded`: the keys of source tasks whose
+    result the source run holds. Such a decision may run again only on the playback path: its final,
+    reading and model steps unchanged from the source, the reading reading its own model step's
+    answer (`${<model>.response}`), and that model step reused with a recorded result - so its answer
+    is the source run's, and no provider request can be made for it. A map or loop holding such
+    decisions is reused whole or not at all: its items cannot be established one by one. Nothing is
+    transformed; any other change to such a decision is declined."""
+    reused, recorded = set(reused), set(recorded)
+    o_key = {t["id"]: t.get("key", t["id"]) for t in original.get("tasks", []) if isinstance(t, dict) and "id" in t}
+    n_key = {t["id"]: t.get("key", t["id"]) for t in new.get("tasks", []) if isinstance(t, dict) and "id" in t}
+    o_by = {o_key[t["id"]]: t for t in original.get("tasks", []) if isinstance(t, dict) and "id" in t}
+    n_by = {n_key[t["id"]]: t for t in new.get("tasks", []) if isinstance(t, dict) and "id" in t}
+    found: List[str] = []
+    for key, task in n_by.items():
+        if key in reused:
+            continue                                   # reused whole: nothing of it runs
+        if task.get("method") == "json/decision":
+            steps = steps_of(task, list(n_by.values()))
+            if disagreements(task, steps["read"], steps["model"]):
+                why = _playback_problem(key, task, steps["read"], n_by, n_key, o_by, o_key, reused, recorded)
+                if why:
+                    found.append(f"decision {key}: {why}")
+        elif (isinstance(task.get("tasks"), list) and _holds_disagreeing(task["tasks"])) or \
+                (isinstance(task.get("loop"), dict) and _holds_disagreeing(task["loop"].get("tasks"))):
+            found.append(f"{key} holds decisions defined before the current contract and would run again - "
+                         "its items' answers cannot be established as reused (a map or loop of such decisions "
+                         "is replayed only from a later task, which reuses it whole)")
+    return found
+
+
+def _playback_problem(key, task, read, n_by, n_key, o_by, o_key, reused, recorded) -> Optional[str]:
+    if key not in o_by:
+        return "it is not a decision of the source run"
+    if read is None:
+        return "it has no reading step"
+    match = _ANSWER_OF.match(str((read.get("params") or {}).get("text") or ""))
+    if not match:
+        return "its reading step does not read a model step's answer directly"
+    model = match.group(1)
+    old, old_read, old_model = o_by[key], o_by.get(_ref(read)), o_by.get(model)
+    if old_model is None or old_model.get("method") not in MODEL_METHODS \
+            or model not in [o_key.get(d, d) for d in old.get("dependencies") or []]:
+        return "its reading step does not read the source decision's own model step"
+    for label, new_task, old_task in (("final step", task, old), ("reading step", read, old_read),
+                                      ("model step", n_by.get(model), old_model)):
+        if old_task is None or new_task is None or _shape(new_task, n_key) != _shape(old_task, o_key):
+            return f"its {label} differs from the source run's"
+    if model not in reused:
+        return f"its model step {model} would run again - its answer would not be the source run's"
+    if model not in recorded:
+        return f"the source run holds no recorded answer of its model step {model}"
+    return None
+
+
+def replay_refusal(found: List[str]) -> str:
+    return ("Replay declined: reuse of a recorded answer cannot be established before dispatch - "
+            + "; ".join(found) + ". A decision defined before the current decision contract is not made "
+            "again: replay it from its reading step or later, with its definition unchanged, to reuse its "
+            "recorded answer; to make a new decision, rebuild the workflow with gz.model_decision")

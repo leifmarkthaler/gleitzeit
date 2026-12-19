@@ -78,6 +78,7 @@ Fixture-level request counts (what a provider saw) are not in the records; the a
 what Gleitzeit observed.
 """
 
+import json
 from typing import Any, Dict, List, Optional
 
 from . import decision_answer, decision_reader, decision_record, fingerprint, json_answer, model_request, run_graph
@@ -489,8 +490,12 @@ def _contract_problems(contract, model_input: Dict[str, Any], read_input: Dict[s
     else:
         if marked is not None:
             found.append("no contract (the earlier form), but the model task is marked as a decision's call")
-        if read_input.get("contract") is not None or "visible" in read_input:
-            found.append("no contract (the earlier form), but the reading is of a later contract")
+        if "contract" in read_input:
+            # by presence, as the reading task decides: an earlier reading names no contract at all
+            found.append(f"no contract (the earlier form), but the reading names contract "
+                         f"{json.dumps(read_input.get('contract'))} - an earlier record's reading names none")
+        if "visible" in read_input:
+            found.append("no contract (the earlier form), but the reading reads the visible content")
         if "format" in recorded:
             found.append("no contract (the earlier form), but the record has a format field")
     return found

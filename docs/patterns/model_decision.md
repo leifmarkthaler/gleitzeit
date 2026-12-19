@@ -230,8 +230,20 @@ contract is refused at submission, and its model step before it would run
 (also in a replay given such a definition); no proposal is made. The reading
 and decision tasks themselves run only with one supported contract, so a
 mixed partial replay that would reach them is refused there too. The offline
-check treats a named contract other than 2 - `null` included - as neither
-current nor earlier evidence: never verified. The definition, not the record, decides which
+check treats a named contract other than 2 - `null` included, on the final
+step or on the reading step - as neither current nor earlier evidence: never
+verified. An earlier record names no contract at all.
+
+A replay is checked before anything is dispatched. A decision defined before
+the current contract that the replay would run again is allowed only on the
+playback path: its final, reading and model steps are unchanged from the
+source, its reading reads its own model step's answer, and that model step is
+reused from the source run with a recorded result - so its answer is the
+source's and no provider request is made for it. A map or loop holding such
+decisions is reused whole or not replayed. Anything else - a task placed
+between the model step and the reading, another model method, a changed step,
+a replay from the decision's request or model step - declines the replay at
+the request with the reason; nothing runs. The definition, not the record, decides which
 rules apply: a record of contract 2 without its format, or a definition
 without a contract whose parts are of contract 2, is a contradiction.
 

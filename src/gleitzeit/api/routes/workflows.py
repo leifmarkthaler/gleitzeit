@@ -394,6 +394,21 @@ async def replay_workflow(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # decisions defined before the current contract run again only on the playback path - their
+    # recorded answers reused, established here from the plan and the source run's records, before
+    # anything is dispatched (core/decision_contract.historical_replay_problems)
+    from ...core import decision_contract
+    recorded = set()
+    for key in p["reuse"]:
+        if manifest:
+            if archived_results.get(key) is not None:
+                recorded.add(key)
+        elif await redis.hexists(default_sharding.get_task_key(p["reuse"][key], workflow_id).encode(), b"result"):
+            recorded.add(key)
+    historical = decision_contract.historical_replay_problems(original, loaded, p["reuse"], recorded)
+    if historical:
+        raise HTTPException(status_code=400, detail=decision_contract.replay_refusal(historical))
+
     changed = bool(request.workflow is not None and (p["changed"] or p["added"] or p["removed"]))
     new_id = f"workflow-{uuid.uuid4()}"
     await redis.hset(replay.plan_key(new_id), mapping={
