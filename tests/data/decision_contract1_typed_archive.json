@@ -1,0 +1,2348 @@
+[
+ {
+  "archived_at": "2026-12-19T11:42:37.172090",
+  "blobs": [],
+  "completed_at": "2026-12-19T11:42:35.782256",
+  "definition": {
+   "created_at": "2026-12-19T11:42:35.111789",
+   "description": "",
+   "id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd",
+   "name": "contract1_typed",
+   "tasks": [
+    {
+     "dependencies": [],
+     "description": "",
+     "id": "e340b6ce-7dcf-4554-a10f-45cc055c47ea",
+     "key": "by_int_request",
+     "method": "json/model_request",
+     "name": "by_int_request",
+     "params": {
+      "constraints": "require",
+      "model": "ollama:qwen-synthetic:1b",
+      "options": {},
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          1,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "e340b6ce-7dcf-4554-a10f-45cc055c47ea"
+     ],
+     "description": "",
+     "id": "46833604-7c7b-4520-8666-6a77a8d6a211",
+     "key": "by_int_model",
+     "method": "ollama/generate",
+     "name": "by_int_model",
+     "params": {
+      "format": "${by_int_request.format}",
+      "model": "qwen-synthetic:1b",
+      "options": "${by_int_request.options}",
+      "prompt": "rank integer enumeration",
+      "stream": false,
+      "think": "${by_int_request.think}"
+     },
+     "protocol": "ollama/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "46833604-7c7b-4520-8666-6a77a8d6a211"
+     ],
+     "description": "",
+     "id": "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad",
+     "key": "by_int_read",
+     "method": "json/read",
+     "name": "by_int_read",
+     "params": {
+      "completion": "${by_int_model.completion}",
+      "reader": "compat-v0",
+      "text": "${by_int_model.response}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad"
+     ],
+     "description": "",
+     "id": "9c62d923-f224-43d9-8c32-22ce7f9a8ef1",
+     "key": "by_int_check",
+     "method": "json/validate",
+     "name": "by_int_check",
+     "params": {
+      "data": "${by_int_read.value}",
+      "on_invalid": "keep",
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          1,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "e340b6ce-7dcf-4554-a10f-45cc055c47ea",
+      "46833604-7c7b-4520-8666-6a77a8d6a211",
+      "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad",
+      "9c62d923-f224-43d9-8c32-22ce7f9a8ef1"
+     ],
+     "description": "",
+     "id": "71e25ab8-d1ae-485c-b326-6a9148543d07",
+     "key": "by_int",
+     "method": "json/decision",
+     "name": "by_int",
+     "params": {
+      "answer": "${by_int_model}",
+      "prompt": "rank integer enumeration",
+      "read": "${by_int_read}",
+      "reader": "compat-v0",
+      "request": "${by_int_request}",
+      "validation": "${by_int_check}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [],
+     "description": "",
+     "id": "b5f47492-a2d1-4467-8fba-87b178e5a771",
+     "key": "by_bool_request",
+     "method": "json/model_request",
+     "name": "by_bool_request",
+     "params": {
+      "constraints": "require",
+      "model": "ollama:qwen-synthetic:1b",
+      "options": {},
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          true,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "b5f47492-a2d1-4467-8fba-87b178e5a771"
+     ],
+     "description": "",
+     "id": "bf9bd3ad-54e7-459e-90f8-e333c100a283",
+     "key": "by_bool_model",
+     "method": "ollama/generate",
+     "name": "by_bool_model",
+     "params": {
+      "format": "${by_bool_request.format}",
+      "model": "qwen-synthetic:1b",
+      "options": "${by_bool_request.options}",
+      "prompt": "rank boolean enumeration",
+      "stream": false,
+      "think": "${by_bool_request.think}"
+     },
+     "protocol": "ollama/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "bf9bd3ad-54e7-459e-90f8-e333c100a283"
+     ],
+     "description": "",
+     "id": "d57cf218-092b-4dc3-b600-ef82affe6b03",
+     "key": "by_bool_read",
+     "method": "json/read",
+     "name": "by_bool_read",
+     "params": {
+      "completion": "${by_bool_model.completion}",
+      "reader": "compat-v0",
+      "text": "${by_bool_model.response}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "d57cf218-092b-4dc3-b600-ef82affe6b03"
+     ],
+     "description": "",
+     "id": "1814e62c-6c06-427f-aa43-3ccfa75b1bf9",
+     "key": "by_bool_check",
+     "method": "json/validate",
+     "name": "by_bool_check",
+     "params": {
+      "data": "${by_bool_read.value}",
+      "on_invalid": "keep",
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          true,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "b5f47492-a2d1-4467-8fba-87b178e5a771",
+      "bf9bd3ad-54e7-459e-90f8-e333c100a283",
+      "d57cf218-092b-4dc3-b600-ef82affe6b03",
+      "1814e62c-6c06-427f-aa43-3ccfa75b1bf9"
+     ],
+     "description": "",
+     "id": "dd506277-68d7-4ab4-b664-6240eff5000a",
+     "key": "by_bool",
+     "method": "json/decision",
+     "name": "by_bool",
+     "params": {
+      "answer": "${by_bool_model}",
+      "prompt": "rank boolean enumeration",
+      "read": "${by_bool_read}",
+      "reader": "compat-v0",
+      "request": "${by_bool_request}",
+      "validation": "${by_bool_check}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "71e25ab8-d1ae-485c-b326-6a9148543d07"
+     ],
+     "description": "",
+     "id": "651cabe5-84a1-4080-9498-b7fee141acd1",
+     "key": "by_int_consumer",
+     "method": "python/execute",
+     "name": "by_int_consumer",
+     "params": {
+      "code": "result = inputs['d'].get('proposal')",
+      "inputs": {
+       "d": "${by_int}"
+      }
+     },
+     "protocol": "python/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    {
+     "dependencies": [
+      "dd506277-68d7-4ab4-b664-6240eff5000a"
+     ],
+     "description": "",
+     "id": "44aa35b6-9cbc-488d-936f-eaa82d319320",
+     "key": "by_bool_consumer",
+     "method": "python/execute",
+     "name": "by_bool_consumer",
+     "params": {
+      "code": "result = inputs['d'].get('proposal')",
+      "inputs": {
+       "d": "${by_bool}"
+      }
+     },
+     "protocol": "python/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    }
+   ],
+   "version": "1.0.0"
+  },
+  "events": [
+   {
+    "data": "{\"worker_id\": \"dependency-0@1917515c486e\", \"timestamp\": \"2026-12-19T11:42:35.158571\"}",
+    "event_id": "evt_f19b41dc9e0e",
+    "event_type": "workflow:started",
+    "id": "1797680555158-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "",
+    "timestamp": "2026-12-19T11:42:35.158580"
+   },
+   {
+    "data": "{\"is_initial\": true, \"dependencies\": []}",
+    "event_id": "evt_2501ace6a0d7",
+    "event_type": "task:ready",
+    "id": "1797680555159-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "e340b6ce-7dcf-4554-a10f-45cc055c47ea",
+    "timestamp": "2026-12-19T11:42:35.159610"
+   },
+   {
+    "data": "{\"is_initial\": true, \"dependencies\": []}",
+    "event_id": "evt_5450c367c1cc",
+    "event_type": "task:ready",
+    "id": "1797680555160-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "b5f47492-a2d1-4467-8fba-87b178e5a771",
+    "timestamp": "2026-12-19T11:42:35.160072"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"worker_id\": \"task_execution-0@1917515c486e\", \"execution_id\": \"exec_ad506c61671b\", \"has_dependencies\": false}",
+    "event_id": "evt_d35263995a1b",
+    "event_type": "task:started",
+    "id": "1797680555167-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "e340b6ce-7dcf-4554-a10f-45cc055c47ea",
+    "timestamp": "2026-12-19T11:42:35.167426"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"worker_id\": \"task_execution-1@1917515c486e\", \"execution_id\": \"exec_866328d016e0\", \"has_dependencies\": false}",
+    "event_id": "evt_7a3a9d331394",
+    "event_type": "task:started",
+    "id": "1797680555167-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "b5f47492-a2d1-4467-8fba-87b178e5a771",
+    "timestamp": "2026-12-19T11:42:35.167714"
+   },
+   {
+    "data": "{\"result\": {\"target\": {\"provider\": \"ollama\", \"endpoint\": null, \"model\": \"qwen-synthetic:1b\", \"identity\": \"ollama:qwen-synthetic:1b\"}, \"options\": {}, \"think\": null, \"omitted\": [], \"constraints\": \"require\", \"schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [true, 2]}}}, \"wire_schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [true, 2]}}}, \"translations\": [], \"format\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [true, 2]}}}, \"response_format\": null}, \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-1@1917515c486e\"}",
+    "event_id": "evt_00605f985d45",
+    "event_type": "task:completed",
+    "id": "1797680555195-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "b5f47492-a2d1-4467-8fba-87b178e5a771",
+    "timestamp": "2026-12-19T11:42:35.195507"
+   },
+   {
+    "data": "{\"result\": {\"target\": {\"provider\": \"ollama\", \"endpoint\": null, \"model\": \"qwen-synthetic:1b\", \"identity\": \"ollama:qwen-synthetic:1b\"}, \"options\": {}, \"think\": null, \"omitted\": [], \"constraints\": \"require\", \"schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [1, 2]}}}, \"wire_schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [1, 2]}}}, \"translations\": [], \"format\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [1, 2]}}}, \"response_format\": null}, \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-0@1917515c486e\"}",
+    "event_id": "evt_5c60f3698681",
+    "event_type": "task:completed",
+    "id": "1797680555195-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "e340b6ce-7dcf-4554-a10f-45cc055c47ea",
+    "timestamp": "2026-12-19T11:42:35.195530"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"b5f47492-a2d1-4467-8fba-87b178e5a771\", \"dependencies\": [\"b5f47492-a2d1-4467-8fba-87b178e5a771\"]}",
+    "event_id": "evt_3c14b238e5d6",
+    "event_type": "task:ready",
+    "id": "1797680555205-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "bf9bd3ad-54e7-459e-90f8-e333c100a283",
+    "timestamp": "2026-12-19T11:42:35.205558"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"e340b6ce-7dcf-4554-a10f-45cc055c47ea\", \"dependencies\": [\"e340b6ce-7dcf-4554-a10f-45cc055c47ea\"]}",
+    "event_id": "evt_cd9d39262765",
+    "event_type": "task:ready",
+    "id": "1797680555205-1",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "46833604-7c7b-4520-8666-6a77a8d6a211",
+    "timestamp": "2026-12-19T11:42:35.205848"
+   },
+   {
+    "data": "{\"protocol\": \"ollama/v1\", \"handler_id\": \"38841ffd-d0a8-4b7a-9e75-c14404b91219\", \"worker_id\": \"task_execution-1@1917515c486e\", \"execution_id\": \"exec_25fb1dcbb5b4\", \"has_dependencies\": true}",
+    "event_id": "evt_31161b9ffb89",
+    "event_type": "task:started",
+    "id": "1797680555206-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "46833604-7c7b-4520-8666-6a77a8d6a211",
+    "timestamp": "2026-12-19T11:42:35.206903"
+   },
+   {
+    "data": "{\"protocol\": \"ollama/v1\", \"handler_id\": \"a42129b3-3716-4b1d-88be-c5b63318fb8f\", \"worker_id\": \"task_execution-0@1917515c486e\", \"execution_id\": \"exec_cec4ba4ce4d2\", \"has_dependencies\": true}",
+    "event_id": "evt_3a14cea12779",
+    "event_type": "task:started",
+    "id": "1797680555207-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "bf9bd3ad-54e7-459e-90f8-e333c100a283",
+    "timestamp": "2026-12-19T11:42:35.207021"
+   },
+   {
+    "data": "{\"result\": {\"response\": \"{\\\"rank\\\": 1}\", \"model\": \"qwen-synthetic:1b\", \"created_at\": \"2026-12-18T00:00:00Z\", \"total_duration\": 1000, \"load_duration\": null, \"prompt_eval_count\": null, \"eval_count\": 5, \"eval_duration\": null, \"completion\": {\"requested_model\": \"qwen-synthetic:1b\", \"reported_model\": \"qwen-synthetic:1b\", \"done\": true, \"done_reason\": \"length\", \"stream\": false, \"terminal_frame\": true, \"missing\": []}, \"model_digest\": \"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\", \"model_parameters\": {\"temperature\": 0.8}, \"model_details\": {\"family\": \"synthetic\"}, \"options\": {}}, \"handler_id\": \"a42129b3-3716-4b1d-88be-c5b63318fb8f\", \"protocol\": \"ollama/v1\", \"worker_id\": \"task_execution-0@1917515c486e\"}",
+    "event_id": "evt_315040331259",
+    "event_type": "task:completed",
+    "id": "1797680555217-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "bf9bd3ad-54e7-459e-90f8-e333c100a283",
+    "timestamp": "2026-12-19T11:42:35.217722"
+   },
+   {
+    "data": "{\"result\": {\"response\": \"{\\\"rank\\\": 1}\", \"model\": \"qwen-synthetic:1b\", \"created_at\": \"2026-12-18T00:00:00Z\", \"total_duration\": 1000, \"load_duration\": null, \"prompt_eval_count\": null, \"eval_count\": 5, \"eval_duration\": null, \"completion\": {\"requested_model\": \"qwen-synthetic:1b\", \"reported_model\": \"qwen-synthetic:1b\", \"done\": true, \"done_reason\": \"length\", \"stream\": false, \"terminal_frame\": true, \"missing\": []}, \"model_digest\": \"sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\", \"model_parameters\": {\"temperature\": 0.8}, \"model_details\": {\"family\": \"synthetic\"}, \"options\": {}}, \"handler_id\": \"38841ffd-d0a8-4b7a-9e75-c14404b91219\", \"protocol\": \"ollama/v1\", \"worker_id\": \"task_execution-1@1917515c486e\"}",
+    "event_id": "evt_5493c066745e",
+    "event_type": "task:completed",
+    "id": "1797680555217-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "46833604-7c7b-4520-8666-6a77a8d6a211",
+    "timestamp": "2026-12-19T11:42:35.217899"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"46833604-7c7b-4520-8666-6a77a8d6a211\", \"dependencies\": [\"46833604-7c7b-4520-8666-6a77a8d6a211\"]}",
+    "event_id": "evt_dd7cf0f86d4c",
+    "event_type": "task:ready",
+    "id": "1797680555229-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad",
+    "timestamp": "2026-12-19T11:42:35.229063"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"bf9bd3ad-54e7-459e-90f8-e333c100a283\", \"dependencies\": [\"bf9bd3ad-54e7-459e-90f8-e333c100a283\"]}",
+    "event_id": "evt_d741fba3b73a",
+    "event_type": "task:ready",
+    "id": "1797680555229-1",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "d57cf218-092b-4dc3-b600-ef82affe6b03",
+    "timestamp": "2026-12-19T11:42:35.229400"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"worker_id\": \"task_execution-0@1917515c486e\", \"execution_id\": \"exec_9345ab535d57\", \"has_dependencies\": true}",
+    "event_id": "evt_36ec929cfba9",
+    "event_type": "task:started",
+    "id": "1797680555230-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad",
+    "timestamp": "2026-12-19T11:42:35.230190"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"worker_id\": \"task_execution-1@1917515c486e\", \"execution_id\": \"exec_65ece5426cef\", \"has_dependencies\": true}",
+    "event_id": "evt_858e652aa04f",
+    "event_type": "task:started",
+    "id": "1797680555230-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "d57cf218-092b-4dc3-b600-ef82affe6b03",
+    "timestamp": "2026-12-19T11:42:35.230369"
+   },
+   {
+    "data": "{\"result\": {\"primary\": \"compat-v0\", \"accepted\": true, \"value\": {\"rank\": 1}, \"reason\": null, \"stage\": null, \"readings\": {\"strict-v1\": {\"reader\": \"strict-v1\", \"accepted\": false, \"value\": null, \"reason\": \"length stop: the answer was cut at the token limit\", \"stage\": \"completion\", \"completion_known\": true}, \"compat-v0\": {\"reader\": \"compat-v0\", \"accepted\": true, \"value\": {\"rank\": 1}, \"reason\": null, \"stage\": null, \"nonfinite\": []}}, \"agree\": false}, \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-0@1917515c486e\"}",
+    "event_id": "evt_fecae476da2e",
+    "event_type": "task:completed",
+    "id": "1797680555230-2",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad",
+    "timestamp": "2026-12-19T11:42:35.230937"
+   },
+   {
+    "data": "{\"result\": {\"primary\": \"compat-v0\", \"accepted\": true, \"value\": {\"rank\": 1}, \"reason\": null, \"stage\": null, \"readings\": {\"strict-v1\": {\"reader\": \"strict-v1\", \"accepted\": false, \"value\": null, \"reason\": \"length stop: the answer was cut at the token limit\", \"stage\": \"completion\", \"completion_known\": true}, \"compat-v0\": {\"reader\": \"compat-v0\", \"accepted\": true, \"value\": {\"rank\": 1}, \"reason\": null, \"stage\": null, \"nonfinite\": []}}, \"agree\": false}, \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-1@1917515c486e\"}",
+    "event_id": "evt_1c02aaaaf236",
+    "event_type": "task:completed",
+    "id": "1797680555231-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "d57cf218-092b-4dc3-b600-ef82affe6b03",
+    "timestamp": "2026-12-19T11:42:35.231115"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"c13dc984-d6c3-4bd2-94ce-c651bb0d93ad\", \"dependencies\": [\"c13dc984-d6c3-4bd2-94ce-c651bb0d93ad\"]}",
+    "event_id": "evt_5783a3ac35b3",
+    "event_type": "task:ready",
+    "id": "1797680555242-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "9c62d923-f224-43d9-8c32-22ce7f9a8ef1",
+    "timestamp": "2026-12-19T11:42:35.242675"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"d57cf218-092b-4dc3-b600-ef82affe6b03\", \"dependencies\": [\"d57cf218-092b-4dc3-b600-ef82affe6b03\"]}",
+    "event_id": "evt_638fa8d3eaf5",
+    "event_type": "task:ready",
+    "id": "1797680555243-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "1814e62c-6c06-427f-aa43-3ccfa75b1bf9",
+    "timestamp": "2026-12-19T11:42:35.243127"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"worker_id\": \"task_execution-0@1917515c486e\", \"execution_id\": \"exec_78d114371a7d\", \"has_dependencies\": true}",
+    "event_id": "evt_ec28eaa90b9b",
+    "event_type": "task:started",
+    "id": "1797680555243-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "9c62d923-f224-43d9-8c32-22ce7f9a8ef1",
+    "timestamp": "2026-12-19T11:42:35.243786"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"worker_id\": \"task_execution-1@1917515c486e\", \"execution_id\": \"exec_85dc63cbcbda\", \"has_dependencies\": true}",
+    "event_id": "evt_a3e40f9d87f9",
+    "event_type": "task:started",
+    "id": "1797680555244-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "1814e62c-6c06-427f-aa43-3ccfa75b1bf9",
+    "timestamp": "2026-12-19T11:42:35.244122"
+   },
+   {
+    "data": "{\"result\": {\"valid\": true, \"json\": {\"rank\": 1}, \"errors\": []}, \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-0@1917515c486e\"}",
+    "event_id": "evt_84d3ca41b3b9",
+    "event_type": "task:completed",
+    "id": "1797680555245-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "9c62d923-f224-43d9-8c32-22ce7f9a8ef1",
+    "timestamp": "2026-12-19T11:42:35.245068"
+   },
+   {
+    "data": "{\"result\": {\"valid\": false, \"json\": {\"rank\": 1}, \"errors\": [\"rank: should be one of true, 2\"]}, \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-1@1917515c486e\"}",
+    "event_id": "evt_6d2f66e8b10b",
+    "event_type": "task:completed",
+    "id": "1797680555245-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "1814e62c-6c06-427f-aa43-3ccfa75b1bf9",
+    "timestamp": "2026-12-19T11:42:35.245558"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"9c62d923-f224-43d9-8c32-22ce7f9a8ef1\", \"dependencies\": [\"e340b6ce-7dcf-4554-a10f-45cc055c47ea\", \"46833604-7c7b-4520-8666-6a77a8d6a211\", \"c13dc984-d6c3-4bd2-94ce-c651bb0d93ad\", \"9c62d923-f224-43d9-8c32-22ce7f9a8ef1\"]}",
+    "event_id": "evt_a5d3e7cefc51",
+    "event_type": "task:ready",
+    "id": "1797680555259-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "71e25ab8-d1ae-485c-b326-6a9148543d07",
+    "timestamp": "2026-12-19T11:42:35.259625"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"1814e62c-6c06-427f-aa43-3ccfa75b1bf9\", \"dependencies\": [\"b5f47492-a2d1-4467-8fba-87b178e5a771\", \"bf9bd3ad-54e7-459e-90f8-e333c100a283\", \"d57cf218-092b-4dc3-b600-ef82affe6b03\", \"1814e62c-6c06-427f-aa43-3ccfa75b1bf9\"]}",
+    "event_id": "evt_89ffc4cd9911",
+    "event_type": "task:ready",
+    "id": "1797680555259-1",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "dd506277-68d7-4ab4-b664-6240eff5000a",
+    "timestamp": "2026-12-19T11:42:35.259712"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"worker_id\": \"task_execution-0@1917515c486e\", \"execution_id\": \"exec_bc4fc3f0b613\", \"has_dependencies\": true}",
+    "event_id": "evt_f66c7635b0cf",
+    "event_type": "task:started",
+    "id": "1797680555260-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "71e25ab8-d1ae-485c-b326-6a9148543d07",
+    "timestamp": "2026-12-19T11:42:35.260720"
+   },
+   {
+    "data": "{\"protocol\": \"json/v1\", \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"worker_id\": \"task_execution-1@1917515c486e\", \"execution_id\": \"exec_c990b440bedc\", \"has_dependencies\": true}",
+    "event_id": "evt_0f9bcda40927",
+    "event_type": "task:started",
+    "id": "1797680555260-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "dd506277-68d7-4ab4-b664-6240eff5000a",
+    "timestamp": "2026-12-19T11:42:35.260875"
+   },
+   {
+    "data": "{\"result\": {\"decision_id\": \"workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd/71e25ab8-d1ae-485c-b326-6a9148543d07\", \"status\": \"accepted\", \"proposal\": {\"rank\": 1}, \"rejection\": null, \"reader\": \"compat-v0\", \"readings\": {\"strict-v1\": {\"reader\": \"strict-v1\", \"accepted\": false, \"value\": null, \"reason\": \"length stop: the answer was cut at the token limit\", \"stage\": \"completion\", \"completion_known\": true}, \"compat-v0\": {\"reader\": \"compat-v0\", \"accepted\": true, \"value\": {\"rank\": 1}, \"reason\": null, \"stage\": null, \"nonfinite\": []}}, \"readers_agree\": false, \"validation\": {\"reached\": true, \"valid\": true, \"errors\": []}, \"model\": {\"provider\": \"ollama\", \"endpoint\": null, \"model\": \"qwen-synthetic:1b\", \"identity\": \"ollama:qwen-synthetic:1b\", \"reported_model\": \"qwen-synthetic:1b\", \"response_id\": null}, \"completion\": {\"requested_model\": \"qwen-synthetic:1b\", \"reported_model\": \"qwen-synthetic:1b\", \"done\": true, \"done_reason\": \"length\", \"stream\": false, \"terminal_frame\": true, \"missing\": []}, \"request\": {\"options\": {}, \"think\": null, \"omitted\": [], \"constraints\": \"require\", \"schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [1, 2]}}}, \"wire_schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [1, 2]}}}, \"translations\": []}, \"hashes\": {\"prompt_sha256\": \"0fd39fb0435e7a7d839ea8d120e3269576b3b631ac627375fce2c05d924381f3\", \"answer_sha256\": \"ccf42f91bda5373810d4afe75a92cf71aef151471372a102fc7a60322c21ee48\", \"schema_sha256\": \"6923d075abd458c9f52063df745b7842735b028b3abfc03685cf20806c6d0942\", \"wire_schema_sha256\": \"6923d075abd458c9f52063df745b7842735b028b3abfc03685cf20806c6d0942\"}, \"answer_chars\": 11}, \"handler_id\": \"455a7f9d-bc0a-4386-9e70-53ecda066050\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-0@1917515c486e\"}",
+    "event_id": "evt_5daceb82e431",
+    "event_type": "task:completed",
+    "id": "1797680555261-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "71e25ab8-d1ae-485c-b326-6a9148543d07",
+    "timestamp": "2026-12-19T11:42:35.261490"
+   },
+   {
+    "data": "{\"result\": {\"decision_id\": \"workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd/dd506277-68d7-4ab4-b664-6240eff5000a\", \"status\": \"rejected\", \"proposal\": null, \"rejection\": {\"stage\": \"schema\", \"reason\": \"rank: should be one of true, 2\"}, \"reader\": \"compat-v0\", \"readings\": {\"strict-v1\": {\"reader\": \"strict-v1\", \"accepted\": false, \"value\": null, \"reason\": \"length stop: the answer was cut at the token limit\", \"stage\": \"completion\", \"completion_known\": true}, \"compat-v0\": {\"reader\": \"compat-v0\", \"accepted\": true, \"value\": {\"rank\": 1}, \"reason\": null, \"stage\": null, \"nonfinite\": []}}, \"readers_agree\": false, \"validation\": {\"reached\": true, \"valid\": false, \"errors\": [\"rank: should be one of true, 2\"]}, \"model\": {\"provider\": \"ollama\", \"endpoint\": null, \"model\": \"qwen-synthetic:1b\", \"identity\": \"ollama:qwen-synthetic:1b\", \"reported_model\": \"qwen-synthetic:1b\", \"response_id\": null}, \"completion\": {\"requested_model\": \"qwen-synthetic:1b\", \"reported_model\": \"qwen-synthetic:1b\", \"done\": true, \"done_reason\": \"length\", \"stream\": false, \"terminal_frame\": true, \"missing\": []}, \"request\": {\"options\": {}, \"think\": null, \"omitted\": [], \"constraints\": \"require\", \"schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [true, 2]}}}, \"wire_schema\": {\"type\": \"object\", \"required\": [\"rank\"], \"additionalProperties\": false, \"properties\": {\"rank\": {\"type\": \"integer\", \"enum\": [true, 2]}}}, \"translations\": []}, \"hashes\": {\"prompt_sha256\": \"9f7c2300429ccd760182f0e391ea0ef6d162a3408604833f88ee98d60254b449\", \"answer_sha256\": \"ccf42f91bda5373810d4afe75a92cf71aef151471372a102fc7a60322c21ee48\", \"schema_sha256\": \"d489fe438a8a6ef0e984f34faa6656150de951d09e98087eee7e9ffa2ff617ff\", \"wire_schema_sha256\": \"d489fe438a8a6ef0e984f34faa6656150de951d09e98087eee7e9ffa2ff617ff\"}, \"answer_chars\": 11}, \"handler_id\": \"a737b785-6c96-4010-9cd1-776f0017261b\", \"protocol\": \"json/v1\", \"worker_id\": \"task_execution-1@1917515c486e\"}",
+    "event_id": "evt_8805c56a4219",
+    "event_type": "task:completed",
+    "id": "1797680555261-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "dd506277-68d7-4ab4-b664-6240eff5000a",
+    "timestamp": "2026-12-19T11:42:35.261700"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"71e25ab8-d1ae-485c-b326-6a9148543d07\", \"dependencies\": [\"71e25ab8-d1ae-485c-b326-6a9148543d07\"]}",
+    "event_id": "evt_a73a86492afb",
+    "event_type": "task:ready",
+    "id": "1797680555272-0",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "651cabe5-84a1-4080-9498-b7fee141acd1",
+    "timestamp": "2026-12-19T11:42:35.271920"
+   },
+   {
+    "data": "{\"is_initial\": false, \"triggered_by\": \"dd506277-68d7-4ab4-b664-6240eff5000a\", \"dependencies\": [\"dd506277-68d7-4ab4-b664-6240eff5000a\"]}",
+    "event_id": "evt_59e5d6a67ebe",
+    "event_type": "task:ready",
+    "id": "1797680555272-1",
+    "is_replay": "False",
+    "level": "important",
+    "replay_id": "",
+    "task_id": "44aa35b6-9cbc-488d-936f-eaa82d319320",
+    "timestamp": "2026-12-19T11:42:35.272231"
+   },
+   {
+    "data": "{\"protocol\": \"python/v1\", \"handler_id\": \"3f78eee3-41b3-40ac-8b7d-3d9bb4d37500\", \"worker_id\": \"task_execution-0@1917515c486e\", \"execution_id\": \"exec_e0ad8377b50e\", \"has_dependencies\": true}",
+    "event_id": "evt_98b745472eaf",
+    "event_type": "task:started",
+    "id": "1797680555273-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "651cabe5-84a1-4080-9498-b7fee141acd1",
+    "timestamp": "2026-12-19T11:42:35.273407"
+   },
+   {
+    "data": "{\"protocol\": \"python/v1\", \"handler_id\": \"438828ff-49c0-4441-bcd0-5a2b220b6d81\", \"worker_id\": \"task_execution-1@1917515c486e\", \"execution_id\": \"exec_8ce62ea88ba1\", \"has_dependencies\": true}",
+    "event_id": "evt_f2672033acca",
+    "event_type": "task:started",
+    "id": "1797680555273-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "44aa35b6-9cbc-488d-936f-eaa82d319320",
+    "timestamp": "2026-12-19T11:42:35.273515"
+   },
+   {
+    "data": "{\"result\": {\"rank\": 1}, \"handler_id\": \"3f78eee3-41b3-40ac-8b7d-3d9bb4d37500\", \"protocol\": \"python/v1\", \"worker_id\": \"task_execution-0@1917515c486e\"}",
+    "event_id": "evt_b4f56fdad634",
+    "event_type": "task:completed",
+    "id": "1797680555781-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "651cabe5-84a1-4080-9498-b7fee141acd1",
+    "timestamp": "2026-12-19T11:42:35.781849"
+   },
+   {
+    "data": "{\"result\": null, \"handler_id\": \"438828ff-49c0-4441-bcd0-5a2b220b6d81\", \"protocol\": \"python/v1\", \"worker_id\": \"task_execution-1@1917515c486e\"}",
+    "event_id": "evt_48138e572ca4",
+    "event_type": "task:completed",
+    "id": "1797680555781-1",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "44aa35b6-9cbc-488d-936f-eaa82d319320",
+    "timestamp": "2026-12-19T11:42:35.781884"
+   },
+   {
+    "data": "{\"status\": \"completed\", \"total_tasks\": 12, \"completed_tasks\": 12, \"skipped_tasks\": 0, \"blocked_tasks\": 0, \"failed_tasks\": 0, \"worker_id\": \"dependency-0@1917515c486e\"}",
+    "event_id": "evt_371258878f55",
+    "event_type": "workflow:completed",
+    "id": "1797680555797-0",
+    "is_replay": "False",
+    "level": "critical",
+    "replay_id": "",
+    "task_id": "",
+    "timestamp": "2026-12-19T11:42:35.796969"
+   }
+  ],
+  "format": 1,
+  "graph": {
+   "added": [],
+   "commits": [
+    "sha256:55a877a43d3dc70b93870ac53c1ca139de908c4dabec5cf96d00f4f9b2b8a017"
+   ],
+   "objects": {
+    "sha256:08033a348e752cad2397c958025809cd2468f4febac881072f1ee9fc01598ce6": {
+     "dependencies": [],
+     "description": "",
+     "id": "b5f47492-a2d1-4467-8fba-87b178e5a771",
+     "key": "by_bool_request",
+     "method": "json/model_request",
+     "name": "by_bool_request",
+     "params": {
+      "constraints": "require",
+      "model": "ollama:qwen-synthetic:1b",
+      "options": {},
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          true,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:0f9f773a40051e265c23c47f285080a189a2ff17b7621c31a439c6927b188260": {
+     "dependencies": [
+      "d57cf218-092b-4dc3-b600-ef82affe6b03"
+     ],
+     "description": "",
+     "id": "1814e62c-6c06-427f-aa43-3ccfa75b1bf9",
+     "key": "by_bool_check",
+     "method": "json/validate",
+     "name": "by_bool_check",
+     "params": {
+      "data": "${by_bool_read.value}",
+      "on_invalid": "keep",
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          true,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:1d78393ae58ac5122bd809a0eab24f2cdc0fab3a4afc97f8d76bc141a5904098": {
+     "dependencies": [
+      "e340b6ce-7dcf-4554-a10f-45cc055c47ea",
+      "46833604-7c7b-4520-8666-6a77a8d6a211",
+      "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad",
+      "9c62d923-f224-43d9-8c32-22ce7f9a8ef1"
+     ],
+     "description": "",
+     "id": "71e25ab8-d1ae-485c-b326-6a9148543d07",
+     "key": "by_int",
+     "method": "json/decision",
+     "name": "by_int",
+     "params": {
+      "answer": "${by_int_model}",
+      "prompt": "rank integer enumeration",
+      "read": "${by_int_read}",
+      "reader": "compat-v0",
+      "request": "${by_int_request}",
+      "validation": "${by_int_check}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:392c4ed4398e820a4f6dcc0df55b466bef65f0dcc0212769c34ba66b494156f5": {
+     "dependencies": [
+      "b5f47492-a2d1-4467-8fba-87b178e5a771"
+     ],
+     "description": "",
+     "id": "bf9bd3ad-54e7-459e-90f8-e333c100a283",
+     "key": "by_bool_model",
+     "method": "ollama/generate",
+     "name": "by_bool_model",
+     "params": {
+      "format": "${by_bool_request.format}",
+      "model": "qwen-synthetic:1b",
+      "options": "${by_bool_request.options}",
+      "prompt": "rank boolean enumeration",
+      "stream": false,
+      "think": "${by_bool_request.think}"
+     },
+     "protocol": "ollama/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:5318d5876475a33e32fe5bf04f953289c896f89e4fac51206afb626764bd8f48": {
+     "dependencies": [
+      "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad"
+     ],
+     "description": "",
+     "id": "9c62d923-f224-43d9-8c32-22ce7f9a8ef1",
+     "key": "by_int_check",
+     "method": "json/validate",
+     "name": "by_int_check",
+     "params": {
+      "data": "${by_int_read.value}",
+      "on_invalid": "keep",
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          1,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:55a877a43d3dc70b93870ac53c1ca139de908c4dabec5cf96d00f4f9b2b8a017": {
+     "cause": {
+      "kind": "submitted"
+     },
+     "definition": "sha256:8c53b01e9d7692f712376dc9a2ba882c7abfcb1c840d255d832b88306afce450",
+     "nodes": [
+      "sha256:b9615df390e4fad16ed986e4f016590e4c66508a3444b728ae0e1df7a7f36563",
+      "sha256:5fa117aa522d3e88d67a5b296cca26036535ed6bc9350626d7fe682f34b3f104",
+      "sha256:d316acebacd81b416da1f5cc1a7c9dd6cfc5411f7dd15e52a25cbac226323559",
+      "sha256:5318d5876475a33e32fe5bf04f953289c896f89e4fac51206afb626764bd8f48",
+      "sha256:1d78393ae58ac5122bd809a0eab24f2cdc0fab3a4afc97f8d76bc141a5904098",
+      "sha256:08033a348e752cad2397c958025809cd2468f4febac881072f1ee9fc01598ce6",
+      "sha256:392c4ed4398e820a4f6dcc0df55b466bef65f0dcc0212769c34ba66b494156f5",
+      "sha256:635415231d956a69b43db3dabaf9286d0d33832e9ce6a00a5d9b4fc1dfa3d3cf",
+      "sha256:0f9f773a40051e265c23c47f285080a189a2ff17b7621c31a439c6927b188260",
+      "sha256:cafbbcc15bdb5aa6454a0c1f0c30bcedbb9e56b6e621022b0256fa6297bc342d",
+      "sha256:ae408f3f41e23bf9ff94a21510008d1cf631de52e12926e9891d033eb8f30cc1",
+      "sha256:fb417584b45c45e532fba351768a7194fa47bfbd3dab9e1714d81dc95db4a6d9"
+     ],
+     "parent": null,
+     "time": "2026-12-19T11:42:35.143871",
+     "version": 0
+    },
+    "sha256:5fa117aa522d3e88d67a5b296cca26036535ed6bc9350626d7fe682f34b3f104": {
+     "dependencies": [
+      "e340b6ce-7dcf-4554-a10f-45cc055c47ea"
+     ],
+     "description": "",
+     "id": "46833604-7c7b-4520-8666-6a77a8d6a211",
+     "key": "by_int_model",
+     "method": "ollama/generate",
+     "name": "by_int_model",
+     "params": {
+      "format": "${by_int_request.format}",
+      "model": "qwen-synthetic:1b",
+      "options": "${by_int_request.options}",
+      "prompt": "rank integer enumeration",
+      "stream": false,
+      "think": "${by_int_request.think}"
+     },
+     "protocol": "ollama/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:635415231d956a69b43db3dabaf9286d0d33832e9ce6a00a5d9b4fc1dfa3d3cf": {
+     "dependencies": [
+      "bf9bd3ad-54e7-459e-90f8-e333c100a283"
+     ],
+     "description": "",
+     "id": "d57cf218-092b-4dc3-b600-ef82affe6b03",
+     "key": "by_bool_read",
+     "method": "json/read",
+     "name": "by_bool_read",
+     "params": {
+      "completion": "${by_bool_model.completion}",
+      "reader": "compat-v0",
+      "text": "${by_bool_model.response}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:8c53b01e9d7692f712376dc9a2ba882c7abfcb1c840d255d832b88306afce450": {
+     "name": "contract1_typed",
+     "tasks": [
+      {
+       "method": "json/model_request",
+       "name": "by_int_request",
+       "params": {
+        "constraints": "require",
+        "model": "ollama:qwen-synthetic:1b",
+        "options": {},
+        "schema": {
+         "additionalProperties": false,
+         "properties": {
+          "rank": {
+           "enum": [
+            1,
+            2
+           ],
+           "type": "integer"
+          }
+         },
+         "required": [
+          "rank"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "json"
+      },
+      {
+       "depends_on": [
+        "by_int_request"
+       ],
+       "method": "ollama/generate",
+       "name": "by_int_model",
+       "params": {
+        "format": "${by_int_request.format}",
+        "model": "qwen-synthetic:1b",
+        "options": "${by_int_request.options}",
+        "prompt": "rank integer enumeration",
+        "stream": false,
+        "think": "${by_int_request.think}"
+       },
+       "type": "ollama"
+      },
+      {
+       "depends_on": [
+        "by_int_model"
+       ],
+       "method": "json/read",
+       "name": "by_int_read",
+       "params": {
+        "completion": "${by_int_model.completion}",
+        "reader": "compat-v0",
+        "text": "${by_int_model.response}"
+       },
+       "type": "json"
+      },
+      {
+       "depends_on": [
+        "by_int_read"
+       ],
+       "method": "json/validate",
+       "name": "by_int_check",
+       "params": {
+        "data": "${by_int_read.value}",
+        "on_invalid": "keep",
+        "schema": {
+         "additionalProperties": false,
+         "properties": {
+          "rank": {
+           "enum": [
+            1,
+            2
+           ],
+           "type": "integer"
+          }
+         },
+         "required": [
+          "rank"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "json"
+      },
+      {
+       "depends_on": [
+        "by_int_request",
+        "by_int_model",
+        "by_int_read",
+        "by_int_check"
+       ],
+       "method": "json/decision",
+       "name": "by_int",
+       "params": {
+        "answer": "${by_int_model}",
+        "prompt": "rank integer enumeration",
+        "read": "${by_int_read}",
+        "reader": "compat-v0",
+        "request": "${by_int_request}",
+        "validation": "${by_int_check}"
+       },
+       "type": "json"
+      },
+      {
+       "method": "json/model_request",
+       "name": "by_bool_request",
+       "params": {
+        "constraints": "require",
+        "model": "ollama:qwen-synthetic:1b",
+        "options": {},
+        "schema": {
+         "additionalProperties": false,
+         "properties": {
+          "rank": {
+           "enum": [
+            true,
+            2
+           ],
+           "type": "integer"
+          }
+         },
+         "required": [
+          "rank"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "json"
+      },
+      {
+       "depends_on": [
+        "by_bool_request"
+       ],
+       "method": "ollama/generate",
+       "name": "by_bool_model",
+       "params": {
+        "format": "${by_bool_request.format}",
+        "model": "qwen-synthetic:1b",
+        "options": "${by_bool_request.options}",
+        "prompt": "rank boolean enumeration",
+        "stream": false,
+        "think": "${by_bool_request.think}"
+       },
+       "type": "ollama"
+      },
+      {
+       "depends_on": [
+        "by_bool_model"
+       ],
+       "method": "json/read",
+       "name": "by_bool_read",
+       "params": {
+        "completion": "${by_bool_model.completion}",
+        "reader": "compat-v0",
+        "text": "${by_bool_model.response}"
+       },
+       "type": "json"
+      },
+      {
+       "depends_on": [
+        "by_bool_read"
+       ],
+       "method": "json/validate",
+       "name": "by_bool_check",
+       "params": {
+        "data": "${by_bool_read.value}",
+        "on_invalid": "keep",
+        "schema": {
+         "additionalProperties": false,
+         "properties": {
+          "rank": {
+           "enum": [
+            true,
+            2
+           ],
+           "type": "integer"
+          }
+         },
+         "required": [
+          "rank"
+         ],
+         "type": "object"
+        }
+       },
+       "type": "json"
+      },
+      {
+       "depends_on": [
+        "by_bool_request",
+        "by_bool_model",
+        "by_bool_read",
+        "by_bool_check"
+       ],
+       "method": "json/decision",
+       "name": "by_bool",
+       "params": {
+        "answer": "${by_bool_model}",
+        "prompt": "rank boolean enumeration",
+        "read": "${by_bool_read}",
+        "reader": "compat-v0",
+        "request": "${by_bool_request}",
+        "validation": "${by_bool_check}"
+       },
+       "type": "json"
+      },
+      {
+       "depends_on": [
+        "by_int"
+       ],
+       "name": "by_int_consumer",
+       "params": {
+        "code": "result = inputs['d'].get('proposal')",
+        "inputs": {
+         "d": "${by_int}"
+        }
+       },
+       "type": "python"
+      },
+      {
+       "depends_on": [
+        "by_bool"
+       ],
+       "name": "by_bool_consumer",
+       "params": {
+        "code": "result = inputs['d'].get('proposal')",
+        "inputs": {
+         "d": "${by_bool}"
+        }
+       },
+       "type": "python"
+      }
+     ]
+    },
+    "sha256:ae408f3f41e23bf9ff94a21510008d1cf631de52e12926e9891d033eb8f30cc1": {
+     "dependencies": [
+      "71e25ab8-d1ae-485c-b326-6a9148543d07"
+     ],
+     "description": "",
+     "id": "651cabe5-84a1-4080-9498-b7fee141acd1",
+     "key": "by_int_consumer",
+     "method": "python/execute",
+     "name": "by_int_consumer",
+     "params": {
+      "code": "result = inputs['d'].get('proposal')",
+      "inputs": {
+       "d": "${by_int}"
+      }
+     },
+     "protocol": "python/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:b9615df390e4fad16ed986e4f016590e4c66508a3444b728ae0e1df7a7f36563": {
+     "dependencies": [],
+     "description": "",
+     "id": "e340b6ce-7dcf-4554-a10f-45cc055c47ea",
+     "key": "by_int_request",
+     "method": "json/model_request",
+     "name": "by_int_request",
+     "params": {
+      "constraints": "require",
+      "model": "ollama:qwen-synthetic:1b",
+      "options": {},
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          1,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:cafbbcc15bdb5aa6454a0c1f0c30bcedbb9e56b6e621022b0256fa6297bc342d": {
+     "dependencies": [
+      "b5f47492-a2d1-4467-8fba-87b178e5a771",
+      "bf9bd3ad-54e7-459e-90f8-e333c100a283",
+      "d57cf218-092b-4dc3-b600-ef82affe6b03",
+      "1814e62c-6c06-427f-aa43-3ccfa75b1bf9"
+     ],
+     "description": "",
+     "id": "dd506277-68d7-4ab4-b664-6240eff5000a",
+     "key": "by_bool",
+     "method": "json/decision",
+     "name": "by_bool",
+     "params": {
+      "answer": "${by_bool_model}",
+      "prompt": "rank boolean enumeration",
+      "read": "${by_bool_read}",
+      "reader": "compat-v0",
+      "request": "${by_bool_request}",
+      "validation": "${by_bool_check}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:d316acebacd81b416da1f5cc1a7c9dd6cfc5411f7dd15e52a25cbac226323559": {
+     "dependencies": [
+      "46833604-7c7b-4520-8666-6a77a8d6a211"
+     ],
+     "description": "",
+     "id": "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad",
+     "key": "by_int_read",
+     "method": "json/read",
+     "name": "by_int_read",
+     "params": {
+      "completion": "${by_int_model.completion}",
+      "reader": "compat-v0",
+      "text": "${by_int_model.response}"
+     },
+     "protocol": "json/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "sha256:fb417584b45c45e532fba351768a7194fa47bfbd3dab9e1714d81dc95db4a6d9": {
+     "dependencies": [
+      "dd506277-68d7-4ab4-b664-6240eff5000a"
+     ],
+     "description": "",
+     "id": "44aa35b6-9cbc-488d-936f-eaa82d319320",
+     "key": "by_bool_consumer",
+     "method": "python/execute",
+     "name": "by_bool_consumer",
+     "params": {
+      "code": "result = inputs['d'].get('proposal')",
+      "inputs": {
+       "d": "${by_bool}"
+      }
+     },
+     "protocol": "python/v1",
+     "retry": {
+      "base_delay": 1.0,
+      "jitter": true,
+      "max_delay": 30.0,
+      "max_retries": 2,
+      "multiplier": 2.0,
+      "strategy": "exponential_jitter"
+     },
+     "timeout": 300,
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    }
+   }
+  },
+  "lineage": {
+   "plan": null,
+   "replay_of": null,
+   "replays": []
+  },
+  "name": "contract1_typed",
+  "seals": [
+   {
+    "envelope": {
+     "canonicalization": "jcs-rfc8785",
+     "evidence_root": "545bbf520271c380596a97387b6ec181aaae41fbcf7b88adf82d148ee0964db3",
+     "finish_generation": 1,
+     "graph_head": "sha256:55a877a43d3dc70b93870ac53c1ca139de908c4dabec5cf96d00f4f9b2b8a017",
+     "hash": "sha256",
+     "merkle": "rfc6962-mth",
+     "previous": null,
+     "retrospective": false,
+     "run": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd",
+     "seal_schema": 2,
+     "sealed_at": "2026-12-19T11:42:35.822754",
+     "tasks": 12,
+     "version": 1
+    },
+    "leaves": {
+     "1814e62c-6c06-427f-aa43-3ccfa75b1bf9": "9c2353cfdb64b18152f616790fb1ccccd3b74258ac86c48f6b09a6e268cfe545",
+     "44aa35b6-9cbc-488d-936f-eaa82d319320": "e06c3d9d457f93ccace8023205cfeac1098d0aba865e52a33324793b6556631e",
+     "46833604-7c7b-4520-8666-6a77a8d6a211": "c81da274a10f973a09c5c6b28d0ff195115036c6f8dc6da9f3291df38d27d898",
+     "651cabe5-84a1-4080-9498-b7fee141acd1": "e431d23487e2542950be930e26dfbefc3b1ba98d643edace35a564eabbaee35d",
+     "71e25ab8-d1ae-485c-b326-6a9148543d07": "8a52a839db8c4164479002e5c3a1fcc9d47820c6baacb7b4e3f9573c26628fb8",
+     "9c62d923-f224-43d9-8c32-22ce7f9a8ef1": "e82f34d642f8d983e602ee1329de30e7ae38b7ba6186b0bbee8fe77a60fda6c6",
+     "b5f47492-a2d1-4467-8fba-87b178e5a771": "2128140e7007b032e74d571b86555ba08d60d671657ab98b3648bf86e21cf3d8",
+     "bf9bd3ad-54e7-459e-90f8-e333c100a283": "10ab89f24b357cfa1b37f9e27c90824b9a9cbd087fb6ef04855d5a77b8047a58",
+     "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad": "919726c35a5b028840522a1e8b81cc5c1508bf965f9d395113e0b18d4aad512a",
+     "d57cf218-092b-4dc3-b600-ef82affe6b03": "c4c1747333737dbafa9404ba811e55ac4a58dab57fb63352bf7a40df4d533f78",
+     "dd506277-68d7-4ab4-b664-6240eff5000a": "e1b7c92bf5f59348a2b881590c94928f1f9fe696deefa8766a890493a5697869",
+     "e340b6ce-7dcf-4554-a10f-45cc055c47ea": "78846f241c275c27eba10118677a9697beee2d0423a704a2d563aa8fbc7a19b8",
+     "run": "42b867fe38a150ffef62f65b058c7b24ecbace7632ffe1a937e978de8fdc4431"
+    },
+    "seal": "sha256:c7ee18f59905fcd98bfde43ac856a156e334b9c0af013bf51def432dc6759da2",
+    "sealed_by": {
+     "gleitzeit": "0.5.9",
+     "python": "3.11.18"
+    }
+   }
+  ],
+  "state": {
+   "anchored_at": "2026-12-19T11:42:35.829990",
+   "blocked_tasks": "0",
+   "checks": "{\"problem\": 0, \"warning\": 1, \"info\": 0}",
+   "completed_at": "2026-12-19T11:42:35.782256",
+   "completed_tasks": "12",
+   "description": "",
+   "evidence_seal": "sha256:c7ee18f59905fcd98bfde43ac856a156e334b9c0af013bf51def432dc6759da2",
+   "evidence_state": "anchored",
+   "evidence_version": "1",
+   "failed_tasks": "0",
+   "finish_generation": "1",
+   "graph_head": "sha256:55a877a43d3dc70b93870ac53c1ca139de908c4dabec5cf96d00f4f9b2b8a017",
+   "graph_version": "0",
+   "initialized_at": "2026-12-19T11:42:35.160459",
+   "labels": "[\"test\"]",
+   "loaded_at": "2026-12-19T11:42:35.150767",
+   "name": "contract1_typed",
+   "pending_tasks": "0",
+   "running_tasks": "0",
+   "scheduled_tasks": "0",
+   "sealed_at": "2026-12-19T11:42:35.822754",
+   "sealed_generation": "1",
+   "skipped_tasks": "0",
+   "started_at": "2026-12-19T11:42:35.160459",
+   "status": "completed",
+   "stream_message_id": "1797680555105-0",
+   "submitted_at": "2026-12-19T11:42:35.160459",
+   "total_tasks": "12",
+   "version": "1.0.0",
+   "waiting_tasks": "0",
+   "worker_id": "dependency-0@1917515c486e",
+   "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+  },
+  "status": "completed",
+  "submitted_at": "2026-12-19T11:42:35.160459",
+  "tasks": [
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_ad506c61671b",
+      "finished_at": "2026-12-19T11:42:35.195232",
+      "input_fingerprint": "sha256:91af4f6f2791af385d48fcb2a6d58b82725415308d7a32250a0717c1875ff13f",
+      "started_at": "2026-12-19T11:42:35.167136",
+      "status": "completed",
+      "worker_id": "task_execution-0@1917515c486e"
+     }
+    ],
+    "key": "by_int_request",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.195945",
+     "executed_at": "2026-12-19T11:42:35.166782",
+     "execution_id": "exec_ad506c61671b",
+     "handler_defaults": "{}",
+     "handler_id": "455a7f9d-bc0a-4386-9e70-53ecda066050",
+     "result": {
+      "constraints": "require",
+      "format": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          1,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      },
+      "omitted": [],
+      "options": {},
+      "response_format": null,
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          1,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      },
+      "target": {
+       "endpoint": null,
+       "identity": "ollama:qwen-synthetic:1b",
+       "model": "qwen-synthetic:1b",
+       "provider": "ollama"
+      },
+      "think": null,
+      "translations": [],
+      "wire_schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          1,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "started_at": "2026-12-19T11:42:35.166782",
+     "status": "completed",
+     "worker_id": "task_execution-0@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "e340b6ce-7dcf-4554-a10f-45cc055c47ea"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_25fb1dcbb5b4",
+      "finished_at": "2026-12-19T11:42:35.217739",
+      "input_fingerprint": "sha256:d36aba5368b63969f5a6c2bdb211aed78b2df254c313ccd4a9ea07c4c1e33b4e",
+      "started_at": "2026-12-19T11:42:35.206789",
+      "status": "completed",
+      "worker_id": "task_execution-1@1917515c486e"
+     }
+    ],
+    "key": "by_int_model",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.218263",
+     "executed_at": "2026-12-19T11:42:35.206555",
+     "execution_id": "exec_25fb1dcbb5b4",
+     "handler_defaults": "{}",
+     "handler_id": "38841ffd-d0a8-4b7a-9e75-c14404b91219",
+     "result": {
+      "completion": {
+       "done": true,
+       "done_reason": "length",
+       "missing": [],
+       "reported_model": "qwen-synthetic:1b",
+       "requested_model": "qwen-synthetic:1b",
+       "stream": false,
+       "terminal_frame": true
+      },
+      "created_at": "2026-12-18T00:00:00Z",
+      "eval_count": 5,
+      "eval_duration": null,
+      "load_duration": null,
+      "model": "qwen-synthetic:1b",
+      "model_details": {
+       "family": "synthetic"
+      },
+      "model_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "model_parameters": {
+       "temperature": 0.8
+      },
+      "options": {},
+      "prompt_eval_count": null,
+      "response": "{\"rank\": 1}",
+      "total_duration": 1000
+     },
+     "started_at": "2026-12-19T11:42:35.206555",
+     "status": "completed",
+     "worker_id": "task_execution-1@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "46833604-7c7b-4520-8666-6a77a8d6a211"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_9345ab535d57",
+      "finished_at": "2026-12-19T11:42:35.230843",
+      "input_fingerprint": "sha256:cf7e09ca7469701269f0f34477730a3a7573d619880dba1ee45029fd161ba1fa",
+      "started_at": "2026-12-19T11:42:35.230067",
+      "status": "completed",
+      "worker_id": "task_execution-0@1917515c486e"
+     }
+    ],
+    "key": "by_int_read",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.231271",
+     "executed_at": "2026-12-19T11:42:35.229831",
+     "execution_id": "exec_9345ab535d57",
+     "handler_defaults": "{}",
+     "handler_id": "455a7f9d-bc0a-4386-9e70-53ecda066050",
+     "result": {
+      "accepted": true,
+      "agree": false,
+      "primary": "compat-v0",
+      "readings": {
+       "compat-v0": {
+        "accepted": true,
+        "nonfinite": [],
+        "reader": "compat-v0",
+        "reason": null,
+        "stage": null,
+        "value": {
+         "rank": 1
+        }
+       },
+       "strict-v1": {
+        "accepted": false,
+        "completion_known": true,
+        "reader": "strict-v1",
+        "reason": "length stop: the answer was cut at the token limit",
+        "stage": "completion",
+        "value": null
+       }
+      },
+      "reason": null,
+      "stage": null,
+      "value": {
+       "rank": 1
+      }
+     },
+     "started_at": "2026-12-19T11:42:35.229831",
+     "status": "completed",
+     "worker_id": "task_execution-0@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "c13dc984-d6c3-4bd2-94ce-c651bb0d93ad"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_78d114371a7d",
+      "finished_at": "2026-12-19T11:42:35.244959",
+      "input_fingerprint": "sha256:b97887e80f6fbf02cbd226d4a7ae47ef2160534018f71a4fdef1823ad89f842a",
+      "started_at": "2026-12-19T11:42:35.243630",
+      "status": "completed",
+      "worker_id": "task_execution-0@1917515c486e"
+     }
+    ],
+    "key": "by_int_check",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.245365",
+     "executed_at": "2026-12-19T11:42:35.243423",
+     "execution_id": "exec_78d114371a7d",
+     "handler_defaults": "{}",
+     "handler_id": "455a7f9d-bc0a-4386-9e70-53ecda066050",
+     "result": {
+      "errors": [],
+      "json": {
+       "rank": 1
+      },
+      "valid": true
+     },
+     "started_at": "2026-12-19T11:42:35.243423",
+     "status": "completed",
+     "worker_id": "task_execution-0@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "9c62d923-f224-43d9-8c32-22ce7f9a8ef1"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_bc4fc3f0b613",
+      "finished_at": "2026-12-19T11:42:35.261389",
+      "input_fingerprint": "sha256:cd70b8e48469d40150f7790bf487c051b84ff89ba41b08009b5bebf54e6e85f2",
+      "started_at": "2026-12-19T11:42:35.260612",
+      "status": "completed",
+      "worker_id": "task_execution-0@1917515c486e"
+     }
+    ],
+    "key": "by_int",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.261820",
+     "executed_at": "2026-12-19T11:42:35.260357",
+     "execution_id": "exec_bc4fc3f0b613",
+     "handler_defaults": "{}",
+     "handler_id": "455a7f9d-bc0a-4386-9e70-53ecda066050",
+     "result": {
+      "answer_chars": 11,
+      "completion": {
+       "done": true,
+       "done_reason": "length",
+       "missing": [],
+       "reported_model": "qwen-synthetic:1b",
+       "requested_model": "qwen-synthetic:1b",
+       "stream": false,
+       "terminal_frame": true
+      },
+      "decision_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd/71e25ab8-d1ae-485c-b326-6a9148543d07",
+      "hashes": {
+       "answer_sha256": "ccf42f91bda5373810d4afe75a92cf71aef151471372a102fc7a60322c21ee48",
+       "prompt_sha256": "0fd39fb0435e7a7d839ea8d120e3269576b3b631ac627375fce2c05d924381f3",
+       "schema_sha256": "6923d075abd458c9f52063df745b7842735b028b3abfc03685cf20806c6d0942",
+       "wire_schema_sha256": "6923d075abd458c9f52063df745b7842735b028b3abfc03685cf20806c6d0942"
+      },
+      "model": {
+       "endpoint": null,
+       "identity": "ollama:qwen-synthetic:1b",
+       "model": "qwen-synthetic:1b",
+       "provider": "ollama",
+       "reported_model": "qwen-synthetic:1b",
+       "response_id": null
+      },
+      "proposal": {
+       "rank": 1
+      },
+      "reader": "compat-v0",
+      "readers_agree": false,
+      "readings": {
+       "compat-v0": {
+        "accepted": true,
+        "nonfinite": [],
+        "reader": "compat-v0",
+        "reason": null,
+        "stage": null,
+        "value": {
+         "rank": 1
+        }
+       },
+       "strict-v1": {
+        "accepted": false,
+        "completion_known": true,
+        "reader": "strict-v1",
+        "reason": "length stop: the answer was cut at the token limit",
+        "stage": "completion",
+        "value": null
+       }
+      },
+      "rejection": null,
+      "request": {
+       "constraints": "require",
+       "omitted": [],
+       "options": {},
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "rank": {
+          "enum": [
+           1,
+           2
+          ],
+          "type": "integer"
+         }
+        },
+        "required": [
+         "rank"
+        ],
+        "type": "object"
+       },
+       "think": null,
+       "translations": [],
+       "wire_schema": {
+        "additionalProperties": false,
+        "properties": {
+         "rank": {
+          "enum": [
+           1,
+           2
+          ],
+          "type": "integer"
+         }
+        },
+        "required": [
+         "rank"
+        ],
+        "type": "object"
+       }
+      },
+      "status": "accepted",
+      "validation": {
+       "errors": [],
+       "reached": true,
+       "valid": true
+      }
+     },
+     "started_at": "2026-12-19T11:42:35.260357",
+     "status": "completed",
+     "worker_id": "task_execution-0@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "71e25ab8-d1ae-485c-b326-6a9148543d07"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_866328d016e0",
+      "finished_at": "2026-12-19T11:42:35.195148",
+      "input_fingerprint": "sha256:d3be6989a779529a0550cc059b9a0dd1d0857a1c8f84cd4a6399dfda8c24ac88",
+      "started_at": "2026-12-19T11:42:35.167580",
+      "status": "completed",
+      "worker_id": "task_execution-1@1917515c486e"
+     }
+    ],
+    "key": "by_bool_request",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.195954",
+     "executed_at": "2026-12-19T11:42:35.167117",
+     "execution_id": "exec_866328d016e0",
+     "handler_defaults": "{}",
+     "handler_id": "a737b785-6c96-4010-9cd1-776f0017261b",
+     "result": {
+      "constraints": "require",
+      "format": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          true,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      },
+      "omitted": [],
+      "options": {},
+      "response_format": null,
+      "schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          true,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      },
+      "target": {
+       "endpoint": null,
+       "identity": "ollama:qwen-synthetic:1b",
+       "model": "qwen-synthetic:1b",
+       "provider": "ollama"
+      },
+      "think": null,
+      "translations": [],
+      "wire_schema": {
+       "additionalProperties": false,
+       "properties": {
+        "rank": {
+         "enum": [
+          true,
+          2
+         ],
+         "type": "integer"
+        }
+       },
+       "required": [
+        "rank"
+       ],
+       "type": "object"
+      }
+     },
+     "started_at": "2026-12-19T11:42:35.167117",
+     "status": "completed",
+     "worker_id": "task_execution-1@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "b5f47492-a2d1-4467-8fba-87b178e5a771"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_cec4ba4ce4d2",
+      "finished_at": "2026-12-19T11:42:35.217562",
+      "input_fingerprint": "sha256:c18fe5f0ff61e97e3c11c0b3bbd337c958bf9237659d2c66a00badeedb06568c",
+      "started_at": "2026-12-19T11:42:35.206906",
+      "status": "completed",
+      "worker_id": "task_execution-0@1917515c486e"
+     }
+    ],
+    "key": "by_bool_model",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.218097",
+     "executed_at": "2026-12-19T11:42:35.206630",
+     "execution_id": "exec_cec4ba4ce4d2",
+     "handler_defaults": "{}",
+     "handler_id": "a42129b3-3716-4b1d-88be-c5b63318fb8f",
+     "result": {
+      "completion": {
+       "done": true,
+       "done_reason": "length",
+       "missing": [],
+       "reported_model": "qwen-synthetic:1b",
+       "requested_model": "qwen-synthetic:1b",
+       "stream": false,
+       "terminal_frame": true
+      },
+      "created_at": "2026-12-18T00:00:00Z",
+      "eval_count": 5,
+      "eval_duration": null,
+      "load_duration": null,
+      "model": "qwen-synthetic:1b",
+      "model_details": {
+       "family": "synthetic"
+      },
+      "model_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "model_parameters": {
+       "temperature": 0.8
+      },
+      "options": {},
+      "prompt_eval_count": null,
+      "response": "{\"rank\": 1}",
+      "total_duration": 1000
+     },
+     "started_at": "2026-12-19T11:42:35.206630",
+     "status": "completed",
+     "worker_id": "task_execution-0@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "bf9bd3ad-54e7-459e-90f8-e333c100a283"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_65ece5426cef",
+      "finished_at": "2026-12-19T11:42:35.231011",
+      "input_fingerprint": "sha256:cf7e09ca7469701269f0f34477730a3a7573d619880dba1ee45029fd161ba1fa",
+      "started_at": "2026-12-19T11:42:35.230252",
+      "status": "completed",
+      "worker_id": "task_execution-1@1917515c486e"
+     }
+    ],
+    "key": "by_bool_read",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.231445",
+     "executed_at": "2026-12-19T11:42:35.230025",
+     "execution_id": "exec_65ece5426cef",
+     "handler_defaults": "{}",
+     "handler_id": "a737b785-6c96-4010-9cd1-776f0017261b",
+     "result": {
+      "accepted": true,
+      "agree": false,
+      "primary": "compat-v0",
+      "readings": {
+       "compat-v0": {
+        "accepted": true,
+        "nonfinite": [],
+        "reader": "compat-v0",
+        "reason": null,
+        "stage": null,
+        "value": {
+         "rank": 1
+        }
+       },
+       "strict-v1": {
+        "accepted": false,
+        "completion_known": true,
+        "reader": "strict-v1",
+        "reason": "length stop: the answer was cut at the token limit",
+        "stage": "completion",
+        "value": null
+       }
+      },
+      "reason": null,
+      "stage": null,
+      "value": {
+       "rank": 1
+      }
+     },
+     "started_at": "2026-12-19T11:42:35.230025",
+     "status": "completed",
+     "worker_id": "task_execution-1@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "d57cf218-092b-4dc3-b600-ef82affe6b03"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_85dc63cbcbda",
+      "finished_at": "2026-12-19T11:42:35.245450",
+      "input_fingerprint": "sha256:35e6ca4c6e1aee1f914ed4f19d9c5b810f76c6454bbd65d6a093af5782e854bf",
+      "started_at": "2026-12-19T11:42:35.243994",
+      "status": "completed",
+      "worker_id": "task_execution-1@1917515c486e"
+     }
+    ],
+    "key": "by_bool_check",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.245875",
+     "executed_at": "2026-12-19T11:42:35.243713",
+     "execution_id": "exec_85dc63cbcbda",
+     "handler_defaults": "{}",
+     "handler_id": "a737b785-6c96-4010-9cd1-776f0017261b",
+     "result": {
+      "errors": [
+       "rank: should be one of true, 2"
+      ],
+      "json": {
+       "rank": 1
+      },
+      "valid": false
+     },
+     "started_at": "2026-12-19T11:42:35.243713",
+     "status": "completed",
+     "worker_id": "task_execution-1@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "1814e62c-6c06-427f-aa43-3ccfa75b1bf9"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_c990b440bedc",
+      "finished_at": "2026-12-19T11:42:35.261559",
+      "input_fingerprint": "sha256:2e1eb02eca0468bd17085fe6216428cb46aa31a4efa8f5e90ca283f53f3c90fe",
+      "started_at": "2026-12-19T11:42:35.260769",
+      "status": "completed",
+      "worker_id": "task_execution-1@1917515c486e"
+     }
+    ],
+    "key": "by_bool",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.262086",
+     "executed_at": "2026-12-19T11:42:35.260482",
+     "execution_id": "exec_c990b440bedc",
+     "handler_defaults": "{}",
+     "handler_id": "a737b785-6c96-4010-9cd1-776f0017261b",
+     "result": {
+      "answer_chars": 11,
+      "completion": {
+       "done": true,
+       "done_reason": "length",
+       "missing": [],
+       "reported_model": "qwen-synthetic:1b",
+       "requested_model": "qwen-synthetic:1b",
+       "stream": false,
+       "terminal_frame": true
+      },
+      "decision_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd/dd506277-68d7-4ab4-b664-6240eff5000a",
+      "hashes": {
+       "answer_sha256": "ccf42f91bda5373810d4afe75a92cf71aef151471372a102fc7a60322c21ee48",
+       "prompt_sha256": "9f7c2300429ccd760182f0e391ea0ef6d162a3408604833f88ee98d60254b449",
+       "schema_sha256": "d489fe438a8a6ef0e984f34faa6656150de951d09e98087eee7e9ffa2ff617ff",
+       "wire_schema_sha256": "d489fe438a8a6ef0e984f34faa6656150de951d09e98087eee7e9ffa2ff617ff"
+      },
+      "model": {
+       "endpoint": null,
+       "identity": "ollama:qwen-synthetic:1b",
+       "model": "qwen-synthetic:1b",
+       "provider": "ollama",
+       "reported_model": "qwen-synthetic:1b",
+       "response_id": null
+      },
+      "proposal": null,
+      "reader": "compat-v0",
+      "readers_agree": false,
+      "readings": {
+       "compat-v0": {
+        "accepted": true,
+        "nonfinite": [],
+        "reader": "compat-v0",
+        "reason": null,
+        "stage": null,
+        "value": {
+         "rank": 1
+        }
+       },
+       "strict-v1": {
+        "accepted": false,
+        "completion_known": true,
+        "reader": "strict-v1",
+        "reason": "length stop: the answer was cut at the token limit",
+        "stage": "completion",
+        "value": null
+       }
+      },
+      "rejection": {
+       "reason": "rank: should be one of true, 2",
+       "stage": "schema"
+      },
+      "request": {
+       "constraints": "require",
+       "omitted": [],
+       "options": {},
+       "schema": {
+        "additionalProperties": false,
+        "properties": {
+         "rank": {
+          "enum": [
+           true,
+           2
+          ],
+          "type": "integer"
+         }
+        },
+        "required": [
+         "rank"
+        ],
+        "type": "object"
+       },
+       "think": null,
+       "translations": [],
+       "wire_schema": {
+        "additionalProperties": false,
+        "properties": {
+         "rank": {
+          "enum": [
+           true,
+           2
+          ],
+          "type": "integer"
+         }
+        },
+        "required": [
+         "rank"
+        ],
+        "type": "object"
+       }
+      },
+      "status": "rejected",
+      "validation": {
+       "errors": [
+        "rank: should be one of true, 2"
+       ],
+       "reached": true,
+       "valid": false
+      }
+     },
+     "started_at": "2026-12-19T11:42:35.260482",
+     "status": "completed",
+     "worker_id": "task_execution-1@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "dd506277-68d7-4ab4-b664-6240eff5000a"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_e0ad8377b50e",
+      "finished_at": "2026-12-19T11:42:35.781669",
+      "input_fingerprint": "sha256:3a6a8412f83772ed70aad229be5e88309089b42ea73ff394e3580f2c7ac476cd",
+      "started_at": "2026-12-19T11:42:35.273292",
+      "status": "completed",
+      "worker_id": "task_execution-0@1917515c486e"
+     }
+    ],
+    "key": "by_int_consumer",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.782211",
+     "executed_at": "2026-12-19T11:42:35.272928",
+     "execution_id": "exec_e0ad8377b50e",
+     "handler_defaults": "{\"mode\":\"subprocess\"}",
+     "handler_id": "3f78eee3-41b3-40ac-8b7d-3d9bb4d37500",
+     "result": {
+      "rank": 1
+     },
+     "started_at": "2026-12-19T11:42:35.272928",
+     "status": "completed",
+     "worker_id": "task_execution-0@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "651cabe5-84a1-4080-9498-b7fee141acd1"
+   },
+   {
+    "attempts": [
+     {
+      "attempt": 1,
+      "execution_id": "exec_8ce62ea88ba1",
+      "finished_at": "2026-12-19T11:42:35.781717",
+      "input_fingerprint": "sha256:cb85bd66ee64a69cf5a4c17be680215cc246e2cccff3203ab97ba6c27a9f3156",
+      "started_at": "2026-12-19T11:42:35.273333",
+      "status": "completed",
+      "worker_id": "task_execution-1@1917515c486e"
+     }
+    ],
+    "key": "by_bool_consumer",
+    "state": {
+     "attempts": "1",
+     "completed_at": "2026-12-19T11:42:35.782256",
+     "executed_at": "2026-12-19T11:42:35.272991",
+     "execution_id": "exec_8ce62ea88ba1",
+     "handler_defaults": "{\"mode\":\"subprocess\"}",
+     "handler_id": "438828ff-49c0-4441-bcd0-5a2b220b6d81",
+     "result": null,
+     "started_at": "2026-12-19T11:42:35.272991",
+     "status": "completed",
+     "worker_id": "task_execution-1@1917515c486e",
+     "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+    },
+    "task_id": "44aa35b6-9cbc-488d-936f-eaa82d319320"
+   }
+  ],
+  "workflow_id": "workflow-ca2a2e4a-db7e-43dd-a68c-ebc2b5bd84bd"
+ }
+]
