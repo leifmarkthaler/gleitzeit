@@ -217,7 +217,21 @@ Such decisions are kept, not made again:
   loop around it that runs again - fails that step before inference. Both say
   how to migrate: build the workflow again with `gz.model_decision`, which
   defines a new decision under the current contract. Ordinary model tasks and
-  other JSON tasks are not affected. The definition, not the record, decides which
+  other JSON tasks are not affected.
+
+The same holds for any decision whose steps do not agree on the current
+contract: before a fresh model request, the final step must name
+`contract: 2` (not none, not `null`, not another value), the reading step
+must read the visible content under contract 2, and the model step must carry
+`answer_evidence: visible-v1`. An earlier definition with an explicit `null`
+contract, a current definition with the earlier reading step, an earlier
+definition whose model step carries the current marker, or an unsupported
+contract is refused at submission, and its model step before it would run
+(also in a replay given such a definition); no proposal is made. The reading
+and decision tasks themselves run only with one supported contract, so a
+mixed partial replay that would reach them is refused there too. The offline
+check treats a named contract other than 2 - `null` included - as neither
+current nor earlier evidence: never verified. The definition, not the record, decides which
 rules apply: a record of contract 2 without its format, or a definition
 without a contract whose parts are of contract 2, is a contradiction.
 

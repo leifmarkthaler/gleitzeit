@@ -328,8 +328,10 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
 
     # the contract, from the decision's own definition (its source) - never from its record
     contract = params.get("contract")
-    if contract not in (None, 2):
-        problems.append(f"the decision names an unknown contract {contract!r}")
+    if "contract" in params and contract != 2:
+        # an explicit null or another value is no record format: neither current nor earlier evidence
+        problems.append(f"the decision names an unsupported contract {contract!r} - neither the current "
+                        "contract nor an earlier record (which names none)")
         return finish("inconsistent")
     out["contract"] = 2 if contract == 2 else 1
     problems.extend(_contract_problems(contract, model_input, read_input, recorded))

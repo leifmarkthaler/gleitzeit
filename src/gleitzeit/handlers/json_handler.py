@@ -153,12 +153,14 @@ class JsonHandler(BaseHandler):
         p = task.params
         try:
             contract = p.get('contract')
-            if contract == 2:
+            if contract == 2 and 'visible' in p and 'text' not in p:
                 reading = decision_reader.read_visible(p.get('visible'), p.get('reader'), p.get('completion'))
-            elif contract is None and 'visible' not in p:
+            elif 'contract' not in p and 'visible' not in p:
+                # the earlier form: only a recorded decision's reading, replayed
                 reading = decision_reader.read_both(p.get('text'), p.get('reader'), p.get('completion'))
             else:
-                raise ValueError(f"unknown decision contract {contract!r}")
+                raise ValueError(f"the reading's contract {contract!r} and its input do not agree on a "
+                                 "supported decision contract - build the decision with gz.model_decision")
         except ValueError as e:
             return self.create_result(task=task, status=TaskStatus.FAILED, error=f"{NOT_RETRIED} {e}")
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=reading)
@@ -169,13 +171,17 @@ class JsonHandler(BaseHandler):
         p = task.params
         parts = [p.get(k) or {} for k in ('request', 'answer', 'read', 'validation')]
         contract = p.get('contract')
-        if contract == 2:
+        reading_contract = parts[2].get('contract')
+        if contract == 2 and reading_contract == 2 and isinstance(parts[1].get('visible'), dict):
             result = decision_record.assemble_v2(task.workflow_id, task.id, *parts, p.get('prompt'), p.get('reader'))
-        elif contract is None:
+        elif 'contract' not in p and reading_contract is None and 'visible' not in parts[1]:
+            # the earlier form: only a recorded decision, replayed from its reading or later
             result = decision_record.assemble(task.workflow_id, task.id, *parts, p.get('prompt'), p.get('reader'))
         else:
             return self.create_result(task=task, status=TaskStatus.FAILED,
-                                      error=f"{NOT_RETRIED} unknown decision contract {contract!r}")
+                                      error=f"{NOT_RETRIED} the decision's contract {contract!r}, its reading and "
+                                            "its answer do not agree on a supported decision contract - no "
+                                            "decision is made; build it with gz.model_decision")
         return self.create_result(task=task, status=TaskStatus.COMPLETED, result=result)
 
 

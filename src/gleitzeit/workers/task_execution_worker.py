@@ -669,20 +669,19 @@ class TaskExecutionWorker(BaseWorker):
         return None
 
     async def _earlier_decision_refusal(self, handler, task, task_id: str, workflow_id: str):
-        """A model call that is the model step of a decision of the earlier form (no contract) is not
-        made again (core/decision_contract.py): refused here, before the handler - so only what
-        actually runs is refused, never a reused answer. None: go on. A decision's model call of
-        the current contract is marked (answer_evidence) and never one."""
+        """A model call that is the model step of a decision whose steps do not agree on the current
+        contract - an earlier decision, an explicit null or unsupported contract, a mixed definition -
+        is refused here, before the handler (core/decision_contract.py): so only what actually runs
+        is refused, never a reused answer. None: go on (also for a model task of no decision)."""
         from ..core import decision_contract
-        if task.method not in decision_contract.MODEL_METHODS or not isinstance(task.params, dict) \
-                or 'answer_evidence' in task.params:
+        if task.method not in decision_contract.MODEL_METHODS:
             return None
         graph = await run_graph.load(self.redis, workflow_id)
-        decision = decision_contract.earlier_form_decision_of(graph.tasks if graph else [], task_id)
-        if decision is None:
+        refusal = decision_contract.model_step_problems(graph.tasks if graph else [], task_id)
+        if refusal is None:
             return None
         return handler.create_result(task=task, status=TaskStatus.FAILED,
-                                     error=decision_contract.model_step_refusal(decision),
+                                     error=refusal,
                                      metadata={'error_code': 'TASK_PARAMETER_ERROR',
                                                'failure': dict(decision_contract.REFUSED)})
 
