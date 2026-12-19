@@ -180,7 +180,9 @@ def historical_replay_problems(original: Dict[str, Any], new: Dict[str, Any], re
     result the source run holds. Such a decision may run again only on the playback path: its final,
     reading and model steps unchanged from the source, the reading reading its own model step's
     answer (`${<model>.response}`), and that model step reused with a recorded result - so its answer
-    is the source run's, and no provider request can be made for it. A map or loop holding such
+    is the source run's, and no provider request can be made for it. All five steps (request,
+    model, reading, validation, final) must equal the source's: a recomputed earlier decision comes
+    out as it was recorded - a changed validation schema, say, would reverse it. A map or loop holding such
     decisions is reused whole or not at all: its items cannot be established one by one. Nothing is
     transformed; any other change to such a decision is declined."""
     reused, recorded = set(reused), set(recorded)
@@ -215,19 +217,34 @@ def _playback_problem(key, task, read, n_by, n_key, o_by, o_key, reused, recorde
     if not match:
         return "its reading step does not read a model step's answer directly"
     model = match.group(1)
-    old, old_read, old_model = o_by[key], o_by.get(_ref(read)), o_by.get(model)
-    if old_model is None or old_model.get("method") not in MODEL_METHODS \
-            or model not in [o_key.get(d, d) for d in old.get("dependencies") or []]:
+    old, old_model = o_by[key], o_by.get(model)
+    old_steps = [o_key.get(d, d) for d in old.get("dependencies") or []]
+    if old_model is None or old_model.get("method") not in MODEL_METHODS or model not in old_steps:
         return "its reading step does not read the source decision's own model step"
-    for label, new_task, old_task in (("final step", task, old), ("reading step", read, old_read),
-                                      ("model step", n_by.get(model), old_model)):
-        if old_task is None or new_task is None or _shape(new_task, n_key) != _shape(old_task, o_key):
-            return f"its {label} differs from the source run's"
+    # all five steps, each the same as the source's and of the same decision - preparation,
+    # model call, reading, validation and the final assembly: a recomputed earlier decision must
+    # come out as it was recorded
+    roles = sorted(_role(o_by.get(k)) for k in old_steps)
+    if roles != sorted(["request step", "model step", "reading step", "validation step"]):
+        return "its steps in the source run are not those of one decision"
+    if _shape(task, n_key) != _shape(old, o_key):
+        return "its final step differs from the source run's"
+    for step in old_steps:
+        if n_by.get(step) is None or _shape(n_by[step], n_key) != _shape(o_by[step], o_key):
+            return f"its {_role(o_by[step])} {step} differs from the source run's"
     if model not in reused:
         return f"its model step {model} would run again - its answer would not be the source run's"
     if model not in recorded:
         return f"the source run holds no recorded answer of its model step {model}"
     return None
+
+
+def _role(task: Optional[Dict[str, Any]]) -> str:
+    method = (task or {}).get("method")
+    if method in MODEL_METHODS:
+        return "model step"
+    return {"json/model_request": "request step", "json/read": "reading step",
+            "json/validate": "validation step"}.get(method, "step")
 
 
 def replay_refusal(found: List[str]) -> str:

@@ -213,9 +213,8 @@ Such decisions are kept, not made again:
   (no provider request) and the check names the run it came from;
 - a new submission whose definition holds one (also in a map or loop body)
   is refused before anything runs, and a replay that would run such a
-  decision's model step again - from its request or model step, or a map or
-  loop around it that runs again - fails that step before inference. Both say
-  how to migrate: build the workflow again with `gz.model_decision`, which
+  decision again otherwise than by playback (below) is declined at the replay
+  request, before dispatch - nothing runs. Both say how to migrate: build the workflow again with `gz.model_decision`, which
   defines a new decision under the current contract. Ordinary model tasks and
   other JSON tasks are not affected.
 
@@ -226,8 +225,9 @@ must read the visible content under contract 2, and the model step must carry
 `answer_evidence: visible-v1`. An earlier definition with an explicit `null`
 contract, a current definition with the earlier reading step, an earlier
 definition whose model step carries the current marker, or an unsupported
-contract is refused at submission, and its model step before it would run
-(also in a replay given such a definition); no proposal is made. The reading
+contract is refused at submission, and declined at a replay request given
+such a definition (the worker also refuses such a model step before it would
+run); no proposal is made. The reading
 and decision tasks themselves run only with one supported contract, so a
 mixed partial replay that would reach them is refused there too. The offline
 check treats a named contract other than 2 - `null` included, on the final
@@ -235,15 +235,27 @@ step or on the reading step - as neither current nor earlier evidence: never
 verified. An earlier record names no contract at all.
 
 A replay is checked before anything is dispatched. A decision defined before
-the current contract that the replay would run again is allowed only on the
-playback path: its final, reading and model steps are unchanged from the
-source, its reading reads its own model step's answer, and that model step is
-reused from the source run with a recorded result - so its answer is the
-source's and no provider request is made for it. A map or loop holding such
-decisions is reused whole or not replayed. Anything else - a task placed
-between the model step and the reading, another model method, a changed step,
-a replay from the decision's request or model step - declines the replay at
-the request with the reason; nothing runs. The definition, not the record, decides which
+the current contract that the replay would recompute is allowed only on the
+playback path: all five of its steps - request, model, reading, validation,
+final - are unchanged from the source and belong to that decision, its reading
+reads its own model step's answer, and that model step is reused from the
+source run with a recorded result. So its answer is the source's, no provider
+request is made for it, and it comes out as it was recorded (a changed
+validation schema alone would reverse it). A map or loop holding such
+decisions is reused whole or not replayed. Anything else - a changed step, a
+task placed between the model step and the reading, another model method, a
+replay from the decision's request or model step - declines the replay at the
+request with the reason; nothing runs. A change confined to tasks after the
+decision (its consumer, say) is allowed: the decision is reused.
+
+For a run with such a decision, the four forms of a replay request:
+
+| Replay | Outcome |
+|---|---|
+| no starting task, no definition | everything is scheduled again (a full rerun): declined at the request |
+| no starting task, the unchanged definition given | the same: a full rerun, declined |
+| from the reading step or later, no definition | played back: the recorded answer reused, no provider request |
+| from the reading step or later, the unchanged definition given | the same: played back | The definition, not the record, decides which
 rules apply: a record of contract 2 without its format, or a definition
 without a contract whose parts are of contract 2, is a contradiction.
 

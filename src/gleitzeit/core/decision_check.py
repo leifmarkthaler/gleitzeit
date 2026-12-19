@@ -387,6 +387,11 @@ async def _check_one(reader, wf: str, node, nodes, entries) -> Dict[str, Any]:
             problems.append(f"the visible content cannot be read: {e}")
             return finish("inconsistent")
     else:
+        # fields only the current contract records: an earlier model result has none of them
+        for field in ("visible", "withheld"):
+            if field in model_result:
+                problems.append(f"model: an earlier decision's model result has the field {field!r}, which "
+                                "only the current contract records")
         if not same(model_result.get("response"), answer.get("response")) or \
                 not same(model_result.get("completion"), answer.get("completion")):
             problems.append("the answer the decision read is not the model task's stored result")
