@@ -39,6 +39,7 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
+from . import decision_record
 from .decision_answer import EVIDENCE
 
 MODEL_METHODS = ("ollama/generate", "openai/chat")
@@ -155,6 +156,12 @@ def _shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
             "depends_on": sorted(key_of.get(d, d) for d in task.get("dependencies") or [])}
 
 
+def _same_shape(a: Dict[str, Any], a_key: Dict[str, str], b: Dict[str, Any], b_key: Dict[str, str]) -> bool:
+    """Equal by JSON type, at any depth - as the JSON validators see them: an integer 1 is not true,
+    0 is not false (Python's == takes them as equal)."""
+    return decision_record.same(_shape(a, a_key), _shape(b, b_key))
+
+
 def _holds_disagreeing(tasks: Optional[Iterable[Dict[str, Any]]]) -> bool:
     """Whether a body (at any depth) holds a decision whose steps do not agree on the current contract."""
     tasks = [t for t in (tasks or []) if isinstance(t, dict)]
@@ -181,8 +188,9 @@ def historical_replay_problems(original: Dict[str, Any], new: Dict[str, Any], re
     reading and model steps unchanged from the source, the reading reading its own model step's
     answer (`${<model>.response}`), and that model step reused with a recorded result - so its answer
     is the source run's, and no provider request can be made for it. All five steps (request,
-    model, reading, validation, final) must equal the source's: a recomputed earlier decision comes
-    out as it was recorded - a changed validation schema, say, would reverse it. A map or loop holding such
+    model, reading, validation, final) must equal the source's, compared by JSON type at any depth
+    (1 is not true, 0 is not false): a recomputed earlier decision comes out as it was recorded - a
+    changed validation schema, say, would reverse it. A map or loop holding such
     decisions is reused whole or not at all: its items cannot be established one by one. Nothing is
     transformed; any other change to such a decision is declined."""
     reused, recorded = set(reused), set(recorded)
@@ -227,10 +235,10 @@ def _playback_problem(key, task, read, n_by, n_key, o_by, o_key, reused, recorde
     roles = sorted(_role(o_by.get(k)) for k in old_steps)
     if roles != sorted(["request step", "model step", "reading step", "validation step"]):
         return "its steps in the source run are not those of one decision"
-    if _shape(task, n_key) != _shape(old, o_key):
+    if not _same_shape(task, n_key, old, o_key):
         return "its final step differs from the source run's"
     for step in old_steps:
-        if n_by.get(step) is None or _shape(n_by[step], n_key) != _shape(o_by[step], o_key):
+        if n_by.get(step) is None or not _same_shape(n_by[step], n_key, o_by[step], o_key):
             return f"its {_role(o_by[step])} {step} differs from the source run's"
     if model not in reused:
         return f"its model step {model} would run again - its answer would not be the source run's"
