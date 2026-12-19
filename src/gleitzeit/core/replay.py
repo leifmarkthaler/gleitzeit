@@ -62,6 +62,14 @@ def _signature(task: Dict[str, Any], key_of: Dict[str, str]) -> str:
     return json.dumps(_shape(task, key_of), sort_keys=True, default=str)
 
 
+def work_shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
+    """A task's work identity, as the plan compares it (`_signature`): protocol, method, params,
+    dependencies by key, its execution settings (map, max_items, join, optional, cancel_remaining,
+    replay) and any map or loop body - never its run-specific id. Also the identity the check of
+    earlier decisions' playback compares (core/decision_contract)."""
+    return _shape(task, key_of)
+
+
 def _shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
     shape = {
         "protocol": task.get("protocol"), "method": task.get("method"), "params": task.get("params"),

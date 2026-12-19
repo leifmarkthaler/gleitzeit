@@ -237,8 +237,10 @@ verified. An earlier record names no contract at all.
 A replay is checked before anything is dispatched. A decision defined before
 the current contract that the replay would recompute is allowed only on the
 playback path: all five of its steps - request, model, reading, validation,
-final - are unchanged from the source (compared as JSON, by type: an integer 1
-is not `true` and 0 is not `false`, at any depth) and belong to that decision, its reading
+final - are unchanged from the source as whole tasks (the work identity the
+replay plan compares: method, protocol, parameters, dependencies and execution
+settings such as `map`; compared as JSON, by type: an integer 1 is not `true`
+and 0 is not `false`, at any depth) and belong to that decision, its reading
 reads its own model step's answer, and that model step is reused from the
 source run with a recorded result. So its answer is the source's, no provider
 request is made for it, and it comes out as it was recorded (a changed

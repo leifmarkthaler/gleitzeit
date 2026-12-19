@@ -39,7 +39,7 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-from . import decision_record
+from . import decision_record, replay
 from .decision_answer import EVIDENCE
 
 MODEL_METHODS = ("ollama/generate", "openai/chat")
@@ -152,13 +152,15 @@ _ANSWER_OF = re.compile(r"^\$\{([^.{}]+)\.response\}$")
 
 
 def _shape(task: Dict[str, Any], key_of: Dict[str, str]) -> Dict[str, Any]:
-    return {"method": task.get("method"), "protocol": task.get("protocol"), "params": task.get("params"),
-            "depends_on": sorted(key_of.get(d, d) for d in task.get("dependencies") or [])}
+    """The step's work identity - the one the replay plan compares (core/replay.work_shape): not
+    only method, protocol, params and dependencies but its execution settings too (an empty `map`
+    on the validation step, say, would turn its result into `[]` and reverse an accepted decision)."""
+    return replay.work_shape(task, key_of)
 
 
 def _same_shape(a: Dict[str, Any], a_key: Dict[str, str], b: Dict[str, Any], b_key: Dict[str, str]) -> bool:
-    """Equal by JSON type, at any depth - as the JSON validators see them: an integer 1 is not true,
-    0 is not false (Python's == takes them as equal)."""
+    """Equal work identity (`_shape`), by JSON type at any depth: an integer 1 is not true, 0 is not
+    false (Python's == takes them as equal); key order is not a difference."""
     return decision_record.same(_shape(a, a_key), _shape(b, b_key))
 
 
@@ -188,7 +190,8 @@ def historical_replay_problems(original: Dict[str, Any], new: Dict[str, Any], re
     reading and model steps unchanged from the source, the reading reading its own model step's
     answer (`${<model>.response}`), and that model step reused with a recorded result - so its answer
     is the source run's, and no provider request can be made for it. All five steps (request,
-    model, reading, validation, final) must equal the source's, compared by JSON type at any depth
+    model, reading, validation, final) must equal the source's as whole tasks - the work identity
+    the replay plan compares, execution settings such as `map` included - by JSON type at any depth
     (1 is not true, 0 is not false): a recomputed earlier decision comes out as it was recorded - a
     changed validation schema, say, would reverse it. A map or loop holding such
     decisions is reused whole or not at all: its items cannot be established one by one. Nothing is
