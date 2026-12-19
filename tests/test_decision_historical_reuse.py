@@ -143,7 +143,7 @@ def _expect_declined(ollama, archives, outcome, consumer):
 @pytest.mark.parametrize("null_contract", [False, True])
 def test_an_indirect_model_answer_in_a_replay_is_declined_before_dispatch(ollama, archived, null_contract):
     _queue_fresh_answers(ollama)
-    definition = submittable(archived["contract1_single"]["definition"])
+    definition = submittable(copy.deepcopy(archived["contract1_single"]["definition"]))
     _relay(definition["tasks"], "hosted", null_contract=null_contract)
     definition["tasks"].append(_consumer("hosted_consumer", "hosted"))
     outcome = _replay(archived["contract1_single"]["workflow_id"], "hosted_model", definition)
@@ -152,7 +152,7 @@ def test_an_indirect_model_answer_in_a_replay_is_declined_before_dispatch(ollama
 
 def test_a_model_step_changed_to_the_chat_method_is_declined_before_dispatch(ollama, archived):
     _queue_fresh_answers(ollama)
-    definition = submittable(archived["contract1_single"]["definition"])
+    definition = submittable(copy.deepcopy(archived["contract1_single"]["definition"]))
     _chat(definition["tasks"], "choice", "single local")
     definition["tasks"].append(_consumer("choice_consumer", "choice"))
     outcome = _replay(archived["contract1_single"]["workflow_id"], "choice_model", definition)
@@ -162,7 +162,7 @@ def test_a_model_step_changed_to_the_chat_method_is_declined_before_dispatch(oll
 @pytest.mark.parametrize("change", ["indirect", "chat"])
 def test_the_same_routes_inside_a_map_are_declined_before_dispatch(ollama, archived, change):
     _queue_fresh_answers(ollama)
-    definition = submittable(archived["contract1_mapped"]["definition"])
+    definition = submittable(copy.deepcopy(archived["contract1_mapped"]["definition"]))
     body = _task(definition["tasks"], "actors")["tasks"]
     if change == "indirect":
         _relay(body, "decide")
