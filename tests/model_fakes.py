@@ -2,7 +2,8 @@
 
 One aiohttp server speaks both dialects the decision path uses:
 - OpenAI-compatible chat: POST <base>/v1/chat/completions
-- Ollama: POST /api/generate (ordinary or streamed), GET /api/tags and POST /api/show (metadata)
+- Ollama: POST /api/generate (ordinary or streamed), POST /api/chat (answered from the same queue, as
+  a chat message), GET /api/tags and POST /api/show (metadata)
 
 Replies are queued per dialect (`openai`, `ollama`); every request body is recorded with its path,
 and inference requests are counted apart from metadata requests.
@@ -14,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from aiohttp import web
 
-INFERENCE_PATHS = ("/v1/chat/completions", "/api/generate")
+INFERENCE_PATHS = ("/v1/chat/completions", "/api/generate", "/api/chat")
 METADATA_PATHS = ("/api/tags", "/api/show")
 
 
@@ -100,6 +101,7 @@ class FakeModels:
         app = web.Application()
         app.router.add_post("/v1/chat/completions", self._chat)
         app.router.add_post("/api/generate", self._generate)
+        app.router.add_post("/api/chat", self._ollama_chat)
         app.router.add_get("/api/tags", self._tags)
         app.router.add_post("/api/show", self._show)
         self._runner = web.AppRunner(app)
@@ -166,6 +168,17 @@ class FakeModels:
             await response.write_eof()
             return response
         return web.json_response(reply)
+
+    async def _ollama_chat(self, request):
+        """Ollama's chat: the next Ollama reply, its text as the assistant message."""
+        entry = await self._record(request)
+        failed = await self._before_inference()
+        if failed is not None:
+            return failed
+        reply = self.replies["ollama"].pop(0) if self.replies["ollama"] else generate_reply("{}")
+        out = {k: v for k, v in reply.items() if k != "response"}
+        out["message"] = {"role": "assistant", "content": reply.get("response")}
+        return web.json_response(out)
 
     async def _tags(self, request):
         await self._record(request)

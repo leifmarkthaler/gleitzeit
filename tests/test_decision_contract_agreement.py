@@ -9,7 +9,8 @@ provider request, and no proposal reaches the consumer:
 
 - an earlier definition whose final decision step names an explicit null contract;
 - a current definition whose reading step is the earlier one;
-- a replay given an earlier definition whose model step carries the current marker;
+- a replay given an earlier definition whose model step carries the current marker (declined at
+  the replay request, before dispatch);
 - the controls: no contract at all (the earlier form), and an unsupported contract value.
 
 The refusal says how to go on. Valid current decisions - a good completion and a length stop,
@@ -137,16 +138,14 @@ def test_a_replay_given_an_earlier_definition_with_the_current_marker_is_refused
 
     async def go():
         async with GleitzeitClient(API_URL) as c:
-            plan = await c.replay_workflow(parent.workflow_id, from_task="choice_request", workflow=corrected)
-            return plan["workflow_id"], await c.wait_for_workflow(plan["workflow_id"], timeout=90)
-    child, done = asyncio.run(go())
+            try:
+                await c.replay_workflow(parent.workflow_id, from_task="choice_request", workflow=corrected)
+            except Exception as e:                    # declined at the request, before dispatch
+                return str(e)
+            return None
+    reason = asyncio.run(go())
+    assert reason and GUIDANCE in reason, reason
     assert len(ollama.inference()) == 1                         # no new request
-    assert done.status == "failed", done
-    manifest = _no_proposal_delivered(child)
-    model = next(e for e in manifest["tasks"] if e["key"] == "choice_model")
-    (attempt,) = model["attempts"]
-    assert attempt["status"] == "failed" and GUIDANCE in attempt["error"]
-    assert attempt["failure"]["kind"] == "worker_refused"
 
 
 # --------------------------------------------------------------------------- valid current decisions

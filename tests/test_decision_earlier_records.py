@@ -11,9 +11,9 @@ body; decisions in a loop body.
 - Put back into the stack's archive and replayed through the real replay API:
   - from the reading step, or after the decision: the recorded model answer is reused - zero
     provider requests - and the check names its source run;
-  - from the request or the model step, or from a map or loop whose items would run again: the
-    model step is refused before inference with a migration diagnostic - zero provider
-    requests; the run fails, and the check says why;
+  - from the request or the model step, or of a map or loop whose items would run again: the
+    replay request is declined before dispatch with the reason and how to migrate - zero
+    provider requests;
   - an ordinary model task and an unrelated JSON task of such a run still run.
 - A new submission of a definition in the earlier form is refused before anything runs, also when
   its decisions sit in a map or loop body.
@@ -124,33 +124,38 @@ def test_a_recorded_model_answer_is_reused_with_zero_calls_and_its_source_named(
     _unchanged(archived)
 
 
+def _declined(parent, from_task):
+    """The replay request's refusal text, or None if it was accepted."""
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            try:
+                await c.replay_workflow(parent, from_task=from_task)
+            except Exception as e:
+                return str(e)
+            return None
+    return asyncio.run(go())
+
+
 @pytest.mark.parametrize("start", ["choice_request", "choice_model"])
 def test_making_an_earlier_decision_again_is_refused_before_inference(ollama, archived, start):
+    """Declined at the replay request, before dispatch: its recorded answer would not be reused."""
     parent = archived["contract1_single"]["workflow_id"]
     ollama.queue("ollama", generate_reply('{"ok": false}'))
-    child, done = _replay(parent, start)
-    assert done.status == "failed", done
+    reason = _declined(parent, start)
+    assert reason and "reuse" in reason and "gz.model_decision" in reason, reason
     assert len(ollama.inference()) == 0
-    manifest = asyncio.run(_manifest(child))
-    model = next(e for e in manifest["tasks"] if e["key"] == "choice_model")
-    (attempt,) = model["attempts"]
-    assert attempt["status"] == "failed" and DIAGNOSTIC in attempt["error"] and "gz.model_decision" in attempt["error"]
-    assert attempt["failure"]["kind"] == "worker_refused"
-    choice = _by_key(manifest, _check(manifest))["choice"]
-    assert choice["verdict"] == "missing" and choice["failure"]["kind"] == "worker_refused"
     _unchanged(archived)
 
 
 @pytest.mark.parametrize("name,start", [("contract1_mapped", "actors"), ("contract1_looped", "rounds")])
 def test_a_map_or_loop_of_earlier_decisions_is_not_run_again(ollama, archived, name, start):
+    """Declined at the replay request: a map or loop holding earlier decisions is reused whole or not at all."""
     parent = archived[name]["workflow_id"]
     ollama.queue("ollama", generate_reply('{"ok": false}'), generate_reply('{"ok": false}'))
-    child, done = _replay(parent, start)
-    assert done.status == "failed", done
+    reason = _declined(parent, start)
+    assert reason and "reuse" in reason and "gz.model_decision" in reason, reason
     assert len(ollama.inference()) == 0
-    manifest = asyncio.run(_manifest(child))
-    refused = [a for e in manifest["tasks"] if "_model" in (e.get("key") or "") for a in e["attempts"]]
-    assert refused and all(a["status"] == "failed" and DIAGNOSTIC in a["error"] for a in refused)
+    _unchanged(archived)
 
 
 @pytest.mark.parametrize("name", ["contract1_mapped", "contract1_looped"])
