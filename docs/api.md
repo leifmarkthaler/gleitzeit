@@ -57,7 +57,8 @@ answer then has `"archived": true`.
 | `GET /workflows/{id}/export` | The run as W3C PROV or a Workflow Run RO-Crate (`format`: `prov-json`, `prov-n`, `prov-jsonld`, `prov-o`, `ro-crate`; `profile`: `metadata`, `full`; `license` for a crate) - [features/export.md](features/export.md). |
 | `POST /workflows/{id}/export` | As GET, with `key` (base64, your own - never in a URL) and `redaction` (the `redacted` profile's rules) in the body. 422 for bad rules, `redacted` without rules, or a key under 16 bytes. |
 | `GET /workflows/{id}/lineage` | Where the run comes from (`ancestors`), its `replays`, and `changes` of a replay. |
-| `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body (all optional): `from_task`, `workflow` (a corrected definition), `version` (a number or `"head"`: start from that version of the run's history), `reuse_items`. Answers the new `workflow_id` and the groups `rerun`, `check`, `reused`. See [features/replay.md](features/replay.md). |
+| `POST /workflows/{id}/replay` | Replay a finished run as a new linked run. Body (all optional): `from_task`, `workflow` (a corrected definition), `version` (a number or `"head"`: start from that version of the run's history), `reuse_items`, `require_reuse` (names that must take the original's result - reused, or refused before a handler; confirmed in the answer). Answers the new `workflow_id` and the groups `rerun`, `check`, `reused`. See [features/replay.md](features/replay.md). |
+| `GET /workflows/{id}/required-reuse` | A replay with `require_reuse`: each name's outcome (`reused`, `refused` with its reason, `skipped`, `blocked`, `cancelled`, `not reached`, `pending`, `ran`), `counts`, `satisfied`. 404 for any other run. Live or archived. |
 | `POST /workflows/{id}/retry` | Resume a failed run in place: its failed tasks run again, then the tasks they blocked. Answers `retried_tasks`. |
 | `POST /workflows/{id}/cancel` | Cancel a run and all its open tasks; running tasks are stopped. Each cancelled task gets a `task:cancelled` event. 409 if it is finished. |
 | `POST /workflows/{id}/pause` | Pause a running run: no new task starts until it is resumed; running tasks finish, timers and signals go on ([pause](features/pause.md)). Body (optional): `by`, `reason`. Answers `changed` (false: paused already). 409 if it has not started or is finished. |
@@ -97,6 +98,7 @@ Tasks are addressed by their internal `task_id` (from
 | `POST /system/workers/{worker_id}/reload` | Make one worker reload its configuration. |
 | `POST /system/workers/health-check` | Ask all workers for a health check. |
 | `GET /system/workers` | Registered workers (as above). |
+| `GET /system/features` | The optional features this API holds to, e.g. `replay.require_reuse`. An older server answers 404. |
 | `GET /system/status` | Overall status. |
 | `GET /system/metrics` | Run and task counts, worker and queue figures, `history_backup` (commits waiting for backup). |
 | `GET /system/metrics/workflows`, `GET /system/metrics/tasks` | Counts by status (and by task type). |

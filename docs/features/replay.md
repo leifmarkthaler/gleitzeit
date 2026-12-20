@@ -138,6 +138,68 @@ archived manifest.
 With a changed definition, the new run is marked `replay_definition_changed` and
 the lineage lists the changed, added and removed tasks.
 
+### Required reuse
+
+What cannot be reused runs: a changed input, other handler defaults, a value or
+file that cannot be read, an original that is gone - the task runs and calls
+its model again. When that must not happen, name the tasks with
+`require_reuse`: each one takes the original's result, or it is **refused** -
+failed with the reason, before it can reach a handler. It never runs.
+
+```python
+await client.replay_workflow(run_id, workflow=changed, require_reuse=["choice_model#1", "setup"])
+```
+
+A name is a task of the definition (`setup`) or a concrete instance of a map
+or loop body: `choice_model#1` (loop iterations count from 1), `fetch[0]`,
+`critique[0]#2`. Protect the task that does the work you must not repeat - for
+a decision (`gz.model_decision(..., name="choice")`) its model step,
+`choice_model#k`. A later task that only reads its result (`choice#k`) is
+refused only after the model has run.
+
+**Refused at the request** (422, nothing submitted), each name with its reason:
+a name that is no task or instance of the definition, a map or loop itself, a
+task of a body without its instance, a validation or `replay: always` task, a
+task this replay's plan runs (changed, new, under `from_task`, did not
+complete in the original), an instance the original does not have or that did
+not complete there, an instance of a map or loop that is reused whole, or one
+under `from_task` or in a plain replay (unless `reuse_items`), and a task
+reused at once whose result cannot be read now. Also: no DependencyWorker
+running (503), or one that does not hold required reuse (409, listing it).
+
+**Refused at dispatch**, when the replay reaches the task: whatever reason its
+reuse fails - the first difference of its input, its handler defaults, its
+files, a value not readable, the original gone meanwhile. Its record:
+`status: failed`, `required_reuse: refused`, `replay_decision: refused: <reason>`.
+The failure ends the run like any other (it is not retried; a resume of the
+run decides again). A paused run leaves it pending until the resume.
+
+**What it does not do.** It protects exactly the names given. Other tasks run
+or are reused as in any replay: a routing task whose input changed runs (that
+is no model call); a task after a branch point whose input did not change is
+reused - required reuse does not make anything run. It does not check where a
+run's starting state came from, nor link separate runs: it is a guarantee of
+one replay against its original.
+
+**What became of each name:** `GET /workflows/{id}/required-reuse`
+(`client.get_required_reuse(id)`), live or archived - per name `reused` (with
+`reused_from`, the run and task that produced it, and `reused_via`), `refused`
+(with the reason), `skipped` / `blocked` / `cancelled` (the replay's control
+flow), `not reached` (the run finished without it - e.g. a loop that stopped
+earlier), `pending`, or `ran` (only a worker without the feature lets that
+happen); `satisfied` when all were reused, and the run's counts. In a replay
+with required reuse every map or loop instance considered records its
+`replay_decision`, so what ran is visible with its reason.
+
+**Deployment.** The client asks the server first (`GET /system/features`
+lists `replay.require_reuse`); an older server gets no replay request
+(`required_reuse.Unsupported`), and an answer that does not confirm the names
+is reported as an error naming the new run. Over HTTP, check the answer's
+`require_reuse` - an older server ignores the field and replays as usual. The
+API refuses the replay unless every live DependencyWorker advertises the
+feature in its registry entry; a worker started with an older version after
+the request is accepted is not caught - its replay shows `ran`.
+
 ## Task replay
 
 ```python

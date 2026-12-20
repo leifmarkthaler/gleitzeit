@@ -190,7 +190,9 @@ loop instances ("only runs in Redis are compared").
 - Reuse across unrelated runs (a cache by execution key) - not by default
   (control-flow design, question 7).
 - Starting inside a map expansion (from "item 3 of 5").
-- Replaying chains of linked runs (TODO).
+- Replaying chains of linked runs (TODO). Required reuse
+  ([features/replay.md](../features/replay.md#required-reuse)) holds named
+  tasks of one replay to the original's results; it links no runs.
 - Managing side effects (declaring, compensating) - documented, not solved.
 
 ## 7. Decisions
