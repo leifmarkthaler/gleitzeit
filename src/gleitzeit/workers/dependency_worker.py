@@ -76,6 +76,10 @@ if #ARGV > 3 then redis.call('XADD', KEYS[3], '*', unpack(ARGV, 4)) end
 return 1
 """
 
+# the run statuses a map's or loop's own instances may be committed in: those tasks may be added
+# in (core/commits.py), and paused - a pause stops starts, the instances wait for the resume
+EXPANDABLE_STATUSES = commits.ADDABLE_STATUSES + ("paused",)
+
 # A replay's required reuse that cannot be held: the task is claimed, counted like a send and failed
 # in one step - it never reaches task:ready (core/required_reuse.py).
 # KEYS: tasks:running, state hash, the task's state hash, tasks:failed, task:permanently_failed.
@@ -1353,7 +1357,13 @@ class DependencyWorker(BaseWorker):
             if attempt:
                 await asyncio.sleep(random.uniform(0, 0.02))  # many maps at once: not in lockstep
             try:
+                # also while the run is paused: a pause stops starts, not the run's own structure -
+                # the instances are committed and decided now, and sent after the resume (_send
+                # refuses them while paused). Refused as "finished", the map stayed `mapping`
+                # with no instances: its once-guard was done, the resume had nothing to retry.
+                # Tasks added through the API are still refused during a pause.
                 await commits.commit_nodes(self.redis, workflow_id, parent, made, cause,
+                                           allowed=EXPANDABLE_STATUSES,
                                            index_updates={collector_id: all_instances})
                 break
             except commits.CommitConflict:
