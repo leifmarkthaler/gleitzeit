@@ -562,12 +562,23 @@ async def required_reuse_outcome(workflow_id: str, redis: aioredis.Redis = Depen
     """What became of each name a replay required to be reused (live or archived): reused (with
     the producing run and task, and the run it came through), refused (with the reason), a
     control-flow outcome, not reached - and `satisfied`, all reused. 404: no such replay."""
-    raw = await redis.hgetall(replay.plan_key(workflow_id))
-    plan = {k.decode(errors="replace"): v for k, v in raw.items()}          # values as stored (verified below)
-    manifest, marker = None, None
-    if plan:
+    unverifiable = lambda problem: HTTPException(status_code=409, detail={   # noqa: E731
+        "message": "The replay's required reuse cannot be verified - no outcome is reported", "problem": problem})
+    # both live records read on their own: either may be of another Redis type, and the separate
+    # record may survive a plan that is gone - inconsistent storage (409), not a server error
+    # or an absence; absent both, the run is looked up in the archive (404 only if it is no
+    # replay with require_reuse anywhere)
+    try:
+        raw = await redis.hgetall(replay.plan_key(workflow_id))
+    except Exception as e:
+        raise unverifiable(f"its plan cannot be read ({type(e).__name__})")
+    try:
         marker = await redis.get(required_reuse.marker_key(workflow_id))
-    else:
+    except Exception as e:
+        raise unverifiable(f"its separate record cannot be read ({type(e).__name__})")
+    plan = {k.decode(errors="replace"): v for k, v in raw.items()}          # values as stored (verified below)
+    manifest = None
+    if not plan and marker is None:
         manifest = await archived_run(workflow_id)
         lineage = (manifest or {}).get("lineage") or {}
         plan, marker = lineage.get("plan") or {}, lineage.get("required_reuse")
@@ -576,9 +587,7 @@ async def required_reuse_outcome(workflow_id: str, redis: aioredis.Redis = Depen
         raise HTTPException(status_code=404, detail=f"{workflow_id} is no replay with require_reuse")
     found, problem = required_reuse.verify(*stored)
     if problem:
-        raise HTTPException(status_code=409, detail={
-            "message": "The replay's required reuse cannot be verified - no outcome is reported",
-            "problem": problem})
+        raise unverifiable(problem)
     names = [n for n in json.loads(required_reuse._text(plan["require_reuse"]))]
     replay_of = plan.get("replay_of")
     replay_of = replay_of.decode(errors="replace") if isinstance(replay_of, bytes) else replay_of
@@ -597,9 +606,7 @@ async def required_reuse_outcome(workflow_id: str, redis: aioredis.Redis = Depen
                 | {"task_id": t["id"]}
     foreign = required_reuse.foreign_outcomes(names, states)
     if foreign:
-        raise HTTPException(status_code=409, detail={
-            "message": "The replay's required reuse cannot be verified - no outcome is reported",
-            "problem": "tasks refused for required reuse are not among the stored names: " + ", ".join(foreign)})
+        raise unverifiable("tasks refused for required reuse are not among the stored names: " + ", ".join(foreign))
     run_counts = {"tasks": len(states), "reused": sum(1 for s in states.values() if s.get("reused_from")),
                   "refused": sum(1 for s in states.values() if s.get("required_reuse") == "refused")}
     return {"workflow_id": workflow_id, "replay_of": replay_of,

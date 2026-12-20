@@ -184,9 +184,11 @@ and their SHA-256 on the replay's plan, and a separate record with both. Every
 dispatch of the run checks that all three agree. If one is missing, unreadable
 or different, no task of that run is sent - each is refused with `the replay's
 required reuse cannot be verified` - because the run can no longer tell which
-tasks are protected. This assumes the run's Redis keys are not removed one by
-one behind Gleitzeit's back; if every record of the requirement were removed,
-the run could not be told from an ordinary replay. Use a Redis that does not
+tasks are protected. This assumes the run's Redis keys are not changed behind Gleitzeit's back: a
+single missing or altered copy is caught, but if every record of the
+requirement were removed, the run could not be told from an ordinary replay,
+and if all three copies were rewritten consistently to other names, those
+names would be protected instead. Use a Redis that does not
 evict (`maxmemory-policy noeviction` - Gleitzeit's Redis health check warns
 about any other policy).
 
@@ -205,8 +207,10 @@ flow), `not reached` (the run finished without it - e.g. a loop that stopped
 earlier), `pending`, or `ran` (only a worker without the feature lets that
 happen); `satisfied` when all were reused, and the run's counts. The lookup verifies the
 stored requirement as a dispatch does, and that every task refused for required
-reuse is among its names; if not, it answers 409 with the problem and reports
-no outcome. In a replay
+reuse is among its names; if not - also when a record is of another Redis type,
+or the separate record survives a plan that is gone - it answers 409 with the
+problem and reports no outcome. 404 means the run is no replay with required
+reuse, live or archived. In a replay
 with required reuse every map or loop instance considered records its
 `replay_decision`, so what ran is visible with its reason.
 
