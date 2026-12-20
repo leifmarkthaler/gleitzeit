@@ -521,6 +521,7 @@ async def _graph_tasks(redis, workflow_id: str) -> List[Dict[str, Any]]:
 
 
 WORKFLOW_KEY_KINDS = ("state", "data", "status", "dependency:graph", "tasks", "signals", "replay", "replays",
+                      "replay:required",          # a replay's required reuse, its second record
                       "graph:objects", "graph:commits", "graph:nodes",
                       "blobs", "tasks:completed", "tasks:failed", "tasks:failure_counted", "tasks:absorbed", "tasks:running", "tasks:blocked",
                       "tasks:skipped", "tasks:cancelled", "tasks:pending", "tasks:waiting",

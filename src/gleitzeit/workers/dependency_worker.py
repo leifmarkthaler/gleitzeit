@@ -451,8 +451,9 @@ class DependencyWorker(BaseWorker):
         initial_tasks = [t for t in initial_tasks if not _is_collector(t)]
         # a replay's protected tasks are decided once the run's state exists (below): reused or
         # refused with their counters - they stay pending until then (core/required_reuse.py)
-        required = await self._required_reuse(workflow_id) if replay_plan else set()
-        protected = [t for t in initial_tasks if (t.get("key") or t.get("name")) in required]
+        required, problem = await self._required_reuse(workflow_id)
+        protected = list(initial_tasks) if problem else \
+            [t for t in initial_tasks if (t.get("key") or t.get("name")) in required]
         initial_tasks = [t for t in initial_tasks if t not in protected]
 
         for task_data in initial_tasks:
@@ -1568,8 +1569,10 @@ class DependencyWorker(BaseWorker):
         or refused - never sent (core/required_reuse.py). False then too."""
         if resolved_task is not None:
             name = resolved_task.get("key") or resolved_task.get("name")
-            if name and name in await self._required_reuse(workflow_id):
-                await self._reuse_or_refuse(workflow_id, task_id, resolved_task, name, counter, from_pending)
+            required, problem = await self._required_reuse(workflow_id)
+            if problem or (name and name in required):
+                await self._reuse_or_refuse(workflow_id, task_id, resolved_task, name or task_id, counter,
+                                            from_pending, problem=problem)
                 return False
         message = [] if resolved_task is None else [
             b"workflow_id", workflow_id.encode(), b"task_id", task_id.encode(),
@@ -1581,22 +1584,29 @@ class DependencyWorker(BaseWorker):
             default_sharding.get_stream_key("task:ready", workflow_id).encode(),
             task_id.encode(), counter or b"", b"1" if from_pending else b"0", *message))
 
-    async def _required_reuse(self, workflow_id: str) -> set:
-        """The names this replay must reuse (empty: no protected replay - one HGET)."""
-        raw = await self.redis.hget(plan_key(workflow_id), b"require_reuse")
-        if not raw:
-            return set()
+    async def _required_reuse(self, workflow_id: str):
+        """(the names this replay must reuse, None) - empty for a run that is no protected replay;
+        or (empty, why its stored requirement cannot be verified): missing, unreadable or
+        inconsistent - then no task of the run is sent (core/required_reuse.verify). One round
+        trip: the plan's two fields and the separate record."""
         try:
-            return set(json.loads(raw))
-        except ValueError:
-            return set()
+            pipe = self.redis.pipeline(transaction=False)
+            pipe.hmget(plan_key(workflow_id), [b"require_reuse", b"require_reuse_sha256"])
+            pipe.get(required_reuse.marker_key(workflow_id))
+            (names, digest), marker = await pipe.execute()
+        except Exception as e:                          # a record of another type, unreadable
+            return set(), f"its record cannot be read ({type(e).__name__})"
+        return required_reuse.verify(names, digest, marker)
 
     async def _reuse_or_refuse(self, workflow_id: str, task_id: str, task: Dict, name: str,
-                               counter: bytes, from_pending: bool) -> None:
+                               counter: bytes, from_pending: bool, problem: Optional[str] = None) -> None:
         """A protected task: the original's result by its recorded input, else failed with the
         reason - in one script with its claim and counters; it never reaches task:ready. Paused:
-        nothing happens, the resume decides again."""
-        if task.get("unresolved"):
+        nothing happens, the resume decides again. `problem`: the requirement itself cannot be
+        verified - refused without trying reuse."""
+        if problem:
+            why = f"the replay's required reuse cannot be verified: {problem}"
+        elif task.get("unresolved"):
             why = f"its input could not be resolved ({', '.join(map(str, task['unresolved']))})"
         else:
             original = await self.redis.hget(plan_key(workflow_id), b"replay_of")
@@ -1649,7 +1659,7 @@ class DependencyWorker(BaseWorker):
             return False
         decision = await self._reuse_by_input(workflow_id, task_id, task_data, resolved, original, name)
         # in a replay with required reuse every instance considered records why (what ran, and why)
-        if checked or (scope and await self._required_reuse(workflow_id)):
+        if checked or (scope and await self._required_reuse(workflow_id) != (set(), None)):
             await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
                                   b"replay_decision", b"checked-reused" if decision is True else
                                   f"checked-ran: {decision}".encode())

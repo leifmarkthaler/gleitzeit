@@ -20,10 +20,16 @@ task that does the work you must not repeat (the model step of a decision, `<nam
 only a later task that reads its result: that one is refused only after the work ran.
 """
 
+import hashlib
+import json
 import re
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
+from .sharding import default_sharding
+
 FEATURE = "replay.require_reuse"
+# the second record of a replay's requirement, apart from its plan (see `stored`)
+MARKER = "replay:required"
 MAX_NAMES = 1000
 MAX_NAME = 300
 # the instance suffix of a map item / loop iteration, outermost last: fetch[3], improve#2, critique[0]#2
@@ -35,16 +41,19 @@ class Unsupported(RuntimeError):
 
 
 def check_names(value: Any) -> List[str]:
-    """The names as given - a list of distinct, non-empty texts, as written. ValueError: why not."""
-    if not isinstance(value, list):
+    """The names as given - a new list of distinct, non-empty texts, as written; only a plain list
+    of plain texts is taken (a subclass could show one list when checked and hold another when
+    sent). ValueError: why not."""
+    if type(value) is not list:
         raise ValueError("require_reuse must be a list of task or instance names")
+    value = list(value)                          # one copy: checked, then used throughout
     if not value:
         raise ValueError("require_reuse needs at least one name (leave it out for an ordinary replay)")
     if len(value) > MAX_NAMES:
         raise ValueError(f"require_reuse takes at most {MAX_NAMES} names")
     seen: Set[str] = set()
     for name in value:
-        if not isinstance(name, str) or not name or name != name.strip() or len(name) > MAX_NAME \
+        if type(name) is not str or not name or name != name.strip() or len(name) > MAX_NAME \
                 or any(c in name for c in "\r\n\t"):
             raise ValueError(f"require_reuse: {name!r} is no task or instance name (a non-empty text of at "
                              f"most {MAX_NAME} characters, no surrounding space)")
@@ -89,7 +98,10 @@ def body_tasks(tasks: Iterable[Dict[str, Any]]) -> Dict[str, Tuple[str, Dict[str
 
     for t in tasks:
         if _is_collector(t):
-            walk(t.get("key") or t["id"], _body(t))
+            top = t.get("key") or t["id"]
+            if not _body(t):
+                out.setdefault(top, (top, t))     # a map without a body: its own task is the template
+            walk(top, _body(t))
     return out
 
 
@@ -156,6 +168,58 @@ def refusals(names: List[str], new_tasks: Dict[str, Dict[str, Any]], plan: Dict[
         elif top in reused_whole:
             out[name] = f"its map or loop {top} is reused whole - no instance of it runs or is checked"
     return out
+
+
+# ------------------------------------------------------------------- the stored requirement
+
+def marker_key(workflow_id: str) -> bytes:
+    return default_sharding.get_workflow_key(MARKER, workflow_id).encode()
+
+
+def _canonical(names: List[str]) -> bytes:
+    return json.dumps(names, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def digest(names: List[str]) -> str:
+    return hashlib.sha256(_canonical(names)).hexdigest()
+
+
+def stored(names: List[str]) -> Tuple[bytes, bytes, bytes]:
+    """What the API writes, in one transaction: the names and their SHA-256 on the replay's plan,
+    and a separate record (`marker_key`) with both. A dispatch finds all three, or none (an
+    ordinary run) - anything else is a requirement it cannot verify, and it refuses."""
+    d = digest(names)
+    return _canonical(names), d.encode(), json.dumps({"names": names, "sha256": d}).encode()
+
+
+def _text(value) -> Optional[str]:
+    if value is None:
+        return None
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+def verify(plan_names, plan_digest, marker) -> Tuple[Set[str], Optional[str]]:
+    """(the protected names, None) - or (empty, why the stored requirement cannot be verified).
+    All three absent: an ordinary run (empty, None)."""
+    if plan_names is None and plan_digest is None and marker is None:
+        return set(), None
+    missing = [what for what, v in (("the names on its plan", plan_names), ("their digest", plan_digest),
+                                    ("its separate record", marker)) if v is None]
+    if missing:
+        return set(), "missing " + ", ".join(missing)
+    try:
+        names = json.loads(_text(plan_names))
+        record = json.loads(_text(marker))
+    except (ValueError, UnicodeDecodeError) as e:
+        return set(), f"unreadable ({type(e).__name__})"
+    if type(names) is not list or not names or any(type(n) is not str for n in names):
+        return set(), "the names on its plan are no list of texts"
+    d = digest(names)
+    if _text(plan_digest) != d:
+        return set(), "the names on its plan do not match their digest"
+    if type(record) is not dict or record.get("sha256") != d or record.get("names") != names:
+        return set(), "its separate record does not match the names on its plan"
+    return set(names), None
 
 
 # ------------------------------------------------------------------- what happened
