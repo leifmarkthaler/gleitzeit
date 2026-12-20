@@ -150,9 +150,14 @@ failed with the reason, before it can reach a handler. It never runs.
 await client.replay_workflow(run_id, workflow=changed, require_reuse=["choice_model#1", "setup"])
 ```
 
+Over HTTP it is its own endpoint, `POST /workflows/{id}/replay/protected`
+(the same body, `require_reuse` required); the ordinary `.../replay` refuses
+the field (422). An older server has no such endpoint and creates nothing.
+
 A name is a task of the definition (`setup`) or a concrete instance of a map
-or loop body: `choice_model#1` (loop iterations count from 1), `fetch[0]`,
-`critique[0]#2`. Protect the task that does the work you must not repeat - for
+or loop body: `choice_model#1` (loop iterations count from 1), `fetch[0]`
+(also of a map whose own task is the template: `gz.map(score, items)`),
+`critique[0]#2`. The names are a plain list of distinct texts, taken as given. Protect the task that does the work you must not repeat - for
 a decision (`gz.model_decision(..., name="choice")`) its model step,
 `choice_model#k`. A later task that only reads its result (`choice#k`) is
 refused only after the model has run.
@@ -174,6 +179,17 @@ files, a value not readable, the original gone meanwhile. Its record:
 The failure ends the run like any other (it is not retried; a resume of the
 run decides again). A paused run leaves it pending until the resume.
 
+**Fail closed.** The requirement is stored twice, in one transaction: the names
+and their SHA-256 on the replay's plan, and a separate record with both. Every
+dispatch of the run checks that all three agree. If one is missing, unreadable
+or different, no task of that run is sent - each is refused with `the replay's
+required reuse cannot be verified` - because the run can no longer tell which
+tasks are protected. This assumes the run's Redis keys are not removed one by
+one behind Gleitzeit's back; if every record of the requirement were removed,
+the run could not be told from an ordinary replay. Use a Redis that does not
+evict (`maxmemory-policy noeviction` - Gleitzeit's Redis health check warns
+about any other policy).
+
 **What it does not do.** It protects exactly the names given. Other tasks run
 or are reused as in any replay: a routing task whose input changed runs (that
 is no model call); a task after a branch point whose input did not change is
@@ -192,13 +208,19 @@ with required reuse every map or loop instance considered records its
 `replay_decision`, so what ran is visible with its reason.
 
 **Deployment.** The client asks the server first (`GET /system/features`
-lists `replay.require_reuse`); an older server gets no replay request
-(`required_reuse.Unsupported`), and an answer that does not confirm the names
-is reported as an error naming the new run. Over HTTP, check the answer's
-`require_reuse` - an older server ignores the field and replays as usual. The
-API refuses the replay unless every live DependencyWorker advertises the
-feature in its registry entry; a worker started with an older version after
-the request is accepted is not caught - its replay shows `ran`.
+lists `replay.require_reuse`), then sends the replay to the protected endpoint
+only - never to the ordinary one. A server without that endpoint (an older one,
+also behind a newer process that answered the probe) creates nothing
+(`required_reuse.Unsupported`); an answer that does not confirm the names is
+reported as an error naming the new run. The API refuses the replay unless
+every live DependencyWorker advertises the feature in its registry entry
+(an entry without features, or with an unrecognised list, refuses it).
+
+Supported deployment: every DependencyWorker holds the feature **from the
+request until the protected replay has finished**. Upgrade or downgrade
+workers between runs, not during one. A worker of an older version started
+while the replay runs is not caught at the request; it would send protected
+tasks like any other - the outcome shows `ran` and `satisfied: false`.
 
 ## Task replay
 
