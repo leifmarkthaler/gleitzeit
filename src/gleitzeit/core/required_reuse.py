@@ -207,15 +207,16 @@ def verify(plan_names, plan_digest, marker) -> Tuple[Set[str], Optional[str]]:
                                     ("its separate record", marker)) if v is None]
     if missing:
         return set(), "missing " + ", ".join(missing)
-    try:
+    try:                                   # every copy decoded here: bytes that are no text are a problem
         names = json.loads(_text(plan_names))
         record = json.loads(_text(marker))
+        stored_digest = _text(plan_digest)
     except (ValueError, UnicodeDecodeError) as e:
         return set(), f"unreadable ({type(e).__name__})"
     if type(names) is not list or not names or any(type(n) is not str for n in names):
         return set(), "the names on its plan are no list of texts"
     d = digest(names)
-    if _text(plan_digest) != d:
+    if stored_digest != d:
         return set(), "the names on its plan do not match their digest"
     if type(record) is not dict or record.get("sha256") != d or record.get("names") != names:
         return set(), "its separate record does not match the names on its plan"
@@ -243,6 +244,13 @@ def outcome(state: Optional[Dict[str, Any]], finished: bool) -> Dict[str, Any]:
     if status in ("pending", ""):
         return {"outcome": "not reached" if finished else "pending", **info}
     return {"outcome": "ran", "status": status, **info}
+
+
+def foreign_outcomes(names: List[str], states: Dict[str, Optional[Dict[str, Any]]]) -> List[str]:
+    """Tasks refused for required reuse that are not among the names - the stored names no longer
+    describe this run (a refusal for an unverifiable requirement is one too)."""
+    wanted = set(names)
+    return sorted(k for k, s in states.items() if s and s.get("required_reuse") == "refused" and k not in wanted)
 
 
 def summary(names: List[str], states: Dict[str, Optional[Dict[str, Any]]], *, finished: bool,

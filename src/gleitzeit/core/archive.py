@@ -505,6 +505,12 @@ def _text(v) -> str:
     return v.decode() if isinstance(v, bytes) else ("" if v is None else str(v))
 
 
+def _lenient(v) -> str:
+    """As _text, for a record that is verified later: bytes that are no text become replacement
+    characters - the verification then fails - instead of the archiving."""
+    return v.decode(errors="replace") if isinstance(v, bytes) else ("" if v is None else str(v))
+
+
 async def _definition(redis, workflow_id: str) -> Dict[str, Any]:
     raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
     try:
@@ -636,8 +642,12 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
     event_list = []
     for msg_id, fields in (await redis.xrange(f"{{shard:{shard}}}:events:{workflow_id}".encode()) if events else []):
         event_list.append({"id": _text(msg_id), **{_text(k): _text(v) for k, v in fields.items()}})
-    plan = {_text(k): _text(v) for k, v in
+    plan = {_text(k): _lenient(v) if _text(k).startswith("require_reuse") else _text(v) for k, v in
             (await redis.hgetall(default_sharding.get_workflow_key("replay", workflow_id).encode())).items()}
+    # a replay's required reuse: its separate record too, so the archived run is verified as the
+    # live one (core/required_reuse.verify) - kept as found, also when it is no longer text
+    from .required_reuse import marker_key
+    required_record = await redis.get(marker_key(workflow_id))
     replays = [_text(m) for m in await redis.zrange(default_sharding.get_workflow_key("replays", workflow_id).encode(), 0, -1)]
     digests = sorted(_text(d) for d in await redis.smembers(default_sharding.get_workflow_key("blobs", workflow_id).encode()))
     return {
@@ -660,7 +670,8 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
             "added": await commits.added_entries(redis, workflow_id),
         },
         "events": event_list,
-        "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays},
+        "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays,
+                    **({"required_reuse": _lenient(required_record)} if required_record is not None else {})},
         "blobs": digests,
         "seals": [json.loads(x) for x in await redis.lrange(default_sharding.get_workflow_key("seals", workflow_id).encode(), 0, -1)],
     }

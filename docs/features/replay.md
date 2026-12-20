@@ -203,7 +203,10 @@ one replay against its original.
 (with the reason), `skipped` / `blocked` / `cancelled` (the replay's control
 flow), `not reached` (the run finished without it - e.g. a loop that stopped
 earlier), `pending`, or `ran` (only a worker without the feature lets that
-happen); `satisfied` when all were reused, and the run's counts. In a replay
+happen); `satisfied` when all were reused, and the run's counts. The lookup verifies the
+stored requirement as a dispatch does, and that every task refused for required
+reuse is among its names; if not, it answers 409 with the problem and reports
+no outcome. In a replay
 with required reuse every map or loop instance considered records its
 `replay_decision`, so what ran is visible with its reason.
 
