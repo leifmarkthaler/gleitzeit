@@ -439,3 +439,45 @@ def test_an_ordinary_replay_answers_as_before(ollama):
             async with s.get(f"{API_URL}/workflows/{plan['workflow_id']}/required-reuse") as resp:
                 return resp.status
     assert asyncio.run(go()) == 404
+
+
+# --------------------------------------------------------------------------- map instances
+
+@gz.workflow
+def actors(items):
+    gz.map(lambda it: gz.model_decision(LOCAL, it.prompt, FLAG, options={"temperature": 0}, name="pick"),
+           items, name="cast")
+
+
+ITEMS = [{"prompt": "actor one"}, {"prompt": "actor two"}]
+CHANGED = [{"prompt": "actor one"}, {"prompt": "actor two, revised"}]
+
+
+def _mapped_original(fake):
+    fake.queue("ollama", answer("ollama", True), answer("ollama", True))
+    run = actors.run(ITEMS, api_url=API_URL, timeout=180)
+    assert run.ok, run.errors
+    return run.workflow_id
+
+
+def test_a_map_item_whose_input_is_unchanged_is_reused_when_protected(ollama):
+    parent = _mapped_original(ollama)
+    before = len(ollama.inference())
+    ollama.queue("ollama", answer("ollama", False))
+    plan, status = replay(parent, actors.to_dict(CHANGED), require_reuse=["pick_model[0]"])
+    assert status == "completed" and requests_since(ollama, before) == 1      # item 1 only
+    report = summary(plan["workflow_id"])
+    assert report["satisfied"] is True
+    assert report["tasks"]["pick_model[0]"]["reused_from"].startswith(f"{parent}/")
+    assert "reused_from" not in states(plan["workflow_id"])["pick_model[1]"]
+
+
+def test_a_protected_map_item_whose_input_changed_is_refused_with_no_request(ollama):
+    parent = _mapped_original(ollama)
+    before = len(ollama.inference())
+    ollama.queue("ollama", answer("ollama", False))
+    plan, status = replay(parent, actors.to_dict(CHANGED), require_reuse=["pick_model[1]"])
+    assert status == "failed" and requests_since(ollama, before) == 0
+    report = summary(plan["workflow_id"])
+    assert report["tasks"]["pick_model[1]"]["outcome"] == "refused"
+    assert "input differs" in report["tasks"]["pick_model[1]"]["reason"]
