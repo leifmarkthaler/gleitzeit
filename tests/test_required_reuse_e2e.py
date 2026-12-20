@@ -36,6 +36,12 @@ from test_model_decision_e2e import ollama  # noqa: F401 - the synthetic model o
 
 pytestmark = pytest.mark.api
 
+
+def _auth():
+    """The API token for direct HTTP requests (the client sends it itself)."""
+    from gleitzeit.core.api_token import load_token
+    return {"X-API-Key": load_token()}
+
 FLAG = {"type": "object", "required": ["ok"], "additionalProperties": False,
         "properties": {"ok": {"type": "boolean"}}}
 LOCAL, HOSTED = "ollama:qwen-synthetic:1b", "openai:stack-hosted/synthetic-model"
@@ -141,7 +147,7 @@ def requests_since(fake, before):
 
 def test_the_server_lists_the_feature():
     async def go():
-        async with aiohttp.ClientSession() as s:
+        async with aiohttp.ClientSession(headers=_auth()) as s:
             async with s.get(f"{API_URL}/system/features") as resp:
                 assert resp.status == 200
                 return await resp.json()
@@ -352,7 +358,7 @@ def test_an_instance_the_branch_never_reaches_is_reported_not_dropped(ollama):
 
 def _post(parent, body):
     async def go():
-        async with aiohttp.ClientSession() as s:
+        async with aiohttp.ClientSession(headers=_auth()) as s:
             async with s.post(f"{API_URL}/workflows/{parent}/replay", json=body) as resp:
                 return resp.status, await resp.json()
     return asyncio.run(go())
@@ -406,7 +412,7 @@ def test_a_dependency_worker_without_the_feature_refuses_the_request(ollama):
             await register(r, "dependency", "dependency-9@old-node",
                            {"worker_type": "dependency", "worker_id": "dependency-9@old-node", "status": "running"})
             try:
-                async with aiohttp.ClientSession() as s:
+                async with aiohttp.ClientSession(headers=_auth()) as s:
                     async with s.post(f"{API_URL}/workflows/{parent}/replay",
                                       json={"workflow": definition(LOCAL, "A>B@2"),
                                             "require_reuse": ["choice_model#1"]}) as resp:
@@ -428,7 +434,7 @@ def test_an_ordinary_replay_answers_as_before(ollama):
     assert status == "completed"
     assert "require_reuse" not in plan
     async def go():
-        async with aiohttp.ClientSession() as s:
+        async with aiohttp.ClientSession(headers=_auth()) as s:
             async with s.get(f"{API_URL}/workflows/{plan['workflow_id']}/required-reuse") as resp:
                 return resp.status
     assert asyncio.run(go()) == 404
