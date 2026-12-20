@@ -22,6 +22,18 @@ router = APIRouter()
 EXCLUDE_SCAN = 20000      # GET /logs?exclude_label=...: at most this many entries looked at per request
 
 
+# What this API supports beyond its version label - a client asks before it relies on one (an older
+# server answers 404: it has none of these). Each name is documented where its feature is.
+FEATURES = ("replay.require_reuse",)
+
+
+@router.get("/features")
+async def system_features():
+    """The optional features this API holds to, e.g. `replay.require_reuse`
+    (docs/features/replay.md, "Required reuse")."""
+    return {"features": list(FEATURES)}
+
+
 @router.get("/status")
 async def system_status(
     redis: aioredis.Redis = Depends(get_redis)

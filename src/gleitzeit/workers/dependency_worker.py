@@ -19,6 +19,7 @@ from ..core import handler_defaults
 from ..core.archive import mark_finished, unmark_finished
 from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
 from ..core.replay import plan_key
+from ..core import required_reuse
 from ..core import replay as replay_rules
 from ..core.resolution import _Missing, _NOT_A_REFERENCE, _resolve_reference, resolve_task_parameters
 from ..core.statuses import TASK_FINAL
@@ -72,6 +73,24 @@ if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
 if ARGV[2] ~= '' then redis.call('HINCRBY', KEYS[2], ARGV[2], 1) end
 if ARGV[3] == '1' then redis.call('HINCRBY', KEYS[2], 'pending_tasks', -1) end
 if #ARGV > 3 then redis.call('XADD', KEYS[3], '*', unpack(ARGV, 4)) end
+return 1
+"""
+
+# A replay's required reuse that cannot be held: the task is claimed, counted like a send and failed
+# in one step - it never reaches task:ready (core/required_reuse.py).
+# KEYS: tasks:running, state hash, the task's state hash, tasks:failed, task:permanently_failed.
+# ARGV: task id, its dispatch counter ('' none), '1' to take it from pending_tasks, n, n task
+# field/value pairs, then the failure message's pairs. 1: refused; 0: another caller claimed it
+# first; 2: the run is paused - nothing done, the resume decides again.
+_CLAIM_AND_REFUSE = """
+if redis.call('HEXISTS', KEYS[2], 'paused_at') == 1 then return 2 end
+if redis.call('SADD', KEYS[1], ARGV[1]) == 0 then return 0 end
+if ARGV[2] ~= '' then redis.call('HINCRBY', KEYS[2], ARGV[2], 1) end
+if ARGV[3] == '1' then redis.call('HINCRBY', KEYS[2], 'pending_tasks', -1) end
+local n = tonumber(ARGV[4])
+redis.call('HSET', KEYS[3], unpack(ARGV, 5, 4 + 2 * n))
+redis.call('SADD', KEYS[4], ARGV[1])
+redis.call('XADD', KEYS[5], '*', unpack(ARGV, 5 + 2 * n))
 return 1
 """
 
@@ -258,6 +277,8 @@ class DependencyWorker(BaseWorker):
     """
     Worker that resolves task dependencies after completions.
 
+    It holds a replay's required reuse (core/required_reuse.py) - advertised in its registry entry.
+
     Features:
     - Processes task:completed events
     - Resolves dependencies within same shard
@@ -265,6 +286,7 @@ class DependencyWorker(BaseWorker):
     - Maintains dependency graphs in Redis
     """
     COMMIT_ATTEMPTS = 100      # a commit on a moved HEAD is tried again (many maps expanding at once)
+    FEATURES = (required_reuse.FEATURE,)
 
 
     def __init__(self, config: WorkerConfig):
@@ -427,6 +449,11 @@ class DependencyWorker(BaseWorker):
         # is expanded below - it never goes to a worker
         initial_maps = [t['id'] for t in initial_tasks if _is_collector(t)]
         initial_tasks = [t for t in initial_tasks if not _is_collector(t)]
+        # a replay's protected tasks are decided once the run's state exists (below): reused or
+        # refused with their counters - they stay pending until then (core/required_reuse.py)
+        required = await self._required_reuse(workflow_id) if replay_plan else set()
+        protected = [t for t in initial_tasks if (t.get("key") or t.get("name")) in required]
+        initial_tasks = [t for t in initial_tasks if t not in protected]
 
         for task_data in initial_tasks:
             # Recorded as dispatched (a failure elsewhere must not mark an
@@ -538,6 +565,12 @@ class DependencyWorker(BaseWorker):
                 status_index_key.encode(),
                 {workflow_id.encode(): time.time()}
             )
+
+        for task_data in protected:
+            await self._send(workflow_id, task_data['id'], task_data,
+                             counter=run_progress.dispatch_counter(task_data), from_pending=True)
+        if protected:
+            await self.check_workflow_completion(workflow_id)
 
         if initial_maps:
             graph = await run_graph.load(self.redis, workflow_id)
@@ -1528,7 +1561,16 @@ class DependencyWorker(BaseWorker):
                     from_pending: bool = False) -> bool:
         """Claim a task, count it and send it to task:ready - one Lua script.
         False: another caller claimed it first, or the run is paused (it stays
-        pending; the resume sends it). `resolved_task` None: claim only."""
+        pending; the resume sends it). `resolved_task` None: claim only.
+
+        In a replay with required reuse every path to a handler passes here (the start of the run,
+        a completion, the repair sweep, a resume): a protected task is reused by its recorded input
+        or refused - never sent (core/required_reuse.py). False then too."""
+        if resolved_task is not None:
+            name = resolved_task.get("key") or resolved_task.get("name")
+            if name and name in await self._required_reuse(workflow_id):
+                await self._reuse_or_refuse(workflow_id, task_id, resolved_task, name, counter, from_pending)
+                return False
         message = [] if resolved_task is None else [
             b"workflow_id", workflow_id.encode(), b"task_id", task_id.encode(),
             b"task", json.dumps(resolved_task).encode(), b"timestamp", datetime.utcnow().isoformat().encode()]
@@ -1538,6 +1580,48 @@ class DependencyWorker(BaseWorker):
             default_sharding.get_workflow_key("state", workflow_id).encode(),
             default_sharding.get_stream_key("task:ready", workflow_id).encode(),
             task_id.encode(), counter or b"", b"1" if from_pending else b"0", *message))
+
+    async def _required_reuse(self, workflow_id: str) -> set:
+        """The names this replay must reuse (empty: no protected replay - one HGET)."""
+        raw = await self.redis.hget(plan_key(workflow_id), b"require_reuse")
+        if not raw:
+            return set()
+        try:
+            return set(json.loads(raw))
+        except ValueError:
+            return set()
+
+    async def _reuse_or_refuse(self, workflow_id: str, task_id: str, task: Dict, name: str,
+                               counter: bytes, from_pending: bool) -> None:
+        """A protected task: the original's result by its recorded input, else failed with the
+        reason - in one script with its claim and counters; it never reaches task:ready. Paused:
+        nothing happens, the resume decides again."""
+        if task.get("unresolved"):
+            why = f"its input could not be resolved ({', '.join(map(str, task['unresolved']))})"
+        else:
+            original = await self.redis.hget(plan_key(workflow_id), b"replay_of")
+            why = await self._reuse_by_input(workflow_id, task_id, task, task, original.decode(), name) \
+                if original else "the run is no replay"
+            if why is True:
+                return                                    # reused (or paused / claimed by another caller)
+        error = f"Required reuse refused: {name} could not take the original's result - {why}"
+        now = datetime.utcnow().isoformat().encode()
+        fields = {b"status": b"failed", b"error": error.encode(), b"failed_at": now,
+                  b"workflow_id": workflow_id.encode(), b"required_reuse": b"refused",
+                  b"replay_decision": f"refused: {why}".encode()}
+        message = {b"workflow_id": workflow_id.encode(), b"task_id": task_id.encode(), b"status": b"failed",
+                   b"error": error.encode(), b"timestamp": now}
+        refused = await self.redis.eval(
+            _CLAIM_AND_REFUSE, 5,
+            default_sharding.get_workflow_key("tasks:running", workflow_id).encode(),
+            default_sharding.get_workflow_key("state", workflow_id).encode(),
+            default_sharding.get_task_key(task_id, workflow_id).encode(),
+            default_sharding.get_workflow_key("tasks:failed", workflow_id).encode(),
+            default_sharding.get_stream_key("task:permanently_failed", workflow_id).encode(),
+            task_id.encode(), counter or b"", b"1" if from_pending else b"0", len(fields),
+            *[x for kv in fields.items() for x in kv], *[x for kv in message.items() for x in kv])
+        if refused == 1:
+            logger.warning(f"Replay {workflow_id}: {name} refused - required reuse: {why}")
 
     async def _reuse_instance(self, workflow_id: str, task_id: str, task_data: Dict, resolved: Dict) -> bool:
         """In a replay: a task of a map's or loop's body (`fetch[3]`, `improve[0]#2`)
@@ -1564,7 +1648,8 @@ class DependencyWorker(BaseWorker):
         if not scope and not checked:
             return False
         decision = await self._reuse_by_input(workflow_id, task_id, task_data, resolved, original, name)
-        if checked:
+        # in a replay with required reuse every instance considered records why (what ran, and why)
+        if checked or (scope and await self._required_reuse(workflow_id)):
             await self.redis.hset(default_sharding.get_task_key(task_id, workflow_id).encode(),
                                   b"replay_decision", b"checked-reused" if decision is True else
                                   f"checked-ran: {decision}".encode())

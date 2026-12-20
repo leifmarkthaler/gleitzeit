@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from ...core.sharding import default_sharding
 from ...core import handler_defaults
 from ...core import replay
+from ...core import required_reuse
 from ...core.archive import archived_run, delete_run, get_archive, mark_finished
 from ...core.run_index import archived_index_key, list_runs, live_index_key
 from ...core.statuses import TASK_FINAL
@@ -280,6 +281,11 @@ class ReplayRequest(BaseModel):
                                                "v0 (default) plus the tasks added up to it; 'head': all")
     reuse_items: bool = Field(False, description="Map / loop items of forced tasks (a plain replay, below "
                                                   "from_task) are checked by their recorded input instead of run")
+    # Any here, checked by required_reuse.check_names: a list of distinct names exactly as given
+    require_reuse: Optional[Any] = Field(None, description="Tasks, or instances of a map or loop body "
+                                         "(choice_model#1, fetch[0]), that must take the original's result: each "
+                                         "is reused, or refused before it can reach a handler - never run "
+                                         "(docs/features/replay.md, 'Required reuse')")
 
 
 async def _definition_at(redis, workflow_id: str, original: Dict[str, Any], manifest: Optional[Dict[str, Any]],
@@ -330,6 +336,12 @@ async def replay_workflow(
     status = manifest["status"] if manifest else await get_workflow_status(redis, workflow_id)
     if status not in replay.FINISHED:
         raise HTTPException(status_code=400, detail=f"Only finished workflows can be replayed (this one is {status})")
+    required = None
+    if request.require_reuse is not None:
+        try:
+            required = required_reuse.check_names(request.require_reuse)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
     from_version, version_commit = 0, ""
     if request.version not in (None, 0):
         try:
@@ -408,6 +420,9 @@ async def replay_workflow(
     historical = decision_contract.historical_replay_problems(original, loaded, p["reuse"], recorded)
     if historical:
         raise HTTPException(status_code=400, detail=decision_contract.replay_refusal(historical))
+    if required:
+        await _hold_required_reuse(redis, workflow_id, manifest, archived_results, loaded, p, graph,
+                                   request.reuse_items, required)
 
     changed = bool(request.workflow is not None and (p["changed"] or p["added"] or p["removed"]))
     new_id = f"workflow-{uuid.uuid4()}"
@@ -426,6 +441,8 @@ async def replay_workflow(
         # an archived original: the reused results travel with the plan
         b"reuse_results": json.dumps({k: archived_results[k] for k in p["reuse"] if k in archived_results}).encode(),
         b"reuse_origins": json.dumps({k: archived_origins[k] for k in p["reuse"] if k in archived_origins}).encode(),
+        # the names that must be reused or refused at dispatch (core/required_reuse.py)
+        **({b"require_reuse": json.dumps(required).encode()} if required else {}),
     })
     if manifest:   # the archived manifest is immutable: lineage marker in the archive
         await get_archive().add_replay(workflow_id, new_id)
@@ -434,14 +451,109 @@ async def replay_workflow(
         await EventStore(redis).store_event(
             event_type=EventType.WORKFLOW_REPLAYED, workflow_id=workflow_id, level=EventLevel.IMPORTANT,
             data={"replay_id": new_id, "from_task": request.from_task, "definition_changed": changed,
-                  "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"]})
+                  "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"],
+                  **({"require_reuse": required} if required else {})})
     await _enqueue(redis, new_raw, new_id, {"replay_of": workflow_id}, await labels_of(redis, workflow_id))
     # rerun: scheduled to run (a validation may still skip it); reused: planned
     # reuse (runs if its evidence is gone); check: may run, by its recorded input
-    return {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
-            "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"],
-            "version": from_version, "reuse_items": request.reuse_items, "definition_changed": changed,
-            "changed": p["changed"], "added": p["added"], "removed": p["removed"]}
+    answer = {"workflow_id": new_id, "replay_of": workflow_id, "status": "submitted",
+              "rerun": p["rerun"], "reused": sorted(p["reuse"]), "check": p["check"],
+              "version": from_version, "reuse_items": request.reuse_items, "definition_changed": changed,
+              "changed": p["changed"], "added": p["added"], "removed": p["removed"]}
+    if required:
+        answer["require_reuse"] = required          # the confirmation: held, exactly these names
+    return answer
+
+
+async def _hold_required_reuse(redis, workflow_id: str, manifest: Optional[Dict[str, Any]],
+                               archived_results: Dict[str, Any], loaded: Dict[str, Any], p: Dict[str, Any],
+                               graph, reuse_items: bool, required: List[str]) -> None:
+    """Refuse a protected replay that cannot be held, before anything is submitted: names this
+    replay's plan runs, or that are no task or completed instance of the original, or whose
+    original result cannot be read now (422); a DependencyWorker that would not hold the
+    requirement (409), or none at all (503). docs/features/replay.md, "Required reuse"."""
+    new_tasks = {t.get("key", t["id"]): t for t in loaded.get("tasks", [])}
+    # the original's map and loop instances, by name -> status
+    instances: Dict[str, Optional[str]] = {}
+    if manifest:
+        for t in manifest["tasks"]:
+            key = t.get("key") or ""
+            if required_reuse.instance_base(key):
+                instances[key] = t["state"].get("status")
+    elif graph:
+        for t in graph.tasks:
+            key = t.get("key") or ""
+            if required_reuse.instance_base(key):
+                raw = await redis.hget(default_sharding.get_task_key(t["id"], workflow_id).encode(), b"status")
+                instances[key] = raw.decode() if raw else None
+    # the evidence of those reused at once: their result and what it refers to, readable now
+    evidence: Dict[str, Optional[str]] = {}
+    files_of = {t["key"]: t["state"].get("files") for t in manifest["tasks"]} if manifest else {}
+    for name in required:
+        if name not in p["reuse"]:
+            continue
+        if manifest:
+            value, files = archived_results.get(name), files_of.get(name)
+            present = name in archived_results and value is not None
+        else:
+            raw, files = await redis.hmget(default_sharding.get_task_key(p["reuse"][name], workflow_id).encode(),
+                                           b"result", b"files")
+            present = raw is not None
+            try:
+                value = json.loads(raw) if raw is not None else None
+            except ValueError:
+                value = None
+        evidence[name] = (await replay.missing_evidence(redis, value, files)) if present \
+            else "the original's result is gone"
+    refused = required_reuse.refusals(required, new_tasks, p, instances, reuse_items=reuse_items,
+                                      evidence=evidence)
+    if refused:
+        raise HTTPException(status_code=422, detail={
+            "message": "Required reuse cannot be held - nothing was submitted", "refused": refused})
+    from ...core.worker_registry import list_workers
+    deps = [w for w in await list_workers(redis) if w.get("worker_type") == "dependency"]
+    if not deps:
+        raise HTTPException(status_code=503, detail="No DependencyWorker is running - a replay with "
+                                                    "require_reuse is not accepted (nothing was submitted)")
+    lacking = sorted(w.get("worker_id") or w.get("key") or "?" for w in deps
+                     if required_reuse.FEATURE not in (w.get("features") or "").split(","))
+    if lacking:
+        raise HTTPException(status_code=409, detail={
+            "message": "A DependencyWorker without required reuse is running - it would not hold the "
+                       "requirement; nothing was submitted", "workers": lacking})
+
+
+@router.get("/{workflow_id}/required-reuse")
+async def required_reuse_outcome(workflow_id: str, redis: aioredis.Redis = Depends(get_redis)):
+    """What became of each name a replay required to be reused (live or archived): reused (with
+    the producing run and task, and the run it came through), refused (with the reason), a
+    control-flow outcome, not reached - and `satisfied`, all reused. 404: no such replay."""
+    plan = {k.decode(): v.decode() for k, v in (await redis.hgetall(replay.plan_key(workflow_id))).items()}
+    manifest = None
+    if not plan:
+        manifest = await archived_run(workflow_id)
+        plan = ((manifest or {}).get("lineage") or {}).get("plan") or {}
+    names = json.loads(plan.get("require_reuse") or "null")
+    if not names:
+        raise HTTPException(status_code=404, detail=f"{workflow_id} is no replay with require_reuse")
+    states: Dict[str, Dict[str, Any]] = {}
+    if manifest:
+        status = manifest["status"]
+        for t in manifest["tasks"]:
+            if t.get("key"):
+                states[t["key"]] = {**{k: v for k, v in t["state"].items() if k != "result"}, "task_id": t["task_id"]}
+    else:
+        status = await get_workflow_status(redis, workflow_id)
+        graph = await run_graph.load(redis, workflow_id)
+        for t in (graph.tasks if graph else []):
+            h = await redis.hgetall(default_sharding.get_task_key(t["id"], workflow_id).encode())
+            states[t.get("key") or t["id"]] = {k.decode(): v.decode() for k, v in h.items() if k != b"result"} \
+                | {"task_id": t["id"]}
+    run_counts = {"tasks": len(states), "reused": sum(1 for s in states.values() if s.get("reused_from")),
+                  "refused": sum(1 for s in states.values() if s.get("required_reuse") == "refused")}
+    return {"workflow_id": workflow_id, "replay_of": plan.get("replay_of"),
+            **required_reuse.summary(names, {n: states.get(n) for n in names},
+                                     finished=status in replay.FINISHED, run_counts=run_counts)}
 
 
 @router.get("/{workflow_id}/diff/{other_id}")

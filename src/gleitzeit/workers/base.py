@@ -128,6 +128,10 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
     - Structured error logging to Redis via LoggingMixin
     """
 
+    # optional features this worker holds to, written to its registry entry (a request that needs
+    # one checks every live worker of the type that decides it - api/routes/workflows.py)
+    FEATURES: tuple = ()
+
     def __init__(self, config: WorkerConfig):
         # Process exit code after run() returns (EXIT_STOPPED: stopped on request)
         self.exit_code = 0
@@ -574,7 +578,9 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
             # is a live process on this machine (previously host was always "localhost"
             # and pid was the event loop's thread id).
             "host": socket.gethostname(),
-            "pid": os.getpid()
+            "pid": os.getpid(),
+            # what it holds to beyond its version label (always written: the entry is refreshed in place)
+            "features": ",".join(self.FEATURES),
         }
         # task processes stopped by a signal: they make no progress until their
         # timeout - reported, not resumed (whoever stopped them meant it)
