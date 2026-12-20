@@ -686,3 +686,58 @@ def test_an_intact_archived_lookup_still_verifies(ollama):
     _archive(run_id)
     status, body = _lookup(run_id)
     assert status == 200 and body["tasks"]["choice_model#2"]["outcome"] == "refused"
+
+
+# --------------------------------------------------------------------------- the lookup: inconsistent storage vs absence
+
+def _satisfied_protected(fake):
+    parent = run_original(fake, LOCAL, "ollama")
+    fake.queue("ollama", answer("ollama", False), answer("ollama", False))
+    plan, status = replay(parent, definition(LOCAL, "A>B@2"), require_reuse=["choice_model#1"])
+    assert status == "completed"
+    return plan["workflow_id"]
+
+
+def _storage(run_id, fault):
+    async def go():
+        from gleitzeit.core.replay import plan_key
+        from gleitzeit.core.required_reuse import marker_key
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            if fault == "record of another type":
+                await r.delete(marker_key(run_id))
+                await r.hset(marker_key(run_id), b"x", b"y")
+            elif fault == "plan of another type":
+                await r.delete(plan_key(run_id))
+                await r.set(plan_key(run_id), b"not a hash")
+            elif fault == "plan gone, record kept":
+                await r.delete(plan_key(run_id))
+        finally:
+            await r.aclose()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("fault", ["record of another type", "plan of another type", "plan gone, record kept"])
+def test_the_lookup_answers_409_for_inconsistent_storage_not_500_or_404(ollama, fault):
+    run_id = _satisfied_protected(ollama)
+    assert _lookup(run_id)[0] == 200
+    _storage(run_id, fault)
+    status, body = _lookup(run_id)
+    assert status == 409, (status, body)
+    assert "cannot be verified" in json.dumps(body)
+
+
+def test_the_lookup_answers_404_for_genuine_absence(ollama):
+    parent = run_original(ollama, LOCAL, "ollama")
+    assert _lookup(parent)[0] == 404                                     # no replay at all
+    ollama.queue("ollama", answer("ollama", False), answer("ollama", False))
+    plan, status = replay(parent, definition(LOCAL, "A>B@2"))
+    assert _lookup(plan["workflow_id"])[0] == 404                        # an ordinary replay
+    assert _lookup("workflow-00000000-0000-0000-0000-000000000000")[0] == 404   # no such run
+
+
+def test_a_valid_archived_lookup_still_reports(ollama):
+    run_id = _satisfied_protected(ollama)
+    _archive(run_id)
+    status, body = _lookup(run_id)
+    assert status == 200 and body["satisfied"] is True
