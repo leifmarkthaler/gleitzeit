@@ -87,6 +87,12 @@ def _readable(error_text: str) -> str:
         return error_text
     if isinstance(detail, dict):
         parts = [str(detail.get("message") or "")] + [str(e) for e in detail.get("errors") or []]
+        # a refused protected replay: each name with its reason; the workers that refused it
+        refused = detail.get("refused")
+        if isinstance(refused, dict):
+            parts += [f"{name}: {why}" for name, why in refused.items()]
+        if isinstance(detail.get("workers"), list):
+            parts.append("workers: " + ", ".join(map(str, detail["workers"])))
         return " - ".join(p for p in parts if p) or error_text
     return str(detail) if detail is not None else error_text
 

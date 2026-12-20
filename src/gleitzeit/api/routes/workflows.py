@@ -327,6 +327,30 @@ async def replay_workflow(
     """Replay a finished workflow as a new run linked to it (the original is not
     changed). Tasks that need not run again reuse the original's results - see
     core/replay.py for the rules."""
+    if request.require_reuse is not None:
+        # an older server ignores the field here and replays as usual - so it is taken only where
+        # an older server has no endpoint at all
+        raise HTTPException(status_code=422, detail="require_reuse is accepted only at "
+                                                    f"POST /workflows/{workflow_id}/replay/protected - "
+                                                    "nothing was submitted")
+    return await _replay(workflow_id, request, redis)
+
+
+@router.post("/{workflow_id}/replay/protected")
+async def replay_workflow_protected(
+    workflow_id: str,
+    request: ReplayRequest,
+    redis: aioredis.Redis = Depends(get_redis)
+):
+    """A replay with required reuse (docs/features/replay.md, "Required reuse"): `require_reuse`
+    is required here. An older server has no such endpoint - it creates nothing."""
+    if request.require_reuse is None:
+        raise HTTPException(status_code=422, detail="require_reuse is required at this endpoint "
+                                                    "(an ordinary replay: POST .../replay)")
+    return await _replay(workflow_id, request, redis)
+
+
+async def _replay(workflow_id: str, request: "ReplayRequest", redis) -> Dict[str, Any]:
     original = await get_workflow_definition(redis, workflow_id)
     manifest = None if original else await archived_run(workflow_id)
     if manifest:
@@ -426,7 +450,7 @@ async def replay_workflow(
 
     changed = bool(request.workflow is not None and (p["changed"] or p["added"] or p["removed"]))
     new_id = f"workflow-{uuid.uuid4()}"
-    await redis.hset(replay.plan_key(new_id), mapping={
+    plan_fields = {
         b"replay_of": workflow_id.encode(),
         b"from_task": (request.from_task or "").encode(),
         b"definition_changed": b"1" if changed else b"0",
@@ -441,9 +465,19 @@ async def replay_workflow(
         # an archived original: the reused results travel with the plan
         b"reuse_results": json.dumps({k: archived_results[k] for k in p["reuse"] if k in archived_results}).encode(),
         b"reuse_origins": json.dumps({k: archived_origins[k] for k in p["reuse"] if k in archived_origins}).encode(),
-        # the names that must be reused or refused at dispatch (core/required_reuse.py)
-        **({b"require_reuse": json.dumps(required).encode()} if required else {}),
-    })
+    }
+    if required:
+        # the names that must be reused or refused at dispatch, with their digest, and a separate
+        # record of both - written together; a dispatch that finds them disagreeing, or one of them
+        # gone, refuses (core/required_reuse.stored / verify)
+        names, digest, marker = required_reuse.stored(required)
+        plan_fields.update({b"require_reuse": names, b"require_reuse_sha256": digest})
+        async with redis.pipeline(transaction=True) as tx:
+            tx.hset(replay.plan_key(new_id), mapping=plan_fields)
+            tx.set(required_reuse.marker_key(new_id), marker)
+            await tx.execute()
+    else:
+        await redis.hset(replay.plan_key(new_id), mapping=plan_fields)
     if manifest:   # the archived manifest is immutable: lineage marker in the archive
         await get_archive().add_replay(workflow_id, new_id)
     else:

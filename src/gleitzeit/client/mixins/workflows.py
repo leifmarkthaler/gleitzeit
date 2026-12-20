@@ -469,14 +469,25 @@ class WorkflowMixin:
         if workflow is not None:
             body["workflow"] = workflow
         names = None
-        if require_reuse is not None:
-            from ...core import required_reuse
-            names = required_reuse.check_names(require_reuse)          # ValueError: nothing is sent
-            await self._require_feature(required_reuse.FEATURE)
-            body["require_reuse"] = names
-        with _check_replay(self, f"run {workflow_id}", workflow_id):
-            answer = await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
-        if names is not None and answer.get("require_reuse") != names:
+        if require_reuse is None:
+            with _check_replay(self, f"run {workflow_id}", workflow_id):
+                return await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
+        from ...core import required_reuse
+        names = required_reuse.check_names(require_reuse)          # one copy; ValueError: nothing is sent
+        await self._require_feature(required_reuse.FEATURE)
+        body["require_reuse"] = names
+        # its own endpoint: a server without it (an older one, also behind a newer one that
+        # answered the feature probe) creates nothing - never the ordinary endpoint instead
+        try:
+            with _check_replay(self, f"run {workflow_id}", workflow_id):
+                answer = await self._request("POST", f"/workflows/{workflow_id}/replay/protected", json_data=body)
+        except aiohttp.ClientResponseError as e:
+            if e.status in (404, 405) and "Workflow" not in (e.message or ""):
+                raise required_reuse.Unsupported(
+                    f"The server has no protected replay endpoint (an older version answered) - nothing was "
+                    f"submitted") from e
+            raise
+        if answer.get("require_reuse") != names:
             from ...core import required_reuse
             raise required_reuse.Unsupported(
                 f"The server answered the replay of {workflow_id} without confirming require_reuse - run "
