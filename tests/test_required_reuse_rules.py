@@ -173,3 +173,71 @@ def test_only_all_reused_is_satisfied():
     assert summary["counts"] == {"reused": 1, "not reached": 1}
     summary = rr.summary(["a"], {"a": {"status": "completed", "reused_from": "o/1"}}, finished=True)
     assert summary["satisfied"] is True
+
+
+# --------------------------------------------------------------------------- one stable copy
+
+class Shifting(list):
+    """A list that shows one thing when iterated and holds another."""
+    def __iter__(self):
+        return iter(["choice_model#1"])
+
+
+class Text(str):
+    pass
+
+
+@pytest.mark.parametrize("value", [Shifting(["different"]), ("choice_model#1",), [Text("choice_model#1")]])
+def test_only_a_plain_list_of_plain_texts_is_taken(value):
+    with pytest.raises(ValueError):
+        rr.check_names(value)
+
+
+def test_the_names_returned_are_a_new_list():
+    given = ["a", "b"]
+    names = rr.check_names(given)
+    assert names == given and names is not given
+
+
+# --------------------------------------------------------------------------- single-task maps
+
+def test_an_instance_of_a_single_task_map_is_found():
+    """A map without a body: the map task itself is the template of its instances (score[0])."""
+    score = {"id": "id-score", "key": "score", "map": "${up}", "protocol": "python/v1",
+             "method": "python/execute"}
+    new = {**NEW, "score": score}
+    plan = {**PLAN, "rerun": PLAN["rerun"] + ["score"]}
+    original = {**ORIGINAL, "score[0]": "completed", "score[1]": "completed"}
+    assert rr.refusals(["score[0]"], new, plan, original, reuse_items=False, evidence={}) == {}
+    assert "map or loop" in rr.refusals(["score"], new, plan, original, reuse_items=False, evidence={})["score"]
+    reused = {**PLAN, "reuse": {**PLAN["reuse"], "score": "o-score"}}
+    assert "reused whole" in rr.refusals(["score[0]"], new, reused, original, reuse_items=False,
+                                         evidence={})["score[0]"]
+    live = {**new, "score": {**score, "replay": "always"}}
+    assert "replay: always" in rr.refusals(["score[0]"], live, plan, original, reuse_items=False,
+                                           evidence={})["score[0]"]
+
+
+def test_a_single_task_map_inside_a_loop_body_is_found_under_the_loop():
+    inner = {"id": "id-pick", "key": "pick", "map": "${x}", "protocol": "llm/v1", "method": "llm/generate"}
+    new = {**NEW, "rounds": _loop("rounds", [inner])}
+    original = {**ORIGINAL, "pick#1[0]": "completed"}
+    plan = {**PLAN, "rerun": PLAN["rerun"] + ["rounds"]}
+    assert rr.refusals(["pick#1[0]"], new, plan, original, reuse_items=False, evidence={}) == {}
+    forced = {**plan, "forced": ["rounds"]}
+    assert "rounds" in rr.refusals(["pick#1[0]"], new, forced, original, reuse_items=False,
+                                   evidence={})["pick#1[0]"]
+
+
+# --------------------------------------------------------------------------- the stored requirement
+
+def test_the_stored_requirement_verifies_only_when_every_copy_agrees():
+    names = ["choice_model#1", "setup"]
+    plan_names, digest, marker = rr.stored(names)
+    assert rr.verify(plan_names, digest, marker) == (set(names), None)
+    assert rr.verify(None, None, None) == (set(), None)                     # an ordinary replay
+    for broken in [(None, digest, marker), (plan_names, None, marker), (plan_names, digest, None),
+                   (b"not json", digest, marker), (plan_names, b"0" * 64, marker), (plan_names, digest, b"{"),
+                   (b'["choice_model#1"]', digest, marker), (b"[1]", digest, marker)]:
+        found, problem = rr.verify(*broken)
+        assert problem, broken

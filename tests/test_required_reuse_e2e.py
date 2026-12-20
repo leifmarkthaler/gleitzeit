@@ -358,10 +358,10 @@ def test_an_instance_the_branch_never_reaches_is_reported_not_dropped(ollama):
 
 # --------------------------------------------------------------------------- refused at the request
 
-def _post(parent, body):
+def _post(parent, body, endpoint="replay/protected"):
     async def go():
         async with aiohttp.ClientSession(headers=_auth()) as s:
-            async with s.post(f"{API_URL}/workflows/{parent}/replay", json=body) as resp:
+            async with s.post(f"{API_URL}/workflows/{parent}/{endpoint}", json=body) as resp:
                 return resp.status, await resp.json()
     return asyncio.run(go())
 
@@ -404,17 +404,20 @@ def test_a_forced_loops_instances_need_reuse_items(ollama):
     assert status == "completed" and requests_since(ollama, before) == 0
 
 
-def test_a_dependency_worker_without_the_feature_refuses_the_request(ollama):
+@pytest.mark.parametrize("features", [None, "something.else"], ids=["older", "unrecognised"])
+def test_a_dependency_worker_without_the_feature_refuses_the_request(ollama, features):
     parent = run_original(ollama, LOCAL, "ollama")
 
     async def go():
         r = aioredis.from_url(REDIS_URL)
         try:
-            await register(r, "dependency", "dependency-9@old-node",
-                           {"worker_type": "dependency", "worker_id": "dependency-9@old-node", "status": "running"})
+            entry = {"worker_type": "dependency", "worker_id": "dependency-9@old-node", "status": "running"}
+            if features is not None:
+                entry["features"] = features
+            await register(r, "dependency", "dependency-9@old-node", entry)
             try:
                 async with aiohttp.ClientSession(headers=_auth()) as s:
-                    async with s.post(f"{API_URL}/workflows/{parent}/replay",
+                    async with s.post(f"{API_URL}/workflows/{parent}/replay/protected",
                                       json={"workflow": definition(LOCAL, "A>B@2"),
                                             "require_reuse": ["choice_model#1"]}) as resp:
                         return resp.status, await resp.json()
@@ -481,3 +484,101 @@ def test_a_protected_map_item_whose_input_changed_is_refused_with_no_request(oll
     report = summary(plan["workflow_id"])
     assert report["tasks"]["pick_model[1]"]["outcome"] == "refused"
     assert "input differs" in report["tasks"]["pick_model[1]"]["reason"]
+
+
+
+# --------------------------------------------------------------------------- the ordinary endpoint
+
+def test_the_ordinary_replay_endpoint_refuses_require_reuse_and_points_to_the_protected_one(ollama):
+    parent = run_original(ollama, LOCAL, "ollama")
+    status, body = _post(parent, {"workflow": definition(LOCAL, "A>B@2"), "require_reuse": ["choice_model#1"]},
+                         endpoint="replay")
+    assert status == 422 and "replay/protected" in json.dumps(body)
+    assert _replays_of(parent) == 0
+
+
+def test_the_protected_endpoint_needs_names(ollama):
+    parent = run_original(ollama, LOCAL, "ollama")
+    status, body = _post(parent, {"workflow": definition(LOCAL, "A>B@2")})
+    assert status == 422
+    assert _replays_of(parent) == 0
+
+
+# --------------------------------------------------------------------------- protection lost in flight
+
+def _plan_field(run_id, value):
+    """Remove (None) or overwrite the stored names on this replay's own plan."""
+    async def go():
+        from gleitzeit.core.replay import plan_key
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            if value is None:
+                await r.hdel(plan_key(run_id), b"require_reuse")
+            else:
+                await r.hset(plan_key(run_id), b"require_reuse", value)
+        finally:
+            await r.aclose()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("fault", [None, b"\xff not json"], ids=["removed", "unreadable"])
+def test_protection_lost_while_the_replay_runs_fails_closed(ollama, fault):
+    parent = run_original(ollama, LOCAL, "ollama")
+    before = len(ollama.inference())
+    ollama.queue("ollama", *[answer("ollama", False) for _ in range(3)])
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            return await c.replay_workflow(parent, workflow=definition(LOCAL, "A>B@1", router=route_slowly),
+                                           require_reuse=["choice_model#1"])
+    plan = asyncio.run(go())
+    _plan_field(plan["workflow_id"], fault)                    # while route#1 still sleeps
+
+    async def wait():
+        async with GleitzeitClient(API_URL) as c:
+            return (await c.wait_for_workflow(plan["workflow_id"], timeout=180)).status
+    assert asyncio.run(wait()) == "failed"
+    assert requests_since(ollama, before) == 0
+    s = states(plan["workflow_id"])
+    refused = [k for k, v in s.items() if v.get("required_reuse") == "refused"]
+    assert refused and all(s[k]["replay_decision"].startswith("refused: the replay's required reuse cannot be "
+                                                              "verified") for k in refused)
+    assert "reused_from" not in s.get("choice_model#1", {}) and s.get("choice_model#1", {}).get("status") != "completed"
+
+
+# --------------------------------------------------------------------------- single-task maps
+
+@gz.task
+def values():
+    return [1, 2]
+
+
+@gz.task
+def values_again():
+    """Other code, the same values."""
+    out = []
+    for v in (1, 2):
+        out.append(v)
+    return out
+
+
+@gz.task
+def score(item):
+    return item * 10
+
+
+def scored(producer):
+    @gz.workflow
+    def flow():
+        gz.map(score, producer(name="values"), name="score")
+    return flow
+
+
+def test_an_instance_of_a_single_task_map_can_be_required(ollama):
+    run = scored(values).run(api_url=API_URL, timeout=120)
+    assert run.ok, run.errors
+    plan, status = replay(run.workflow_id, scored(values_again).to_dict(), require_reuse=["score[0]"])
+    assert status == "completed"
+    report = summary(plan["workflow_id"])
+    assert report["satisfied"] is True
+    assert report["tasks"]["score[0]"]["reused_from"].startswith(f"{run.workflow_id}/")

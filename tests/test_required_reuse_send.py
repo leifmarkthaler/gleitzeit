@@ -16,6 +16,7 @@ import pytest
 import redis.asyncio as aioredis
 
 from conftest import REDIS_URL, TEST_DB
+from gleitzeit.core import required_reuse
 from gleitzeit.core.replay import plan_key
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.workers.base import WorkerConfig
@@ -33,9 +34,11 @@ async def env():
     wf = f"workflow-rrtest-{uuid.uuid4().hex[:10]}"
     state = sh.get_workflow_key("state", wf).encode()
     await client.hset(state, mapping={b"pending_tasks": 1, b"running_tasks": 0, b"status": b"running"})
+    names, digest, marker = required_reuse.stored(["choice_model#1", "load"])
     await client.hset(plan_key(wf), mapping={b"replay_of": f"workflow-gone-{uuid.uuid4().hex[:6]}".encode(),
                                              b"check": b"[]", b"forced": b"[]",
-                                             b"require_reuse": json.dumps(["choice_model#1", "load"]).encode()})
+                                             b"require_reuse": names, b"require_reuse_sha256": digest})
+    await client.set(required_reuse.marker_key(wf), marker)
     yield worker, client, wf
     for name in ("task:ready", "task:permanently_failed"):
         stream = sh.get_stream_key(name, wf).encode()
@@ -44,7 +47,7 @@ async def env():
             await client.xdel(stream, *mine)
     for t in ("t-1", "t-2"):
         await client.delete(sh.get_task_key(t, wf).encode())
-    await client.delete(state, plan_key(wf), *[sh.get_workflow_key(k, wf).encode()
+    await client.delete(state, plan_key(wf), required_reuse.marker_key(wf), *[sh.get_workflow_key(k, wf).encode()
                                                for k in ("tasks:running", "tasks:failed")])
     await client.aclose()
 
@@ -155,7 +158,8 @@ async def test_a_task_that_is_not_protected_is_sent_as_before(env):
 @pytest.mark.asyncio
 async def test_a_run_that_is_no_protected_replay_is_untouched(env):
     worker, client, wf = env
-    await client.hdel(plan_key(wf), b"require_reuse")
+    await client.hdel(plan_key(wf), b"require_reuse", b"require_reuse_sha256")
+    await client.delete(required_reuse.marker_key(wf))
     worker._reuse_by_input = AsyncMock(return_value="input differs at prompt")
     assert await worker._send(wf, "t-1", _task("choice_model#1"), counter=b"running_tasks",
                               from_pending=True) is True
@@ -167,3 +171,63 @@ async def test_claim_only_calls_are_untouched(env):
     worker, client, wf = env
     assert await worker._send(wf, "t-1", None) is True          # claim only (no message): as before
     assert await _entries(client, wf, "task:permanently_failed") == []
+
+
+# --------------------------------------------------------------------------- protection lost in flight
+
+async def _drop_plan_names(client, wf):
+    await client.hdel(plan_key(wf), b"require_reuse")
+
+
+async def _unreadable_plan_names(client, wf):
+    await client.hset(plan_key(wf), b"require_reuse", b"\xff not json")
+
+
+async def _drop_digest(client, wf):
+    await client.hdel(plan_key(wf), b"require_reuse_sha256")
+
+
+async def _other_names(client, wf):
+    await client.hset(plan_key(wf), b"require_reuse", json.dumps(["load"]).encode())
+
+
+async def _drop_marker(client, wf):
+    await client.delete(required_reuse.marker_key(wf))
+
+
+async def _marker_of_another_type(client, wf):
+    await client.delete(required_reuse.marker_key(wf))
+    await client.hset(required_reuse.marker_key(wf), b"x", b"y")          # GET answers WRONGTYPE
+
+
+async def _plan_gone(client, wf):
+    await client.delete(plan_key(wf))
+
+
+FAULTS = [_drop_plan_names, _unreadable_plan_names, _drop_digest, _other_names, _drop_marker,
+          _marker_of_another_type, _plan_gone]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", FAULTS, ids=[f.__name__.strip("_") for f in FAULTS])
+@pytest.mark.parametrize("key", ["choice_model#1", "choice_model#2"])
+async def test_a_requirement_that_cannot_be_verified_refuses_every_task(env, fault, key):
+    """Missing, unreadable or inconsistent protection fails closed - the protected task and any
+    other: the run cannot tell which tasks are protected."""
+    worker, client, wf = env
+    await fault(client, wf)
+    worker._reuse_by_input = AsyncMock(return_value=True)
+    assert await worker._send(wf, "t-1", _task(key), counter=b"running_tasks", from_pending=True) is False
+    worker._reuse_by_input.assert_not_called()
+    assert await _entries(client, wf, "task:ready") == []
+    record = await _record(client, wf)
+    assert record["status"] == "failed" and record["required_reuse"] == "refused"
+    assert record["replay_decision"].startswith("refused: the replay's required reuse cannot be verified")
+
+
+@pytest.mark.asyncio
+async def test_protected_tasks_at_the_start_of_a_run_are_held_when_protection_is_unverifiable(env):
+    worker, client, wf = env
+    await _drop_marker(client, wf)
+    names, problem = await worker._required_reuse(wf)
+    assert problem and "cannot be verified" in problem
