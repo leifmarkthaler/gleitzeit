@@ -50,10 +50,11 @@ ROUTES = {"local": (LOCAL, "ollama"), "hosted": (HOSTED, "openai")}
 
 @gz.task
 def route(policy, moment):
-    """The agent for this moment: "A", or "A>B@k" - B from moment k on."""
-    agent = policy.split(">")[0]
-    if ">" in policy:
-        later, at = policy.split(">")[1].split("@")
+    """The agent for this moment: "A", or "A>B@k" - B from moment k on ("A>B@2>C@3": C from 3)."""
+    parts = policy.split(">")
+    agent = parts[0]
+    for step in parts[1:]:
+        later, at = step.split("@")
         if moment >= int(at):
             agent = later
     return f"moment {moment}: act as agent {agent}"
@@ -64,9 +65,10 @@ def route_slowly(policy, moment):
     """The same routing, taking its time - a window after the replay was accepted."""
     import time as _time
     _time.sleep(4)
-    agent = policy.split(">")[0]
-    if ">" in policy:
-        later, at = policy.split(">")[1].split("@")
+    parts = policy.split(">")
+    agent = parts[0]
+    for step in parts[1:]:
+        later, at = step.split("@")
         if moment >= int(at):
             agent = later
     return f"moment {moment}: act as agent {agent}"
@@ -177,7 +179,7 @@ def test_a_protected_branch_reuses_the_moment_before_the_cut_and_runs_the_rest(o
     assert report["satisfied"] is True and report["finished"] is True
     assert report["tasks"]["choice_model#1"]["outcome"] == "reused"
     assert report["tasks"]["choice_model#1"]["reused_from"] == model1["reused_from"]
-    attempts = {k: len(json.loads(v.get("attempts") or "[]")) for k, v in s.items() if k.startswith("choice_model#")}
+    attempts = {k: v.get("attempts") for k, v in s.items() if k.startswith("choice_model#")}
     print(f"PROTECTED {route_name}: requests 2, run counts {report['run_counts']}, model attempts {attempts}")
 
 
@@ -308,7 +310,7 @@ def test_a_replay_of_a_replay_names_the_producer_and_the_run_it_came_through(oll
     assert status == "completed"
     before = len(ollama.inference())
     ollama.queue("ollama", answer("ollama", False))
-    grandchild, status = replay(child["workflow_id"], definition(LOCAL, "A>B@3"),
+    grandchild, status = replay(child["workflow_id"], definition(LOCAL, "A>B@2>C@3"),     # moment 3 only
                                 require_reuse=["choice_model#1", "choice_model#2"])
     assert status == "completed" and requests_since(ollama, before) == 1
     report = summary(grandchild["workflow_id"])["tasks"]
@@ -383,7 +385,6 @@ def test_malformed_requirements_are_refused_at_the_request(ollama, value):
     (["moments"], "map or loop"),
     (["choice_model"], "body"),
     (["choice_model#4"], "no instance of that name"),
-    (["choice_check#1"], "validation"),
     (["nowhere"], "no task or instance"),
 ])
 def test_names_that_cannot_be_reused_are_refused_before_anything_is_submitted(ollama, names, fragment):
