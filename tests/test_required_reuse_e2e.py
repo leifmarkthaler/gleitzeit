@@ -590,7 +590,11 @@ def _lookup(run_id):
     async def go():
         async with aiohttp.ClientSession(headers=_auth()) as s:
             async with s.get(f"{API_URL}/workflows/{run_id}/required-reuse") as resp:
-                return resp.status, await resp.json()
+                text = await resp.text()
+                try:
+                    return resp.status, json.loads(text)
+                except ValueError:
+                    return resp.status, text                  # a 500 answers plain text
     return asyncio.run(go())
 
 
