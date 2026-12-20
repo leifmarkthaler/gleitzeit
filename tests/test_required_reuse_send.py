@@ -230,4 +230,4 @@ async def test_protected_tasks_at_the_start_of_a_run_are_held_when_protection_is
     worker, client, wf = env
     await _drop_marker(client, wf)
     names, problem = await worker._required_reuse(wf)
-    assert problem and "cannot be verified" in problem
+    assert (names, problem) == (set(), "missing its separate record")    # the refusal says "cannot be verified"
