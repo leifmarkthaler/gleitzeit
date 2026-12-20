@@ -582,3 +582,107 @@ def test_an_instance_of_a_single_task_map_can_be_required(ollama):
     report = summary(plan["workflow_id"])
     assert report["satisfied"] is True
     assert report["tasks"]["score[0]"]["reused_from"].startswith(f"{run.workflow_id}/")
+
+
+# --------------------------------------------------------------------------- the stored requirement, read back
+
+def _lookup(run_id):
+    async def go():
+        async with aiohttp.ClientSession(headers=_auth()) as s:
+            async with s.get(f"{API_URL}/workflows/{run_id}/required-reuse") as resp:
+                return resp.status, await resp.json()
+    return asyncio.run(go())
+
+
+def _set_plan(run_id, **fields):
+    async def go():
+        from gleitzeit.core.replay import plan_key
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            await r.hset(plan_key(run_id), mapping={k.encode(): v for k, v in fields.items()})
+        finally:
+            await r.aclose()
+    asyncio.run(go())
+
+
+def test_a_digest_that_is_no_text_in_flight_refuses_and_the_lookup_reports_it(ollama):
+    parent = run_original(ollama, LOCAL, "ollama")
+    before = len(ollama.inference())
+    ollama.queue("ollama", *[answer("ollama", False) for _ in range(3)])
+
+    async def go():
+        async with GleitzeitClient(API_URL) as c:
+            return await c.replay_workflow(parent, workflow=definition(LOCAL, "A>B@1", router=route_slowly),
+                                           require_reuse=["choice_model#1"])
+    plan = asyncio.run(go())
+    _set_plan(plan["workflow_id"], require_reuse_sha256=bytes([255, 0, 234]))     # while route#1 sleeps
+
+    async def wait():
+        async with GleitzeitClient(API_URL) as c:
+            return (await c.wait_for_workflow(plan["workflow_id"], timeout=180)).status
+    assert asyncio.run(wait()) == "failed"
+    assert requests_since(ollama, before) == 0
+    status, body = _lookup(plan["workflow_id"])
+    assert status == 409 and "cannot be verified" in json.dumps(body)
+
+
+def _reused_one_refused_two(fake):
+    """#1 reused, #2 refused: the branch changes moment 2."""
+    parent = run_original(fake, LOCAL, "ollama")
+    fake.queue("ollama", *[answer("ollama", False) for _ in range(2)])
+    plan, status = replay(parent, definition(LOCAL, "A>B@2"), require_reuse=["choice_model#1", "choice_model#2"])
+    assert status == "failed"
+    report = summary(plan["workflow_id"])
+    assert report["tasks"]["choice_model#1"]["outcome"] == "reused"
+    assert report["tasks"]["choice_model#2"]["outcome"] == "refused" and report["satisfied"] is False
+    return plan["workflow_id"]
+
+
+def _archive(run_id):
+    from gleitzeit.core.archive import archive_now, get_archive
+
+    async def go():
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            assert (await archive_now(r, get_archive(), [run_id]))["archived"] == [run_id]
+        finally:
+            await r.aclose()
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("where", ["live", "archived"])
+def test_changing_only_the_stored_names_is_reported_never_satisfied(ollama, where):
+    run_id = _reused_one_refused_two(ollama)
+    _set_plan(run_id, require_reuse=json.dumps(["choice_model#1"], separators=(",", ":")).encode())
+    if where == "archived":
+        _archive(run_id)
+    status, body = _lookup(run_id)
+    assert status == 409, body
+    assert "cannot be verified" in json.dumps(body)
+
+
+@pytest.mark.parametrize("where", ["live", "archived"])
+def test_names_rewritten_consistently_still_cannot_hide_a_refused_task(ollama, where):
+    from gleitzeit.core.required_reuse import marker_key, stored
+    run_id = _reused_one_refused_two(ollama)
+    names, digest, marker = stored(["choice_model#1"])
+    _set_plan(run_id, require_reuse=names, require_reuse_sha256=digest)
+
+    async def rewrite():
+        r = aioredis.from_url(REDIS_URL)
+        try:
+            await r.set(marker_key(run_id), marker)
+        finally:
+            await r.aclose()
+    asyncio.run(rewrite())
+    if where == "archived":
+        _archive(run_id)
+    status, body = _lookup(run_id)
+    assert status == 409 and "choice_model#2" in json.dumps(body), body
+
+
+def test_an_intact_archived_lookup_still_verifies(ollama):
+    run_id = _reused_one_refused_two(ollama)
+    _archive(run_id)
+    status, body = _lookup(run_id)
+    assert status == 200 and body["tasks"]["choice_model#2"]["outcome"] == "refused"

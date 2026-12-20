@@ -204,8 +204,12 @@ async def _plan_gone(client, wf):
     await client.delete(plan_key(wf))
 
 
+async def _digest_no_text(client, wf):
+    await client.hset(plan_key(wf), b"require_reuse_sha256", bytes([255, 0, 234]))
+
+
 FAULTS = [_drop_plan_names, _unreadable_plan_names, _drop_digest, _other_names, _drop_marker,
-          _marker_of_another_type, _plan_gone]
+          _marker_of_another_type, _plan_gone, _digest_no_text]
 
 
 @pytest.mark.asyncio

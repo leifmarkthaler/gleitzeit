@@ -241,3 +241,19 @@ def test_the_stored_requirement_verifies_only_when_every_copy_agrees():
                    (b'["choice_model#1"]', digest, marker), (b"[1]", digest, marker)]:
         found, problem = rr.verify(*broken)
         assert problem, broken
+
+
+@pytest.mark.parametrize("which", [0, 1, 2])
+def test_bytes_that_are_no_text_in_any_copy_are_a_problem_not_an_error(which):
+    copies = list(rr.stored(["choice_model#1"]))
+    copies[which] = bytes([255, 0, 234])
+    found, problem = rr.verify(*copies)
+    assert found == set() and problem
+
+
+def test_the_outcomes_must_belong_to_the_names():
+    """A task refused for required reuse that is not among the names: the stored names were changed."""
+    states = {"choice_model#1": {"status": "completed", "reused_from": "o/1"},
+              "choice_model#2": {"status": "failed", "required_reuse": "refused", "replay_decision": "refused: x"}}
+    assert rr.foreign_outcomes(["choice_model#1"], states) == ["choice_model#2"]
+    assert rr.foreign_outcomes(["choice_model#1", "choice_model#2"], states) == []
