@@ -7,6 +7,8 @@ Provides methods for submitting, querying, and managing workflows.
 import logging
 import uuid
 import asyncio
+
+import aiohttp
 from typing import Dict, Any, Optional, List
 from dataclasses import dataclass
 
@@ -430,7 +432,8 @@ class WorkflowMixin:
 
     async def replay_workflow(self, workflow_id: str, from_task: Optional[str] = None,
                               workflow: Optional[Dict[str, Any]] = None,
-                              version: Optional[Any] = None, reuse_items: bool = False) -> Dict[str, Any]:
+                              version: Optional[Any] = None, reuse_items: bool = False,
+                              require_reuse: Optional[List[str]] = None) -> Dict[str, Any]:
         """
         Replay a finished workflow as a new run linked to it (the original is not
         changed). Tasks that need not run again reuse the original's results.
@@ -445,6 +448,12 @@ class WorkflowMixin:
             reuse_items: map / loop items of forced tasks (a plain replay, below
                 from_task) are reused when their recorded input is the same
                 instead of run (default: they run)
+            require_reuse: tasks, or instances of a map or loop body
+                ("choice_model#1", "fetch[0]"), that must take the original's
+                result - each is reused or refused before it can reach a handler,
+                never run (docs/features/replay.md, "Required reuse"). The server
+                is asked first whether it supports this; one that does not gets
+                no replay request (required_reuse.Unsupported).
 
         Returns:
             {"workflow_id": <new run>, "rerun": [...] (scheduled), "check": [...] (may run,
@@ -459,8 +468,42 @@ class WorkflowMixin:
             body["from_task"] = from_task
         if workflow is not None:
             body["workflow"] = workflow
+        names = None
+        if require_reuse is not None:
+            from ...core import required_reuse
+            names = required_reuse.check_names(require_reuse)          # ValueError: nothing is sent
+            await self._require_feature(required_reuse.FEATURE)
+            body["require_reuse"] = names
         with _check_replay(self, f"run {workflow_id}", workflow_id):
-            return await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
+            answer = await self._request("POST", f"/workflows/{workflow_id}/replay", json_data=body)
+        if names is not None and answer.get("require_reuse") != names:
+            from ...core import required_reuse
+            raise required_reuse.Unsupported(
+                f"The server answered the replay of {workflow_id} without confirming require_reuse - run "
+                f"{answer.get('workflow_id')} may run as an ordinary replay; cancel it")
+        return answer
+
+    async def _require_feature(self, feature: str) -> None:
+        """The server lists `feature` (GET /system/features) - else required_reuse.Unsupported,
+        before anything else is sent."""
+        from ...core import required_reuse
+        try:
+            features = (await self._request("GET", "/system/features")).get("features") or []
+        except aiohttp.ClientResponseError as e:
+            if e.status == 404:
+                features = []
+            else:
+                raise
+        if feature not in features:
+            raise required_reuse.Unsupported(
+                f"The server does not support {feature} (an older version, or one without it) - nothing was "
+                f"submitted")
+
+    async def get_required_reuse(self, workflow_id: str) -> Dict[str, Any]:
+        """What became of each name a replay required to be reused: `tasks` {name: {outcome:
+        reused | refused | skipped | blocked | cancelled | not reached | pending | ran, reason,
+        reused_from, reused_via}}, `counts`, `satisfied` (all reused), `finished`."""
+        return await self._request("GET", f"/workflows/{workflow_id}/required-reuse")
 
     async def diff_runs(self, a: str, b: str, scope: str = "outputs", ignore: Optional[List[str]] = None,
                         only_changed: bool = True, timeout: Optional[float] = None) -> Dict[str, Any]:
