@@ -27,9 +27,11 @@ from ..core.event_store import EventStore, EventLevel
 logger = logging.getLogger(__name__)
 
 # KEYS: the task's state hash, the run's task:ready stream. ARGV: the message's
-# field/value pairs. 1: pending and queued; 0: the task completed meanwhile.
+# field/value pairs. 1: pending and queued; 0: the task completed or was cancelled
+# meanwhile (a cancel during the retry delay must not run it again).
 _REQUEUE_RETRY = """
-if redis.call('HGET', KEYS[1], 'status') == 'completed' then return 0 end
+local status = redis.call('HGET', KEYS[1], 'status')
+if status == 'completed' or status == 'cancelled' then return 0 end
 redis.call('HSET', KEYS[1], 'status', 'pending')
 redis.call('XADD', KEYS[2], '*', unpack(ARGV))
 return 1
@@ -383,7 +385,7 @@ class TimerWorker(BaseWorker):
             b"workflow_id", workflow_id.encode(), b"task_id", task_id.encode(),
             b"task", task_json.encode(), b"timestamp", datetime.utcnow().isoformat().encode())
         if not requeued:
-            logger.info(f"Dropping retry of {task_id}: it completed meanwhile")
+            logger.info(f"Dropping retry of {task_id}: it completed or was cancelled meanwhile")
             return
 
         logger.info(f"Task {task_id} re-queued to task:ready stream for retry")
