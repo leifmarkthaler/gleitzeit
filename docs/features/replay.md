@@ -95,11 +95,12 @@ a task did not set itself count too - an Ollama task's `default_model` and
 default endpoint, the Python mode and container image: a task that ran with
 other ones is not reused, also when its reuse was planned (recorded since
 0.5.8; runs recorded earlier are not compared on this). Only a genuine large
-value reference stands for its content by its digest; any other mapping with
-a `$blob` key - a task's result, a literal JSON schema that declares a
-property named `$blob` - is data and is compared in full, so a change beside
-that key is a different input. Earlier releases compared such a mapping by
-its `$blob` key alone (see [the compatibility note](evidence.md#input-rules-and-earlier-records)). So:
+value reference (a `sha256:` digest under `$blob` with a `run` key) stands
+for its content by its digest; any other mapping with a `$blob` key - a
+task's result, a literal JSON schema that declares a property named `$blob`
+- is data and is compared in full, so a change beside that key is a
+different input. Earlier releases compared such a mapping by its `$blob` key
+alone (see [input rules and earlier records](evidence.md#input-rules-and-earlier-records)). So:
 
 - a validation that decides as before: what follows is reused (no model asked
   again); one that decides differently skips it, or the other branch runs;

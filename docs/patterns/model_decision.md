@@ -431,8 +431,8 @@ accepts its settings as one `options` mapping. Only a decision's model call
 result. Historical runs and seals are not recomputed; decisions recorded
 before the contract was versioned keep their rules (see [Contract](#contract)).
 A decision recorded before replay compared literal `$blob` mappings in full,
-whose model input contains one (such as a schema declaring a property named
-`$blob`), can be reported `inconsistent` although its seal verifies - see
+whose model input contains one or a key such as `$$blob` (for example a
+schema declaring a property named `$blob`), can be reported `inconsistent` although its seal verifies - see
 [input rules and earlier records](../features/evidence.md#input-rules-and-earlier-records).
 
 ## Limitations

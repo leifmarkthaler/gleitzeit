@@ -103,26 +103,45 @@ reason (`evidence_problem`) and logged once.
 ### Input rules and earlier records
 
 A seal names the input-fingerprint rules its records were computed with
-(`input_fingerprint` in the seal's rules). A seal without them - made by
-0.5.9 or earlier - is checked under the earlier rules, so earlier seals
-verify as they were made. The rules differ only for a mapping with a `$blob`
-key that is not a genuine large value reference: the earlier rules reduced it
-to that key alone and left out everything beside it; the current rules
-compare it in full. Every other input has the same fingerprint under both.
+(`input_fingerprint` in the seal's rules). The seal check recognises one
+format, the current one (`gleitzeit-input-fingerprint/3`); a seal that names
+no format - made by 0.5.9 or earlier - or any other format, an unknown later
+one included, is checked under the earlier rules. Earlier seals therefore
+verify as they were made; nothing is promised for seals of later formats.
+
+A **large value reference** has a reserved shape (`blobs.is_ref`): a mapping
+whose `$blob` is a digest `sha256:` followed by 64 lowercase hex digits and
+that has a `run` key; any further keys (`size`, ...) are ignored. Only that
+shape stands for its content by its digest. The shape says nothing about
+where the mapping came from: any task result or parameter of that shape is
+compared as a reference.
+
+The two rule sets differ only for mappings that are not such a reference:
+
+- a mapping with a `$blob` key: the earlier rules reduced it to that key alone
+  and left out everything beside it; the current rules compare it in full;
+- a key made of one or more `$` followed by `blob` (`$blob`, `$$blob`,
+  `$$$blob`, ...): the current rules add one `$` to it, so a literal mapping
+  can never look like a reference - also when no `$blob` key is present,
+  e.g. a mapping with only a `$$blob` key.
+
+An input with neither has the same fingerprint under both rule sets; an input
+with either gets the current format.
 
 One narrow limit remains. The [offline decision check](../patterns/model_decision.md#offline-check)
 recomputes a model step's input fingerprint under the current rules. A
 structured decision recorded before this change whose model input contains
-such a literal `$blob` mapping - for example a JSON schema declaring a
-property named `$blob` - can therefore be reported `inconsistent` ("given
-another input") although its seal still verifies. Nothing is migrated and no
-record is rewritten; the check does not fall back to the earlier rules, and
-replay stays strict: such a model step is not reused, and a protected one is
-refused. To inspect an affected record, work on a copy - an exported or
-archived manifest - and check it with the release that produced it and its
-own reader (`decisions.check` and `GET /workflows/{id}/history?verify=true`
-of that release). What the earlier comparison did not see is the content
-beside the `$blob` key: compare those values in the copy directly.
+such a mapping or key - for example a JSON schema declaring a property named
+`$blob` - can therefore be reported `inconsistent` ("given another input")
+although its seal still verifies. Nothing is migrated and no record is
+rewritten; the check does not fall back to the earlier rules, and replay stays
+strict: such a model step is not reused, and a protected one is refused. To
+inspect an affected record, work on a copy - an exported or archived manifest
+- and check it with the original build or commit that produced it and its own
+reader (its `decisions.check` and `GET /workflows/{id}/history?verify=true`).
+Structured decisions came after v0.5.9, so that is the build the record was
+made with, not a release. What the earlier comparison did not see is the
+content beside the `$blob` key: compare those values in the copy directly.
 
 **A run leaves Redis only sealed and verified (deep).** If its evidence does
 not match its seal, it is not archived: it stays in Redis, marked `mismatch`
