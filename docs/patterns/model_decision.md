@@ -430,6 +430,10 @@ accepts its settings as one `options` mapping. Only a decision's model call
 (marked `answer_evidence: visible-v1`) adds `visible` and `withheld` to its
 result. Historical runs and seals are not recomputed; decisions recorded
 before the contract was versioned keep their rules (see [Contract](#contract)).
+A decision recorded before replay compared literal `$blob` mappings in full,
+whose model input contains one (such as a schema declaring a property named
+`$blob`), can be reported `inconsistent` although its seal verifies - see
+[input rules and earlier records](../features/evidence.md#input-rules-and-earlier-records).
 
 ## Limitations
 
@@ -438,5 +442,3 @@ before the contract was versioned keep their rules (see [Contract](#contract)).
   one loopback endpoint (`stack-hosted`) for its workers.
 - Ollama chat (`ollama/chat`) results keep their existing fields; the
   decision uses generate.
-- The slot-path corrections of the 0.5.9.1 maintenance line are not part of
-  this line yet.

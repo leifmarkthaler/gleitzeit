@@ -60,7 +60,10 @@ A waiting timer task can be cancelled on its own (`POST /tasks/{id}/cancel`,
 `client.cancel_task`); when the timer comes due it is skipped, and the task's
 dependents follow their [join rules](../patterns/join_rules.md). The same
 happens to the timers of a cancelled run: a timer whose task is already
-finished (cancelled, skipped, ...) is dropped when it comes due.
+finished (cancelled, skipped, ...) is dropped when it comes due. A task
+cancelled while it waits for an automatic retry stays cancelled, also while
+its run is still active: the retry is not scheduled over the cancel, and a
+retry timer that comes due does not put it back on `task:ready`.
 
 ## How timers fire
 
@@ -81,7 +84,8 @@ finished (cancelled, skipped, ...) is dropped when it comes due.
 Nothing expires on its own. A lost index entry only delays a timer: every 5
 minutes (and at start) metadata without an index entry is indexed again, and
 the Lua script repairs stale entries. A timer that cannot be fired is tried up
-to 5 times.
+to 5 times. When Redis has lost its cached scripts (a restart, a failover,
+`SCRIPT FLUSH`), the worker sends the script itself and timers keep firing.
 
 The same timers carry the delays of automatic retries (`timer_type: retry`) -
 see [retries.md](retries.md).

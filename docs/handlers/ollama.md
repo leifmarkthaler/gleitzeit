@@ -120,7 +120,12 @@ queue - and that wait counts against their timeout, so with many tasks at once
 some time out while Ollama is only busy. With `max_concurrent`, a task waits
 in Gleitzeit instead, with status `queued`; once it gets a slot it is
 `running`, and its timeout and duration start then. For a local model, set it
-to Ollama's own parallelism (1 to 4).
+to Ollama's own parallelism (1 to 4). A task that can be cancelled is sent
+only after Redis confirmed its slot: if a reply about the slot is lost and
+cannot be read back, the attempt fails without sending the request - there
+is no per-process fallback for it. The same holds for the `max_concurrent` of
+an OpenAI-compatible endpoint. A task cancelled before or while it
+waits is not sent, and its slot is given back on every exit.
 
 ## Errors and retries
 

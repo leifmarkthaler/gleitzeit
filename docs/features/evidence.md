@@ -85,6 +85,7 @@ GET /workflows/{id}/history?verify=true&deep=true  # also re-hash every value an
   before 0.5.7 (schema 1, without the node) verify as they were made;
 - `inputs_differ` - tasks whose input recorded at execution differs from the
   one reconstructed from the records (a dependency's result changed since);
+  the input is reconstructed under the input rules the seal names (below);
 - `earlier` - each earlier seal against its snapshot (`no snapshot` for runs
   reopened before 0.5.5, or without an archive);
 - `deep` - the standard check takes a value by the digest its record names;
@@ -98,6 +99,30 @@ A run whose seals were deleted is **never sealed again** - a new seal would
 replace the evidence. When the archive holds a seal the run lacks, or a
 different one under the same version, the run is marked `mismatch` with the
 reason (`evidence_problem`) and logged once.
+
+### Input rules and earlier records
+
+A seal names the input-fingerprint rules its records were computed with
+(`input_fingerprint` in the seal's rules). A seal without them - made by
+0.5.9 or earlier - is checked under the earlier rules, so earlier seals
+verify as they were made. The rules differ only for a mapping with a `$blob`
+key that is not a genuine large value reference: the earlier rules reduced it
+to that key alone and left out everything beside it; the current rules
+compare it in full. Every other input has the same fingerprint under both.
+
+One narrow limit remains. The [offline decision check](../patterns/model_decision.md#offline-check)
+recomputes a model step's input fingerprint under the current rules. A
+structured decision recorded before this change whose model input contains
+such a literal `$blob` mapping - for example a JSON schema declaring a
+property named `$blob` - can therefore be reported `inconsistent` ("given
+another input") although its seal still verifies. Nothing is migrated and no
+record is rewritten; the check does not fall back to the earlier rules, and
+replay stays strict: such a model step is not reused, and a protected one is
+refused. To inspect an affected record, work on a copy - an exported or
+archived manifest - and check it with the release that produced it and its
+own reader (`decisions.check` and `GET /workflows/{id}/history?verify=true`
+of that release). What the earlier comparison did not see is the content
+beside the `$blob` key: compare those values in the copy directly.
 
 **A run leaves Redis only sealed and verified (deep).** If its evidence does
 not match its seal, it is not archived: it stays in Redis, marked `mismatch`
