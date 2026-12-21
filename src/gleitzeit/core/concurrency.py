@@ -53,6 +53,14 @@ end
 return 0
 """
 
+# The task waits for a slot: `queued` - only if it is still running, in one step, so a cancel
+# accepted before the mark is not overwritten. 1 if marked, else 0.
+_QUEUE = """
+if redis.call('HGET', KEYS[1], 'status') ~= 'running' then return 0 end
+redis.call('HSET', KEYS[1], 'status', 'queued', 'queued_at', ARGV[1])
+return 1
+"""
+
 # The task is running now - unless it was cancelled while it waited.
 _START = """
 if redis.call('HGET', KEYS[1], 'status') ~= 'queued' then return 0 end
@@ -84,9 +92,18 @@ class Slots:
             holder = f"{getattr(worker_slot, 'owner', None) or '-'}|{uuid.uuid4().hex}"
             try:
                 await self._acquire(key, int(limit), holder, task, timeout)
-            except (asyncio.CancelledError, CancelledWhileQueued):
-                raise
-            except Exception as e:                       # Redis unreachable: limit this process
+            except BaseException as e:
+                # Whatever went wrong - a refusal, a lost or slow reply, the coroutine cancelled
+                # while it waited for one - this attempt may hold the slot: give it back first
+                # Then: never a local fallback for an uncertain decision.
+                await self._cleanup(key, holder)
+                if not isinstance(e, Exception) or isinstance(e, (CancelledWhileQueued, SlotDecisionUnknown)):
+                    raise
+                if _task_key(task) is not None:
+                    # A task that can be cancelled runs only with a confirmed shared decision: a
+                    # failed or lost reply anywhere on the slot path is no permission.
+                    raise SlotDecisionUnknown(f"the slot decision is unknown: {e}") from e
+                # Redis unreachable for work no one can cancel: limit this process
                 if not self._failed:
                     logger.warning(f"Shared concurrency limit unavailable ({e}) - limiting per process")
                     self._failed = True
@@ -94,8 +111,7 @@ class Slots:
                 try:
                     yield
                 finally:
-                    with contextlib.suppress(Exception):
-                        await self._redis.zrem(PREFIX + key, holder)
+                    await self._cleanup(key, holder)      # every exit, the normal one included
                 return
         semaphore = self._local.setdefault(key, asyncio.Semaphore(int(limit)))
         async with semaphore:
@@ -108,8 +124,9 @@ class Slots:
         worker_slot, gave_back = WORKER_SLOT.get(), False
         while not await self._redis.eval(_ACQUIRE, 1, PREFIX + key, limit, lease_ms, holder):
             if not queued and task_key:
-                await self._redis.hset(task_key, mapping={b"status": b"queued",
-                                                          b"queued_at": datetime.utcnow().isoformat().encode()})
+                if not await self._decision(_QUEUE, task_key, datetime.utcnow().isoformat()):
+                    # no longer running - cancelled before it began to wait: do not wait, do not run
+                    raise CancelledWhileQueued("the task was cancelled before it began to wait for a free slot")
                 queued = True
             if worker_slot is not None and not gave_back:
                 worker_slot.wait_outside()              # the worker runs other tasks meanwhile
@@ -120,16 +137,74 @@ class Slots:
         with contextlib.suppress(Exception):
             await self._redis.sadd(INDEX, PREFIX + key)
         if gave_back:
-            try:
-                await worker_slot.take()                # a worker slot again before it runs
-            except BaseException:
-                await self._redis.zrem(PREFIX + key, holder)
-                raise
+            await worker_slot.take()                    # a worker slot again before it runs
+        # Every grant needs the task's permission, the immediate one too; on any
+        # exception below Slots.slot gives the slot back.
         if queued and task_key:
-            started = await self._redis.eval(_START, 1, task_key, datetime.utcnow().isoformat(), f"{waited:.1f}")
-            if not started:                 # cancelled while it waited: give the slot back, do not run
-                await self._redis.zrem(PREFIX + key, holder)
+            started = await self._decision(_START, task_key, datetime.utcnow().isoformat(), f"{waited:.1f}")
+            if not started:                 # cancelled while it waited: do not run
                 raise CancelledWhileQueued("the task was cancelled while it waited for a free slot")
+        elif task_key:
+            try:
+                status = await self._redis.hget(task_key, b"status")
+            except Exception as lost:
+                raise SlotDecisionUnknown(f"the admission could not be confirmed: {lost}") from lost
+            # a task with no record at all is untracked work, which nothing can cancel
+            if status is not None and status != b"running":
+                raise CancelledWhileQueued("the task was cancelled before it was admitted to a free slot")
+
+    async def _cleanup(self, key: str, holder: str) -> None:
+        """Give the slot back on every exit, protected against cancellation: a coroutine cancelled
+        meanwhile (the worker's cancellation poll) waits for the removal to finish, then the
+        cancellation is passed on. Runs no part of the guarded block again."""
+        removal = asyncio.ensure_future(self._give_back(key, holder))
+        cancelled = False
+        while not removal.done():
+            try:
+                await asyncio.shield(removal)
+            except asyncio.CancelledError:
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError()
+
+    async def _give_back(self, key: str, holder: str) -> None:
+        """Remove this holder from the slot set - idempotent, so it is repeated until a reply
+        confirms it (a lost reply to a removal that took effect is harmless). If Redis cannot be
+        reached at all the holder's lease ends it (the task's timeout plus LEASE_MARGIN_S)."""
+        delay = 0.05
+        for _ in range(5):
+            try:
+                await self._redis.zrem(PREFIX + key, holder)
+                return
+            except Exception:
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 1.0)
+
+    async def _decision(self, script: str, task_key: bytes, *args) -> int:
+        """Run _QUEUE or _START; only a reply that arrived is permission.
+
+        When the reply is lost, the task's status tells what happened. The step did not run
+        (status unchanged): it is sent again, and only that new reply can give permission. The
+        task is no longer runnable - cancelled: 0. _QUEUE took effect: 1 - the task only waits.
+        _START took effect, or nothing can be read: SlotDecisionUnknown - the permission was
+        never confirmed, so the task does not run."""
+        effect, before = (b"queued", b"running") if script == _QUEUE else (b"running", b"queued")
+        for _ in range(3):
+            try:
+                return await self._redis.eval(script, 1, task_key, *args)
+            except Exception as lost:
+                try:
+                    status = await self._redis.hget(task_key, b"status")
+                except Exception:
+                    raise SlotDecisionUnknown(f"the slot decision is unknown: {lost}") from lost
+                if status == before:
+                    continue                    # provably not run: send it again
+                if status == effect and script == _QUEUE:
+                    return 1                    # it waits now - no permission to run is implied
+                if status == effect:
+                    raise SlotDecisionUnknown(f"the start was recorded but its reply was lost: {lost}") from lost
+                return 0                        # cancelled (or otherwise no longer waiting)
+        raise SlotDecisionUnknown("the slot decision is unknown after three attempts")
 
 
 async def release_stale(redis, worker_id: str) -> int:
@@ -145,6 +220,11 @@ async def release_stale(redis, worker_id: str) -> int:
         if mine:
             freed += await redis.zrem(key, *mine)
     return freed
+
+
+class SlotDecisionUnknown(RuntimeError):
+    """The queue or start decision for a task could not be read (its reply was lost and the
+    status could not be read back): the task does not run, and the slot is given back."""
 
 
 class CancelledWhileQueued(RuntimeError):
