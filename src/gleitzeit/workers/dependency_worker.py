@@ -16,7 +16,7 @@ from datetime import datetime
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core import handler_defaults
-from ..core.archive import mark_finished, unmark_finished
+from ..core.archive import mark_finished, publish_resume
 from ..core.blobs import contains_ref, copy_blobs, materialize, store_value
 from ..core.replay import plan_key
 from ..core import required_reuse
@@ -988,14 +988,16 @@ class DependencyWorker(BaseWorker):
             await self.redis.srem(key("tasks:blocked"), *unblock)
         await self.redis.srem(key("tasks:running"), *(retry | unblock))  # so they can be claimed again
 
-        state_key = key("state")
-        await unmark_finished(self.redis, workflow_id)
-        await self.redis.hdel(state_key, b"completed_at")
-        await self.redis.hset(state_key, mapping={
+        # the finish undone and the run published running, in one step (archive.publish_resume):
+        # a concurrent archiver never sees the earlier finish undone while the status still shows it
+        published = await publish_resume(self.redis, workflow_id, {
             b"status": b"running",
             b"failed_tasks": str(len(failed - retry)).encode(),
             b"blocked_tasks": str(len(blocked - unblock)).encode(),
         })
+        if not published:                    # its state is gone (archived or deleted meanwhile)
+            logger.warning(f"Not resuming {workflow_id}: its state is gone")
+            return
         shard = default_sharding.get_shard(workflow_id)
         await self.redis.zrem(f"{{shard:{shard}}}:workflows:by_status:failed".encode(), workflow_id.encode())
         await self.redis.zadd(f"{{shard:{shard}}}:workflows:by_status:running".encode(),

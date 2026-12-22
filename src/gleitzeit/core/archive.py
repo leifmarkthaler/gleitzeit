@@ -487,6 +487,32 @@ async def unmark_finished(redis, workflow_id: str) -> None:
         await tx.execute()
 
 
+async def publish_resume(redis, workflow_id: str, fields: Dict[bytes, bytes]) -> bool:
+    """Undo a run's finish and publish it running again, as one step on the run's shard (the
+    dependency worker's resume): off the finished list, its checks and completion time removed,
+    its finish generation moved on, and `fields` (status `running` and its counts) written. A
+    concurrent archiver sees either the earlier finish or the resumed run - never a run whose
+    finish is undone while its status still shows it. False, and nothing written, if the run's
+    state is gone (archived or deleted meanwhile): the resume must stop."""
+    shard = default_sharding.get_shard(workflow_id)
+    state = default_sharding.get_workflow_key("state", workflow_id).encode()
+    args = [workflow_id.encode()]
+    for k, v in fields.items():
+        args += [k, v]
+    return bool(await redis.eval(_PUBLISH_RESUME, 2, state, finished_index_key(shard), *args))
+
+
+# KEYS: the run's state, the shard's finished index. ARGV: the run's id, then field/value pairs.
+_PUBLISH_RESUME = """
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+redis.call('ZREM', KEYS[2], ARGV[1])
+redis.call('HDEL', KEYS[1], 'checks', 'completed_at')
+redis.call('HINCRBY', KEYS[1], 'finish_generation', 1)
+for i = 2, #ARGV, 2 do redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1]) end
+return 1
+"""
+
+
 async def index_finished_runs(redis) -> int:
     """Add finished runs that are missing from the index (runs from before it
     existed). One SCAN, at archiver start."""
