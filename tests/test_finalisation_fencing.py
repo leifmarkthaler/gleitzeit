@@ -366,3 +366,101 @@ def test_a_backfill_never_brings_back_a_deleted_run():
             await r.flushdb()
             await r.aclose()
     assert asyncio.run(main()) == 0
+
+
+# ------------------------------------------------------------------------- archiver start: index, then backfill
+
+async def _unlisted_failed(r, with_generation=True):
+    """A finished (failed) run missing from the finished index - as runs from before it."""
+    await _finished_run(r)
+    await r.hset(sh.get_workflow_key("state", RUN), "status", "failed")
+    if not with_generation:
+        await r.hdel(sh.get_workflow_key("state", RUN), "finish_generation")
+
+
+async def _archiver_start(redis):
+    """The archive worker's start, in its order: index the finished runs, then backfill checks."""
+    await archive.index_finished_runs(redis)
+    return await run_checks.backfill(redis)
+
+
+def _listed(r):
+    return r.zscore(archive.finished_index_key(sh.get_shard(RUN)), RUN)
+
+
+@pytest.mark.redis
+def test_an_indexer_that_read_a_finish_before_a_resume_does_not_list_the_resumed_run():
+    """The indexer reads a failed run's status, the run is resumed (taken off the list, generation
+    moved on, status running), then the indexer would add it from what it read: it is not listed,
+    and the backfill that follows gives it no checks."""
+    async def main():
+        r = await _client()
+        try:
+            await _unlisted_failed(r)
+
+            async def resume():
+                await archive.unmark_finished(r, RUN)
+                await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
+            stepped = _AfterFirst(r, "hmget", resume)
+            await _archiver_start(stepped)
+            return stepped.fired, await _listed(r), await r.hgetall(sh.get_workflow_key("state", RUN))
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    fired, listed, state = asyncio.run(main())
+    assert fired and state[b"status"] == b"running"
+    assert listed is None, "the indexer listed a resumed run as finished from a stale read"
+    assert b"checks" not in state
+
+
+@pytest.mark.redis
+def test_a_run_indexed_in_the_resume_gap_gets_no_checks_once_running():
+    """The indexer scans after unmark_finished returned and before the status says running (the
+    status still shows the failed finish). The backfill after it gives the running run no checks."""
+    async def main():
+        r = await _client()
+        try:
+            await _unlisted_failed(r)
+            await archive.unmark_finished(r, RUN)             # the resume, before its status write
+            await archive.index_finished_runs(r)
+            await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
+            await run_checks.backfill(r)
+            return await r.hgetall(sh.get_workflow_key("state", RUN))
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    state = asyncio.run(main())
+    assert state[b"status"] == b"running"
+    assert b"checks" not in state, "the backfill attached checks to a run resumed during the indexer's scan"
+
+
+@pytest.mark.redis
+@pytest.mark.parametrize("with_generation", [True, False], ids=["finished", "historical"])
+def test_archiver_start_lists_and_backfills_an_unlisted_finished_run(with_generation):
+    async def main():
+        r = await _client()
+        try:
+            await _unlisted_failed(r, with_generation)
+            done = await _archiver_start(r)
+            return done, await _listed(r), await r.hget(sh.get_workflow_key("state", RUN), "checks")
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    done, listed, checks = asyncio.run(main())
+    assert done == 1 and listed is not None and checks is not None
+
+
+@pytest.mark.redis
+def test_archiver_start_neither_lists_nor_backfills_an_active_run():
+    async def main():
+        r = await _client()
+        try:
+            await _finished_run(r)
+            await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
+            done = await _archiver_start(r)
+            return done, await _listed(r), await r.hget(sh.get_workflow_key("state", RUN), "checks")
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    done, listed, checks = asyncio.run(main())
+    assert (done, listed, checks) == (0, None, None)
