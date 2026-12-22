@@ -254,3 +254,115 @@ def test_checks_of_the_earlier_finish_cannot_land_inside_a_resume():
     assert steps >= 1, "no step of the resume was observed"
     assert state[b"finish_generation"] == b"2"
     assert b"checks" not in state, "checks of the earlier finish were stored inside the resume"
+
+
+# ------------------------------------------------------------------------- the archiver's backfill
+
+class _AfterFirst:
+    """The Redis client, running `hook()` once, right after the first `name` command completes."""
+
+    def __init__(self, redis, name, hook):
+        self._redis, self._name, self._hook, self.fired = redis, name, hook, False
+
+    def __getattr__(self, attr):
+        target = getattr(self._redis, attr)
+        if attr != self._name or not callable(target):
+            return target
+
+        async def wrapped(*a, **kw):
+            out = await target(*a, **kw)
+            if not self.fired:
+                self.fired = True
+                await self._hook()
+            return out
+        return wrapped
+
+
+async def _listed_finished(r, with_generation=True):
+    await _finished_run(r)
+    if not with_generation:                                  # a run from before finish generations
+        await r.hdel(sh.get_workflow_key("state", RUN), "finish_generation")
+    await r.zadd(archive.finished_index_key(sh.get_shard(RUN)), {RUN: 1.0})
+
+
+@pytest.mark.redis
+@pytest.mark.parametrize("with_generation", [True, False], ids=["finished", "historical"])
+def test_the_archivers_backfill_stores_the_checks_of_a_finished_run(with_generation):
+    async def main():
+        r = await _client()
+        try:
+            await _listed_finished(r, with_generation)
+            done = await run_checks.backfill(r)
+            return done, await r.hget(sh.get_workflow_key("state", RUN), "checks")
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    done, stored = asyncio.run(main())
+    assert done == 1 and stored is not None
+
+
+@pytest.mark.redis
+@pytest.mark.parametrize("status_set", [True, False], ids=["resumed-running", "resumed-before-status"])
+def test_a_backfill_after_its_scan_never_attaches_checks_to_a_resumed_run(status_set):
+    """The archiver lists finished runs, then computes their checks one at a time. A run resumed
+    after the list was taken - also in the gap after unmark_finished returned and before the
+    dependency worker sets `running`, when the status still says the old finish - gets none."""
+    async def main():
+        r = await _client()
+        try:
+            await _listed_finished(r)
+
+            async def resume():
+                await archive.unmark_finished(r, RUN)
+                if status_set:
+                    await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
+            stepped = _AfterFirst(r, "zrevrange", resume)
+            await run_checks.backfill(stepped)
+            return stepped.fired, await r.hgetall(sh.get_workflow_key("state", RUN))
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    fired, state = asyncio.run(main())
+    assert fired and state[b"finish_generation"] == b"2"
+    assert b"checks" not in state, "the backfill attached checks of the earlier finish to the resumed run"
+
+
+@pytest.mark.redis
+def test_a_run_resumed_while_its_backfill_computes_gets_no_checks(monkeypatch):
+    real = archive.build_manifest
+
+    async def main():
+        r = await _client()
+
+        async def resumed_meanwhile(redis, workflow_id, *a, **kw):
+            built = await real(redis, workflow_id, *a, **kw)
+            await archive.unmark_finished(r, RUN)
+            await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
+            return built
+        monkeypatch.setattr(archive, "build_manifest", resumed_meanwhile)
+        try:
+            await _listed_finished(r)
+            await run_checks.backfill(r)
+            return await r.hgetall(sh.get_workflow_key("state", RUN))
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    state = asyncio.run(main())
+    assert b"checks" not in state
+
+
+@pytest.mark.redis
+def test_a_backfill_never_brings_back_a_deleted_run():
+    async def main():
+        r = await _client()
+        try:
+            await _listed_finished(r)
+
+            async def delete():
+                await r.delete(sh.get_workflow_key("state", RUN))
+            await run_checks.backfill(_AfterFirst(r, "zrevrange", delete))
+            return await r.exists(sh.get_workflow_key("state", RUN))
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    assert asyncio.run(main()) == 0

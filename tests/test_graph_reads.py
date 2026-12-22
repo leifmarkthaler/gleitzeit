@@ -294,3 +294,42 @@ def test_the_checks_report_also_yields_after_a_time_slice(monkeypatch):
     during, built = asyncio.run(_beats_during(report.build_report(manifest)))
     assert built["outcome"]["tasks"] == 123
     assert during >= 120, f"the loop ran other work {during} times while the report of 123 tasks was built"
+
+
+class _ValueEqualReader(archive.ManifestRedis):
+    """A reader that compares equal to, and hashes like, any other of the same run - a reader type
+    with value equality. Weakly referenceable, as readers are."""
+
+    def __init__(self, manifest, blobs=None):
+        super().__init__(manifest, blobs=blobs)
+        self._run = manifest["workflow_id"]
+
+    def __eq__(self, other):
+        return isinstance(other, _ValueEqualReader) and other._run == self._run
+
+    def __hash__(self):
+        return hash(self._run)
+
+
+def test_readers_that_compare_equal_still_never_share_a_copy():
+    a, b = snapshot(4), snapshot(4)
+    b["definition"]["tasks"][0]["params"] = {"value": "changed"}
+    reader_a, reader_b = _ValueEqualReader(a), _ValueEqualReader(b)
+    assert reader_a == reader_b and hash(reader_a) == hash(reader_b) and reader_a is not reader_b
+    graph_a = asyncio.run(run_graph.load(reader_a, RUN))
+    graph_b = asyncio.run(run_graph.load(reader_b, RUN))
+    assert graph_b.task("id-source")["params"] == {"value": "changed"}, \
+        "a reader was answered with the copy of another reader that compares equal to it"
+    assert graph_a.task("id-source")["params"] == {"value": "source"}
+    assert asyncio.run(run_graph.load(reader_b, RUN)).task("id-source")["params"] == {"value": "changed"}
+
+
+def test_a_reader_is_not_kept_alive_by_its_copies():
+    import gc
+    import weakref
+    reader = CountingReader(snapshot(4))
+    asyncio.run(run_graph.load(reader, RUN))
+    gone = weakref.ref(reader)
+    del reader
+    gc.collect()
+    assert gone() is None, "the table of copies kept a reader alive"
