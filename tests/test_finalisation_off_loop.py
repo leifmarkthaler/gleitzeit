@@ -34,17 +34,17 @@ def _spin(seconds):
         pass
 
 
-async def _finished_run(r):
-    big = await blobs.store_value(r, RUN, {"text": "x" * (blobs.THRESHOLD + 10)})
-    tasks = [{"id": f"{RUN}-a", "key": "a", "dependencies": [], "params": {"value": 1},
+async def _finished_run(r, run=RUN):
+    big = await blobs.store_value(r, run, {"text": "x" * (blobs.THRESHOLD + 10)})
+    tasks = [{"id": f"{run}-a", "key": "a", "dependencies": [], "params": {"value": 1},
               "protocol": "python/v1", "method": "python/execute"},
-             {"id": f"{RUN}-b", "key": "b", "dependencies": [f"{RUN}-a"], "params": {"text": "${a.text}"},
+             {"id": f"{run}-b", "key": "b", "dependencies": [f"{run}-a"], "params": {"text": "${a.text}"},
               "protocol": "python/v1", "method": "python/execute"}]
-    await r.hset(sh.get_workflow_key("data", RUN), "workflow", json.dumps({"name": "off-loop", "tasks": tasks}))
-    await r.hset(sh.get_workflow_key("state", RUN), mapping={
+    await r.hset(sh.get_workflow_key("data", run), "workflow", json.dumps({"name": "off-loop", "tasks": tasks}))
+    await r.hset(sh.get_workflow_key("state", run), mapping={
         "status": "completed", "name": "off-loop", "finish_generation": "1", "completed_at": "2026-12-22T00:00:00"})
-    await r.hset(sh.get_task_key(f"{RUN}-a", RUN), mapping={"status": "completed", "result": json.dumps(big)})
-    await r.hset(sh.get_task_key(f"{RUN}-b", RUN), mapping={"status": "completed", "result": json.dumps({"n": 2})})
+    await r.hset(sh.get_task_key(f"{run}-a", run), mapping={"status": "completed", "result": json.dumps(big)})
+    await r.hset(sh.get_task_key(f"{run}-b", run), mapping={"status": "completed", "result": json.dumps({"n": 2})})
 
 
 async def _longest_stretch(work):
@@ -151,3 +151,43 @@ def test_a_seal_cancelled_while_it_computes_commits_nothing_and_its_computation_
     assert ended, "the computation in the thread did not come to an end"
     assert b"evidence_seal" not in state and b"sealed_generation" not in state
     assert locked is False
+
+
+def test_a_cancelled_computation_keeps_its_place_until_its_thread_has_ended(monkeypatch):
+    """At most one run's manifest is computed on at a time: a job cancelled while its computation
+    runs in the thread gives its place back only once that computation has ended, so the next job
+    does not start a second one beside it."""
+    real = evidence.records_of
+    spans = {}
+
+    async def slow(manifest, *a, **kw):
+        wf = manifest["workflow_id"]
+        spans[wf] = [time.perf_counter()]
+        _spin(STRETCH_S)
+        out = await real(manifest, *a, **kw)
+        spans[wf].append(time.perf_counter())
+        return out
+    monkeypatch.setattr(evidence, "records_of", slow)
+    other = RUN + "-next"
+
+    async def main():
+        r = aioredis.from_url(REDIS_URL, db=TEST_DB)
+        await r.flushdb()
+        try:
+            await _finished_run(r)
+            await _finished_run(r, other)                        # a second finished run, the same shape
+            first = asyncio.ensure_future(evidence.seal_when_settled(r, RUN, timeout=5))
+            await asyncio.sleep(0.1)                             # its computation is running now
+            first.cancel()
+            second = asyncio.ensure_future(evidence.seal_when_settled(r, other, timeout=5))
+            with pytest.raises(asyncio.CancelledError):
+                await first
+            return await asyncio.wait_for(second, 10)
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    outcome = asyncio.run(main())
+    assert outcome["outcome"] == "sealed"
+    assert RUN in spans and other in spans and len(spans[RUN]) == 2
+    assert spans[other][0] >= spans[RUN][1], (
+        "a second computation started while the cancelled one was still running in its thread")

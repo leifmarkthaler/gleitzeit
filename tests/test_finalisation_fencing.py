@@ -14,6 +14,7 @@ Against the isolated Redis (database TEST_DB) where a test needs one.
 """
 
 import asyncio
+import inspect
 import json
 
 import pytest
@@ -150,3 +151,106 @@ def test_the_places_of_closed_event_loops_are_not_kept():
     assert all(not kept.is_closed() or kept is loop for kept in list(evidence._PLACES)), \
         "places of closed event loops were kept"
     assert len(evidence._PLACES) <= 1
+
+
+@pytest.mark.redis
+def test_a_checks_job_that_starts_after_a_resume_stores_nothing(monkeypatch):
+    """The checks job of a finish waits before it starts (a moment to settle, then its turn). A run
+    resumed in that time - as the dependency worker resumes it: unmark_finished, then the status
+    `running` - gets no checks from it, even though the job reads the run only after the resume."""
+    async def no_seal(redis, workflow_id):
+        return None
+    monkeypatch.setattr(archive, "_seal", no_seal)               # this test is about the checks job
+
+    async def main():
+        r = await _client()
+        try:
+            await _finished_run(r)
+            await r.hset(sh.get_workflow_key("state", RUN), "finish_generation", "0")
+            await archive.mark_finished(r, RUN)                    # finish 1; its checks job is queued
+            await archive.unmark_finished(r, RUN)                  # resumed before the job starts
+            await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
+            jobs = list(archive._BACKGROUND)
+            await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+            return await r.hgetall(sh.get_workflow_key("state", RUN))
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    state = asyncio.run(main())
+    assert state[b"finish_generation"] == b"2" and state[b"status"] == b"running"
+    assert b"checks" not in state, "the checks job of the earlier finish stored checks on the resumed run"
+
+
+class _EveryStep:
+    """The Redis client, running `between()` after each command or transaction it carries out - a
+    background job's write landing between two steps of whatever runs on it."""
+
+    def __init__(self, redis, between):
+        self._redis, self._between = redis, between
+        self.steps = 0
+
+    def __getattr__(self, name):
+        attr = getattr(self._redis, name)
+        if name == "pipeline":
+            outer = self
+
+            def pipeline(*a, **kw):
+                pipe = attr(*a, **kw)
+
+                class Pipe:
+                    async def __aenter__(self):
+                        await pipe.__aenter__()
+                        return self
+
+                    async def __aexit__(self, *exc):
+                        return await pipe.__aexit__(*exc)
+
+                    def __getattr__(self, n):
+                        return getattr(pipe, n)
+
+                    async def execute(self, *x, **y):
+                        out = await pipe.execute(*x, **y)
+                        outer.steps += 1
+                        await outer._between()
+                        return out
+                return Pipe()
+            return pipeline
+        if not callable(attr):
+            return attr
+
+        def step(*a, **kw):
+            out = attr(*a, **kw)
+            if not inspect.isawaitable(out):
+                return out
+
+            async def then():
+                value = await out
+                self.steps += 1
+                await self._between()
+                return value
+            return then()
+        return step
+
+
+@pytest.mark.redis
+def test_checks_of_the_earlier_finish_cannot_land_inside_a_resume():
+    """Undoing a finish removes its checks and moves the finish generation on, as one step: a
+    write of the earlier finish's checks between any two of its commands leaves nothing behind."""
+    async def main():
+        r = await _client()
+        try:
+            await _finished_run(r)
+            state = sh.get_workflow_key("state", RUN).encode()
+
+            async def earlier_finish_writes():
+                await r.eval(run_checks._SET_IF_THERE, 1, state, '{"problem": 9}', b"1")
+            stepped = _EveryStep(r, earlier_finish_writes)
+            await archive.unmark_finished(stepped, RUN)
+            return await r.hgetall(state), stepped.steps
+        finally:
+            await r.flushdb()
+            await r.aclose()
+    state, steps = asyncio.run(main())
+    assert steps >= 1, "no step of the resume was observed"
+    assert state[b"finish_generation"] == b"2"
+    assert b"checks" not in state, "checks of the earlier finish were stored inside the resume"
