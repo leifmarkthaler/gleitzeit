@@ -272,3 +272,25 @@ def test_the_live_store_keeps_its_copy_until_the_head_moves():
     assert elsewhere is not first and elsewhere.task_ids == first.task_ids
     assert forced is not first and forced.task_ids == first.task_ids
     assert moved is not forced
+
+
+def test_record_generation_also_yields_after_a_time_slice(monkeypatch):
+    """Yielding only every so many records starves work that needs many short turns of the loop
+    (a run's dispatch makes one Redis round trip per turn): a slice of time also ends a part."""
+    from gleitzeit.core import pacing
+    monkeypatch.setattr(evidence, "YIELD_EVERY", 10 ** 9)          # never by count
+    monkeypatch.setattr(pacing, "SLICE_S", 0.0)                   # always by time
+    manifest = snapshot(40)
+    during, (run_rec, task_recs) = asyncio.run(_beats_during(evidence.records_of(manifest)))
+    assert len(task_recs) == 123
+    assert during >= 120, f"the loop ran other work {during} times while 123 records were made"
+
+
+def test_the_checks_report_also_yields_after_a_time_slice(monkeypatch):
+    from gleitzeit.core import pacing, report
+    monkeypatch.setattr(report, "REPORT_YIELD_EVERY", 10 ** 9)
+    monkeypatch.setattr(pacing, "SLICE_S", 0.0)
+    manifest = snapshot(40)
+    during, built = asyncio.run(_beats_during(report.build_report(manifest)))
+    assert built["outcome"]["tasks"] == 123
+    assert during >= 120, f"the loop ran other work {during} times while the report of 123 tasks was built"
