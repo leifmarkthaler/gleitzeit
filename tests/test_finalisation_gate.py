@@ -9,6 +9,7 @@ No services: the jobs' work is replaced by stand-ins that record how many ran at
 """
 
 import asyncio
+import logging
 
 import pytest
 
@@ -39,7 +40,7 @@ def overlap(monkeypatch):
         await seen.work(f"seal {workflow_id}")
         return {"outcome": "sealed"}
 
-    async def record(redis, workflow_id):
+    async def record(redis, workflow_id, generation=None):        # as core/run_checks.record
         await seen.work(f"checks {workflow_id}")
         return {}
     monkeypatch.setattr(evidence, "seal", seal)
@@ -47,13 +48,21 @@ def overlap(monkeypatch):
     return seen
 
 
-def test_finishing_jobs_of_several_runs_run_one_at_a_time(overlap):
+def test_finishing_jobs_of_several_runs_run_one_at_a_time(overlap, caplog):
     async def main():
         jobs = [archive._seal(None, f"run-{i}") for i in range(3)]
-        jobs += [archive._record_checks(None, f"run-{i}") for i in range(3)]
+        jobs += [archive._record_checks(None, f"run-{i}", i + 1) for i in range(3)]
         await asyncio.gather(*jobs)
-    asyncio.run(main())
+    with caplog.at_level(logging.WARNING, logger=archive.logger.name):
+        asyncio.run(main())
+    assert len(jobs_named := {name for _, name in overlap.order}) == 6, jobs_named
+    for i in range(3):                                      # each job started and ended once
+        for kind in ("seal", "checks"):
+            name = f"{kind} run-{i}"
+            assert overlap.order.count(("start", name)) == 1 and overlap.order.count(("end", name)) == 1, name
     assert len(overlap.order) == 12
+    assert not [r for r in caplog.records if "Could not compute the checks" in r.getMessage()], \
+        [r.getMessage() for r in caplog.records]
     assert overlap.most <= evidence.FINALISING_AT_ONCE == 1, f"{overlap.most} finishing jobs ran at once"
 
 
