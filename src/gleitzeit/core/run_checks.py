@@ -194,7 +194,8 @@ async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
 
 
 _SET_IF_THERE = """
-if redis.call('EXISTS', KEYS[1]) == 1 and (redis.call('HGET', KEYS[1], 'finish_generation') or '0') == ARGV[2] then
+if redis.call('EXISTS', KEYS[1]) == 1 and
+   (ARGV[2] == nil or (redis.call('HGET', KEYS[1], 'finish_generation') or '0') == ARGV[2]) then
   redis.call('HSET', KEYS[1], 'checks', ARGV[1]) return 1
 end
 return 0
