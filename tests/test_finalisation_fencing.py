@@ -20,7 +20,7 @@ import pytest
 import redis.asyncio as aioredis
 
 from conftest import REDIS_URL, TEST_DB
-from gleitzeit.core import archive, commits, evidence, report, run_checks, run_graph
+from gleitzeit.core import archive, commits, evidence, run_checks, run_graph
 from gleitzeit.core.sharding import default_sharding as sh
 
 RUN = "run-finish-fencing"
@@ -64,17 +64,18 @@ def test_checks_of_a_finish_are_stored_on_the_run_that_still_has_that_finish():
 
 @pytest.mark.redis
 def test_checks_of_an_earlier_finish_are_not_stored_after_the_run_was_resumed(monkeypatch):
-    real = report.build_report
+    real = archive.build_manifest
 
     async def main():
         r = await _client()
 
-        async def resumed_meanwhile(manifest, *a, **kw):
-            built = await real(manifest, *a, **kw)
+        async def resumed_meanwhile(redis, workflow_id, *a, **kw):
+            # after the checks job read the finish it computes for, before it stores them
+            built = await real(redis, workflow_id, *a, **kw)
             await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
             await archive.unmark_finished(r, RUN)              # the run is active again
             return built
-        monkeypatch.setattr(report, "build_report", resumed_meanwhile)
+        monkeypatch.setattr(archive, "build_manifest", resumed_meanwhile)
         try:
             await _finished_run(r)
             await run_checks.record(r, RUN)
