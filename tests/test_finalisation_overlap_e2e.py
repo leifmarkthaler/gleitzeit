@@ -6,12 +6,13 @@ tasks. Finalising a large run used to keep that loop busy until the seal was wri
 submitted meanwhile waited, with its tasks ready, until then.
 
 Through `gleitzeit serve` in the isolated stack, with its one dependency worker: a large run - a map
-whose every item is a four-step body of JSON validations - completes. From that moment until its
-seal is written, a small probe run of three steps is submitted every PROBE_EVERY seconds. The test
-records, from Redis, when the large run completed and was sealed, and for every probe when it was
-submitted and when each of its steps started and completed. Every probe submitted at least MARGIN
-seconds before the seal must have started its first step before the seal was written, and there
-must be at least one such probe. The size is GLEITZEIT_TEST_FINALISE_ITEMS (default 240 items, 961
+whose every item is a four-step body of JSON validations - completes. From that moment until both its
+seal is written and its checks are stored - finalisation has ended - a small probe run of three
+steps is submitted every PROBE_EVERY seconds. The test records, from Redis, when the large run
+completed and was sealed, when its checks were first seen stored (polled, so no earlier than they
+were), and for every probe when it was submitted and when each of its steps started and
+completed. Every probe submitted at least MARGIN seconds before finalisation ended must have
+started its first step before it ended, and there must be at least one such probe. The size is GLEITZEIT_TEST_FINALISE_ITEMS (default 240 items, 961
 tasks); the record is printed and, if GLEITZEIT_TEST_FINALISE_RECORD is set, written there.
 """
 
@@ -114,7 +115,10 @@ async def test_small_runs_start_while_a_large_finished_run_is_still_finalised():
             probes = []                                       # (run id, submitted at)
             deadline = time.monotonic() + RUN_TIMEOUT
             while len(probes) < MAX_PROBES and time.monotonic() < deadline:
-                if (await _state(r, big)).get("sealed_at"):
+                st = await _state(r, big)
+                if st.get("checks") and "checks_seen" not in record:
+                    record["checks_seen"] = time.time()
+                if st.get("sealed_at") and st.get("checks"):
                     break
                 submitted = time.time()
                 run = (await c.submit_workflow(small(len(probes)))).workflow_id
@@ -122,10 +126,12 @@ async def test_small_runs_start_while_a_large_finished_run_is_still_finalised():
                 probes.append((run, submitted))
                 await asyncio.sleep(PROBE_EVERY)
 
-            async def big_sealed():
+            async def big_finalised():
                 st = await _state(r, big)
-                return st if st.get("sealed_at") else None
-            big_state = await _wait(big_sealed, RUN_TIMEOUT, every=0.2) or {}
+                if st.get("checks") and "checks_seen" not in record:
+                    record["checks_seen"] = time.time()
+                return st if st.get("sealed_at") and st.get("checks") else None
+            big_state = await _wait(big_finalised, RUN_TIMEOUT, every=0.05) or {}
 
             async def probes_done():
                 for run, _ in probes:
@@ -147,8 +153,12 @@ async def test_small_runs_start_while_a_large_finished_run_is_still_finalised():
         for p in seen:
             p["latency_s"] = (p["first_started"] - p["submitted"]) if p["first_started"] else None
             p["before_seal_s"] = (sealed - p["submitted"]) if sealed else None
-        owed = [p for p in seen if sealed and p["submitted"] <= sealed - MARGIN]
-        late = [p for p in owed if not p["first_started"] or p["first_started"] >= sealed]
+        ended = max(sealed or 0, record.get("checks_seen") or 0) or None
+        record["finalisation_ended"] = ended
+        for p in seen:
+            p["before_end_s"] = (ended - p["submitted"]) if ended else None
+        owed = [p for p in seen if ended and p["submitted"] <= ended - MARGIN]
+        late = [p for p in owed if not p["first_started"] or p["first_started"] >= ended]
         record.update(probes_submitted=len(seen), probes_owed=len(owed), probes_late=len(late),
                       max_latency_owed_s=max((p["latency_s"] or 0 for p in owed), default=None))
         print("FINALISE_RECORD " + json.dumps(record, sort_keys=True))
@@ -157,12 +167,14 @@ async def test_small_runs_start_while_a_large_finished_run_is_still_finalised():
                 f.write(json.dumps(record, sort_keys=True) + "\n")
 
         assert sealed, "the large run was not sealed"
+        assert record.get("checks_seen"), "the large run's checks were not stored"
         assert record["large_verified"] is True
         assert all(p["status"] == "completed" for p in seen), "a probe run did not complete"
-        assert owed, ("no probe was submitted at least %.1f s before the large run's seal - "
+        assert owed, ("no probe was submitted at least %.1f s before the large run's finalisation ended - "
                       "finalisation was too short to show anything at this size" % MARGIN)
-        assert not late, (f"{len(late)} of {len(owed)} probes submitted before the large run's seal started "
-                          f"only after it: {[(round(p['before_seal_s'], 2), p['latency_s']) for p in late][:10]}")
+        assert not late, (f"{len(late)} of {len(owed)} probes submitted before the large run's finalisation "
+                          f"ended started only after it: "
+                          f"{[(round(p['before_end_s'], 2), p['latency_s']) for p in late][:10]}")
     finally:
         async with GleitzeitClient(API_URL) as c:
             for run in runs:
