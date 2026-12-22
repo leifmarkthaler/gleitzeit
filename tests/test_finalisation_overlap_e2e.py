@@ -1,4 +1,4 @@
-"""A small run starts while a large finished run is still being finalised, on one dependency worker.
+"""Small runs start while a large finished run is still being finalised, on one dependency worker.
 
 When a run finishes, the dependency worker that finished it also computes its checks and its
 evidence seal (archive.mark_finished), on the same event loop that dispatches every other run's
@@ -6,12 +6,13 @@ tasks. Finalising a large run used to keep that loop busy until the seal was wri
 submitted meanwhile waited, with its tasks ready, until then.
 
 Through `gleitzeit serve` in the isolated stack, with its one dependency worker: a large run - a map
-whose every item is a four-step body of JSON validations - completes; a small run of three steps is
-submitted the moment it does. The test records, from Redis, when the large run completed, when its
-seal was written, and when each of the small run's steps started and completed, and requires the
-small run's first step to have started before the large run's seal was written. The size is
-GLEITZEIT_TEST_FINALISE_ITEMS (default 240 items, 961 tasks); the record is written to
-GLEITZEIT_TEST_FINALISE_RECORD if set.
+whose every item is a four-step body of JSON validations - completes. From that moment until its
+seal is written, a small probe run of three steps is submitted every PROBE_EVERY seconds. The test
+records, from Redis, when the large run completed and was sealed, and for every probe when it was
+submitted and when each of its steps started and completed. Every probe submitted at least MARGIN
+seconds before the seal must have started its first step before the seal was written, and there
+must be at least one such probe. The size is GLEITZEIT_TEST_FINALISE_ITEMS (default 240 items, 961
+tasks); the record is printed and, if GLEITZEIT_TEST_FINALISE_RECORD is set, written there.
 """
 
 import asyncio
@@ -31,6 +32,9 @@ pytestmark = pytest.mark.api
 
 ITEMS = int(os.environ.get("GLEITZEIT_TEST_FINALISE_ITEMS", "240"))
 RUN_TIMEOUT = int(os.environ.get("GLEITZEIT_TEST_FINALISE_TIMEOUT", "600"))
+PROBE_EVERY = 0.25          # seconds between probe submissions
+MARGIN = 0.5                # a probe submitted this long before the seal must start before it
+MAX_PROBES = 400
 FINAL = ("completed", "failed", "cancelled")
 
 
@@ -46,9 +50,9 @@ def large(items):
                                                   "max_items": items, "tasks": body}]}
 
 
-def small():
-    return {"name": "finalise-small", "tasks": [
-        _check("s1", {"step": 1}), _check("s2", "${s1.json}", ["s1"]), _check("s3", "${s2.json}", ["s2"])]}
+def small(n):
+    return {"name": f"finalise-probe-{n}", "tasks": [
+        _check("s1", {"probe": n}), _check("s2", "${s1.json}", ["s1"]), _check("s3", "${s2.json}", ["s2"])]}
 
 
 def _text(v):
@@ -70,8 +74,9 @@ async def _steps(c, r, run):
         t = t if isinstance(t, dict) else t.__dict__
         raw = await r.hgetall(sh.get_task_key(t["task_id"], run).encode())
         task = {_text(k): _text(v) for k, v in raw.items()}
-        out[t["name"]] = {"status": task.get("status"), "started_at": task.get("started_at") or task.get("executed_at"),
-                          "completed_at": task.get("completed_at")}
+        out[t["name"]] = {"status": task.get("status"),
+                          "started_at": _when(task.get("started_at") or task.get("executed_at")),
+                          "completed_at": _when(task.get("completed_at"))}
     return out
 
 
@@ -86,16 +91,16 @@ async def _wait(predicate, timeout, every=0.05):
 
 
 @pytest.mark.asyncio
-async def test_a_small_run_starts_while_a_large_finished_run_is_still_finalised():
+async def test_small_runs_start_while_a_large_finished_run_is_still_finalised():
     r = aioredis.from_url(REDIS_URL)
-    record: dict = {"items": ITEMS, "tasks": ITEMS * 4 + 1}
+    record: dict = {"items": ITEMS, "tasks": ITEMS * 4 + 1, "probe_every_s": PROBE_EVERY, "margin_s": MARGIN}
     runs = []
     try:
         workers = [k async for k in r.scan_iter(match=b"{shard:0}:worker:registry:dependency:*")]
         record["dependency_workers"] = len(workers)
         assert len(workers) == 1, f"{len(workers)} dependency workers - the test needs exactly one"
         async with GleitzeitClient(API_URL) as c:
-            t0 = time.time()
+            record["large_submitted"] = time.time()
             big = (await c.submit_workflow(large(ITEMS))).workflow_id
             runs.append(big)
 
@@ -103,45 +108,61 @@ async def test_a_small_run_starts_while_a_large_finished_run_is_still_finalised(
                 status = (await _state(r, big)).get("status")
                 return status if status in FINAL else None
             status = await _wait(big_final, RUN_TIMEOUT, every=0.02)
-            seen_final = time.time()
-            little = (await c.submit_workflow(small())).workflow_id
-            runs.append(little)
-            submitted = time.time()
-            record.update(large_status=status, large_submitted=t0, large_final_seen=seen_final,
-                          small_submitted=submitted)
+            record.update(large_status=status, large_final_seen=time.time())
             assert status == "completed", f"the large run ended {status!r}"
 
-            async def small_done():
-                st = (await _state(r, little)).get("status")
-                return st if st in FINAL else None
-            small_status = await _wait(small_done, 300)
+            probes = []                                       # (run id, submitted at)
+            deadline = time.monotonic() + RUN_TIMEOUT
+            while len(probes) < MAX_PROBES and time.monotonic() < deadline:
+                if (await _state(r, big)).get("sealed_at"):
+                    break
+                submitted = time.time()
+                run = (await c.submit_workflow(small(len(probes)))).workflow_id
+                runs.append(run)
+                probes.append((run, submitted))
+                await asyncio.sleep(PROBE_EVERY)
 
             async def big_sealed():
                 st = await _state(r, big)
                 return st if st.get("sealed_at") else None
-            big_state = await _wait(big_sealed, 600, every=0.2)
-            steps = await _steps(c, r, little)
+            big_state = await _wait(big_sealed, RUN_TIMEOUT, every=0.2) or {}
+
+            async def probes_done():
+                for run, _ in probes:
+                    if (await _state(r, run)).get("status") not in FINAL:
+                        return None
+                return True
+            await _wait(probes_done, 300, every=0.25)
+            seen = []
+            for run, submitted in probes:
+                steps = await _steps(c, r, run)
+                starts = [s["started_at"] for s in steps.values() if s["started_at"]]
+                seen.append({"run": run, "submitted": submitted, "status": (await _state(r, run)).get("status"),
+                             "first_started": min(starts) if starts else None, "steps": steps})
             history: dict = await c.get_workflow_history(big, verify=True)  # type: ignore[assignment]
-        record.update(small_status=small_status, small_steps=steps,
-                      large_completed_at=_when((big_state or {}).get("completed_at")),
-                      large_sealed_at=_when((big_state or {}).get("sealed_at")),
-                      large_checks=(big_state or {}).get("checks"),
-                      large_verified=history.get("verified"))
-        first_start = min((_when(s["started_at"]) for s in steps.values() if s["started_at"]), default=None)
-        record["small_first_started_at"] = first_start
-        if record["large_sealed_at"] and first_start:
-            record["small_started_before_large_seal_s"] = record["large_sealed_at"] - first_start
+        sealed = _when(big_state.get("sealed_at"))
+        record.update(large_completed_at=_when(big_state.get("completed_at")), large_sealed_at=sealed,
+                      large_checks=big_state.get("checks"), large_verified=history.get("verified"),
+                      probes=seen)
+        for p in seen:
+            p["latency_s"] = (p["first_started"] - p["submitted"]) if p["first_started"] else None
+            p["before_seal_s"] = (sealed - p["submitted"]) if sealed else None
+        owed = [p for p in seen if sealed and p["submitted"] <= sealed - MARGIN]
+        late = [p for p in owed if not p["first_started"] or p["first_started"] >= sealed]
+        record.update(probes_submitted=len(seen), probes_owed=len(owed), probes_late=len(late),
+                      max_latency_owed_s=max((p["latency_s"] or 0 for p in owed), default=None))
         print("FINALISE_RECORD " + json.dumps(record, sort_keys=True))
         if os.environ.get("GLEITZEIT_TEST_FINALISE_RECORD"):
             with open(os.environ["GLEITZEIT_TEST_FINALISE_RECORD"], "a") as f:
                 f.write(json.dumps(record, sort_keys=True) + "\n")
 
-        assert small_status == "completed" and all(s["status"] == "completed" for s in steps.values())
-        assert big_state is not None, "the large run was not sealed"
+        assert sealed, "the large run was not sealed"
         assert record["large_verified"] is True
-        assert first_start is not None and first_start < record["large_sealed_at"], (
-            "the small run's first step started only after the large run's seal was written: "
-            f"{record.get('small_started_before_large_seal_s')}")
+        assert all(p["status"] == "completed" for p in seen), "a probe run did not complete"
+        assert owed, ("no probe was submitted at least %.1f s before the large run's seal - "
+                      "finalisation was too short to show anything at this size" % MARGIN)
+        assert not late, (f"{len(late)} of {len(owed)} probes submitted before the large run's seal started "
+                          f"only after it: {[(round(p['before_seal_s'], 2), p['latency_s']) for p in late][:10]}")
     finally:
         async with GleitzeitClient(API_URL) as c:
             for run in runs:
