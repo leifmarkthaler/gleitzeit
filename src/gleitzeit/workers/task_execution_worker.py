@@ -16,7 +16,7 @@ from datetime import datetime
 from .base import BaseWorker, WorkerConfig
 from ..core.sharding import default_sharding
 from ..core.signals import deliver as deliver_signal
-from ..core.pause import park as park_task
+from ..core import pause
 from ..core.models import Task, TaskResult, TaskStatus
 from ..core.config_manager import load_config
 from ..core.blobs import ValueTooLarge, contains_ref, materialize, store_value
@@ -47,18 +47,27 @@ redis.call('XADD', KEYS[2], '*', unpack(ARGV, 2 + 2 * n))
 return 1
 """
 
-# KEYS: the task's state hash. ARGV: field/value pairs. Marks the task running -
-# unless it completed or was cancelled since it was checked: between that check
-# and this write another copy of the task (a redelivery) may have finished, or a
-# cancel arrived; an unconditional write turned it back to running, and its
-# result was overwritten and announced a second time (audit 0.5.6, E2).
-# Returns the status that stopped it, or "" when written.
-_START = """
-local status = redis.call('HGET', KEYS[1], 'status')
-if status == 'completed' or status == 'cancelled' then return status end
-redis.call('HSET', KEYS[1], unpack(ARGV))
+# pause.ready_args followed by the task's field/value pairs. A pause, cancel or
+# another copy completing during input preparation must win before this write.
+# Only the empty reply means this delivery marked the task running.
+_START = pause.READY_GUARD + """
+redis.call('HSET', KEYS[1], unpack(ARGV, 4))
 return ''
 """
+
+
+def _ack_stopped(outcome, workflow_id: str, task_id: str) -> bool:
+    """ACK only a known decision. An unknown outcome stays pending for recovery."""
+    if outcome == b"parked":
+        logger.info(f"Task {task_id} parked: workflow {workflow_id} is paused")
+    elif outcome == b"finished":
+        logger.info(f"Skipping task {task_id}: workflow {workflow_id} finished before start")
+    elif outcome in (b"completed", b"cancelled"):
+        logger.info(f"Task {task_id} was {outcome.decode()} before start, skipping execution")
+    else:
+        logger.error(f"Unknown start decision for task {task_id}: {outcome!r}")
+        return False
+    return True
 
 
 class AttemptGivenAway(Exception):
@@ -328,11 +337,17 @@ class TaskExecutionWorker(BaseWorker):
                     )
                     return True  # ACK the message, task won't be retried
 
-            # The run is paused (core/pause.py): park the task - sent again on resume
-            if await park_task(self.redis, workflow_id, task_id, data):
-                logger.info(f"Task {task_id} parked: workflow {workflow_id} is paused")
-                return True
+            # Spare paused tasks the input lookup. A negative check allows
+            # preparation only. Reuse these exact bytes at the final decision.
+            ready = pause.ready_args(workflow_id, task_id, data)
+            stopped = await self.redis.eval(pause._PARK, *ready)
+            if stopped != 0:
+                return _ack_stopped(stopped, workflow_id, task_id)
+        except Exception:
+            logger.exception(f"Could not check task {task_id} before execution, leaving delivery pending")
+            return False
 
+        try:
             # Get task data
             task_data = data.get('task')
             if isinstance(task_data, str):
@@ -413,17 +428,19 @@ class TaskExecutionWorker(BaseWorker):
             # handler executes (it used to keep its previous status: none on the
             # first attempt, "pending" on a retry)
             now = datetime.utcnow().isoformat().encode()
-            stopped = await self.redis.eval(
-                _START, 1, default_sharding.get_task_key(task_id, workflow_id).encode(),
-                b"status", b"running", b"started_at", now, b"execution_id", execution_id.encode(),
-                b"executed_at", now, b"handler_id", handler.handler_id.encode(),
-                b"worker_id", self.config.worker_id.encode(), b"workflow_id", workflow_id.encode())
-            if stopped:
-                # completed by another copy (it announced itself) or cancelled
-                # (the cancel is handled where it was made): nothing to run
-                logger.info(f"Task {task_id} is {stopped.decode() if isinstance(stopped, bytes) else stopped} "
-                            f"- not running it")
-                return True
+            try:
+                stopped = await self.redis.eval(
+                    _START, *ready,
+                    b"status", b"running", b"started_at", now, b"execution_id", execution_id.encode(),
+                    b"executed_at", now, b"handler_id", handler.handler_id.encode(),
+                    b"worker_id", self.config.worker_id.encode(), b"workflow_id", workflow_id.encode())
+            except Exception:
+                # The script may have run. Leave recovery to the pending
+                # delivery instead of reporting a failure to the RetryWorker.
+                logger.exception(f"Start decision for task {task_id} unknown, leaving delivery pending")
+                return False
+            if stopped != b"":
+                return _ack_stopped(stopped, workflow_id, task_id)
 
             # Record the attempt (its input can be reconstructed: core/task_record.py),
             # with the fingerprint of the parameters - the files it reads are added

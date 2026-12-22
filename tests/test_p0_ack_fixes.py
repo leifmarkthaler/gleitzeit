@@ -8,8 +8,10 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from datetime import datetime
 
+from gleitzeit.core import pause
+from gleitzeit.core.sharding import default_sharding
 from gleitzeit.workers.base import BaseWorker, WorkerConfig
-from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
+from gleitzeit.workers.task_execution_worker import TaskExecutionWorker, _START
 from gleitzeit.workers.dependency_worker import DependencyWorker
 
 
@@ -144,6 +146,37 @@ class TestTaskExecutionWorkerACK:
     """Test TaskExecutionWorker ACK behavior"""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("step", ["lookup", "park", "start", "missing_reply"])
+    async def test_an_unknown_start_decision_leaves_the_delivery_pending(self, step):
+        with patch.object(TaskExecutionWorker, "_init_handlers"):
+            worker = TaskExecutionWorker(WorkerConfig("task_execution", "exec-1", "execution-group"))
+        worker.redis = AsyncMock()
+        worker.redis.hget.return_value = b"running"
+        worker.redis.hgetall.return_value = {}
+        error = ConnectionError("lost reply")
+        if step == "lookup":
+            worker.redis.hgetall.side_effect = error
+        elif step == "park":
+            worker.redis.eval.side_effect = error
+        else:
+            worker.redis.eval.side_effect = [0, error if step == "start" else None]
+        worker.log_worker_debug = AsyncMock()
+        worker.handle_task_failure = AsyncMock()
+        handler = MagicMock(handler_id="counter", execute=AsyncMock())
+        worker.handlers["test/v1"] = handler
+        task = {"id": "t", "name": "count", "protocol": "test/v1", "method": "test/count"}
+        await worker._process_with_semaphore("task:ready", "1-0", {
+            b"task_id": b"t", b"workflow_id": b"wf", b"task": json.dumps(task).encode()})
+        worker.redis.hgetall.assert_awaited_once_with(default_sharding.get_task_key("t", "wf").encode())
+        expected = {"lookup": [], "park": [pause._PARK], "start": [pause._PARK, _START],
+                    "missing_reply": [pause._PARK, _START]}
+        assert [c.args[0] for c in worker.redis.eval.await_args_list] == expected[step]
+        assert worker.messages_failed == 1
+        worker.redis.xack.assert_not_awaited()
+        worker.handle_task_failure.assert_not_awaited()
+        handler.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_no_handler_returns_true_for_ack(self):
         """Test that tasks with no handler are ACK'd (to avoid infinite retry)"""
 
@@ -164,6 +197,7 @@ class TestTaskExecutionWorkerACK:
         worker.redis.hgetall = AsyncMock(return_value={})  # Empty task data
         worker.redis.hset = AsyncMock()
         worker.redis.xadd = AsyncMock()
+        worker.redis.eval = AsyncMock(return_value=0)  # early pause check
 
         # Create a task with proper Task fields
         task_data = {
@@ -223,7 +257,7 @@ class TestTaskExecutionWorkerACK:
         worker.redis.hgetall = AsyncMock(return_value={})  # Empty task data
         worker.redis.hset = AsyncMock()
         worker.redis.xadd = AsyncMock()
-        worker.redis.eval = AsyncMock(return_value=b"")   # _START: marked running (not completed / cancelled)
+        worker.redis.eval = AsyncMock(side_effect=lambda script, *args: 0 if script == pause._PARK else b"")
 
         # Create a failing handler
         failing_handler = AsyncMock()

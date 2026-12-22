@@ -28,6 +28,7 @@ import json
 from datetime import datetime
 
 from .sharding import default_sharding
+from .statuses import WORKFLOW_FINAL_ORDERED
 
 PAUSED_AT = "paused_at"
 # A run can be paused once it has started: before that the loader still
@@ -80,13 +81,24 @@ redis.call('HSET', KEYS[1], 'resumed_at', ARGV[1], 'resumed_by', ARGV[2])
 return n
 """
 
-# KEYS: state, parked hash. ARGV: task id, the ready message as JSON.
-# 1: parked (the run is paused); 0: not paused - run it.
-_PARK = """
-if redis.call('HEXISTS', KEYS[1], 'paused_at') == 0 then return 0 end
-redis.call('HSET', KEYS[2], ARGV[1], ARGV[2])
-return 1
+# Both the early check and the write that starts the task use this guard.
+# KEYS: task, run state, parked hash. ARGV: task id, ready message, final run statuses.
+# A cancelled run can still have paused_at after its parked hash was dropped.
+READY_GUARD = """
+local status = redis.call('HGET', KEYS[1], 'status')
+if status == 'completed' or status == 'cancelled' then return status end
+local run = redis.call('HMGET', KEYS[2], 'status', 'paused_at')
+if not run[1] or run[1] == '' then return redis.error_reply('ERR Missing workflow status') end
+for final in string.gmatch(ARGV[3], '[^,]+') do
+    if run[1] == final then return 'finished' end
+end
+if run[2] then
+    redis.call('HSET', KEYS[3], ARGV[1], ARGV[2])
+    return 'parked'
+end
 """
+_PARK = READY_GUARD + "return 0"
+_FINAL = ",".join(WORKFLOW_FINAL_ORDERED).encode()
 
 
 class PauseError(Exception):
@@ -143,13 +155,18 @@ async def resume_run(redis, workflow_id: str, by: str = "") -> int:
     return sent
 
 
-async def park(redis, workflow_id: str, task_id: str, message: dict) -> bool:
-    """For the execution worker: park a task picked up while its run is paused
-    (True) - it is sent again on resume. False: not paused, run it."""
-    fields = {k: (v.decode() if isinstance(v, bytes) else v if isinstance(v, str) else json.dumps(v))
+def ready_args(workflow_id: str, task_id: str, message: dict) -> tuple:
+    """Keep the original stream fields for either park, before loading any blobs."""
+    fields = {(k.decode() if isinstance(k, bytes) else k):
+              (v.decode() if isinstance(v, bytes) else v if isinstance(v, str) else json.dumps(v))
               for k, v in message.items()}
-    return 1 == await redis.eval(_PARK, 2, _key("state", workflow_id), _key("paused:parked", workflow_id),
-                                 task_id, json.dumps(fields))
+    return (3, default_sharding.get_task_key(task_id, workflow_id).encode(), _key("state", workflow_id),
+            _key("paused:parked", workflow_id), task_id, json.dumps(fields).encode(), _FINAL)
+
+
+async def park(redis, workflow_id: str, task_id: str, message: dict) -> bool:
+    """True if parked for resume. Only the final start script can authorise execution."""
+    return await redis.eval(_PARK, *ready_args(workflow_id, task_id, message)) == b"parked"
 
 
 async def _record(redis, workflow_id: str, event: str, data: dict, changed: bool) -> None:

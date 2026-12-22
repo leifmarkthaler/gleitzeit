@@ -11,9 +11,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 import redis.asyncio as aioredis
+from redis.exceptions import ResponseError
 
 from conftest import REDIS_URL, TEST_DB
-from gleitzeit.core import task_record
+from gleitzeit.core import pause, task_record
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.statuses import TASK_FINAL
 from gleitzeit.core.workflow_state import TERMINAL_WORKFLOW_STATUSES
@@ -48,16 +49,40 @@ async def status(r, task_id):
 
 # --------------------------------------------------------------------------- E2: running
 
+def ready_args(task_id):
+    return pause.ready_args(WF, task_id, {"workflow_id": WF, "task_id": task_id, "task": b"{}"})
+
+
 async def test_a_task_is_marked_running_only_if_it_did_not_finish_meanwhile(r):
     """E2: a second copy marked the task running after the first had completed:
     its result was overwritten and announced twice; a cancel was lost."""
+    await r.hset(wkey("state"), b"status", b"running")
     for before in ("completed", "cancelled"):
         await r.hset(tkey(before), b"status", before.encode())
-        assert (await r.eval(_START, 1, tkey(before), b"status", b"running")) == before.encode()
+        assert (await r.eval(_START, *ready_args(before), b"status", b"running")) == before.encode()
         assert await status(r, before) == before
     await r.hset(tkey("open"), b"status", b"pending")
-    assert (await r.eval(_START, 1, tkey("open"), b"status", b"running", b"worker_id", b"w")) == b""
+    assert (await r.eval(_START, *ready_args("open"), b"status", b"running", b"worker_id", b"w")) == b""
     assert await status(r, "open") == "running"
+
+
+@pytest.mark.parametrize("final", sorted(TERMINAL_WORKFLOW_STATUSES))
+async def test_a_finished_run_neither_parks_nor_starts_a_pending_task(r, final):
+    await r.hset(tkey("t"), b"status", b"pending")
+    await r.hset(wkey("state"), mapping={b"status": final, b"paused_at": b"earlier"})
+    assert await r.eval(pause._PARK, *ready_args("t")) == b"finished"
+    assert await r.eval(_START, *ready_args("t"), b"status", b"running") == b"finished"
+    assert not await r.exists(wkey("paused:parked"))
+    assert await status(r, "t") == "pending"
+
+
+async def test_a_missing_run_status_gives_no_permission_to_park_or_start(r):
+    with pytest.raises(ResponseError, match="Missing workflow status"):
+        await r.eval(pause._PARK, *ready_args("t"))
+    await r.hset(wkey("state"), b"paused_at", b"earlier")
+    with pytest.raises(ResponseError, match="Missing workflow status"):
+        await r.eval(_START, *ready_args("t"), b"status", b"running")
+    assert not await r.exists(tkey("t"), wkey("paused:parked"))
 
 
 async def test_a_result_never_overwrites_a_completion_or_a_cancel(r):
