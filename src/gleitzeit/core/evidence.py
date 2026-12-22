@@ -16,7 +16,6 @@ import json
 import logging
 import platform
 import time
-import weakref
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -56,12 +55,16 @@ SETTLE_SECONDS = 60          # a run that has not settled by then is sealed late
 # building its whole manifest only while it holds a place (finalising()).
 YIELD_EVERY = 50
 FINALISING_AT_ONCE = 1
-_PLACES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+# the places per event loop; a semaphore refers to its loop, so the places of a
+# loop that has closed are dropped here, not left to a weak reference
+_PLACES: Dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
 
 
 def finalising() -> asyncio.Semaphore:
     """The places for finishing runs on the running event loop."""
     loop = asyncio.get_running_loop()
+    for closed in [kept for kept in _PLACES if kept.is_closed()]:
+        del _PLACES[closed]
     places = _PLACES.get(loop)
     if places is None:
         places = _PLACES[loop] = asyncio.Semaphore(FINALISING_AT_ONCE)
