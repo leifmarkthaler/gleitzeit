@@ -60,6 +60,38 @@ FINALISING_AT_ONCE = 1
 _PLACES: Dict[asyncio.AbstractEventLoop, asyncio.Semaphore] = {}
 
 
+# The computing part of finishing a run - its records and their root, its checks report - is
+# pure computation over the run's manifest; a large run's takes seconds, much of it in stretches
+# that never return to the loop. It runs to its end in a worker thread (the loop's default
+# executor) with an event loop of its own, the worker's loop free meanwhile. The large values it
+# needs are read from the worker's Redis on the worker's loop (OwnerReads), each read given at
+# most READ_TIMEOUT_S. A job cancelled while it waits (a worker stopping) does not stop the
+# thread: the computation ends on its own and its result is discarded - nothing is committed.
+READ_TIMEOUT_S = 30.0
+
+
+class OwnerReads:
+    """`get` on the owning loop's Redis, from another thread's event loop."""
+
+    def __init__(self, redis, loop: asyncio.AbstractEventLoop):
+        self._redis, self._loop = redis, loop
+
+    async def get(self, key):
+        done = asyncio.run_coroutine_threadsafe(self._redis.get(key), self._loop)
+        return await asyncio.wait_for(asyncio.wrap_future(done), READ_TIMEOUT_S)
+
+
+async def off_loop(compute, *args):
+    """`await compute(*args)` run to its end in a worker thread with its own event loop."""
+    return await asyncio.to_thread(lambda: asyncio.run(compute(*args)))
+
+
+async def _records_and_root(manifest: Dict[str, Any], reads) -> Tuple[Dict[str, Any], List[Dict[str, Any]], str, Dict[str, str]]:
+    run_rec, task_recs = await records_of(manifest, blobs=reads)
+    root, leaves = root_of(run_rec, task_recs)
+    return run_rec, task_recs, root, leaves
+
+
 def finalising() -> asyncio.Semaphore:
     """The places for finishing runs on the running event loop."""
     loop = asyncio.get_running_loop()
@@ -317,8 +349,12 @@ async def seal(redis, workflow_id: str, retrospective: bool = False, archive=Non
     previous = (previous or b"").decode()
     version = int(version or 0) + 1
     manifest = await build_manifest(redis, workflow_id, events=False)
-    run_rec, task_recs = await records_of(manifest, blobs=redis, archive=archive)
-    root, leaves = root_of(run_rec, task_recs)
+    if archive is None:             # a finished run's own seal, on its worker's loop: computed off it
+        reads = OwnerReads(redis, asyncio.get_running_loop())
+        run_rec, task_recs, root, leaves = await off_loop(_records_and_root, manifest, reads)
+    else:                           # a late seal by the archive worker (its archive store is its loop's)
+        run_rec, task_recs = await records_of(manifest, blobs=redis, archive=archive)
+        root, leaves = root_of(run_rec, task_recs)
     chain = (manifest.get("graph") or {}).get("commits") or []
     from .. import __version__
     sealed_at = datetime.utcnow().isoformat()

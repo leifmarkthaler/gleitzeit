@@ -14,6 +14,7 @@ Task ids are internal (UUIDs); a task's *key* is the id the author wrote
 """
 
 import json
+import threading
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -128,18 +129,23 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
 # snapshot from another's with the same run and HEAD. A reader that cannot be
 # referenced weakly keeps none. Callers must not modify what they get (they
 # copy before changing a task).
+# Finishing a run reads its manifest in a worker thread (core/evidence.py), so the
+# table of readers is used from more than one thread: under _LOCK. A reader's own
+# copies are used by the thread that uses the reader.
 _CACHES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _CACHE_SIZE = 128
+_LOCK = threading.Lock()
 
 
 def _copies(reader) -> "Optional[OrderedDict[str, tuple]]":
-    try:
-        copies = _CACHES.get(reader)
-        if copies is None:
-            copies = _CACHES[reader] = OrderedDict()
-        return copies
-    except TypeError:
-        return None
+    with _LOCK:
+        try:
+            copies = _CACHES.get(reader)
+            if copies is None:
+                copies = _CACHES[reader] = OrderedDict()
+            return copies
+        except TypeError:
+            return None
 
 
 async def load(redis, workflow_id: str, cached: bool = True) -> Optional[RunGraph]:

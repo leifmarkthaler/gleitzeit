@@ -182,7 +182,9 @@ async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
     from .sharding import default_sharding
     state = default_sharding.get_workflow_key("state", workflow_id).encode()
     generation = await redis.hget(state, b"finish_generation") or b"0"
-    report = await build_report(await build_manifest(redis, workflow_id, events=False))
+    from .evidence import off_loop
+    # the report is pure computation over the manifest: off the worker's loop (core/evidence.py)
+    report = await off_loop(build_report, await build_manifest(redis, workflow_id, events=False))
     counts = report["outcome"]["checks"]
     # only into a state that is still there: computed in the background, the run
     # may have been archived (its keys deleted) meanwhile - a plain HSET made
