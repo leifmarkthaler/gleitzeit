@@ -126,26 +126,37 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
 # evidence records O(N^2) per seal. Kept per reader (the Redis client, a
 # manifest's read-only view): a reader's copies never answer another reader -
 # an archived snapshot is never read from the live store's copy, or one
-# snapshot from another's with the same run and HEAD. A reader that cannot be
-# referenced weakly keeps none. Callers must not modify what they get (they
+# snapshot from another's with the same run and HEAD - also when two readers
+# compare equal: copies are kept by the reader's identity, not its value. An
+# entry leaves with its reader (weakref.finalize, before its id can be reused);
+# a reader that cannot be referenced weakly keeps none. Callers must not modify what they get (they
 # copy before changing a task).
 # Finishing a run reads its manifest in a worker thread (core/evidence.py), so the
-# table of readers is used from more than one thread: under _LOCK. A reader's own
-# copies are used by the thread that uses the reader.
-_CACHES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+# table of readers is used from more than one thread: under _LOCK (re-entrant: a
+# reader's finalizer can run during garbage collection in a thread holding it). A
+# reader's own copies are used by the thread that uses the reader.
+_CACHES: "Dict[int, OrderedDict[str, tuple]]" = {}
 _CACHE_SIZE = 128
-_LOCK = threading.Lock()
+_LOCK = threading.RLock()
+
+
+def _forget(key: int) -> None:
+    with _LOCK:
+        _CACHES.pop(key, None)
 
 
 def _copies(reader) -> "Optional[OrderedDict[str, tuple]]":
+    key = id(reader)
     with _LOCK:
-        try:
-            copies = _CACHES.get(reader)
-            if copies is None:
-                copies = _CACHES[reader] = OrderedDict()
+        copies = _CACHES.get(key)
+        if copies is not None:
             return copies
+        try:
+            weakref.finalize(reader, _forget, key)
         except TypeError:
             return None
+        copies = _CACHES[key] = OrderedDict()
+        return copies
 
 
 async def load(redis, workflow_id: str, cached: bool = True) -> Optional[RunGraph]:
