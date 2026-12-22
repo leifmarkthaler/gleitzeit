@@ -463,10 +463,12 @@ async def _seal(redis, workflow_id: str) -> None:
 
 
 async def _record_checks(redis, workflow_id: str) -> None:
+    from .evidence import finalising
     from .run_checks import record
     try:
         await asyncio.sleep(0.5)            # let the last task's state settle
-        await record(redis, workflow_id)
+        async with finalising():            # one run's whole manifest at a time (core/evidence.py)
+            await record(redis, workflow_id)
     except Exception as e:                  # the checks are a convenience - never the run's problem
         logger.warning(f"Could not compute the checks of {workflow_id}: {e}")
 

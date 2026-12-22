@@ -16,6 +16,7 @@ import json
 import logging
 import platform
 import time
+import weakref
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -46,6 +47,24 @@ def input_rules(envelope: Dict[str, Any]) -> int:
 
 STATES = ("pending", "sealed", "anchored", "verified", "mismatch")
 SETTLE_SECONDS = 60          # a run that has not settled by then is sealed later (the archive worker)
+
+# Finishing a run - its seal, its checks - runs on the event loop of the worker
+# that finished it, the loop that also dispatches every other run's tasks.
+# Records are made in parts, the loop's other work running between them; and
+# at most FINALISING_AT_ONCE runs are finished at a time per loop, each
+# building its whole manifest only while it holds a place (finalising()).
+YIELD_EVERY = 50
+FINALISING_AT_ONCE = 1
+_PLACES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def finalising() -> asyncio.Semaphore:
+    """The places for finishing runs on the running event loop."""
+    loop = asyncio.get_running_loop()
+    places = _PLACES.get(loop)
+    if places is None:
+        places = _PLACES[loop] = asyncio.Semaphore(FINALISING_AT_ONCE)
+    return places
 
 
 def seals_key(workflow_id: str) -> bytes:
@@ -165,7 +184,9 @@ async def records_of(manifest: Dict[str, Any], blobs=None, archive=None,
     nodes = list(graph.tasks) if graph else list((manifest.get("definition") or {}).get("tasks") or [])
     entries = {e["task_id"]: e for e in manifest.get("tasks") or []}
     tasks = []
-    for node in sorted(nodes, key=lambda n: n["id"]):
+    for i, node in enumerate(sorted(nodes, key=lambda n: n["id"])):
+        if i and i % YIELD_EVERY == 0:          # a large run: let the loop's other work run between parts
+            await asyncio.sleep(0)
         entry = entries.get(node["id"]) or {}
         tasks.append(await task_record(reader, wf, node, entry.get("state") or {}, entry.get("attempts") or [],
                                        schema, rules))
@@ -325,7 +346,8 @@ async def seal_when_settled(redis, workflow_id: str, timeout: float = SETTLE_SEC
     deadline = time.monotonic() + timeout
     try:
         while True:
-            result = await seal(redis, workflow_id)
+            async with finalising():         # not held while it waits to settle
+                result = await seal(redis, workflow_id)
             if result["outcome"] != "not_settled" or time.monotonic() > deadline:
                 return result
             await asyncio.sleep(1.0)
