@@ -82,8 +82,23 @@ class OwnerReads:
 
 
 async def off_loop(compute, *args):
-    """`await compute(*args)` run to its end in a worker thread with its own event loop."""
-    return await asyncio.to_thread(lambda: asyncio.run(compute(*args)))
+    """`await compute(*args)` run to its end in a worker thread with its own event loop. Cancelled
+    meanwhile, it still waits for the thread's computation to end before it raises: the caller's
+    place (finalising()) is not given to a second computation while the first one still runs."""
+    done = asyncio.ensure_future(asyncio.to_thread(lambda: asyncio.run(compute(*args))))
+    try:
+        return await asyncio.shield(done)
+    except asyncio.CancelledError:
+        while not done.done():
+            try:
+                await asyncio.shield(done)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not done.cancelled():
+            done.exception()                 # its outcome is discarded, and not reported as unread
+        raise
 
 
 async def _records_and_root(manifest: Dict[str, Any], reads) -> Tuple[Dict[str, Any], List[Dict[str, Any]], str, Dict[str, str]]:
