@@ -14,6 +14,7 @@ Task ids are internal (UUIDs); a task's *key* is the id the author wrote
 """
 
 import json
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
@@ -117,27 +118,43 @@ def from_definition(workflow_id: str, definition: Optional[Dict[str, Any]],
     )
 
 
-# Parsed graphs by run, valid while the run's HEAD is unchanged: a graph only
-# changes by a commit, and every commit moves HEAD. Reading the definition and
-# every added task and parsing them on each call made the DependencyWorker
-# O(N) per task completion - O(N^2) for a map of N items. Callers must not
-# modify what they get (they copy before changing a task).
-_CACHE: "OrderedDict[str, tuple]" = OrderedDict()
+# Parsed graphs, per reader and run, valid while the run's HEAD is unchanged: a
+# graph only changes by a commit, and every commit moves HEAD. Reading the
+# definition and every added task and parsing them on each call made the
+# DependencyWorker O(N) per task completion - O(N^2) for a map of N items - and
+# evidence records O(N^2) per seal. Kept per reader (the Redis client, a
+# manifest's read-only view): a reader's copies never answer another reader -
+# an archived snapshot is never read from the live store's copy, or one
+# snapshot from another's with the same run and HEAD. A reader that cannot be
+# referenced weakly keeps none. Callers must not modify what they get (they
+# copy before changing a task).
+_CACHES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _CACHE_SIZE = 128
+
+
+def _copies(reader) -> "Optional[OrderedDict[str, tuple]]":
+    try:
+        copies = _CACHES.get(reader)
+        if copies is None:
+            copies = _CACHES[reader] = OrderedDict()
+        return copies
+    except TypeError:
+        return None
 
 
 async def load(redis, workflow_id: str, cached: bool = True) -> Optional[RunGraph]:
     """The run's graph at HEAD; None if the run is not in Redis. `cached=False`:
     read and parsed now - evidence checks what is stored, never a copy kept
     from earlier (a definition changed under an unchanged HEAD verified from a
-    warm cache: audit 0.5.6, V1)."""
+    warm cache: audit 0.5.6, V1); what it read becomes this reader's copy."""
     from . import commits
     head = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"graph_head")
-    if head and cached:
-        cached = _CACHE.get(workflow_id)
-        if cached and cached[0] == head:
-            _CACHE.move_to_end(workflow_id)
-            return cached[1]
+    copies = _copies(redis) if head else None   # runs without a history (before 0.1.0): not kept
+    if copies is not None and cached:
+        hit = copies.get(workflow_id)
+        if hit and hit[0] == head:
+            copies.move_to_end(workflow_id)
+            return hit[1]
     raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
     if not raw:
         return None
@@ -145,11 +162,11 @@ async def load(redis, workflow_id: str, cached: bool = True) -> Optional[RunGrap
         graph = from_definition(workflow_id, json.loads(raw), await commits.added_tasks(redis, workflow_id))
     except (ValueError, TypeError):
         return None
-    if head and cached:                         # runs without a history (before 0.1.0): not cached
-        _CACHE[workflow_id] = (head, graph)
-        _CACHE.move_to_end(workflow_id)
-        while len(_CACHE) > _CACHE_SIZE:
-            _CACHE.popitem(last=False)
+    if copies is not None:
+        copies[workflow_id] = (head, graph)
+        copies.move_to_end(workflow_id)
+        while len(copies) > _CACHE_SIZE:
+            copies.popitem(last=False)
     return graph
 
 
