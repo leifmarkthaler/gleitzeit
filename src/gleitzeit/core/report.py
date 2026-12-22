@@ -10,13 +10,13 @@ history head it was made from. Nothing in it changes between two reports of
 the same head (no "generated at").
 """
 
-import asyncio
 import json
 from datetime import datetime
 from typing import Any, Dict, Optional
 
 from . import replay, run_checks, run_result, run_times
 from .blobs import THRESHOLD, is_ref
+from .pacing import Pace
 
 REPORT_FORMAT = 1
 MAX_TASKS = 1000
@@ -116,9 +116,9 @@ async def build_report(manifest: Dict[str, Any], reader=None, archive=None,
     # the tasks and the outcome
     counts: Dict[str, int] = {}
     tasks, errors, attempts_total = [], [], 0
-    for i, entry in enumerate(entries):
-        if i and i % REPORT_YIELD_EVERY == 0:          # a large run: let the loop's other work run
-            await asyncio.sleep(0)
+    pace = Pace(REPORT_YIELD_EVERY)                     # a large run: the loop's other work runs between parts
+    for entry in entries:
+        await pace()
         node, ts = nodes.get(entry["task_id"]) or {}, entry.get("state") or {}
         status = ts.get("status") or "pending"
         counts[status] = counts.get(status, 0) + 1
