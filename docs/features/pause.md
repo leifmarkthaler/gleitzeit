@@ -13,6 +13,9 @@ marks it `running`. The worker checks for a pause on pickup and again in the
 same Redis operation that would start the task. This covers a pause while
 the worker loads the task's inputs.
 
+**During an upgrade**, older execution workers can still start tasks after
+a pause. Upgrade every execution worker before relying on the pause guarantee.
+
 - **Tasks that started first may finish** and keep their results. This
   includes a task waiting for a handler slot after its start. The handler
   may therefore make a request during the pause.
@@ -72,10 +75,21 @@ sent by resume can both arrive. A duplicate parked while the first copy
 is running can also start on resume if the first has yet to finish.
 Use idempotent external operations.
 
-If a state lookup fails or the worker cannot confirm the start decision,
-it leaves the delivery pending for recovery. A lost reply can mean Redis
-already wrote the start or parked the task. The worker needs a confirmed
-start before calling the handler.
+### When the worker cannot confirm a decision
+
+A missing run status gives the worker no permission to start or park a
+task. The worker cannot tell whether the run was deliberately deleted, so
+it treats the outcome as unknown. A failed state lookup at pickup or an
+unknown decision at either check leaves the delivery pending for normal
+[recovery](recovery.md). The worker reports no handler failure to the RetryWorker.
+A lost reply can mean Redis already recorded the start or parked the task.
+The worker needs a confirmed start before calling the handler.
+
+When checking its own pending entries, the worker skips deliveries still
+in flight. After **five deliveries in total, including the first**, it
+tries to copy an exhausted entry it owns to `dead_letter:tasks`, then
+acknowledges the original only if it still owns it. If the copy fails,
+the worker logs the error and can still acknowledge the original.
 
 ## Redis request size
 

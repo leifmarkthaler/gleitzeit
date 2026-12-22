@@ -7,6 +7,14 @@
   may finish. Both pickup and start also check for a finished run, including
   cancellation after resume. Retry deliveries use the same checks. The
   worker sends the ready message once more without another Redis round trip.
+  Upgrade all execution workers. Older workers can still start tasks after
+  a pause.
+
+  A missing run status, a failed lookup at pickup or an unknown start
+  decision now leaves the delivery pending for recovery. The worker reports
+  no handler failure to the RetryWorker. After five deliveries including
+  the first, recovery attempts to dead-letter the entry and can acknowledge
+  it even if that write fails, provided the worker still owns the entry.
   See [pausing a run](docs/features/pause.md) for request sizes, duplicate
   deliveries and the remaining gap between clearing parked tasks and marking
   a run cancelled.
