@@ -233,14 +233,21 @@ async def backfill(redis, newest: int = 500, scan: int = 20000) -> int:
             break
         workflow_id = raw.decode() if isinstance(raw, bytes) else raw
         state_key = default_sharding.get_workflow_key("state", workflow_id).encode()
-        checks, labels = await redis.hmget(state_key, [b"checks", b"labels"])
+        checks, labels, generation = await redis.hmget(state_key, [b"checks", b"labels", b"finish_generation"])
         if "test" in labels_in({"labels": (labels or b"[]").decode()}):
             continue
         seen += 1
         if checks is not None or not await redis.exists(state_key):
             continue
+        # for the finish it was listed for: its generation read first, then the run still
+        # listed as finished - a resume takes it off the list before it moves the generation
+        # on (archive.unmark_finished), so a run resumed since the list was taken is passed
+        # over, and one resumed later has the checks refused by their generation
+        shard = default_sharding.get_shard(workflow_id)
+        if await redis.zscore(finished_index_key(shard), workflow_id.encode()) is None:
+            continue
         try:
-            await record(redis, workflow_id)
+            await record(redis, workflow_id, generation=int(generation or 0))
             done += 1
         except Exception:
             continue                         # a run whose record is incomplete: no checks, no harm
