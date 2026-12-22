@@ -492,14 +492,25 @@ async def index_finished_runs(redis) -> int:
     existed). One SCAN, at archiver start."""
     added = 0
     async for key in redis.scan_iter(match=b"{shard:*}:workflow:state:*", count=1000):
-        status, completed_at, submitted = await redis.hmget(key, [b"status", b"completed_at", b"submitted_at"])
+        status, completed_at, submitted, generation = await redis.hmget(
+            key, [b"status", b"completed_at", b"submitted_at", b"finish_generation"])
         if status is None or status.decode() not in TERMINAL:
             continue
         workflow_id = key.decode().split(":workflow:state:", 1)[1]
         when = _timestamp(completed_at) or _timestamp(submitted) or time.time()
         shard = default_sharding.get_shard(workflow_id)
-        added += await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when}, nx=True)
+        # listed only if the run is still as read: a run resumed since (its finish generation
+        # moved on, its status running) is not put back on the list from a stale read
+        added += int(await redis.eval(_LIST_IF_UNCHANGED, 2, key, finished_index_key(shard),
+                                      status, generation or b"", workflow_id.encode(), str(when)))
     return added
+
+
+_LIST_IF_UNCHANGED = """
+if (redis.call('HGET', KEYS[1], 'status') or '') ~= ARGV[1] then return 0 end
+if (redis.call('HGET', KEYS[1], 'finish_generation') or '') ~= ARGV[2] then return 0 end
+return redis.call('ZADD', KEYS[2], 'NX', ARGV[4], ARGV[3])
+"""
 
 
 def _timestamp(raw) -> Optional[float]:

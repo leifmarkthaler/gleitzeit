@@ -172,7 +172,8 @@ def summary(checks: List[Dict[str, Any]]) -> Dict[str, int]:
     return {s: sum(1 for c in checks if c["severity"] == s) for s in SEVERITIES}
 
 
-async def record(redis, workflow_id: str, generation: Optional[int] = None) -> Optional[Dict[str, int]]:
+async def record(redis, workflow_id: str, generation: Optional[int] = None,
+                 while_final: bool = False) -> Optional[Dict[str, int]]:
     """Compute a finished run's checks once and keep their summary in its state
     (`checks`) - the lists show it without building every run's report. The
     checks of a finished run do not change; a resumed run's are recomputed
@@ -194,13 +195,18 @@ async def record(redis, workflow_id: str, generation: Optional[int] = None) -> O
     # the state again, with just this field, and the run looked live; and only
     # for the finish they were computed for: a run resumed meanwhile
     # (archive.unmark_finished) moved its finish generation on
-    await redis.eval(_SET_IF_THERE, 1, state, json.dumps(counts), generation)
+    # `while_final` (the archiver's backfill): and only while the run's status is still final
+    from .statuses import WORKFLOW_FINAL
+    fence = [generation, ",".join(sorted(WORKFLOW_FINAL))] if while_final else [generation]
+    await redis.eval(_SET_IF_THERE, 1, state, json.dumps(counts), *fence)
     return counts
 
 
 _SET_IF_THERE = """
 if redis.call('EXISTS', KEYS[1]) == 1 and
-   (ARGV[2] == nil or (redis.call('HGET', KEYS[1], 'finish_generation') or '0') == ARGV[2]) then
+   (ARGV[2] == nil or (redis.call('HGET', KEYS[1], 'finish_generation') or '0') == ARGV[2]) and
+   (ARGV[3] == nil or string.find(',' .. ARGV[3] .. ',',
+                                  ',' .. (redis.call('HGET', KEYS[1], 'status') or '') .. ',', 1, true)) then
   redis.call('HSET', KEYS[1], 'checks', ARGV[1]) return 1
 end
 return 0
@@ -247,7 +253,7 @@ async def backfill(redis, newest: int = 500, scan: int = 20000) -> int:
         if await redis.zscore(finished_index_key(shard), workflow_id.encode()) is None:
             continue
         try:
-            await record(redis, workflow_id, generation=int(generation or 0))
+            await record(redis, workflow_id, generation=int(generation or 0), while_final=True)
             done += 1
         except Exception:
             continue                         # a run whose record is incomplete: no checks, no harm
