@@ -8,15 +8,19 @@ gleitzeit workflow resume workflow-6f0c...
 (Client: `pause_workflow` / `resume_workflow`; API: `POST /workflows/{id}/pause`
 and `/resume`.)
 
-While a run is paused **no new task of it starts**:
+**No new task starts while its run is paused.** A task starts when Redis
+marks it `running`. The worker checks for a pause on pickup and again in the
+same Redis operation that would start the task. This covers a pause while
+the worker loads the task's inputs.
 
-- **Tasks running at the pause finish**, and their results are kept. They are
-  not stopped. To stop everything, cancel the run.
-- **Tasks that become ready are not sent.** They stay pending until the
-  resume.
-- **A task already sent but not started yet is parked.** The worker that picks
-  it up keeps it in the run's `paused:parked` hash instead of running it, and
-  the resume sends it again.
+- **Tasks that started first may finish** and keep their results. This
+  includes a task waiting for a handler slot after its start. The handler
+  may therefore make a request during the pause.
+- **The DependencyWorker holds newly ready tasks** until resume.
+- **If pause wins before start**, the worker parks the original `task:ready`
+  message in the run's `paused:parked` hash and acknowledges the delivery.
+  Blob references stay references. Parking records no new attempt or start
+  event and calls no handler.
 - **Timers keep running and signals are received.** A pause stops starts, not
   time. A timer that ends during the pause ends; a signal that arrives wakes
   its waiting task. What follows them waits for the resume.
@@ -24,9 +28,10 @@ While a run is paused **no new task of it starts**:
   stalled run. A task still running is watched as usual: if its worker dies,
   it is still recovered.
 
-**Resume** sends the parked tasks again and sets the status back to
-`running`. The DependencyWorker then sends every task that became ready
-meanwhile.
+**Resume** sends the parked tasks again and clears the pause marker in one
+Redis operation. The paused run returns to `running`. If resume wins before
+the worker's final check, the worker can start the original delivery.
+The DependencyWorker then sends tasks that became ready meanwhile.
 
 **Who and why** - `paused_at`, `paused_by`, `paused_reason`, `resumed_at`,
 `resumed_by` in the run state, and the events `workflow:paused` /
@@ -37,7 +42,59 @@ run's [history](run_history.md), because the graph does not change.
 **What can be paused:** a run that has started (`running`, `waiting`,
 `scheduled`). Before that, the loader is still setting it up; a pause answers
 409, so try again a moment later. A finished run cannot be paused. A paused
-run can be cancelled (its parked tasks are dropped).
+run can be cancelled.
 
 **Not built (yet):** stopping running tasks at the pause and starting them
 again at the resume (`--now`), and a pause that also stops timers.
+
+## Retries, cancellation and delivery
+
+A [retry](retries.md) timer can still put a task back on `task:ready`.
+That delivery goes through the same checks. Earlier attempts stay recorded.
+If input preparation fails after the early check, the existing failure
+rules still apply. A missing handler is a configuration failure and a
+failed blob read follows the task failure path.
+
+Both checks refuse to start or park a completed or cancelled task. A
+delivery after completion can announce the stored result again. A task
+cancelled while parked can be sent again on resume. The worker skips it.
+
+Both checks also refuse a finished run, even after resume or with a stale
+pause marker. Cancelling the whole run drops its parked messages, then
+writes `cancelled`. A worker can still park between those two operations.
+Such an entry can remain in the hash or be sent by a later resume. Once
+the run is marked cancelled, workers cannot start or park its tasks.
+
+[Delivery is at least once](recovery.md). Two copies parked under one task
+ID during the same pause leave one entry for resume. If a worker parks a
+message and loses the acknowledgement, the pending delivery and the one
+sent by resume can both arrive. A duplicate parked while the first copy
+is running can also start on resume if the first has yet to finish.
+Use idempotent external operations.
+
+If a state lookup fails or the worker cannot confirm the start decision,
+it leaves the delivery pending for recovery. A lost reply can mean Redis
+already wrote the start or parked the task. The worker needs a confirmed
+start before calling the handler.
+
+## Redis request size
+
+The worker serializes the ready message once and sends it with both checks.
+The final check adds no round trip. The table shows the extra request bytes
+compared with sending the payload only on pickup and checking only the task
+at start.
+
+| Inline text | Extra copy of the encoded ready message | Extra bytes across both requests |
+|---|---:|---:|
+| 1 byte | 323 | 1,512 |
+| 32 KiB | 33,090 | 34,281 |
+
+These are calculated sizes for the two `EVAL` requests on an ordinary start,
+including the Lua text, keys, arguments and Redis protocol framing. They
+exclude replies and network headers. The example uses a one-digit shard,
+41-byte workflow ID, 37-byte task ID and 26-byte timestamp, all plain ASCII.
+The ready fields are `workflow_id`, `task_id`, `task` and `timestamp`.
+The task has `id`, `name` (`echo`), `protocol` (`test/v1`), `method`
+(`test/echo`) and `params` with a single `text` field of repeated ASCII `x`,
+using default JSON spacing.
+Escaping can increase the size. For a blob, only the reference travels here.

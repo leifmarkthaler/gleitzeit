@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed task starts during a pause.** A worker now parks a dispatched
+  task if pause wins while it loads inputs. Tasks already marked running
+  may finish. Both pickup and start also check for a finished run, including
+  cancellation after resume. Retry deliveries use the same checks. The
+  worker sends the ready message once more without another Redis round trip.
+  See [pausing a run](docs/features/pause.md) for request sizes, duplicate
+  deliveries and the remaining gap between clearing parked tasks and marking
+  a run cancelled.
+
 ## 0.5.9 (maintenance release; date set at release)
 
 A maintenance release on 0.5.8: only the fixes below. The lifecycle work that
