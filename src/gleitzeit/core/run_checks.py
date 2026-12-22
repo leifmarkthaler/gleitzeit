@@ -180,18 +180,23 @@ async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
     from .archive import build_manifest
     from .report import build_report
     from .sharding import default_sharding
+    state = default_sharding.get_workflow_key("state", workflow_id).encode()
+    generation = await redis.hget(state, b"finish_generation") or b"0"
     report = await build_report(await build_manifest(redis, workflow_id, events=False))
     counts = report["outcome"]["checks"]
     # only into a state that is still there: computed in the background, the run
     # may have been archived (its keys deleted) meanwhile - a plain HSET made
-    # the state again, with just this field, and the run looked live
-    await redis.eval(_SET_IF_THERE, 1, default_sharding.get_workflow_key("state", workflow_id).encode(),
-                     json.dumps(counts))
+    # the state again, with just this field, and the run looked live; and only
+    # for the finish they were computed for: a run resumed meanwhile
+    # (archive.unmark_finished) moved its finish generation on
+    await redis.eval(_SET_IF_THERE, 1, state, json.dumps(counts), generation)
     return counts
 
 
 _SET_IF_THERE = """
-if redis.call('EXISTS', KEYS[1]) == 1 then redis.call('HSET', KEYS[1], 'checks', ARGV[1]) return 1 end
+if redis.call('EXISTS', KEYS[1]) == 1 and (redis.call('HGET', KEYS[1], 'finish_generation') or '0') == ARGV[2] then
+  redis.call('HSET', KEYS[1], 'checks', ARGV[1]) return 1
+end
 return 0
 """
 
