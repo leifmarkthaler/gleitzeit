@@ -259,10 +259,11 @@ def test_checks_of_the_earlier_finish_cannot_land_inside_a_resume():
 # ------------------------------------------------------------------------- the archiver's backfill
 
 class _AfterFirst:
-    """The Redis client, running `hook()` once, right after the first `name` command completes."""
+    """The Redis client, running `hook()` once, right after the first `name` command (with its first
+    argument `key`, if given) completes."""
 
-    def __init__(self, redis, name, hook):
-        self._redis, self._name, self._hook, self.fired = redis, name, hook, False
+    def __init__(self, redis, name, hook, key=None):
+        self._redis, self._name, self._hook, self._key, self.fired = redis, name, hook, key, False
 
     def __getattr__(self, attr):
         target = getattr(self._redis, attr)
@@ -271,7 +272,7 @@ class _AfterFirst:
 
         async def wrapped(*a, **kw):
             out = await target(*a, **kw)
-            if not self.fired:
+            if not self.fired and (self._key is None or (a and a[0] == self._key)):
                 self.fired = True
                 await self._hook()
             return out
@@ -316,7 +317,8 @@ def test_a_backfill_after_its_scan_never_attaches_checks_to_a_resumed_run(status
                 await archive.unmark_finished(r, RUN)
                 if status_set:
                     await r.hset(sh.get_workflow_key("state", RUN), "status", "running")
-            stepped = _AfterFirst(r, "zrevrange", resume)
+            # after the scan of the run's own shard: the run is on the list that was taken
+            stepped = _AfterFirst(r, "zrevrange", resume, key=archive.finished_index_key(sh.get_shard(RUN)))
             await run_checks.backfill(stepped)
             return stepped.fired, await r.hgetall(sh.get_workflow_key("state", RUN))
         finally:
@@ -360,7 +362,8 @@ def test_a_backfill_never_brings_back_a_deleted_run():
 
             async def delete():
                 await r.delete(sh.get_workflow_key("state", RUN))
-            await run_checks.backfill(_AfterFirst(r, "zrevrange", delete))
+            await run_checks.backfill(_AfterFirst(r, "zrevrange", delete,
+                                                  key=archive.finished_index_key(sh.get_shard(RUN))))
             return await r.exists(sh.get_workflow_key("state", RUN))
         finally:
             await r.flushdb()
