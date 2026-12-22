@@ -515,6 +515,10 @@ def _lenient(v) -> str:
 
 async def _definition(redis, workflow_id: str) -> Dict[str, Any]:
     raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
+    return _parsed_definition(raw)
+
+
+def _parsed_definition(raw) -> Dict[str, Any]:
     try:
         value = json.loads(raw) if raw else {}
     except ValueError:
@@ -523,8 +527,9 @@ async def _definition(redis, workflow_id: str) -> Dict[str, Any]:
 
 
 async def _graph_tasks(redis, workflow_id: str) -> List[Dict[str, Any]]:
-    """The run's tasks at HEAD (definition + added) - not the definition alone."""
-    graph = await run_graph.load(redis, workflow_id)
+    """The run's tasks at HEAD (definition + added) - not the definition alone. As stored, never
+    a copy of the graph kept from earlier: what is sealed, archived or deleted is what is there."""
+    graph = await run_graph.load(redis, workflow_id, cached=False)
     return list(graph.tasks) if graph else []
 
 
@@ -635,9 +640,20 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
     shard = default_sharding.get_shard(workflow_id)
     state = _decode_hash(await redis.hgetall(default_sharding.get_workflow_key("state", workflow_id).encode()))
     from . import commits
-    definition = await _definition(redis, workflow_id)
+    raw = await redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(), b"workflow")
+    definition = _parsed_definition(raw)
+    # the added tasks read once, as stored: the task list and the history below are the same read
+    # (a run whose stored definition is missing or not JSON lists no graph, as run_graph.load)
+    added = await commits.added_entries(redis, workflow_id)
+    graph_tasks = []
+    if raw:
+        try:
+            graph_tasks = list(run_graph.from_definition(workflow_id, json.loads(raw),
+                                                         [e["task"] for e in added]).tasks)
+        except (ValueError, TypeError):
+            graph_tasks = []
     tasks = []
-    for t in await _graph_tasks(redis, workflow_id) or definition.get("tasks", []):
+    for t in graph_tasks or definition.get("tasks", []):
         h = _decode_hash(await redis.hgetall(default_sharding.get_task_key(t["id"], workflow_id).encode()))
         tasks.append({"task_id": t["id"], "key": t.get("key", t["id"]), "state": h,
                       "attempts": await get_attempts(redis, workflow_id, t["id"])})
@@ -669,7 +685,7 @@ async def build_manifest(redis, workflow_id: str, events: bool = True) -> Dict[s
             "commits": [_text(a) for a in await redis.lrange(commits.commits_key(workflow_id), 0, -1)],
             "objects": {_text(k): json.loads(v) for k, v in
                         (await redis.hgetall(commits.objects_key(workflow_id))).items()},
-            "added": await commits.added_entries(redis, workflow_id),
+            "added": added,
         },
         "events": event_list,
         "lineage": {"replay_of": state.get("replay_of"), "plan": plan or None, "replays": replays,
