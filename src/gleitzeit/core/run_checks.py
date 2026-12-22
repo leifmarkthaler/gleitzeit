@@ -172,7 +172,7 @@ def summary(checks: List[Dict[str, Any]]) -> Dict[str, int]:
     return {s: sum(1 for c in checks if c["severity"] == s) for s in SEVERITIES}
 
 
-async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
+async def record(redis, workflow_id: str, generation: Optional[int] = None) -> Optional[Dict[str, int]]:
     """Compute a finished run's checks once and keep their summary in its state
     (`checks`) - the lists show it without building every run's report. The
     checks of a finished run do not change; a resumed run's are recomputed
@@ -181,7 +181,10 @@ async def record(redis, workflow_id: str) -> Optional[Dict[str, int]]:
     from .report import build_report
     from .sharding import default_sharding
     state = default_sharding.get_workflow_key("state", workflow_id).encode()
-    generation = await redis.hget(state, b"finish_generation") or b"0"
+    # the finish they are for: given by the finish's own job (archive.mark_finished), else as now
+    if generation is None:
+        generation = await redis.hget(state, b"finish_generation") or b"0"
+    generation = str(int(generation)).encode()
     from .evidence import off_loop
     # the report is pure computation over the manifest: off the worker's loop (core/evidence.py)
     report = await off_loop(build_report, await build_manifest(redis, workflow_id, events=False))

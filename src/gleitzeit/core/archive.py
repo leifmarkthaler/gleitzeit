@@ -446,9 +446,10 @@ async def mark_finished(redis, workflow_id: str, when: Optional[float] = None,
     # a new finish generation - a sealer of an earlier one (the run was resumed
     # meanwhile) cannot commit; the seal: once it has settled (core/evidence.py)
     state = default_sharding.get_workflow_key("state", workflow_id).encode()
-    await redis.hincrby(state, b"finish_generation", 1)
+    generation = await redis.hincrby(state, b"finish_generation", 1)
     await redis.hset(state, b"evidence_state", b"pending")
-    for job in (_record_checks(redis, workflow_id), _seal(redis, workflow_id)):
+    # the checks job is for this finish: a resume before it starts moves the generation on
+    for job in (_record_checks(redis, workflow_id, generation), _seal(redis, workflow_id)):
         task = asyncio.ensure_future(job)
         _BACKGROUND.add(task)
         task.add_done_callback(_BACKGROUND.discard)
@@ -462,13 +463,13 @@ async def _seal(redis, workflow_id: str) -> None:
     await seal_when_settled(redis, workflow_id)
 
 
-async def _record_checks(redis, workflow_id: str) -> None:
+async def _record_checks(redis, workflow_id: str, generation: Optional[int] = None) -> None:
     from .evidence import finalising
     from .run_checks import record
     try:
         await asyncio.sleep(0.5)            # let the last task's state settle
         async with finalising():            # one run's whole manifest at a time (core/evidence.py)
-            await record(redis, workflow_id)
+            await record(redis, workflow_id, generation=generation)
     except Exception as e:                  # the checks are a convenience - never the run's problem
         logger.warning(f"Could not compute the checks of {workflow_id}: {e}")
 
@@ -478,8 +479,12 @@ async def unmark_finished(redis, workflow_id: str) -> None:
     shard = default_sharding.get_shard(workflow_id)
     await redis.zrem(finished_index_key(shard), workflow_id.encode())
     state = default_sharding.get_workflow_key("state", workflow_id).encode()
-    await redis.hdel(state, b"checks")
-    await redis.hincrby(state, b"finish_generation", 1)     # a sealer still at work cannot commit
+    # as one step: checks of the earlier finish land before it (and are removed) or after it
+    # (and are refused by their generation) - never between the two
+    async with redis.pipeline(transaction=True) as tx:
+        tx.hdel(state, b"checks")
+        tx.hincrby(state, b"finish_generation", 1)     # a sealer still at work cannot commit
+        await tx.execute()
 
 
 async def index_finished_runs(redis) -> int:
