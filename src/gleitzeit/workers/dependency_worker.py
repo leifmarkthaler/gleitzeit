@@ -460,39 +460,12 @@ class DependencyWorker(BaseWorker):
             [t for t in initial_tasks if (t.get("key") or t.get("name")) in required]
         initial_tasks = [t for t in initial_tasks if t not in protected]
 
-        for task_data in initial_tasks:
-            # Recorded as dispatched (a failure elsewhere must not mark an
-            # executing initial task as blocked) and sent, in one Lua script; a
-            # redelivered submission sends only what was not sent yet. Its
-            # counters are set below, for all initial tasks at once.
-            if not await self._send(workflow_id, task_data['id'], task_data):
-                continue
-
-            # Emit task ready event
-            await self.event_store.store_event(
-                event_type=EventType.TASK_READY,
-                workflow_id=workflow_id,
-                task_id=task_data['id'],
-                level=EventLevel.IMPORTANT,
-                data={
-                    'is_initial': True,
-                    'dependencies': task_data.get('dependencies', [])
-                }
-            )
-
-            logger.info(f"Emitted initial task {task_data['id']} to shard {shard}")
-
-        # Log INFO: Initial tasks emitted
-        await self.log_worker_info(
-            "initial_tasks_emitted",
-            f"Emitted {len(initial_tasks)} initial tasks for workflow {workflow_id}",
-            workflow_id=workflow_id,
-            initial_task_count=len(initial_tasks),
-            total_task_count=len(workflow_data.get('tasks', []))
-        )
-
-        # Store consolidated workflow state (replaces both workflow:state and workflow:status)
-        pending_count = len(workflow_data.get('tasks', [])) - len(initial_tasks) - len(reused)
+        # Store consolidated workflow state (replaces both workflow:state and workflow:status).
+        # It is written BEFORE the first tasks are sent: a run never has a task on task:ready
+        # while it still reads `loaded`, so a pause or added tasks are accepted from the moment
+        # a task can run. The first tasks count as pending here; each one moves to its in-flight
+        # counter when it is claimed and sent (below), as every later task does.
+        pending_count = len(workflow_data.get('tasks', [])) - len(reused)
         now = datetime.utcnow().isoformat()
 
         # Get workflow metadata
@@ -500,12 +473,12 @@ class DependencyWorker(BaseWorker):
         workflow_description = workflow_data.get('description', '')
         workflow_version = workflow_data.get('version', '1.0.0')
 
-        # In-flight counters of the initial tasks - by the shared rule
-        # (core/run_progress.py; signal/send counted as waiting before)
+        # The run's first status, from the in-flight counters its first tasks will
+        # take - by the shared rule (core/run_progress.py; signal/send counted as
+        # waiting before). The counters themselves start at 0: each send counts.
         counters = [run_progress.dispatch_counter(t) for t in initial_tasks]
         running_count = counters.count(b"running_tasks")
         waiting_count = counters.count(b"waiting_tasks")
-        scheduled_count = counters.count(b"scheduled_tasks")
         initial_status = (b"running" if running_count or not initial_tasks
                           else b"waiting" if waiting_count else b"scheduled")
 
@@ -534,10 +507,10 @@ class DependencyWorker(BaseWorker):
                 b"failed_tasks": b"0",
                 b"skipped_tasks": b"0",
                 b"blocked_tasks": b"0",
-                b"waiting_tasks": str(waiting_count).encode(),
-                b"scheduled_tasks": str(scheduled_count).encode(),
+                b"waiting_tasks": b"0",
+                b"scheduled_tasks": b"0",
                 b"pending_tasks": str(pending_count).encode(),
-                b"running_tasks": str(running_count).encode(),
+                b"running_tasks": b"0",
 
                 # Worker tracking
                 b"worker_id": self.config.worker_id.encode()
@@ -570,6 +543,40 @@ class DependencyWorker(BaseWorker):
                 status_index_key.encode(),
                 {workflow_id.encode(): time.time()}
             )
+
+        for task_data in initial_tasks:
+            # Recorded as dispatched (a failure elsewhere must not mark an
+            # executing initial task as blocked), counted (from pending to its
+            # in-flight counter) and sent, in one Lua script; a redelivered
+            # submission sends only what was not sent yet. A run paused since its
+            # state was written keeps the task pending: the resume sends it, with
+            # the same counter.
+            if not await self._send(workflow_id, task_data['id'], task_data,
+                                    counter=run_progress.dispatch_counter(task_data), from_pending=True):
+                continue
+
+            # Emit task ready event
+            await self.event_store.store_event(
+                event_type=EventType.TASK_READY,
+                workflow_id=workflow_id,
+                task_id=task_data['id'],
+                level=EventLevel.IMPORTANT,
+                data={
+                    'is_initial': True,
+                    'dependencies': task_data.get('dependencies', [])
+                }
+            )
+
+            logger.info(f"Emitted initial task {task_data['id']} to shard {shard}")
+
+        # Log INFO: Initial tasks emitted
+        await self.log_worker_info(
+            "initial_tasks_emitted",
+            f"Emitted {len(initial_tasks)} initial tasks for workflow {workflow_id}",
+            workflow_id=workflow_id,
+            initial_task_count=len(initial_tasks),
+            total_task_count=len(workflow_data.get('tasks', []))
+        )
 
         for task_data in protected:
             await self._send(workflow_id, task_data['id'], task_data,
