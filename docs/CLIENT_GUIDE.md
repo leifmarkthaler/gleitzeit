@@ -65,6 +65,10 @@ is not connected yet).
 The API token is taken from `api_key=`, else `$GLEITZEIT_API_TOKEN`,
 `auth.token` in `gleitzeit.yaml` or `~/.gleitzeit/api_token` - on the machine
 running Gleitzeit nothing has to be passed ([authentication.md](authentication.md)).
+The same lookup is public as `find_token()` (`from gleitzeit.client import
+find_token`): it returns `(token, source)` and creates nothing. The token
+authorises every API request; never log it, log `source`
+([authentication.md](authentication.md#looking-the-token-up-in-your-own-program)).
 
 **Reads** (GET, and the read-only batch lookups) that fail with a network
 error, a timeout or a 5xx answer are retried with exponential backoff

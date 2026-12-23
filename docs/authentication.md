@@ -58,6 +58,41 @@ A missing or wrong token raises `AuthenticationError`
 (`from gleitzeit.client import AuthenticationError`). More on the client:
 [CLIENT_GUIDE.md](CLIENT_GUIDE.md).
 
+### Looking the token up in your own program
+
+```python
+from gleitzeit.client import find_token
+
+token, source = find_token()        # the same lookup the client and the CLI use
+```
+
+`find_token(config=None)` returns `(token, source)`: the first of
+`$GLEITZEIT_API_TOKEN`, `auth.token` in the configuration (the dict you pass,
+or the file `$GLEITZEIT_CONFIG` / `./gleitzeit.yaml` when you pass none) and
+the token file. `source` says which: `"$GLEITZEIT_API_TOKEN"`,
+`"auth.token in gleitzeit.yaml"` or the token file's path. With no token
+anywhere it returns `(None, <the token file's path>)`. It only reads: it
+creates no file or folder (`gleitzeit token --create` and `gleitzeit serve`
+do). It is the only public function of the token module; creating, comparing
+and parsing tokens stay internal.
+
+The token is the single secret that authorises every API request, including
+submitting workflows whose shell and Python tasks run code on the workers. A
+program that looks it up must not log it, send it to a browser or store it
+anywhere else; log `source` instead.
+
+What it raises and what it does not:
+
+- **Raised:** `AttributeError` when the configuration - passed, or read from
+  the file - or its `auth` entry is not a mapping; `RuntimeError` when no
+  token file is set (`$GLEITZEIT_TOKEN_FILE`) and the home folder cannot be
+  determined; `UnicodeDecodeError` when the token file cannot be decoded as
+  text.
+- **Not raised:** a missing or unreadable token file (any `OSError`) gives no
+  token from the file; when you pass no configuration, an error loading it
+  gives no token from the configuration. The lookup then goes on to the next
+  source, or returns `(None, path)`.
+
 ## Web UI
 
 The UI asks for the token once and then keeps you logged in with a cookie:

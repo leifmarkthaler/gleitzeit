@@ -7,6 +7,7 @@ task operations, and system monitoring.
 """
 
 from .client import GleitzeitClient
+from ..core.api_token import find_token  # the read-only token lookup (docs/authentication.md)
 from .mixins import (
     AuthenticationError,
     AuthorizationError,
@@ -21,6 +22,9 @@ from .mixins import (
 __all__ = [
     # Main client
     'GleitzeitClient',
+
+    # The read-only lookup of the API token: (token, source)
+    'find_token',
 
     # Exceptions
     'AuthenticationError',
