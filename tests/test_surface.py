@@ -4,7 +4,8 @@ release time (docs/README.md; found 2026-12-09: `gleitzeit workflow archive`
 went through 0.5.4 without a line in docs/cli.md).
 
 - client: every public method is called by a test and listed in
-  docs/CLIENT_GUIDE.md;
+  docs/CLIENT_GUIDE.md; so is every function the client package exports
+  (CLIENT_FUNCTIONS);
 - CLI: every command is invoked by a test; it and its options are in
   docs/cli.md;
 - API: every route is in docs/api.md.
@@ -100,6 +101,28 @@ def test_every_public_client_method_is_in_the_client_guide():
     missing = [m for m in _client_methods() if m not in CLIENT_NOT_PUBLIC
                and not re.search(rf"[`.]{m}\(", guide)]            # `name(...)` or `client.name()`
     assert not missing, f"client methods not in docs/CLIENT_GUIDE.md: {missing}"
+
+
+# Functions (not methods) the client package exports for users - with what they are. Keep it short.
+CLIENT_FUNCTIONS = {
+    "find_token": "the read-only lookup of the API token: (token, source) - core/api_token.py",
+}
+
+
+def test_every_public_client_function_is_exported_called_and_in_the_client_guide():
+    import inspect
+    import gleitzeit.client as client
+    guide = (DOCS / "CLIENT_GUIDE.md").read_text()
+    exported = {n for n in client.__all__ if inspect.isfunction(getattr(client, n, None))}
+    problems = [f"{n}: exported but not in CLIENT_FUNCTIONS" for n in sorted(exported - set(CLIENT_FUNCTIONS))]
+    for name in CLIENT_FUNCTIONS:
+        if name not in exported:
+            problems.append(f"{name}: not a function in gleitzeit.client.__all__")
+        if not re.search(rf"\b{name}\(", TEST_TEXT):
+            problems.append(f"{name}: no test calls it")
+        if not re.search(rf"`{name}\(", guide):
+            problems.append(f"{name}: not in docs/CLIENT_GUIDE.md")
+    assert not problems, problems
 
 
 # --------------------------------------------------------------------------- CLI

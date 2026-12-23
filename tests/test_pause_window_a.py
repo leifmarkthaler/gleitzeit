@@ -30,7 +30,7 @@ from gleitzeit.workers.dependency_worker import DependencyWorker
 
 pytestmark = pytest.mark.redis
 HOLD_S = 10.0
-STREAMS = ("task:ready", "workflow:resume", "task:completed")
+STREAMS = ("task:ready", "workflow:resume", "task:completed", "workflow:tasks_added")
 
 
 @pytest.fixture
@@ -257,3 +257,73 @@ async def test_control_a_signal_as_the_first_task_counts_as_waiting(db):
     assert state.get("status") == "waiting", state
     assert _counters(state) == {"running_tasks": 0, "waiting_tasks": 1, "scheduled_tasks": 0,
                                 "pending_tasks": 1, "total_tasks": 2}, state
+
+
+# ------------------------------------------------------------------ tasks added between the state write and the first send
+
+async def _add_while_held(db, added):
+    """Hold the first send before its claim, add `added` through the route function, handle the announcement as
+    the dependency worker does, then release. Returns the observations at each point."""
+    from gleitzeit.api.routes.workflows import AddTasksRequest, add_tasks
+    client, _ = db
+    wf, loaded = await _run(db, TWO)
+    dep, first = await _worker(client), _id_of(loaded, "first")
+    held, release, sent = _hold(dep, first, before=True)
+    seen = {}
+
+    async def observe(point):
+        state = await _state(client, wf)
+        ready = {name: (len(await _entries(client, "task:ready", wf, ids[name])) if name in ids else 0)
+                 for name in ["first", "second"] + [t["name"] for t in added]}
+        seen[point] = {"status": state.get("status"), **_counters(state), "ready": ready}
+
+    ids = {"first": first, "second": _id_of(loaded, "second")}
+    handling = asyncio.ensure_future(dep.handle_workflow_submission(wf, {"workflow": json.dumps(loaded)}))
+    try:
+        await asyncio.wait_for(held.wait(), HOLD_S)
+        await observe("held")
+        answer = await add_tasks(wf, AddTasksRequest(tasks=added, author="window-a-test"), redis=client)
+        ids.update({t["name"]: t["task_id"] for t in answer["tasks"]})
+        await observe("added")
+        announced = await _entries(client, "workflow:tasks_added", wf)
+        assert len(announced) == 1, f"SETUP: {announced}"
+        assert await dep.process_message(sh.get_stream_key("workflow:tasks_added", wf), *announced[0]) is True
+        await observe("handled")
+    finally:
+        release.set()
+        await asyncio.wait_for(handling, HOLD_S)
+    await observe("released")
+    assert sent.get("result") is True, f"SETUP: the held first send did not claim: {sent}"
+    return seen
+
+
+def _expect(seen, point, status, running, pending, total, ready):
+    got = seen[point]
+    want = {"status": status, "running_tasks": running, "waiting_tasks": 0, "scheduled_tasks": 0,
+            "pending_tasks": pending, "total_tasks": total, "ready": ready}
+    assert got == want, f"ADDED TASKS at {point}: {got} != {want}; all: {seen}"
+
+
+@pytest.mark.asyncio
+async def test_control_a_tasks_added_before_the_first_send_are_counted_sent_once_and_the_run_stays_pausable(db):
+    seen = await _add_while_held(db, [
+        {"name": "free", "type": "python", "params": {"code": "result = 3"}},
+        {"name": "after_first", "type": "python", "depends_on": ["first"], "params": {"code": "result = 4"}}])
+    none = {"first": 0, "second": 0, "free": 0, "after_first": 0}
+    _expect(seen, "held", "running", 0, 2, 2, none)
+    _expect(seen, "added", "running", 0, 4, 4, none)
+    _expect(seen, "handled", "running", 1, 3, 4, {**none, "free": 1})
+    _expect(seen, "released", "running", 2, 2, 4, {**none, "free": 1, "first": 1})
+    assert all(seen[p]["status"] in PAUSABLE for p in seen)
+
+
+@pytest.mark.asyncio
+async def test_control_a_a_dependent_added_before_the_first_send_leaves_nothing_in_flight_and_the_run_running(db):
+    seen = await _add_while_held(db, [
+        {"name": "after_first", "type": "python", "depends_on": ["first"], "params": {"code": "result = 4"}}])
+    none = {"first": 0, "second": 0, "after_first": 0}
+    _expect(seen, "held", "running", 0, 2, 2, none)
+    _expect(seen, "added", "running", 0, 3, 3, none)
+    _expect(seen, "handled", "running", 0, 3, 3, none)            # every task pending: progress_status -> running
+    _expect(seen, "released", "running", 1, 2, 3, {**none, "first": 1})
+    assert all(seen[p]["status"] in PAUSABLE for p in seen)
