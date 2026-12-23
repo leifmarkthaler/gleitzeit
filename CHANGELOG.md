@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fixed: a pause right after a run was submitted could be refused.** The
+  dependency worker sent a run's first tasks before it wrote the run's state,
+  so a task could already run, or a signal wait, while the run read `loaded`,
+  and a pause or added tasks were answered with 409. The state is now written
+  first. A dependency worker of an earlier version that takes over a
+  submission delivered again can miscount the run's first tasks; run every
+  dependency worker at this version.
 - **Fixed task starts during a pause.** A worker now parks a dispatched
   task if pause wins while it loads inputs. Tasks already marked running
   may finish. Both pickup and start also check for a finished run, including

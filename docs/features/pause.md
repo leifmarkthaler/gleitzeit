@@ -44,8 +44,9 @@ run's [history](run_history.md), because the graph does not change.
 
 **What can be paused:** a run that has started (`running`, `waiting`,
 `scheduled`). Before that, the loader is still setting it up; a pause answers
-409, so try again a moment later. A finished run cannot be paused. A paused
-run can be cancelled.
+409, so try again a moment later. A run's status is written before its first
+task is sent, so a task that runs or waits always belongs to a run that can be
+paused. A finished run cannot be paused. A paused run can be cancelled.
 
 **Not built (yet):** stopping running tasks at the pause and starting them
 again at the resume (`--now`), and a pause that also stops timers.
