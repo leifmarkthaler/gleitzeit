@@ -17,6 +17,7 @@ import pytest
 import gleitzeit as gz
 from conftest import API_URL
 from gleitzeit.client import GleitzeitClient
+from pause_ready import cancel_after_failure, completed_while_paused, until_pausable_with
 
 pytestmark = pytest.mark.api
 
@@ -79,18 +80,21 @@ async def _task_status(c, wf, name):
 async def _pause_until_done_then_resume(flow, waits_for):
     async with GleitzeitClient(API_URL) as c:
         wf = flow.submit(api_url=API_URL)
-        for _ in range(200):                                    # started: pausable
-            if (await c.get_workflow_status(wf)).status in ("running", "waiting"):
-                break
-            await asyncio.sleep(0.1)
-        await c.pause_workflow(wf, reason="pause expansion test")
-        for _ in range(300):                                    # the task finishes while paused
-            if await _task_status(c, wf, waits_for) == "completed":
-                break
-            await asyncio.sleep(0.1)
-        assert await _task_status(c, wf, waits_for) == "completed"
-        await asyncio.sleep(1.5)                                # its completion is handled while paused
-        assert (await c.get_workflow_status(wf)).status == "paused"
+        try:
+            # started (running) and still running, in a pausable run - not merely a run that reads running
+            await until_pausable_with(c, wf, waits_for, "running")
+            await c.pause_workflow(wf, reason="pause expansion test")
+            for _ in range(300):                                    # the task finishes while paused
+                if await _task_status(c, wf, waits_for) == "completed":
+                    break
+                await asyncio.sleep(0.1)
+            assert await _task_status(c, wf, waits_for) == "completed"
+            await completed_while_paused(c, wf, waits_for)
+            await asyncio.sleep(1.5)                                # its completion is handled while paused
+            assert (await c.get_workflow_status(wf)).status == "paused"
+        except BaseException:
+            await cancel_after_failure(c, wf)
+            raise
         await c.resume_workflow(wf, by="pause expansion test")
         final = await c.wait_for_workflow(wf, timeout=90)
         tasks = {(t if isinstance(t, dict) else t.__dict__)["name"]: (t if isinstance(t, dict) else t.__dict__)

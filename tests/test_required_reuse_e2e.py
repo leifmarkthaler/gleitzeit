@@ -27,6 +27,7 @@ import redis.asyncio as aioredis
 import gleitzeit as gz
 from conftest import API_URL, REDIS_URL
 from gleitzeit.client import GleitzeitClient
+from pause_ready import cancel_after_failure, completed_while_paused, until_pausable_with
 from gleitzeit.core import required_reuse
 from gleitzeit.core.sharding import default_sharding as sh
 from gleitzeit.core.worker_registry import registry_key, register, unregister
@@ -329,13 +330,15 @@ def test_a_pause_during_the_branch_keeps_the_protected_step_unsent_until_the_res
             plan = await c.replay_workflow(parent, workflow=definition(LOCAL, "A>B@2", router=route_slowly),
                                            require_reuse=["choice_model#1"])
             wf = plan["workflow_id"]
-            for _ in range(100):
-                if (await c.get_workflow_status(wf)).status in ("running", "waiting"):
-                    break
-                await asyncio.sleep(0.1)
-            await c.pause_workflow(wf, reason="required reuse test")
-            await asyncio.sleep(6)                              # route#1 finishes while paused
-            paused = await _states(wf)
+            try:
+                await until_pausable_with(c, wf, "route#1", "running")     # started, still running
+                await c.pause_workflow(wf, reason="required reuse test")
+                await completed_while_paused(c, wf, "route#1")             # route#1 finishes while paused
+                await asyncio.sleep(2)                     # its completion is handled while paused
+                paused = await _states(wf)
+            except BaseException:
+                await cancel_after_failure(c, wf)
+                raise
             await c.resume_workflow(wf, by="required reuse test")
             return wf, paused, (await c.wait_for_workflow(wf, timeout=180)).status
     wf, paused, status = asyncio.run(go())
