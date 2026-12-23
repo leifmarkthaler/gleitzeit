@@ -173,8 +173,9 @@ version 0 of the run's history (`commits.commit_definition`), sets status
 ends the run `failed`. The field reference is [workflows](workflows.md).
 
 **Start.** The DependencyWorker stores the dependency index, applies a replay
-plan if the run is a replay (core/replay.py), sets the counters and status and
-dispatches the tasks without dependencies to `task:ready`.
+plan if the run is a replay (core/replay.py), writes the run's state (status,
+counters, every task pending) and then dispatches the tasks without
+dependencies to `task:ready`, each counted as it is sent.
 
 **Run a task.** The TaskExecutionWorker skips tasks of finished runs and
 tasks already completed or cancelled. It records an attempt

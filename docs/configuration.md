@@ -122,6 +122,12 @@ The list of worker processes `serve` starts on this machine. Each entry:
 | `handler_configs` | per-worker handler settings, by protocol (`"ollama/v1": {base_url: ...}`), merged over `handlers:` for this worker type only - not timeouts, see below |
 | `extra` | type-specific settings (the reconciliation worker reads `scan_interval`, `batch_size`, `lock_ttl`, `zombie_threshold`) |
 
+Keep the reconciliation's `zombie_threshold` (default 600 s) well above
+60 s. A dependency worker that dies while it starts a run leaves the run
+`running` with nothing in flight until another worker takes the submission
+over, which happens once the message has been idle for 60 s; a threshold
+near a minute can fail such a run as stalled before it is recovered.
+
 The worker that runs tasks is `task_execution`: its `count` times
 `max_concurrent` is how many tasks run at once on this machine (default
 2 x 5). Every process gets a worker id `<type>-<index>@<node>` (see

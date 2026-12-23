@@ -6,9 +6,11 @@
   dependency worker sent a run's first tasks before it wrote the run's state,
   so a task could already run, or a signal wait, while the run read `loaded`,
   and a pause or added tasks were answered with 409. The state is now written
-  first. A dependency worker of an earlier version that takes over a
-  submission delivered again can miscount the run's first tasks; run every
-  dependency worker at this version.
+  first. During an upgrade, a run that a dependency worker of one version
+  began to start and one of the other version took over can have its first
+  tasks miscounted, in either direction: an earlier worker taking over from a
+  newer one, or a newer one taking over from an earlier one (a task sent but
+  counted as pending). Stop the dependency workers before upgrading them.
 - **Fixed task starts during a pause.** A worker now parks a dispatched
   task if pause wins while it loads inputs. Tasks already marked running
   may finish. Both pickup and start also check for a finished run, including

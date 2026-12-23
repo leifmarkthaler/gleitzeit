@@ -314,6 +314,10 @@ A run:
 | `failed` | A failure was not absorbed, a task was blocked, or the definition was invalid |
 | `cancelled` | The run, or a task nothing absorbed, was cancelled |
 
+A run reads `running` (or `waiting`, `scheduled`) from the moment its state
+is written, a moment before its first tasks are sent: for that moment its
+in-flight counters are 0 and every task is pending.
+
 `completed` and `completed_with_skips` count as success;
 `completed_with_failures` does not (`Run.ok` is false in the Python API).
 
