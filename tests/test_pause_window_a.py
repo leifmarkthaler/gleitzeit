@@ -30,7 +30,7 @@ from gleitzeit.workers.dependency_worker import DependencyWorker
 
 pytestmark = pytest.mark.redis
 HOLD_S = 10.0
-STREAMS = ("task:ready", "workflow:resume", "task:completed", "workflow:tasks_added")
+STREAMS = ("task:ready", "workflow:resume", "task:completed", "workflow:tasks_added", "workflow:cancelled")
 
 
 @pytest.fixture
@@ -327,3 +327,106 @@ async def test_control_a_a_dependent_added_before_the_first_send_leaves_nothing_
     _expect(seen, "handled", "running", 0, 3, 3, none)            # every task pending: progress_status -> running
     _expect(seen, "released", "running", 1, 2, 3, {**none, "first": 1})
     assert all(seen[p]["status"] in PAUSABLE for p in seen)
+
+
+# ------------------------------------------------------------------ a worker death and a cancel in the same interval
+
+THREE = {"name": "pause-window-a", "tasks": [
+    {"name": "one", "type": "python", "params": {"code": "result = 1"}},
+    {"name": "two", "type": "python", "params": {"code": "result = 2"}},
+    {"name": "three", "type": "python", "depends_on": ["one", "two"], "params": {"code": "result = 3"}}]}
+
+
+async def _point(client, wf, ids):
+    state = await _state(client, wf)
+    ready = {name: len(await _entries(client, "task:ready", wf, tid)) for name, tid in ids.items()}
+    return {"status": state.get("status"), **_counters(state), "ready": ready}
+
+
+@pytest.mark.asyncio
+async def test_control_a_worker_that_dies_after_the_state_write_before_any_send_is_completed_by_the_redelivery(db):
+    client, _ = db
+    wf, loaded = await _run(db, THREE)
+    ids = {n: _id_of(loaded, n) for n in ("one", "two", "three")}
+    dying = await _worker(client)
+
+    async def dies_at_once(*a, **kw):
+        raise ConnectionError("the worker died here")
+    dying._send = dies_at_once
+    with pytest.raises(ConnectionError):
+        await dying.handle_workflow_submission(wf, {"workflow": json.dumps(loaded)})
+    running_index = f"{{shard:{sh.get_shard(wf)}}}:workflows:by_status:running".encode()
+    died = await _point(client, wf, ids)
+    assert died == {"status": "running", "running_tasks": 0, "waiting_tasks": 0, "scheduled_tasks": 0,
+                    "pending_tasks": 3, "total_tasks": 3, "ready": {"one": 0, "two": 0, "three": 0}}, died
+    assert await client.zscore(running_index, wf.encode()) is not None
+
+    fresh = await _worker(client)                                   # the submission is delivered again
+    await fresh.handle_workflow_submission(wf, {"workflow": json.dumps(loaded)})
+    again = await _point(client, wf, ids)
+    assert again == {"status": "running", "running_tasks": 2, "waiting_tasks": 0, "scheduled_tasks": 0,
+                     "pending_tasks": 1, "total_tasks": 3, "ready": {"one": 1, "two": 1, "three": 0}}, again
+    assert await client.zscore(running_index, wf.encode()) is not None
+
+
+@pytest.mark.asyncio
+async def test_control_a_cancel_between_the_state_write_and_the_first_send_is_stopped_at_pickup(db):
+    """The claim does not look at a finished run: the held send goes out after the cancel and moves the counters of
+    the cancelled run; the execution worker's finished-run check acknowledges it and runs nothing."""
+    from unittest.mock import AsyncMock
+    from gleitzeit.api.routes.workflows import cancel_workflow
+    from gleitzeit.core.models import TaskResult, TaskStatus
+    from gleitzeit.core.task_record import attempts_key
+    from gleitzeit.workers.task_execution_worker import TaskExecutionWorker
+
+    client, _ = db
+    wf, loaded = await _run(db, TWO)
+    ids = {n: _id_of(loaded, n) for n in ("first", "second")}
+    dep, first = await _worker(client), ids["first"]
+    held, release, sent = _hold(dep, first, before=True)
+    handling = asyncio.ensure_future(dep.handle_workflow_submission(wf, {"workflow": json.dumps(loaded)}))
+    try:
+        await asyncio.wait_for(held.wait(), HOLD_S)
+        await cancel_workflow(wf, redis=client)
+        cancelled = await _point(client, wf, ids)
+    finally:
+        release.set()
+        await asyncio.wait_for(handling, HOLD_S)
+    released = await _point(client, wf, ids)
+    base = {"waiting_tasks": 0, "scheduled_tasks": 0, "total_tasks": 2}
+    assert cancelled == {"status": "cancelled", "running_tasks": 0, "pending_tasks": 2, **base,
+                         "ready": {"first": 0, "second": 0}}, cancelled
+    assert sent.get("result") is True, sent
+    assert released == {"status": "cancelled", "running_tasks": 1, "pending_tasks": 1, **base,
+                        "ready": {"first": 1, "second": 0}}, released
+
+    entered = []
+
+    class Stub:
+        handler_id = "stub-handler"
+
+        def get_capabilities(self):
+            return {"task_types": []}
+
+        def replay_defaults(self):
+            return {}
+
+        async def execute(self, task):
+            entered.append(task.id)
+            return TaskResult(task_id=task.id, workflow_id=task.workflow_id, status=TaskStatus.COMPLETED,
+                              result={"value": 1}, handler_id=self.handler_id)
+
+    ex = TaskExecutionWorker(WorkerConfig(worker_type="task_execution", worker_id=f"exec-windowa-{uuid.uuid4().hex[:6]}",
+                                          consumer_group="window-a-test"))
+    ex.redis, ex.event_store = client, AsyncMock()
+    ex.log_worker_info = ex.log_worker_debug = ex.log_worker_warning = AsyncMock()
+    ex.handlers = {"python/v1": Stub()}
+    entry = (await _entries(client, "task:ready", wf, first))[0]
+    assert await ex.process_message(sh.get_stream_key("task:ready", wf), *entry) is True
+    assert entered == []
+    assert await client.lrange(attempts_key(first, wf).encode(), 0, -1) == []
+    status = (await client.hget(sh.get_task_key(first, wf).encode(), b"status") or b"").decode()
+    assert status not in ("running", "completed"), status
+    after = await _point(client, wf, ids)
+    assert {k: after[k] for k in ("status", "running_tasks", "pending_tasks")} == \
+        {"status": "cancelled", "running_tasks": 1, "pending_tasks": 1}, after
