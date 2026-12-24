@@ -223,7 +223,7 @@ literal `$blob`-style mapping does not verify there.
 A maintenance release on 0.5.8: only the fixes below. The lifecycle work that
 was planned as 0.5.9 is now 0.5.10.
 
-- **Fixed: a long-running task lost its pending entry while it ran (GPT-41).**
+- **Fixed: a long-running task lost its pending entry while it ran.**
   The own-pending drain (every 30 s) re-read the worker's whole pending list,
   which raised the delivery count of messages still running, and moved any
   entry with 5 deliveries to the dead letter queue and ACKed it - so a task
@@ -236,7 +236,7 @@ was planned as 0.5.9 is now 0.5.10.
   it over since the listing; it is then left alone - not run again, not
   ACKed, not dead-lettered). A message really delivered 5 times while not
   running still goes to the dead letter queue.
-- **Changed: a write is sent at most once (F18).** The client retried every
+- **Changed: a write is sent at most once.** The client retried every
   request on a timeout or 5xx, so a submit, replay or signal whose answer was
   late could act two or three times while the CLI reported failure (three
   duplicate replay runs were seen). Now submit, replay (of a run or a task),
@@ -254,20 +254,20 @@ was planned as 0.5.9 is now 0.5.10.
   before - decided by what a request does, not its HTTP verb: an export and
   the batch lookups are reads although they are POSTs. A 409 for a taken run id stays a conflict.
 - **Changed: reports, history verification and diffs wait as long as you say
-  and are not retried (F19a).** They take minutes on runs of thousands of
+  and are not retried.** They take minutes on runs of thousands of
   tasks, but the client gave up after 30 s and asked again - up to three
   times the server's work. `gleitzeit report`, `gleitzeit diff` and the new
   `gleitzeit history --verify` take `--timeout` (seconds, default 600; also `GLEITZEIT_REQUEST_TIMEOUT`); the
   client's `get_workflow_report`, `get_workflow_history(verify=True)`,
   `diff_runs` and `diff_task` take `timeout=`. None of them is retried.
-- **Fixed: the Python builder ignored `GLEITZEIT_API_URL` (F12).** `.run()`,
+- **Fixed: the Python builder ignored `GLEITZEIT_API_URL`.** `.run()`,
   `.submit()`, `run_file` and the run's later calls always reached
   `http://localhost:8000` unless `api_url=` was given - the wrong server could
   receive the workflow and the token. They follow the client's order now:
   `api_url=`, `GLEITZEIT_API_URL`, the default; the token as before
   (`api_key=`, `GLEITZEIT_API_TOKEN`, `auth.token`, the token file).
-- **Fixed: a transient NCBI failure answered as 400 failed the task for good
-  (F15).** NCBI sometimes answers trouble of its own with 400 ("External
+- **Fixed: a transient NCBI failure answered as 400 failed the task for good.**
+  NCBI sometimes answers trouble of its own with 400 ("External
   viewer error: Empty Response"); the PubMed handler took it for a bad request
   and never retried it, so a record was lost from a map. Such a 400 (decided
   by the body; an empty body too) is tried again up to 3 times with backoff
@@ -275,17 +275,17 @@ was planned as 0.5.9 is now 0.5.10.
   400 with a failure of its own"), which the task's `retry` retries. An
   answer that is not JSON is also `PROVIDER_UNHEALTHY` with its real status
   (it said "status 502"). A bad query or id still fails at once.
-- **Fixed: `gz.validate_json` took only a literal schema (B1).** A schema
+- **Fixed: `gz.validate_json` took only a literal schema.** A schema
   produced by a task - loaded from a file - raised `DefinitionError`. A task's
   result is accepted now.
-- **Changed: a builder task `timeout=` above 3600 s is a `DefinitionError`
-  (B2)** naming the limit; on `signal/wait` it points to
+- **Changed: a builder task `timeout=` above 3600 s is a `DefinitionError`**
+  naming the limit; on `signal/wait` it points to
   `gz.approval(signal, timeout=...)`, whose timeout is the wait's own (a long
   wait was easily put on the task's limit).
 - **Documented: `gz.when`, `gz.first`, `gz.quorum` and `gz.all` add an
-  internal `python` task (B3)** to collect their result, and how to branch
+  internal `python` task** to collect their result, and how to branch
   without code (docs/PYTHON_API.md).
-- **Fixed: the Docker compose file tagged the image `gleitzeit:0.5.4` (D1).**
+- **Fixed: the Docker compose file tagged the image `gleitzeit:0.5.4`.**
   It names the release's version now; a test fails when they differ. The
   Python handler's container image was pinned to `gleitzeit:0.5.0` in the
   packaged configuration (written by `gleitzeit docker init`) and to
@@ -302,39 +302,39 @@ was planned as 0.5.9 is now 0.5.10.
 **Known limitations, targeted for 0.5.10** (present in 0.5.8 and 0.5.9; not
 fixed until verified there):
 
-- GPT-31: a completion error caught after the task's status was written can
+- a completion error caught after the task's status was written can
   leave the result uncounted.
-- GPT-32 to GPT-36: an interrupted unpause can let two workers run one task;
+- an interrupted unpause can let two workers run one task;
   an interrupted graph edit can land after the run was sealed; a once-only
   signal depends on the stream's last 1,000 entries; an interrupted pause can
   hide a live run from status scans; a partial per-run task set can let a run
   be sealed early.
-- GPT-37: a lost slot-grant reply can bypass a shared capacity limit.
-- F3: a DependencyWorker more than 2 minutes behind can make reconciliation
+- a lost slot-grant reply can bypass a shared capacity limit.
+- a DependencyWorker more than 2 minutes behind can make reconciliation
   complete a run with a result not yet counted.
 - Cancelling: a cancel racing a completion can overturn an accepted result,
   and cancellation is not decided together with the run's other outcomes.
 - Submit and replay are not idempotent: after an unknown outcome a repeated
   command can create another run (0.5.9 no longer repeats it on its own).
-- F2: a worker stopped while it claims a task and sends it on leaves the task
+- a worker stopped while it claims a task and sends it on leaves the task
   claimed and never sent; the run waits for good.
-- F5: a worker without the task's handler marks it failed and dies before
+- a worker without the task's handler marks it failed and dies before
   acknowledging it; another worker then runs it and completes it, so the
   task counts as both failed and completed.
-- F6: pending recovery can take over a message from a worker that restarted
+- pending recovery can take over a message from a worker that restarted
   and is running it, so the task runs twice.
-- F7: a DependencyWorker more than 10 minutes behind can fail a healthy run
+- a DependencyWorker more than 10 minutes behind can fail a healthy run
   as a zombie, with no fault.
-- GPT-42: a run can be sealed while an older attempt of a task is still
+- a run can be sealed while an older attempt of a task is still
   running; when that attempt finishes, the seal no longer verifies.
-- F8: a worker that dies after recording an attempt as completed, before its
+- a worker that dies after recording an attempt as completed, before its
   result is accepted, leaves that attempt completed for good - the history
   shows two completed attempts for one result.
-- F9: a failed, ignored write that finishes an attempt keeps it "running",
+- a failed, ignored write that finishes an attempt keeps it "running",
   and the run is never sealed.
-- F10: a failed, ignored write that starts an attempt lets the run be sealed
+- a failed, ignored write that starts an attempt lets the run be sealed
   without that attempt in its history.
-- F11: an interrupted attempt that no later attempt closes keeps the run from
+- an interrupted attempt that no later attempt closes keeps the run from
   ever being sealed.
 
 ## 0.5.8 (2026-12-11)
@@ -354,18 +354,18 @@ fixed until verified there):
 - **Fixed: `replay: always` on a map with a body did not reach its items.**
   The map ran again, but its items were checked by input and reused - items
   fetching live data among them. The items (and loops inside an item) run in
-  every replay now (audit R2).
+  every replay now.
 - **Fixed: a replay of an archived run reused a map with gaps whole.** A map
   that completed with failed items (`join: all_done`) runs again in a replay
   so only the gaps run - but once the original was archived it was reused
-  whole, `None` for its failed items (audit R3).
+  whole, `None` for its failed items.
 - **Fixed: a replay reused a task after its handler defaults changed.** A
   task without its own `model` / `options` runs with `default_model` /
   `default_options` from gleitzeit.yaml (Python tasks: the mode and container
   image) - a replay reused it though running it again would have used another
   model. Each task records the defaults it ran with (`handler_defaults`); a
-  replay reuses it only with the same ones - planned or checked by input
-  (audit R4). Runs recorded before 0.5.8 are not compared on this.
+  replay reuses it only with the same ones - planned or checked by input.
+  Runs recorded before 0.5.8 are not compared on this.
 - **Fixed: a retried run could fail again at once.** A failure announced
   before `retry` (POST /workflows/{id}/retry) but handled after it was
   counted: the retried task was already pending again, and the run failed
@@ -374,62 +374,60 @@ fixed until verified there):
   (`GLEITZEIT_MAX_TASKS_PER_WORKFLOW`). Each passed the check before its commit
   and together they went over it; the limit is checked against the history
   each commit builds on now. Many expansions at once no longer fail as "busy"
-  (more attempts, not in lockstep) (audit C5).
+  (more attempts, not in lockstep).
 - **Fixed: finished runs stayed in the index of running runs** - `/metrics`
   counted them as running (`gleitzeit_runs{status="running"}`) and every
-  reconciliation cycle checked them again (audit C7).
+  reconciliation cycle checked them again.
 - **Fixed: a failure message delivered twice could use up a retry.** Delivered
   again after its retry had started, it counted one attempt more; the retry
-  worker remembers which failure scheduled a retry (audit E8).
+  worker remembers which failure scheduled a retry.
 - **Fixed: processes a task left running outlived it.** A background process
   of a shell or Python task (`nohup x &`, a `Popen` not waited for) ran on
   unwatched after the task completed; one holding the task's output kept the
   task waiting until its timeout. They end with the task now (not one started
-  with `setsid`) (audit E7).
+  with `setsid`).
 - **Security: no passwords in logs or the handler registry.** A Redis URL with
   a password was logged at INFO; an endpoint's `api_key` was kept in Redis
-  (`handler:registry:*`) in the clear. Both are masked now (audit S8).
+  (`handler:registry:*`) in the clear. Both are masked now.
 - **Fixed: `GLEITZEIT_ALLOWED_PATHS` compared text prefixes** - `/data` allowed
-  `/data-x` and `/database`. It allows the directory and what is inside it
-  (audit S9).
+  `/data-x` and `/database`. It allows the directory and what is inside it.
 - **Fixed: a map expansion taken over from a slow worker ran every item
   twice.** A worker busy with a large expansion missed its heartbeat and was
   taken for dead; when it finished, both expansions were committed (same
   names, other ids). An expansion whose instances exist already is not
-  committed again (audit C6).
+  committed again.
 - **Fixed: archiving verified one manifest and stored another**, built later -
-  what changed in between was archived unverified. The verified one is stored
-  (audit V8).
+  what changed in between was archived unverified. The verified one is stored.
 - **Security: reserved parameters are the worker's to set.** A task's own
   `_input_dir` / `_input_files` were trusted (container mode would mount the
   folder, an HTTP task upload the path); they are dropped before a task runs
-  (audit S7 - blocked by the loader's parameter check before, now in depth).
+  (blocked by the loader's parameter check before, now in depth).
 - **Security: run ids and the seal are keyed in `metadata` and `redacted`
   exports.** A run id you chose (`patient-4711-ct`) appeared in the clear -
   in identifiers, replay relations, the crate's name, README and reports, the
   download's file name; it is replaced by a keyed pseudonym (the export key),
-  the same wherever the run is named under one key (audit X6). The seal and
+  the same wherever the run is named under one key. The seal and
   evidence root were exported plain - for a low-entropy result (yes/no) an
   offline oracle; they are HMACs under the export key now
   (`gz:sealPseudonym`, `gz:evidenceRootPseudonym`), marked as pseudonyms, not
-  roots to verify against (audit X5). `full` is unchanged. The docs now say
+  roots to verify against. `full` is unchanged. The docs now say
   plainly that a pseudonymous export is not an anonymous one.
 - **Fixed: field rules of the `redacted` profile were easy to miss** - they
   were case-sensitive (`patient_id` missed `Patient_ID`), did not reach JSON
   written as text (a model's answer), JSON Lines or CSV files; numbers
-  bypassed patterns. All covered now (audit X4).
+  bypassed patterns. All covered now.
 - `GET /workers/` gives each worker's `state` - it was always `unknown` (the
   registry calls it `status`).
 
 ## 0.5.7 (2026-12-11)
 
-Fixes from the 0.5.6 code audit.
+Fixes to 0.5.6.
 
 **Changed - check your workflows:** a reference to a task's data (`${task...}`,
 a map's `${item}`, a loop's `${previous}`) is refused in a parameter that is
 code - a Python task's `code`, `python/eval`'s `expression`, a shell task's
 `command`, a validation's `conditions` / `custom_logic`. Spliced in as text, a
-fetched page or a model's answer became part of the program (audit S6). Pass
+fetched page or a model's answer became part of the program. Pass
 it as data: `inputs: {x: "${fetch.body}"}` and `inputs['x']` in the code;
 `args` for shell; `context` for a validation. `${item_index}`,
 `${iteration}`, `${workflow.*}` and text that names no task (a shell's
@@ -969,8 +967,7 @@ server and each reproduced in tests/test_stall_detection.py:
   word, the dependents never started and the run failed as a zombie after
   ten minutes. The status, the result and `task:completed` are now written
   in one transaction (MULTI/EXEC, one hash slot), and a redelivered message
-  of a completed task sends its completion again (counted once). Found
-  auditing recovery for a simulation built on Gleitzeit.
+  of a completed task sends its completion again (counted once).
 - More of the same family (crashes and retries racing with completions):
   - the DependencyWorker marked a completion counted, then updated its
     counters and released its dependents in separate steps; a crash or an
@@ -1112,7 +1109,7 @@ server and each reproduced in tests/test_stall_detection.py:
   (`local_models.py --model openai:<model>` instead); new: files, JSON
   answers, research sources. The RAG index is kept in
   `~/.gleitzeit/docs-index.json`, not next to the example.
-- After a review of the examples: the code review reads a snapshot of the
+- In the examples: the code review reads a snapshot of the
   files (copied as files of the run, by SHA-256 - a replay reviews the same
   contents); the RAG index run keeps the index as a file of the run (an ask
   records its SHA-256); exact first-word checks and invalid votes counted
@@ -1559,7 +1556,7 @@ License 1.0.0** (it was MIT) - see *License* below.
 
 ### Changed
 
-- **examples/rag.py** (after a second review):
+- **examples/rag.py**:
   - an empty docs folder says so (it failed with an IndexError); the index
     run checks that every batch was embedded, by one model in one version,
     with one vector size; two index runs write their own temporary files;
@@ -1574,8 +1571,8 @@ License 1.0.0** (it was MIT) - see *License* below.
 
 ## 0.3.2
 
-Fixes: the findings of a code review of the core (each reproduced, then fixed
-with a test) - the token file, the archive's ref and clean-up, process
+Fixes (each reproduced, then fixed with a test): the token file, the
+archive's ref and clean-up, process
 groups, `retry:` values; a nested map over the outer element; no WebSocket
 log noise; a shipped configuration without settings that did nothing. The RAG
 example checks every quote against its source and records the index's

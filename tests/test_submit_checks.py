@@ -80,7 +80,7 @@ def test_good_retry_settings_and_the_stored_form_pass():
 
 
 async def test_data_is_never_spliced_into_code():
-    """Audit 0.5.6, S6: `${fetch.body}` in `code` made a fetched page Python
+    """`${fetch.body}` in `code` made a fetched page Python
     source. A reference to a task's data (or a map item, a loop's previous
     result) in a code-like parameter is refused - it goes through `inputs`,
     `args` or the validation's `context`. Gleitzeit's own values

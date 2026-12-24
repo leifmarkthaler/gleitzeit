@@ -45,7 +45,7 @@ below) must mean the same by "same input". One function, versioned,
   leaves its fingerprint unchanged. (A Python task receives its dependencies'
   results whole in `inputs` - for it every field is read. A signal task too:
   it is a decision on what came before it - an approval holds for those
-  results only; 0.5.7, after the 0.5.6 audit's R1.)
+  results only; since 0.5.7.)
 - **files**: the files it reads (`files:`, `images:`) by content.
 - **Definition equality is a separate condition** (the signature replay and
   diff use) - reuse needs both: same definition, same recorded input.

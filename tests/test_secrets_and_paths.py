@@ -43,7 +43,7 @@ def test_an_allowed_path_is_a_directory_not_a_text_prefix(tmp_path):
 
 
 async def test_reserved_parameters_are_the_workers_to_set():
-    """S7: `_input_dir` / `_input_files` given by the task itself were trusted -
+    """`_input_dir` / `_input_files` given by the task itself were trusted -
     container mode would mount the folder, HTTP upload the path."""
     from types import SimpleNamespace
     from gleitzeit.core import files as run_files

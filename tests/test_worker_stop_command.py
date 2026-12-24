@@ -143,7 +143,7 @@ async def test_serve_does_not_restart_a_stopped_worker(monkeypatch):
 
 @pytest.mark.redis
 async def test_a_stopping_worker_stays_alive_until_its_tasks_are_done():
-    """Audit 0.5.6, E1: `worker stop` / `--restart` stopped the heartbeat at
+    """`worker stop` / `--restart` stopped the heartbeat at
     once; the registry entry expired while a task still ran, and another
     worker claimed the task and ran it a second time. The heartbeat now goes
     on - status `stopping` - until the running messages are done, and the

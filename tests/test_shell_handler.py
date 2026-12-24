@@ -73,7 +73,7 @@ async def test_timeout_kills_the_process():
 
 
 async def test_allowed_commands_are_compared_as_the_programs_that_would_run(tmp_path):
-    """Audit 0.5.6, S4: by name only, `/tmp/x/echo` passed for an allowed
+    """By name only, `/tmp/x/echo` passed for an allowed
     `echo`, and a task's own PATH chose which `echo` ran."""
     import os
     fake = tmp_path / "echo"

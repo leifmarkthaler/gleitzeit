@@ -164,7 +164,7 @@ result = 1
 
 
 def test_run_files_never_run_as_the_ui(page):
-    """Audit 0.5.6 S1/S2: a file of a run - its name or its content - is
+    """A file of a run - its name or its content - is
     content from outside. Its name is shown as text, not HTML; an HTML file
     opened in its own tab is sandboxed: its script does not run."""
     import asyncio

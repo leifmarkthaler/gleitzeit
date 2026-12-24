@@ -1,12 +1,11 @@
 """
-Builder pitfalls B1 and B2, found writing a pilot workflow with the 0.5.8
-builder.
+Two builder pitfalls, found writing a pilot workflow with the 0.5.8 builder.
 
-B1: gz.validate_json took only a literal schema (a dict or a pydantic class); a
+gz.validate_json took only a literal schema (a dict or a pydantic class); a
 schema produced by a task - loaded from a protocol file - raised
 DefinitionError, so users fell back to gz.custom("json", method="json/validate").
 
-B2: gz.custom(..., timeout=) is the task's own time limit (at most 3600 s); on
+gz.custom(..., timeout=) is the task's own time limit (at most 3600 s); on
 signal/wait it is easily taken for the wait's timeout, and a value above the
 limit went into the definition unchecked. Now: a DefinitionError naming the
 limit, for signal/wait pointing to gz.approval(timeout=).
@@ -24,7 +23,7 @@ def _tasks(workflow):
     return {t["name"]: t for t in workflow.to_dict()["tasks"]}
 
 
-# ---------------------------------------------------------------- B1
+# ---------------------------------------------------------------- a schema from a task
 
 def test_validate_json_takes_a_schema_from_a_task():
     @gz.workflow
@@ -77,7 +76,7 @@ def test_a_schema_loaded_from_a_file_validates_at_run_time(tmp_path):
     assert run["bad"]["valid"] is False and run["bad"]["errors"]
 
 
-# ---------------------------------------------------------------- B2
+# ---------------------------------------------------------------- the task's time limit
 
 def test_the_task_time_limit_is_accepted():
     @gz.workflow

@@ -212,7 +212,7 @@ async def test_tasks_can_be_added_while_a_map_runs():
 
 @pytest.mark.asyncio
 async def test_an_addition_cannot_cancel_the_runs_own_tasks():
-    """Audit 0.5.6, A1: an added task with `join: first_succeeded,
+    """An added task with `join: first_succeeded,
     cancel_remaining: true` on existing tasks cancelled a running analysis."""
     async with GleitzeitClient(API_URL) as c:
         wf = (await c.submit_workflow({"name": "no-cancel-by-addition", "tasks": [
@@ -232,7 +232,7 @@ async def test_an_addition_cannot_cancel_the_runs_own_tasks():
 
 @pytest.mark.asyncio
 async def test_an_add_retried_after_an_error_is_still_decided():
-    """Audit 0.5.6, A3: the add committed its tasks, then failed before
+    """The add committed its tasks, then failed before
     indexing and announcing them; the client's retry found them "already"
     there and returned - they were never decided, the run never finished."""
     import redis.asyncio as aioredis

@@ -161,7 +161,7 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
 
 @pytest.mark.api
 def test_the_crate_report_keeps_the_rules_promise(tmp_path):
-    """Audit 0.5.6, X1-X3 - the crate's report.json / report.md, not only
+    """The crate's report.json / report.md, not only
     provenance.json: a path rule means a path in the value, a result too
     large to show is redacted before its preview is cut, and the
     definition's address is keyed - a plain SHA-256 next to the redacted
@@ -190,8 +190,8 @@ def test_the_crate_report_keeps_the_rules_promise(tmp_path):
     plain_address = json.loads(files(full)["report.json"])["definition"]["address"]
     assert plain_address.startswith("sha256:")
     for name, text in files(redacted).items():
-        assert patient not in text, (name, "the patient id")                        # X3: not in a preview
-        assert "lesion at L4" not in text, (name, "report.findings")                  # X2: a path in the value
+        assert patient not in text, (name, "the patient id")                        # not in a preview
+        assert "lesion at L4" not in text, (name, "report.findings")                  # a path in the value
         assert plain_address.split(":")[1] not in text, (name, "the definition's plain address")   # X1
     report = json.loads(files(redacted)["report.json"])
     assert report["definition"]["address"].startswith("hmac-sha256:")
@@ -200,7 +200,7 @@ def test_the_crate_report_keeps_the_rules_promise(tmp_path):
 
 
 def test_field_rules_are_hard_to_miss():
-    """X4: field rules were case-sensitive, did not reach JSON written as text
+    """Field rules were case-sensitive, did not reach JSON written as text
     (a model's answer), JSON Lines or CSV files; numbers bypassed patterns."""
     from gleitzeit.core.redaction import Redactor
     red = Redactor(Rules({"fields": ["patient_id"], "remove_fields": ["notes"], "patterns": [r"\b\d{10}\b"]}))

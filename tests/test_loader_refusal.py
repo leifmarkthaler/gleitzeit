@@ -126,7 +126,7 @@ async def test_a_run_s_tasks_can_be_looked_up_before_they_are_listed(monkeypatch
 
 @pytest.mark.redis
 async def test_a_load_processed_again_keeps_its_task_ids(monkeypatch):
-    """Audit 0.5.6, C1: an error after the run was announced (indexing it) left
+    """An error after the run was announced (indexing it) left
     the message to be processed again - transformed again, every task got a
     new id: the run held two sets of tasks, both ran, and their completions
     together finished it early. Loaded again, it keeps its ids; a run that has

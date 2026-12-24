@@ -71,7 +71,7 @@ async def test_missing_blob(r):
 # --------------------------------------------------------------------------- forged references
 
 def test_only_a_sha256_digest_is_a_blob_reference():
-    """Audit 0.5.6, V5: `{"$blob": "sha256:../../runs/<other>.json", "run": ...}`
+    """`{"$blob": "sha256:../../runs/<other>.json", "run": ...}`
     was followed into any object of the archive (filesystem store)."""
     from gleitzeit.core.archive import blob_object, graph_object
     from gleitzeit.core.blobs import is_ref

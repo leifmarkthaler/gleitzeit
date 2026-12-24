@@ -1,5 +1,5 @@
 """A running task is watched for a cancel (task_execution_worker._execute_cancellable).
-Audit 0.5.6, E6: a Redis error in that poll ended the wait and left the
+A Redis error in that poll ended the wait and left the
 handler running unwatched - reported failed, retried, and still going."""
 
 import asyncio

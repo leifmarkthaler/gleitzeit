@@ -79,7 +79,7 @@ async def test_an_interrupted_attempt_is_closed_when_the_task_is_taken_up_again(
 
 
 async def test_lost_is_decided_by_the_executing_worker_and_the_real_budget(env):
-    """Audit 0.5.6, E4: judged by the task field alone (300 s by default), a
+    """Judged by the task field alone (300 s by default), a
     shell task with `params.timeout: 900` was taken for lost at 360 s and run a
     second time in parallel. Now: a live worker's attempt is lost only far
     past its limit, a dead worker's at once, and the limit counts the

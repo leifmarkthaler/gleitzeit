@@ -3,7 +3,7 @@
 Messages are handled concurrently and delivered at least once: a check in one
 Redis round trip and the write it guards in another let a second copy of a
 task, a cancel or a redelivery come in between. Each decision below is one
-Lua script; the tests play the interleavings the audit found, in both orders.
+Lua script; the tests play the interleavings that broke these writes before, in both orders.
 """
 
 from types import SimpleNamespace
@@ -47,14 +47,14 @@ async def status(r, task_id):
     return (await r.hget(tkey(task_id), b"status") or b"").decode()
 
 
-# --------------------------------------------------------------------------- E2: running
+# --------------------------------------------------------------------------- running
 
 def ready_args(task_id):
     return pause.ready_args(WF, task_id, {"workflow_id": WF, "task_id": task_id, "task": b"{}"})
 
 
 async def test_a_task_is_marked_running_only_if_it_did_not_finish_meanwhile(r):
-    """E2: a second copy marked the task running after the first had completed:
+    """A second copy marked the task running after the first had completed:
     its result was overwritten and announced twice; a cancel was lost."""
     await r.hset(wkey("state"), b"status", b"running")
     for before in ("completed", "cancelled"):
@@ -95,7 +95,7 @@ async def test_a_result_never_overwrites_a_completion_or_a_cancel(r):
     assert await r.xlen(stream) == 0                              # announced nothing
 
 
-# --------------------------------------------------------------------------- C2: cancel vs completion
+# --------------------------------------------------------------------------- cancel vs completion
 
 async def cancel(r, task_id):
     outcomes = sorted(TASK_FINAL - {"cancelled"})
@@ -118,7 +118,7 @@ async def counters(r):
 
 
 async def test_cancel_and_completion_count_a_task_once_in_either_order(r):
-    """C2: each checked the other's set in its own round trip - a task ended up
+    """Each checked the other's set in its own round trip - a task ended up
     in both, counted twice, and its run finished while a task still ran."""
     await r.hset(wkey("state"), mapping={b"status": b"running", b"running_tasks": 2, b"pending_tasks": 0,
                                          b"completed_tasks": 0, b"cancelled_tasks": 0})
@@ -136,7 +136,7 @@ async def test_cancel_and_completion_count_a_task_once_in_either_order(r):
 
 
 async def test_a_redelivered_cancel_is_counted_once_and_decided_again(r):
-    """C3: "processed" was marked before the counters - a crash in between and
+    """The task was marked "processed" before the counters - a crash in between and
     the redelivery was skipped: never counted, the run hung."""
     await r.hset(wkey("state"), mapping={b"status": b"running", b"pending_tasks": 1, b"cancelled_tasks": 0})
     assert await cancel(r, "c") == "counted"
@@ -147,7 +147,7 @@ async def test_a_redelivered_cancel_is_counted_once_and_decided_again(r):
     assert await counters(r) == {"pending_tasks": 0, "cancelled_tasks": 1}
 
 
-# --------------------------------------------------------------------------- C3 / E3: failure
+# --------------------------------------------------------------------------- failure
 
 async def count_failure(r, task_id):
     return await r.eval(dw._COUNT_FAILURE, 6, wkey("tasks:cancelled"), wkey("tasks:failure_counted"),
@@ -168,7 +168,7 @@ async def test_a_failure_is_counted_once_with_its_counters(r):
     assert await count_failure(r, "x") == -2
     assert await status(r, "x") == "cancelled" and not await r.sismember(wkey("tasks:failed"), b"x")
 
-    await r.sadd(wkey("tasks:completed"), b"y")                 # E3: completed - the completion stands
+    await r.sadd(wkey("tasks:completed"), b"y")                 # completed - the completion stands
     await r.sadd(wkey("tasks:failed"), b"y")
     assert await count_failure(r, "y") == -3
     assert not await r.sismember(wkey("tasks:failed"), b"y")
@@ -192,7 +192,7 @@ async def test_a_failure_announced_before_a_retry_is_not_counted_after_it(r):
 
 
 async def test_a_late_failure_does_not_fail_a_completed_task(r):
-    """E3: with its run finished, a late failure of the other copy was marked
+    """With its run finished, a late failure of the other copy was marked
     unconditionally - the completed task became failed."""
     from gleitzeit.workers.retry_worker import RetryWorker, RetryDecision
     worker = SimpleNamespace(redis=r, retry_service=AsyncMock(), event_store=AsyncMock())
@@ -215,7 +215,7 @@ async def test_skipped_and_blocked_are_recorded_once_with_their_counters(r):
     assert await r.hget(tkey("s"), b"skipped_reason") == b"a validation"
 
 
-# --------------------------------------------------------------------------- C4: run status
+# --------------------------------------------------------------------------- run status
 
 async def test_a_run_status_is_written_only_while_the_run_is_active(r):
     await r.hset(wkey("state"), b"status", b"cancelled")
@@ -226,7 +226,7 @@ async def test_a_run_status_is_written_only_while_the_run_is_active(r):
 
 
 async def test_reconciliation_leaves_a_run_that_changed_since_it_was_checked(r):
-    """C4: reconciliation wrote the status it decided on without checking the
+    """Reconciliation wrote the status it decided on without checking the
     run was still running - a finished run became "waiting" forever."""
     from gleitzeit.workers.base import WorkerConfig
     from gleitzeit.workers.reconciliation_worker import WorkflowReconciliationWorker
@@ -246,10 +246,10 @@ async def test_reconciliation_leaves_a_run_that_changed_since_it_was_checked(r):
     assert await r.hget(wkey("state"), b"status") == b"waiting"
 
 
-# --------------------------------------------------------------------------- E5: attempts
+# --------------------------------------------------------------------------- attempts
 
 async def test_overlapping_attempts_each_record_their_own_outcome(r):
-    """E5: start/note/finish acted on the last entry - with two copies
+    """Start/note/finish acted on the last entry - with two copies
     overlapping, A's completion was written into B's entry (B's worker, B's
     input fingerprint), and the seal was built on that."""
     import asyncio
@@ -282,10 +282,10 @@ async def test_overlapping_attempts_each_record_their_own_outcome(r):
     assert (await task_record.get_attempts(r, WF, "t"))[1]["status"] == "failed"
 
 
-# --------------------------------------------------------------------------- V4, V6: sealing
+# --------------------------------------------------------------------------- sealing
 
 async def test_a_run_is_not_settled_while_an_attempt_still_runs(r):
-    """V4: a task cancelled while its handler runs is final at once; the run
+    """A task cancelled while its handler runs is final at once; the run
     was sealed before the attempt was closed - that closing looked like a change."""
     from gleitzeit.core import evidence, run_graph
     await r.hset(wkey("state"), b"status", b"cancelled")
@@ -298,7 +298,7 @@ async def test_a_run_is_not_settled_while_an_attempt_still_runs(r):
 
 
 def test_values_beyond_canonical_json_still_get_a_digest():
-    """V6: an integer beyond any double, or a lone surrogate, raised past the
+    """An integer beyond any double, or a lone surrogate, raised past the
     fallback - the run could never be sealed and stayed in Redis."""
     from gleitzeit.core import evidence
     for value in (10 ** 400, {"text": "\ud800"}):
@@ -306,7 +306,7 @@ def test_values_beyond_canonical_json_still_get_a_digest():
 
 
 async def test_a_map_over_the_commit_limit_fails_and_says_why(r, monkeypatch):
-    """A4: the history's commit limit raised past the expansion - retried until
+    """The history's commit limit raised past the expansion - retried until
     dead-lettered, the map stayed `mapping` with no error naming the limit."""
     from gleitzeit.core import commits
     failed = {}
@@ -328,7 +328,7 @@ async def test_a_map_over_the_commit_limit_fails_and_says_why(r, monkeypatch):
 
 
 async def test_a_redelivered_failure_does_not_use_up_a_retry(r):
-    """E8: the guard against a second retry held only while the first was
+    """The guard against a second retry held only while the first was
     still scheduled - redelivered after the retry had started, the same failure
     message counted one attempt more."""
     from gleitzeit.workers.retry_worker import RetryWorker

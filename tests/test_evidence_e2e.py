@@ -408,7 +408,7 @@ def test_deleted_seals_are_found_against_the_archive_and_never_sealed_again():
 
 
 def test_the_seal_binds_the_definition_that_ran_and_its_history():
-    """Audit 0.5.6, V1-V3: a task's method changed in the stored definition
+    """A task's method changed in the stored definition
     still verified - the record covered its parameters only, and a process
     that had the graph cached never read the change; the history cut back
     (its last commits dropped) verified too."""
