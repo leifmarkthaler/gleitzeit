@@ -1,6 +1,6 @@
 """
 The released 0.5.9 changelog lists every known limitation it kept open, under
-"targeted for 0.5.10". Each item below is the opening words of one entry.
+"Known limitations". Each item below is the opening words of one entry.
 """
 
 import re
@@ -14,8 +14,8 @@ CHANGELOG = Path(__file__).resolve().parents[1] / "CHANGELOG.md"
 def _limitations():
     text = CHANGELOG.read_text()
     release = text.split("\n## 0.5.9", 1)[1].split("\n## ", 1)[0]
-    assert "**Known limitations, targeted for 0.5.10**" in release
-    return release.split("**Known limitations, targeted for 0.5.10**", 1)[1]
+    assert "**Known limitations**" in release
+    return release.split("**Known limitations**", 1)[1]
 
 
 @pytest.mark.parametrize("item", [

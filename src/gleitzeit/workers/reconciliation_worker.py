@@ -415,8 +415,9 @@ class WorkflowReconciliationWorker(BaseWorker):
         """Fail attempts that can no longer produce a result.
 
         A task is "running" while its handler executes; handlers enforce the
-        task's timeout. Still "running" well past that (timeout + grace) means
-        the attempt is lost - its worker died, or its result never arrived.
+        task's timeout. The attempt is lost once its worker is gone (registry
+        entry expired; then after the grace), or, under a live worker, still
+        "running" past max(limit, 1 h) + grace - its result never arrived.
         Nothing else would ever notice: the workflow waited forever. The attempt
         is recorded as lost and reported like any failure (task:failed with the
         resolved payload), so the RetryWorker retries it or fails the workflow.

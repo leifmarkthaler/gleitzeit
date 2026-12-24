@@ -107,6 +107,7 @@ The run ends:
 |---|---|
 | `completed` | every task completed |
 | `completed_with_skips` | some were skipped (validation), or cancels were absorbed - nothing failed |
+| `completed_with_warnings` | a loop ended at its limit without meeting its `until` - nothing failed ([loops](loop.md)) |
 | `completed_with_failures` | some failed, every failure was absorbed |
 | `cancelled` | a cancel was not absorbed (when the rest has finished) |
 | `failed` | a failure was not absorbed, or a task was blocked |

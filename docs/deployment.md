@@ -45,8 +45,11 @@ docker compose down -v               # stop and delete all data
 
 - Tasks run inside the `gleitzeit` container: shell tasks can use only the
   programs installed there, and files they read must be mounted (add a volume).
-- Ollama on the host: set `handlers.ollama.config.base_url` to
-  `http://host.docker.internal:11434`.
+- Ollama on the host: in `gleitzeit.yaml`, set `base_url` of the task execution
+  worker's `handler_configs` entry `"ollama/v1"` to
+  `http://host.docker.internal:11434`. That entry overrides
+  `handlers.ollama.config.base_url`, so changing only the global key has no
+  effect while it is there.
 - Upgrade: `pip install -U gleitzeit`, then `gleitzeit docker init --force` in
   the directory (keeps `.env` and `gleitzeit.yaml`) and
   `docker compose up -d --build`.
@@ -68,14 +71,18 @@ What every setup needs:
    - user, password, database, `rediss://` for TLS; still, keep Redis on a
    private network. Run it with `appendonly yes` so a Redis restart loses
    nothing (`serve` reports the persistence it finds). Gleitzeit runs on one
-   Redis node; Redis Cluster support is planned for a later release (the keys
-   of a run are laid out for it already).
+   Redis node; Redis Cluster is not supported (the keys of a run are laid out
+   for it already).
 2. **One shared archive.** Every machine's archive worker moves finished runs
    into the archive, and every machine must reach the same one - use the `s3`
    backend (RustFS, MinIO, AWS S3, ...) or a directory all machines share. See
    [features/archive.md](features/archive.md).
 3. **The API token** for clients on other machines. Workers don't need it (they
    talk to Redis, not the API). See [authentication.md](authentication.md).
+   The API and UI speak plain HTTP and listen on all network interfaces
+   (`0.0.0.0`) by default: before other machines reach them, put a
+   TLS-terminating proxy in front, or bind them to a private address
+   (`--api-host`, `--ui-host`).
 4. **The same handlers everywhere.** A task runs on whichever machine takes it:
    programs for shell tasks, Python packages, files and the Ollama URL must
    work on every worker machine.
@@ -136,6 +143,13 @@ machine lean, give it a configuration whose `workers:` list has only
 
 Running workers on several machines is not covered by the test suite yet; the
 pieces above are tested on one machine.
+
+### Upgrading
+
+Run every worker at the same version. Stop the dependency workers - on every
+machine - before upgrading them: a run that a dependency worker of one version
+began to start and one of the other version took over can have its first
+tasks miscounted. See the changelog's upgrade notes for each release.
 
 ## Scaling workers
 

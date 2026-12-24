@@ -41,8 +41,11 @@ docker compose down -v               # stop and delete all data
 - Tasks run inside the Gleitzeit container: `shell` tasks can only use
   programs installed there, and files they read must be mounted (add a volume
   in `docker-compose.yml`).
-- Ollama on the host: set `handlers.ollama.config.base_url` in
-  `gleitzeit.yaml` to `http://host.docker.internal:11434`.
+- Ollama on the host: in `gleitzeit.yaml`, set `base_url` of the task execution
+  worker's `handler_configs` entry `"ollama/v1"` to
+  `http://host.docker.internal:11434`. That entry overrides
+  `handlers.ollama.config.base_url`, so changing only the global key has no
+  effect while it is there.
 - Upgrading: `pip install -U gleitzeit`, run `gleitzeit docker init --force`
   in this directory (keeps `.env` and `gleitzeit.yaml`), then
   `docker compose up -d --build`.

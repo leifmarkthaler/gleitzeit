@@ -241,8 +241,10 @@ seal - the same code, live or archived.
 - `docs/guarantees.md`: "Results are not sealed" becomes what is guaranteed
   (finished runs, after sealing) and what is not (the window while running; a
   replacement of records and anchor together; who sealed).
-- The PROV export (planned) carries the seal and per-task leaf digests -
-  verifiable against the archive.
+- The PROV export ([export](../features/export.md)) carries the seal, the
+  Merkle root and the rules - in `full` as recorded, in the other profiles as
+  keyed pseudonyms, which are not roots to verify against. Per-task leaf
+  digests are not exported.
 
 ## 7. Not in this design
 

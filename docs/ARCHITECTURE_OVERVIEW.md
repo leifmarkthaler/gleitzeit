@@ -151,13 +151,15 @@ are listed under [recovery](#recovery-and-reconciliation).
 ```
 submitted ──> loaded ──> running ⇄ waiting / scheduled ──> completed
  (API)       (Loader)   (DependencyWorker)                   completed_with_skips
+                                                             completed_with_warnings
                                                              completed_with_failures
                                                              failed / cancelled
 ```
 
 The statuses are listed in one place, core/statuses.py: active = pending,
 submitted, loaded, running, waiting, scheduled, paused; final = completed,
-completed_with_skips, completed_with_failures, failed, cancelled.
+completed_with_skips, completed_with_warnings, completed_with_failures, failed,
+cancelled.
 
 **Submit.** `POST /workflows/submit` (api/routes/workflows.py `_enqueue`)
 writes the run state `submitted` and the `workflow:load` entry in one
@@ -260,6 +262,7 @@ status (`run_progress.count_tasks`) and asks `run_progress.final_status`:
 |---|---|
 | `completed` | every task completed |
 | `completed_with_skips` | something was skipped (or an absorbed cancel) |
+| `completed_with_warnings` | a loop ended at its limit without meeting its `until`, nothing failed |
 | `completed_with_failures` | failures happened, all absorbed |
 | `failed` | a failure or block nothing absorbed |
 | `cancelled` | a cancel nothing absorbed, after the rest has finished |
@@ -388,9 +391,11 @@ What keeps a run correct when workers crash or messages arrive twice:
    indexes. It recounts the tasks and corrects status and counters with the
    same `run_progress` rule as the DependencyWorker (it never rewrites the
    completed or failed counts), finishes runs the DependencyWorker missed,
-   and marks runs `waiting` or `scheduled`. A task still `running` 60 s past
-   its timeout is a **lost attempt** (its worker died or its result never
-   arrived): it is recorded as lost and reported on `task:failed`, so it is
+   and marks runs `waiting` or `scheduled`. A task still `running` whose
+   attempt can no longer end is a **lost attempt**: its worker is gone (60 s
+   after its last heartbeat), or, under a live worker, it is still running
+   60 s past the longer of its time limit and one hour (its result never
+   arrived); it is recorded as lost and reported on `task:failed`, so it is
    retried. A result that arrives later is dropped as a duplicate.
 5. **Durability** is Redis persistence; `serve` reports it at start. The
    run history is also backed up to the archive within seconds of each commit.

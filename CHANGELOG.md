@@ -219,13 +219,12 @@ literal `$blob`-style mapping does not verify there.
   worker can still park a task between the two (docs/features/pause.md).
 - The known limitations listed under 0.5.9 remain open, except that a lost
   slot-grant reply no longer bypasses a shared capacity limit (see the
-  concurrency-slot fix above). The 0.5.9 entry targeted them for 0.5.10; no
-  release is named for them now.
+  concurrency-slot fix above). No release is named for them.
 
-## 0.5.9 (maintenance release; date set at release)
+## 0.5.9 (2026-12-14)
 
 A maintenance release on 0.5.8: only the fixes below. The lifecycle work that
-was planned as 0.5.9 is now 0.5.10.
+was planned as 0.5.9 is not part of it.
 
 - **Fixed: a long-running task lost its pending entry while it ran.**
   The own-pending drain (every 30 s) re-read the worker's whole pending list,
@@ -303,8 +302,7 @@ was planned as 0.5.9 is now 0.5.10.
   test image is built; a validator error fails the test with its output.
   CI sets `REDIS_URL` to its own Redis service.
 
-**Known limitations, targeted for 0.5.10** (present in 0.5.8 and 0.5.9; not
-fixed until verified there):
+**Known limitations** (present in 0.5.8 and 0.5.9; not fixed until verified):
 
 - a completion error caught after the task's status was written can
   leave the result uncounted.
@@ -1319,7 +1317,7 @@ once. The README is shorter and shows the web UI.
 - **`json/validate` - data checked against a JSON Schema** (draft 2020-12,
   `$defs` / `$ref`): the second stage of checking a model's answer, whether
   it has the fields and values it should. Messages say where and what
-  (`op_bericht: at least 2 items, has 1`). Not valid: the task fails, or with
+  (`steps: at least 2 items, has 1`). Not valid: the task fails, or with
   `on_invalid: keep` completes with `{valid: false, errors}` for the workflow
   to decide. A schema that is not valid is refused at submit. Python:
   `gz.validate_json(data, schema)` - a dict or a pydantic class. New

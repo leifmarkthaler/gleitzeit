@@ -95,8 +95,7 @@ error); `.checks` lists the commands that show what happened (for a submit
 the server chooses, `gleitzeit workflow list` and the source run's lineage;
 for a write to a run, its status). A 409 for a taken run id is a conflict: it
 proves neither that your earlier submission arrived nor that the run is the
-same work. Idempotent submit and replay (a repeat that returns the same run)
-are planned for a later release.
+same work. Submit and replay are not idempotent: a repeat creates another run.
 
 The expensive reads - `get_workflow_report`, `get_workflow_history(verify=True)`,
 `diff_runs`, `diff_task` - take minutes on runs of thousands of tasks; they
@@ -218,7 +217,8 @@ dict:
 ```
 
 Workflow events: `workflow:started`, `workflow:completed` (also for
-`completed_with_skips` / `completed_with_failures` - see `data["status"]`),
+`completed_with_skips` / `completed_with_warnings` / `completed_with_failures` -
+see `data["status"]`),
 `workflow:failed`, `workflow:cancelled`, `workflow:waiting_for_signal`, ...
 Task events: `task:ready`, `task:started`, `task:completed`, `task:failed`,
 `task:cancelled`, `task:skipped`, `task:blocked`, `task:waiting`,
@@ -246,8 +246,8 @@ async def run_and_follow(client, definition):
 on_failure=None, on_task_complete=None, timeout=None)` starts listening in the
 background and returns the `asyncio.Task`; `await` it to wait for the end.
 
-- `on_complete` is called for `completed`, `completed_with_skips` and
-  `completed_with_failures`; `on_failure` for `failed` and `cancelled` - also
+- `on_complete` is called for `completed`, `completed_with_skips`,
+  `completed_with_warnings` and `completed_with_failures`; `on_failure` for `failed` and `cancelled` - also
   when the run had already ended before you subscribed (the event then has
   `data["already_completed"]`).
 - Callbacks are plain functions, called with the event dict - not awaited.

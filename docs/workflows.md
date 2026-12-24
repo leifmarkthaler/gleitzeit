@@ -73,13 +73,14 @@ already used is refused with 409).
 | `join` | `all_succeeded` | When the task may run, given how its dependencies ended - [join rules](patterns/join_rules.md). Needs `depends_on` |
 | `optional` | `false` | `true`: a failure of this task does not fail the run if no task depends on it |
 | `cancel_remaining` | `false` | With `join: first_succeeded` or `{min_succeeded: N}`: cancel the dependencies still running once the join is met |
+| `replay` | - | `always`: the task runs in every replay of the run, instead of being reused - for a step whose output depends on something outside its recorded input ([replay](features/replay.md)). Only `always` is accepted |
 | `map` | - | Run the task once per item of a list - [map](patterns/map.md) |
 | `max_items` | 100 | With `map`: the most items allowed, 1 to 1000 |
 
 A **map with a body** (`map:` plus `tasks:` - several tasks per item) has the
 fields `name`, `description`, `depends_on`, `map`, `max_items`, `tasks`,
-`join`, `cancel_remaining`, `optional`. Put `type`, `params`, `timeout` and
-`retry` on the body's tasks.
+`join`, `cancel_remaining`, `optional`, `replay`. Put `type`, `params`,
+`timeout` and `retry` on the body's tasks.
 
 A **loop task** has `name`, `description`, `depends_on`, `optional` and
 `loop:` (with `tasks`, `max_iterations`, `until`, `on_limit`, `start`) - see
@@ -178,11 +179,13 @@ its handler's configured default from `gleitzeit.yaml`
 `handlers.ollama.config.timeout`, `handlers.vllm.config.timeout`,
 `handlers.openai.config.timeout`), else 300.
 Python and shell tasks are killed at the timeout; Ollama and vLLM requests
-are cancelled. For every task, an attempt still running 60 s past its timeout
-is reported as lost and retried. Longer waits - for a person, for a time - are
-[signal](features/signals.md) or [timer](features/timers.md) tasks; they are
-not bound by `timeout`. An HTTP request has its own limit, `params.timeout`
-(default 30 s).
+are cancelled. For every task, an attempt that can no longer end is reported
+as lost and retried: once its worker is gone (60 s after its last heartbeat),
+or, under a live worker, still running 60 s past the longer of its time limit
+and one hour ([recovery](features/recovery.md#lost-task-attempts)). Longer
+waits - for a person, for a time - are [signal](features/signals.md) or
+[timer](features/timers.md) tasks; they are not bound by `timeout`. An HTTP
+request has its own limit, `params.timeout` (default 30 s).
 
 ```yaml partial
 retry:
@@ -310,6 +313,7 @@ A run:
 | `paused` | Paused |
 | `completed` | Every task completed |
 | `completed_with_skips` | Some tasks were skipped (validation, gate) or cancels were absorbed - nothing failed |
+| `completed_with_warnings` | A loop ended at its `max_iterations` without meeting its `until` (`on_limit: complete`) - nothing failed |
 | `completed_with_failures` | Some tasks failed, every failure was absorbed by a join rule or `optional` |
 | `failed` | A failure was not absorbed, a task was blocked, or the definition was invalid |
 | `cancelled` | The run, or a task nothing absorbed, was cancelled |
@@ -321,8 +325,8 @@ moment can still have its first task sent, which moves its counters (one
 running, one fewer pending) although it stays `cancelled`; the task does not
 start.
 
-`completed` and `completed_with_skips` count as success;
-`completed_with_failures` does not (`Run.ok` is false in the Python API).
+`completed`, `completed_with_skips` and `completed_with_warnings` count as
+success; `completed_with_failures` does not (`Run.ok` is false in the Python API).
 
 A task:
 
@@ -330,6 +334,7 @@ A task:
 |---|---|
 | `pending` | Waiting for its dependencies |
 | `running` | Dispatched to a worker, or running |
+| `queued` | Waiting in Gleitzeit for a slot of a model endpoint with `max_concurrent` ([Ollama](handlers/ollama.md), [OpenAI](handlers/openai.md)); `running` once it has one |
 | `scheduled` | A timer task waiting for its time, or a task waiting for its next retry |
 | `waiting` | A signal task waiting for its signal |
 | `mapping`, `looping` | A map / loop task waiting for the tasks it added |

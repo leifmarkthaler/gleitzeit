@@ -314,8 +314,7 @@ that adds tasks and returns the branch's result.
 task (named after the combinator, e.g. `when`, or after `name=`): it picks the
 branch that ran, or lists the results. So a workflow built with them contains
 Python code, though you wrote none - which matters where a workflow should
-contain no code (a review, a policy). Removing that task is planned for a
-later release. Built without code, a branch is two validation tasks with
+contain no code (a review, a policy). Built without code, a branch is two validation tasks with
 `on_failure="skip"` and the branches after them; the tasks that use the
 outcome take the branch results directly, with a tolerant join (one branch is
 skipped) - the same as the YAML in [branching](patterns/branching.md):

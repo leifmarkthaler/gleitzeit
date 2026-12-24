@@ -58,7 +58,7 @@ r["workflow_id"]   # the new run;  r["rerun"], r["reused"]: which tasks run / ar
 ```
 
 Only finished workflows (`completed`, `completed_with_skips`,
-`completed_with_failures`, `failed`, `cancelled`) can be replayed. A replay
+`completed_with_warnings`, `completed_with_failures`, `failed`, `cancelled`) can be replayed. A replay
 starts from the definition as submitted (v0 of the [run history](run_history.md));
 `version=N` starts from v0 plus the tasks added while the run ran (by an
 agent or a person) up to version N, `version="head"` with all of them:
@@ -99,8 +99,14 @@ value reference (a `sha256:` digest under `$blob` with a `run` key) stands
 for its content by its digest; any other mapping with a `$blob` key - a
 task's result, a literal JSON schema that declares a property named `$blob`
 - is data and is compared in full, so a change beside that key is a
-different input. Earlier releases compared such a mapping by its `$blob` key
-alone (see [input rules and earlier records](evidence.md#input-rules-and-earlier-records)). So:
+different input. These are the input-fingerprint rules 3
+(`gleitzeit-input-fingerprint/3`); earlier releases compared such a mapping by
+its `$blob` key alone (see [input rules and earlier
+records](evidence.md#input-rules-and-earlier-records)). A step recorded by an
+earlier release whose input holds such a mapping, or a key such as `$$blob`,
+has another fingerprint now: a replay does not reuse it, and
+[required reuse](#required-reuse) refuses it. Ordinary inputs keep their
+fingerprints. So:
 
 - a validation that decides as before: what follows is reused (no model asked
   again); one that decides differently skips it, or the other branch runs;

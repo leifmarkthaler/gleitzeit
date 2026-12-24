@@ -99,6 +99,14 @@ If the result still arrives later, it is dropped.
 The reconciliation worker also corrects run states and counters that disagree
 with the states of their tasks.
 
+**Stalled runs.** A run that still has open tasks but nothing running,
+waiting or scheduled - and is not paused - is failed as stalled ("Workflow
+stalled with no activity") once it has shown no activity for the
+reconciliation's `zombie_threshold` (default 600 s). Keep it well above 60 s: a
+run whose dependency worker died while starting it waits, with nothing in
+flight, until another worker takes the submission over after 60 s
+([configuration](../configuration.md)).
+
 ## Frozen processes
 
 A process stopped by a signal (`SIGSTOP`, `kill -STOP`, a suspended terminal

@@ -1,6 +1,6 @@
 # Design: the run's result and its report
 
-Status: **built** (0.3.3, on the branch): `result:`, the report object, its
+Status: **built** (0.3.3): `result:`, the report object, its
 Markdown, the API endpoint, the CLI command, `run.report`, the UI's Result and
 Definition sections. Not yet: the optional template (part 2 of section 5).
 User documentation: [features/reports.md](../features/reports.md).

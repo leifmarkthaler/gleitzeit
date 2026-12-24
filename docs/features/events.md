@@ -61,10 +61,11 @@ Run events:
 | Event | When | Data |
 |---|---|---|
 | `workflow:started` | the dependency worker took the run | `worker_id` |
-| `workflow:completed` | the run finished; `status` says how: `completed`, `completed_with_skips`, `completed_with_failures` | `status`, `total_tasks`, `completed_tasks`, `skipped_tasks`, `blocked_tasks`, `failed_tasks` |
+| `workflow:completed` | the run finished; `status` says how: `completed`, `completed_with_skips`, `completed_with_warnings`, `completed_with_failures` | `status`, `total_tasks`, `completed_tasks`, `skipped_tasks`, `blocked_tasks`, `failed_tasks` |
 | `workflow:failed` | the run failed - a task failed and nothing absorbed it, or the definition was invalid | `status`, `failed_task_id`, counts, `error` |
 | `workflow:cancelled` | the run was cancelled | `reason`, `tasks_cancelled` |
-| `workflow:resumed` | a failed run was resumed (`POST /workflows/{id}/retry` or `/tasks/{id}/retry`) | the retried, unblocked and dispatched tasks |
+| `workflow:paused` | the run was paused ([pausing a run](pause.md)); not recorded again for a run already paused | `by`, `reason` |
+| `workflow:resumed` | a failed run was resumed (`POST /workflows/{id}/retry` or `/tasks/{id}/retry`), or a paused run was resumed | after a retry: the retried, unblocked and dispatched tasks; after a pause: `by`, `parked_tasks_sent` |
 | `workflow:replayed` | a replay of this run was started (a new linked run) | `replay_id`, `from_task`, `definition_changed`, `rerun`, `reused` |
 
 Task events:

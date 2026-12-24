@@ -11,8 +11,9 @@ serve` starts one (also with `--workers-only`); several are safe - each run is
 archived under a lock by one of them. Each pass:
 
 1. **Archive runs** that finished longer ago than `keep_in_redis_days`
-   (`completed` - also used for `completed_with_skips` and
-   `completed_with_failures` - or `failed`, also used for `cancelled`). For each run it
+   (`completed` - also used for `completed_with_skips`,
+   `completed_with_warnings` and `completed_with_failures` - or `failed`, also
+   used for `cancelled`). For each run it
    writes the large values (blobs) and an immutable **run manifest**, reads the
    manifest back, and only then removes every key of the run from Redis
    (`core/archive.delete_run` - also used by `DELETE /workflows/{id}`). If

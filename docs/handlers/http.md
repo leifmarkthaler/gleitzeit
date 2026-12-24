@@ -69,8 +69,10 @@ and they appear in its history, report and a `full` export. Use short-lived
 tokens (a login task, as above) rather than long-lived keys.
 
 **Two timeouts.** `params.timeout` (default 30 s) limits the request itself.
-The task's `timeout` (default 300 s) is not applied to the request; it is used
-to detect a lost attempt (still running 60 s past it).
+The task's `timeout` (default 300 s) is not applied to the request; it is the
+time limit by which a lost attempt is detected - under a live worker, still
+running 60 s past the longer of that limit and one hour
+([recovery](../features/recovery.md#lost-task-attempts)).
 
 **Rate limits** hold across all workers and machines (kept in Redis); only
 when Redis cannot be reached, per worker process. They space out requests

@@ -3,9 +3,11 @@
 Status: **implemented** - join rules, task cancel, the run graph (commits,
 history, backup, adding tasks), map, loops, map bodies, nesting and the Python
 API are built. This page is kept as the design record; the "Differences" and
-"Implemented" notes say where the code differs from the text. Not built:
-diff between runs, result reuse by execution key, definition refs and tags,
-replay from a version, `run.add(...)` in the Python API, join rules on a loop.
+"Implemented" notes say where the code differs from the text. Built since:
+the diff between runs ([diff](../features/diff.md)) and replay from a version
+(`version=N`, [replay](../features/replay.md)). Not built: result reuse by
+execution key, definition refs and tags, `run.add(...)` in the Python API, join
+rules on a loop.
 User documentation: [join rules](../patterns/join_rules.md),
 [map](../patterns/map.md), [loop](../patterns/loop.md),
 [run history](../features/run_history.md), [Python API](../PYTHON_API.md).

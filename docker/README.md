@@ -52,7 +52,10 @@ docker compose -f docker/docker-compose.yml down            # or: make down
 `make restart`. Things to know inside a container:
 
 - **Ollama / services on your machine**: `localhost` is the container itself.
-  Use `http://host.docker.internal:11434` (e.g. `handlers.ollama.config.base_url`).
+  Use `http://host.docker.internal:11434`: in `gleitzeit.yaml`, set `base_url`
+  of the task execution worker's `handler_configs` entry `"ollama/v1"`. That
+  entry overrides `handlers.ollama.config.base_url`, so changing only the global
+  key has no effect while it is there.
 - **Python tasks** run with `execution.mode: subprocess` (the default) inside the
   container. `mode: container` (one hardened container per task) needs a Docker
   CLI/daemon, which this image does not have - such tasks fail instead of

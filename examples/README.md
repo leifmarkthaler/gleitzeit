@@ -30,6 +30,7 @@ endpoint in gleitzeit.yaml ([openai](../docs/handlers/openai.md)).
 | [ollama_task.py](ollama_task.py) | A local model as a task (the model: `$OLLAMA_MODEL`, else qwen3.5:4b, else the first installed) | Ollama |
 | [vllm_task.py](vllm_task.py) | A vLLM server: its models, a question, a follow-up that builds on the answer | vLLM on port 8001, `$VLLM_MODEL` |
 | [local_models.py](local_models.py) | All ten agent patterns of [yaml/](yaml/README.md) as Python workflows - fan-out, race, vote, reflection, router, approval, planner, a loop per item, the dynamic planner, an agent with tools; `--model openai:<model>` for an OpenAI-compatible endpoint (e.g. Gemma 4) | Ollama |
+| [model_decision.py](model_decision.py) | `gz.model_decision`: two actors in one decision moment, each with its own prompt and permitted choices, then the offline check of the recorded decisions; `--model openai:<alias>/<model>` for an OpenAI-compatible endpoint | Ollama, or an OpenAI-compatible endpoint |
 
 ## Agents
 

@@ -52,6 +52,9 @@ that call and what its answer feeds; everything else is reused. The original
 run remains unchanged, and the replay creates a new run with explicit lineage
 to its predecessor. `gleitzeit diff` compares two runs task by task and names
 where they began to differ.
+A replay can also require named tasks to be reused: each takes the original's
+result or is refused before it runs - so a model call is not repeated by
+accident ([required reuse](docs/features/replay.md#required-reuse)).
 
 Completed runs are archived to the filesystem or S3-compatible object storage,
 where they remain accessible, inspectable and replayable.
@@ -103,6 +106,10 @@ Gleitzeit also provides its own building blocks for agentic workflows:
 - **Human-in-the-loop** - approval steps within workflow execution.
 - **Structured outputs** - server-side JSON extraction, schema validation and
   repair as explicit workflow steps.
+- **Structured decisions** - `gz.model_decision`: a model's answer requested,
+  read, validated and decided as ordinary tasks of the graph, with an offline
+  check that recomputes each decision from the run's own records
+  ([model decisions](docs/patterns/model_decision.md)).
 - **Files** - what tasks produce (papers, images, reports) is kept with the run
   by its SHA-256; later tasks read it, models look at images, HTTP tasks upload
   it - and the run shows which task read which file.
@@ -271,7 +278,7 @@ the task that wrote and the task that read each one:
 |---|---|
 | Workflow definitions, references, statuses, JSON answers | [docs/workflows.md](docs/workflows.md) |
 | Workflows in Python | [docs/PYTHON_API.md](docs/PYTHON_API.md) |
-| Patterns: join rules, map, loops, branching, planner, agent loop | [docs/patterns/](docs/README.md) |
+| Patterns: join rules, map, loops, branching, planner, agent loop, model decisions | [docs/patterns/](docs/README.md) |
 | Task types: `python`, `shell`, `http`, `ollama`, `openai`, `vllm`, `validation`, `json`, `kev`, `pubmed`, `openalex`, `arxiv`, `crossref`, `academic` | [docs/handlers/](docs/README.md#handlers) |
 | Run history, replay, diff, the evidence seal, exports (PROV, RO-Crate), files, archive, signals, timers, retries, events | [docs/features/](docs/README.md) |
 | What is guaranteed and what not | [docs/guarantees.md](docs/guarantees.md) |
@@ -281,8 +288,9 @@ the task that wrote and the task that read each one:
 ## Security
 
 One API token protects the API and the UI ([authentication](docs/authentication.md)).
-Both speak plain HTTP - put a TLS proxy in front before exposing them beyond
-localhost, and keep Redis private. Python and shell tasks run as the user
+Both speak plain HTTP and listen on all network interfaces by default: bind
+them to `127.0.0.1`, or put a TLS proxy in front before other machines reach
+them, and keep Redis private. Python and shell tasks run as the user
 running Gleitzeit: only run workflows you trust (container mode and a shell
 allow-list: [configuration](docs/configuration.md)).
 

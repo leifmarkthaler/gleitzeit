@@ -96,6 +96,11 @@ What it says:
 
 - Every task has a `name`, a `type` (here `python` and `shell`) and `params`
   for that type. A Python task sets `result`; that is the task's result.
+  Python and shell tasks run code and programs on the worker machines, as the
+  user the workers run as (Python tasks in `mode: container` in a container
+  there): whoever holds the API token can submit them, so
+  keep the token as you would a login to those machines
+  ([authentication](authentication.md)).
 - `depends_on` sets the order. A task gets the results of its dependencies
   in `inputs`, by task name.
 - `${total}` inside params inserts another task's result (`${task.field}` a

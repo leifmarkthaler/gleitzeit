@@ -54,7 +54,8 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
     # Lets tasks reach services on the Docker host, e.g. Ollama at
-    # http://host.docker.internal:11434 (set handlers.ollama.config.base_url)
+    # http://host.docker.internal:11434 (set base_url of the task execution worker's
+    # handler_configs "ollama/v1" in gleitzeit.yaml - it overrides handlers.ollama.config)
     extra_hosts:
       - "host.docker.internal:host-gateway"
 

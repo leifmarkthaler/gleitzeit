@@ -101,11 +101,13 @@ For HTTP tasks: a response with status 500 or more is a failure (retried); a
 4xx response is returned as the task's result, not a failure - unless the task
 sets `expected_status` (see [handlers/http.md](../handlers/http.md)).
 
-**Lost attempts.** A task still `running` longer than its `timeout` + 60 s -
-its worker died, or the result was lost - is reported as failed with
-`error_type: TaskLost` by the reconciliation worker, and retried like any
-transient error. A result that still arrives later is dropped. See
-[recovery.md](recovery.md).
+**Lost attempts.** A task still `running` whose attempt can no longer end is
+reported as failed with `error_type: TaskLost` by the reconciliation worker:
+once its worker is gone (its registry entry expired, 60 s after its last
+heartbeat), or, while its worker is alive, when it is still running 60 s past
+the longer of its time limit and one hour - a result that never arrived. It
+is retried like any transient error. A result that still arrives later is
+dropped. See [recovery.md](recovery.md).
 
 ## Waiting for a retry
 
@@ -163,7 +165,7 @@ Failed tasks run again, the tasks they blocked follow. See
 | A task is not retried | Its `retry_decision`: `skip` means the error is not retryable (see above); `max_attempts` means none were left. Is a retry worker running (`gleitzeit worker list`)? |
 | Retries come much later than the delay | The retry budget deferred them (many failures at once); or no timer worker is running |
 | A task retries an error that can't go away | The error has no code or status that marks it permanent - raise a Python exception of a type listed above, or set `retry: {max_attempts: 1}` |
-| A task stays `running` | It is reported as lost after `timeout` + 60 s and then retried |
+| A task stays `running` | It is reported as lost once its worker is gone (60 s after its last heartbeat), or, under a live worker, 60 s past the longer of its time limit and one hour; then retried |
 
 The retry worker logs every decision (`Retry decision for <task>: retry (attempt 1)`):
 `gleitzeit logs worker_retry`.
