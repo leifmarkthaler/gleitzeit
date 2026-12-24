@@ -13,7 +13,7 @@ import click
 from .. import __version__
 
 TEMPLATES = ("Dockerfile", "docker-compose.yml", "README.md")
-PLACEHOLDER = "@GLEITZEIT_VERSION@"
+VERSION_MARKER = "@GLEITZEIT_VERSION@"
 
 
 def _template(name: str) -> str:
@@ -38,7 +38,7 @@ def write_setup(target: Path, force: bool = False) -> list:
             "(.env and gleitzeit.yaml are kept)")
     written = []
     for name in TEMPLATES:
-        (target / name).write_text(_template(name).replace(PLACEHOLDER, __version__))
+        (target / name).write_text(_template(name).replace(VERSION_MARKER, __version__))
         written.append(name)
     (target / "wheels").mkdir(exist_ok=True)
     keep = target / "wheels" / ".keep"
