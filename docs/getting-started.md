@@ -13,8 +13,12 @@ pip install gleitzeit
 # Redis, if none is running (check: redis-cli ping -> PONG)
 brew install redis && brew services start redis          # macOS
 sudo apt install redis-server                             # Debian / Ubuntu (starts it)
-docker run -d --name redis -p 6379:6379 redis:7-alpine    # anywhere with Docker
+docker run -d --name redis -p 127.0.0.1:6379:6379 redis:7-alpine    # anywhere with Docker
 ```
+
+Redis has no authentication here: the Docker line publishes it on this
+machine only (`127.0.0.1`). Keep Redis off other networks
+([authentication](authentication.md)).
 
 No Python at hand? The Docker setup runs Gleitzeit, Redis and RustFS (the
 archive) in containers - see [deployment.md](deployment.md).
@@ -26,10 +30,14 @@ gleitzeit serve
 ```
 
 This starts, on this machine, the API on port 8000, the web UI on port 8004
-and all workers. Ctrl+C stops everything (`gleitzeit stop` does it from
-another terminal). Useful options: `--redis-url`, `--api-port` /
-`--ui-port`, `--no-ui`, `--workers-only` (more machines, see
-[deployment.md](deployment.md)). All options: [cli.md](cli.md).
+and all workers. The API and the UI listen on all network interfaces by
+default (`0.0.0.0`), so other machines can reach them; to keep them on this
+machine, start with `--api-host 127.0.0.1 --ui-host 127.0.0.1` or set the
+hosts in `gleitzeit.yaml` ([configuration.md](configuration.md)). Ctrl+C
+stops everything (`gleitzeit stop` does it from another terminal). Useful
+options: `--redis-url`, `--api-port` / `--ui-port`, `--no-ui`,
+`--workers-only` (more machines, see [deployment.md](deployment.md)). All
+options: [cli.md](cli.md).
 
 ## The API token
 

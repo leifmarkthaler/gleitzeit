@@ -69,7 +69,7 @@ class JsonHandler(BaseHandler):
                     'required': ['data', 'schema'],
                     'optional': ['on_invalid'],
                 },
-                # the three steps of gz.model_decision around its model task (0.5.10)
+                # the three steps of gz.model_decision around its model task
                 'json/model_request': {
                     'description': "A decision's request: selector, options and schema checked, the "
                                    "provider's constraint prepared - before inference",
@@ -134,7 +134,7 @@ class JsonHandler(BaseHandler):
         return self.create_result(task=task, status=TaskStatus.COMPLETED,
                                   result={'valid': not errors, 'json': data, 'errors': errors})
 
-    # ------------------------------------------------------------------ gz.model_decision (0.5.10)
+    # ------------------------------------------------------------------ gz.model_decision
 
     def _model_request(self, task: Task) -> TaskResult:
         """The request: refused here - before inference - if it cannot be sent faithfully."""

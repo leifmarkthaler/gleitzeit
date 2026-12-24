@@ -203,6 +203,10 @@ input) and what is reused. See [features/replay.md](features/replay.md).
 | `--wait` | wait for the replay; exit 1 unless it completes |
 | `--api-url URL` | the API |
 
+The command has no option for required reuse yet; use the Python client
+(`replay_workflow(..., require_reuse=[...])`) or the API
+([required reuse](features/replay.md#required-reuse)).
+
 ### workflow archive
 
 `gleitzeit workflow archive [<id> ...]` archives finished runs now instead of

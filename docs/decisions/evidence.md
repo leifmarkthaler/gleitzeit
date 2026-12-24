@@ -184,7 +184,7 @@ without protection can be rewritten by whoever administers it - for real
 immutability use S3 Object Lock (compliance mode) or an equivalent write-once
 store; the documentation says so, and the System page shows whether the
 archive store is write-once where the backend can tell. Signing seals (who
-sealed) comes with checked identities (0.6.0).
+sealed) would come with checked identities, which are not built yet.
 
 ## 4. Verification
 

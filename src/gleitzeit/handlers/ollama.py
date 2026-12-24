@@ -354,7 +354,7 @@ class OllamaHandler(BaseHandler):
                         # The stream ended without its terminal frame: the task fails - nothing
                         # downstream may take partial text for an answer - and the failure keeps
                         # the incomplete completion's evidence (how much arrived, not the text).
-                        # Not retried, as before 0.5.10 (one request); the evidence is in the
+                        # Not retried, as in 0.5.9 (one request); the evidence is in the
                         # error text, which the task and its attempt record keep.
                         evidence = {'response_chars': len(full_response),
                                     'completion': _completion(model, last, stream=True, terminal=False)}

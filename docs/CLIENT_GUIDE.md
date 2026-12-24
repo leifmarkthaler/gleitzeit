@@ -96,7 +96,7 @@ the server chooses, `gleitzeit workflow list` and the source run's lineage;
 for a write to a run, its status). A 409 for a taken run id is a conflict: it
 proves neither that your earlier submission arrived nor that the run is the
 same work. Idempotent submit and replay (a repeat that returns the same run)
-are planned for 0.5.10.
+are planned for a later release.
 
 The expensive reads - `get_workflow_report`, `get_workflow_history(verify=True)`,
 `diff_runs`, `diff_task` - take minutes on runs of thousands of tasks; they

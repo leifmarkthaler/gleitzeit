@@ -314,8 +314,8 @@ that adds tasks and returns the branch's result.
 task (named after the combinator, e.g. `when`, or after `name=`): it picks the
 branch that ran, or lists the results. So a workflow built with them contains
 Python code, though you wrote none - which matters where a workflow should
-contain no code (a review, a policy). Removing that task is planned for
-0.5.10. Built without code, a branch is two validation tasks with
+contain no code (a review, a policy). Removing that task is planned for a
+later release. Built without code, a branch is two validation tasks with
 `on_failure="skip"` and the branches after them; the tasks that use the
 outcome take the branch results directly, with a tolerant join (one branch is
 skipped) - the same as the YAML in [branching](patterns/branching.md):
@@ -439,6 +439,8 @@ asyncio.run(audit(run.workflow_id))
 | `client.get_workflow_history(id, verify=True)` | the versions of the run's graph, each with its cause, tasks and content hash; `verified` |
 | `client.get_workflow_graph(id, version=)` | the graph at a version: tasks, dependencies, which version added each |
 | `client.replay_workflow(id, from_task=, workflow=)` | a new run linked to this one: `from_task` and everything after it runs again (or what changed in a corrected `workflow`); the rest reuses this run's results |
+| `client.replay_workflow(id, ..., require_reuse=[names])` | the same replay, with the named tasks required to take this run's result: each one is reused, or it is refused (failed with the reason) before it can reach a handler, and never runs ([required reuse](features/replay.md#required-reuse)) |
+| `client.get_required_reuse(id)` | for such a replay, live or archived: what became of each name (`reused`, `refused` with the reason, and the other outcomes), and `satisfied` when all were reused |
 | `client.retry_workflow(id)` | resume a failed run after fixing the cause: its failed tasks run again, then the ones they blocked; completed tasks are not run again |
 | `client.get_lineage(id)` | where the run comes from (the runs it was replayed from) and its replays |
 

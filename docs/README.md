@@ -22,6 +22,7 @@ Every page of the Gleitzeit documentation, by topic. New here? Start with
 - [patterns/branching.md](patterns/branching.md) - run only the matching branch: `gz.when`, validation `on_failure`, the gate
 - [patterns/agent.md](patterns/agent.md) - an agent loop: the model picks a tool each round until it answers (`gz.agent`)
 - [patterns/planner.md](patterns/planner.md) - an agent decides the subtasks: plan + map, routing per subtask, adding tasks at run time
+- [patterns/model_decision.md](patterns/model_decision.md) - a structured decision from a model as ordinary tasks: readers, completion rule, validation, the offline check (`gz.model_decision`)
 
 ## Python
 

@@ -2,7 +2,7 @@
 
 What is released is in [CHANGELOG.md](CHANGELOG.md).
 
-## 0.6.0
+## Later (no release assigned yet)
 
 - **User groups and checked identities** - who submitted, added tasks,
   replayed or approved, recorded with a verified identity; permissions per

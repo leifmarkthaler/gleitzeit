@@ -130,8 +130,12 @@ GLEITZEIT_API_TOKEN=... docker compose -f docker/docker-compose.yml up -d   # yo
 Workers on other machines don't need the token (they talk to Redis, not the
 API - see [deployment.md](deployment.md)). Clients on other machines pass it as `api_key=` / `X-API-Key`.
 
-The API and UI speak plain HTTP. Before making them reachable from other
-machines, put a TLS-terminating proxy in front - otherwise the token travels
+The API and UI speak plain HTTP, and by default they listen on all network
+interfaces (`0.0.0.0`): other machines can reach them as soon as
+`gleitzeit serve` runs. To keep them on this machine, bind them to `127.0.0.1`
+(`--api-host`, `--ui-host`, or the hosts in `gleitzeit.yaml` - see
+[configuration.md](configuration.md)). Before letting other machines reach
+them, put a TLS-terminating proxy in front - otherwise the token travels
 unencrypted. Redis has no authentication of its own here: keep it on a private
 network.
 

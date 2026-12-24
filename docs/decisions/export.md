@@ -100,7 +100,7 @@ export.
   before attempts were recorded exports `gz:unknown` there - no `used`
   relation is inferred from what the definition declared.
 - **Agent identity**: a commit's author is the name its caller gave, not a
-  checked identity (until users and groups, 0.6.0) - `gz:checked false`.
+  checked identity (until users and groups exist) - `gz:checked false`.
 - What the input fingerprint does not see (package versions, a model's
   version at its provider, inputs a task fetched itself) is not in the export
   either - the crate's description says so.
@@ -220,7 +220,7 @@ out of everything else.
   the integrity; signatures could follow with identities.
 - Several runs as one crate (an experiment) - one crate per run.
 - `publisher` and responsible `agent` in the crate (RO-Crate recommends
-  them): Gleitzeit knows no responsible person before identities (0.6.0).
+  them): Gleitzeit knows no responsible person before identities exist.
 
 ## 8. Acceptance tests (tests/test_export_e2e.py, test_prov_validation.py, test_redaction.py)
 

@@ -1,5 +1,5 @@
 """
-One model selector and the request a structured decision sends (gz.model_decision, 0.5.10).
+One model selector and the request a structured decision sends (gz.model_decision).
 
 Selectors:
 - ``ollama:<model>``                - the worker's Ollama; <model> as Ollama names it (tags allowed)

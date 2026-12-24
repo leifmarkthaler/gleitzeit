@@ -1,9 +1,79 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (date set at release)
+
+Structured model decisions as ordinary workflow tasks, their offline check,
+and replays that can require reuse; fixes to timers, concurrency slots,
+replay input comparison, cancellation during a retry delay, finishing large
+runs, resuming finished runs and task starts during a pause. Built on 0.5.9.
 
 - **Changed: the licence is Apache-2.0 from 0.6.0.** Releases up to 0.5.9
   remain available under the MIT licence they were published with.
+- **Added: `gz.model_decision`.** A structured decision from a model as five
+  ordinary tasks of the caller's graph (request, model call, reading,
+  validation, decision): no nested workflow and no wait of its own, usable
+  inside `gz.map` and `gz.loop`. A decision given an explicit name keeps the
+  same step names when other decisions are added and in restored and replayed
+  graphs; automatic names depend on graph order
+  (docs/patterns/model_decision.md).
+- **Added: one model selector**, `ollama:<model>` or
+  `openai:<alias>/<model>`. The alias is resolved on the worker, with no
+  compulsory model listing; an unknown alias fails before any request.
+- **Added: `gleitzeit.decisions.parse_selector` and `preflight`.** A
+  selector's identity, and the request a decision would send, with its
+  settings and schema checked, without submitting anything. Settings are
+  checked per provider by name and type, never translated or dropped
+  silently; a schema form that cannot be sent without loss is refused, never
+  weakened. A refusal costs no provider request.
+- **Added: two readers, `strict-v1` and `compat-v0`.** Both readings are
+  recorded for every decision; the governing one is chosen before execution.
+  The reader receives the decoded visible answer exactly as the provider
+  delivered it, and the record hashes its UTF-8 bytes; a derived text is a
+  separate, labelled view. Separate reasoning fields are not part of the
+  answer.
+- **Added: the completion rule.** A refusal, a length stop, a content filter,
+  an answer reported not done or a stream without its end rejects the
+  decision at stage `completion`, under either reader: no proposal, no
+  repair, no repeated inference. A completion fact the provider did not
+  report stays unknown and does not reject.
+- **Added: a versioned decision contract.** Decisions recorded before it keep
+  their status and proposal, stay verifiable offline under their own rules
+  and can be played back with no provider request. A new model call under an
+  earlier decision definition is refused before the request, at submission
+  and at replay; rebuild the graph with `gz.model_decision` for a new answer.
+- **Added: the offline check of decisions** (`gleitzeit.decisions`). It
+  recomputes each decision from the run's own records, compares by JSON
+  type, makes no model request and reports `verified`, `inconsistent`,
+  `incomplete`, `missing` or `reused` per decision, with the record format it
+  applied, the same for a live run and for an archived run read back. A
+  record that contradicts itself fails for a named reason. Reuse is
+  classified per step: only a reused model answer makes a decision `reused`,
+  and its record names the source run and task.
+- **Added: completion evidence from the model handlers.** A decision's model
+  call through Ollama or an OpenAI-compatible endpoint records the requested
+  and the reported model, the settings as sent (an unset value is omitted and
+  recorded as such) and the completion facts the provider reported.
+- **Added: `gleitzeit.limits`**, the run limits (graph versions, loop
+  iterations, map items, tasks per run, nesting depth) as a fixed profile a
+  caller can verify, with the variable that overrides those that can be
+  overridden.
+- **Added: `gleitzeit.client.find_token`**, the read-only lookup of the API
+  token that the client and the CLI use. It returns `(token, source)` and
+  creates nothing; it is the token module's only public function
+  ([authentication](docs/authentication.md)).
+- **Added: required reuse in a replay.** `POST
+  /workflows/{id}/replay/protected` with `require_reuse` (client:
+  `replay_workflow(..., require_reuse=[...])`) names tasks that must be reused
+  from the original. A named task that cannot be reused is refused at the
+  request; one that would run is refused before its handler is called, and
+  the run fails. `GET /workflows/{id}/required-reuse` reports the outcome;
+  `GET /system/features` lists `replay.require_reuse`. The requirement fails
+  closed: inconsistent stored copies refuse every task of the run, and the
+  lookup answers 409. Every dependency worker must have the feature from the
+  request until the replay finishes (docs/features/replay.md).
+- **Fixed: a map or loop step that became ready while its run was paused was
+  never expanded**, and the run stalled after the resume. It is expanded
+  during the pause now; its instances start after the resume.
 - **Fixed: a pause right after a run was submitted could be refused.** The
   dependency worker sent a run's first tasks before it wrote the run's state,
   so a task could already run, or a signal wait, while the run read `loaded`,
@@ -13,7 +83,7 @@
   tasks miscounted, in either direction: an earlier worker taking over from a
   newer one, or a newer one taking over from an earlier one (a task sent but
   counted as pending). Stop the dependency workers before upgrading them.
-- **Fixed task starts during a pause.** A worker now parks a dispatched
+- **Fixed: task starts during a pause.** A worker now parks a dispatched
   task if pause wins while it loads inputs. Tasks already marked running
   may finish. Both pickup and start also check for a finished run, including
   cancellation after resume. Retry deliveries use the same checks. The
@@ -29,6 +99,124 @@
   See [pausing a run](docs/features/pause.md) for request sizes, duplicate
   deliveries and the remaining gap between clearing parked tasks and marking
   a run cancelled.
+- **Fixed: timers stopped firing after Redis lost its cached scripts.** A
+  restart, a failover or `SCRIPT FLUSH` empties Redis's script cache, and
+  every due timer then failed on every scan. The timer worker now sends the
+  script again when its cached copy is gone.
+- **Fixed: concurrency slots.** A task that can be cancelled starts only on
+  a decision that actually arrived; a lost reply is resolved by reading the
+  task's status, and a decision that cannot be read runs nothing. A cancel
+  accepted before the task began to wait, or before an immediate grant,
+  stands. The slot is given back on every exit, also when the task is
+  cancelled while it waits.
+- **Fixed: a task cancelled during its retry delay ran again.** The retry
+  decision schedules nothing over a cancel, and a retry timer that falls due
+  does not put a cancelled task back in the queue.
+- **Changed (compatibility): replay compares a literal `$blob` mapping in
+  full.** Only a genuine large-value reference (a `sha256:` digest under
+  `$blob` with a `run` key) stands for its content by its digest. Any other
+  mapping with a `$blob` key, and keys such as `$$blob`, is data and part of
+  the input. These are the input-fingerprint rules 3
+  (`gleitzeit-input-fingerprint/3`); 0.5.9 used rules 2. Ordinary inputs
+  keep their fingerprints, so a replay of a run recorded with 0.5.9 reuses
+  its steps as before. A recorded step whose input holds such a mapping or
+  key now has another fingerprint: a replay does not reuse it, and required
+  reuse refuses it. A new seal names the input-fingerprint rules it was made
+  with; a seal without them, made by 0.5.9 or earlier, is checked under the
+  earlier rules and verifies as it was made. One narrow limit for structured
+  decisions recorded before this change is described in
+  [evidence](docs/features/evidence.md).
+- **Changed: finishing a large run no longer runs as one block on the
+  dependency worker's event loop.** Its records and run report are made in
+  parts that let the worker's other work run in between: after about 5 ms of
+  work it yields at the next item, so one item that takes longer is not
+  interrupted. At most one run is finished at a time per worker, and the
+  records, the root and the checks report are computed in a worker thread.
+  A finish cancelled meanwhile commits nothing. The run graph is cached per
+  reader: a cold lookup used to read and parse the whole graph each time.
+- **Fixed: checks and resumed runs.** A run's checks are stored only for the
+  finish they were computed for. Resuming a finished run undoes its finish
+  and publishes it running in one step; if the run's state is gone, nothing
+  is written and nothing is dispatched. The archiver no longer lists a
+  resumed run as finished from a stale read, and its checks backfill writes
+  only for the finish it listed, and only while the run is final. A run's
+  manifest and its deletion read the graph as stored.
+- **Changed (compatibility): an Ollama stream that ends without its final
+  frame fails its task**, instead of handing incomplete text to the next
+  task. Complete streams are unchanged. `think` and `format` given as `None`
+  are no longer sent.
+- **Changed:** `openai/chat` also accepts its settings as one `options`
+  mapping. The Redis monitor's and the Loki exporter's start messages are
+  plain text.
+- **Tests:** the isolated stack and CI start `gleitzeit serve` with the same
+  generated configuration, which adds one synthetic hosted endpoint on the
+  loopback interface.
+- **Documentation:** the Redis examples publish Redis on `127.0.0.1` only,
+  and the getting-started and authentication pages say that
+  `gleitzeit serve` listens on all network interfaces by default and how to
+  keep it on one machine. The pattern page for `gz.model_decision` is in the
+  documentation index; required reuse is in the Python API and CLI pages.
+
+**Used by Planspiel:** Planspiel uses the public modules `gleitzeit.client`,
+`gleitzeit.limits`, `gleitzeit.decisions` and `gleitzeit.builder`, and, from
+0.6.0, `gleitzeit.client.find_token`. Apart from that added lookup, these
+modules are unchanged since the development version Planspiel 0.5.5 was built
+against. This release makes no claim of a joint test: that the two work
+together is confirmed at Planspiel's release.
+
+**Upgrading:** run every worker at 0.6.0. Stop the dependency workers before
+upgrading them: a run that a dependency worker of one version began to start
+and one of the other version took over can have its first tasks miscounted.
+Older execution workers can still start tasks after a pause; a dependency
+worker without required reuse must not start during a protected replay; an
+older dependency or archive worker stores checks without binding them to a
+finish. Verify seals made by 0.6.0 with 0.6.0. Version 0.5.9 is not a supported
+verifier for them: it does not read the input rules a seal names and checks
+every seal under the earlier rules, so a 0.6.0 seal whose inputs contain a
+literal `$blob`-style mapping does not verify there.
+
+**Known limitations:**
+
+- Hosted providers were exercised against synthetic services only.
+- Historical playback covers earlier decisions in the form `gz.model_decision`
+  produced. A task's timeout, retry settings, name and description are outside
+  the compared identity; `2` and `2.0` count as different, so such a change
+  declines a replay.
+- The offline check establishes consistency, not authenticity. It does not
+  follow reuse into the source run, does not bind a mapped item to the task
+  that produced it and does not cover text read outside `gz.model_decision`.
+- Required reuse protects only the named tasks and does not check the state
+  at the boundary. A consistent rewrite or removal of all three stored copies
+  of a requirement cannot be detected. A dependency worker without the
+  feature that starts during a protected replay is not supported. The CLI has
+  no option for it yet.
+- The limits a remote worker applies cannot be queried; `gleitzeit.limits`
+  states the default profile and checks an environment against it.
+- Finishing a large run still uses the dependency worker that schedules every
+  other run. Its work now yields between parts, but other runs can still be
+  delayed while it finishes; no bound on that delay is given. With 0.5.9 a run
+  waiting meanwhile was failed as stalled; that has not been re-examined with
+  these changes.
+- Under a sustained backlog on one stream, a message on another stream can
+  wait for many reads of the dependency worker (seconds were observed). The
+  order in which the worker reads its streams is unchanged in this release,
+  so a short task can start late beside a large run; the test suite's check
+  that a slow task does not hold up others fails intermittently under load
+  for this reason.
+- Each worker's heartbeat measures its process's CPU use on the worker's
+  event loop, which holds that worker's other work for about 0.1 s each time
+  (every 30 s by default).
+- `gleitzeit workflow archive` runs in the API process: archiving large runs
+  keeps the API busy, and other CLI calls can time out meanwhile.
+- Replaying a run to redo a few failed map items reruns every item of a map
+  whose inputs come from file-reading tasks: those tasks are scheduled again,
+  so completed items, including model calls, are repeated, with no warning.
+- Cancelling a run drops its parked messages, then marks it cancelled; a
+  worker can still park a task between the two (docs/features/pause.md).
+- The known limitations listed under 0.5.9 remain open, except that a lost
+  slot-grant reply no longer bypasses a shared capacity limit (see the
+  concurrency-slot fix above). The 0.5.9 entry targeted them for 0.5.10; no
+  release is named for them now.
 
 ## 0.5.9 (maintenance release; date set at release)
 

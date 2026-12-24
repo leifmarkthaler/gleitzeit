@@ -1,5 +1,5 @@
 """
-The versioned whole-message readers of a structured decision (gz.model_decision, 0.5.10).
+The versioned whole-message readers of a structured decision (gz.model_decision).
 
 Decision contract 2 (every decision gz.model_decision defines): read_visible(). Both readers read
 the original visible content as delivered (core/decision_answer.py) and apply their syntax rule
