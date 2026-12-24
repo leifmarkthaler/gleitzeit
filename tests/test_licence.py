@@ -4,6 +4,7 @@ Releases up to 0.5.9 were published under MIT (0.4.x under PolyForm
 Noncommercial 1.0.0) and stay under the licence they were published with.
 """
 import hashlib
+import re
 import tomllib
 from pathlib import Path
 
@@ -36,5 +37,6 @@ def test_the_readme_names_apache_2_0():
 def test_the_changelog_records_the_change_of_licence():
     text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     newest = text.split("\n## 0.5.9", 1)[0]          # the entry above the 0.5.9 release
+    newest = re.sub(r"\s+", " ", newest)              # the changelog is wrapped: whitespace normalised
     assert "the licence is Apache-2.0 from 0.6.0" in newest
     assert "Releases up to 0.5.9 remain available under the MIT licence they were published with." in newest
