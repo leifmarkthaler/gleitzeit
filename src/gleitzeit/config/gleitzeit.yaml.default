@@ -199,10 +199,10 @@ logging:
   # With Loki integration, Redis serves as hot storage for fast queries
   # while Loki provides long-term persistent storage
   ttl:
-    debug: 172800     # 48 hours (2 days)
-    info: 172800      # 48 hours (2 days)
-    warning: 172800   # 48 hours (2 days)
-    error: 172800     # 48 hours (2 days)
+    debug: 21600      # 6 hours
+    info: 172800      # 48 hours
+    warning: 604800   # 7 days
+    error: 2592000    # 30 days (critical too)
 
   # Loki Integration for long-term log storage
   loki:

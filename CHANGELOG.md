@@ -152,6 +152,11 @@ runs, resuming finished runs and task starts during a pause. Built on 0.5.9.
 - **Changed:** `openai/chat` also accepts its settings as one `options`
   mapping. The Redis monitor's and the Loki exporter's start messages are
   plain text.
+- **Fixed: the packaged default configuration kept every log level 48 hours.**
+  It now keeps them as documented: debug 6 hours, info 48 hours, warning
+  7 days, error 30 days. This applies to an installation without its own
+  `gleitzeit.yaml` and to setups written by `gleitzeit docker init` from now
+  on; an existing configuration is not changed.
 - **Tests:** the isolated stack and CI start `gleitzeit serve` with the same
   generated configuration, which adds one synthetic hosted endpoint on the
   loopback interface.
@@ -160,6 +165,11 @@ runs, resuming finished runs and task starts during a pause. Built on 0.5.9.
   `gleitzeit serve` listens on all network interfaces by default and how to
   keep it on one machine. The pattern page for `gz.model_decision` is in the
   documentation index; required reuse is in the Python API and CLI pages.
+  The pages describe lost attempts as the reconciliation worker decides them,
+  list `completed_with_warnings`, `queued` and `replay`, and the Docker pages
+  name the setting that points the workers at an Ollama on the host: the
+  global `handlers.ollama.config.base_url` they named had no effect, because
+  the task execution worker's own `handler_configs` entry overrides it.
 
 **Used by Planspiel:** Planspiel uses the public modules `gleitzeit.client`,
 `gleitzeit.limits`, `gleitzeit.decisions` and `gleitzeit.builder`, and, from
