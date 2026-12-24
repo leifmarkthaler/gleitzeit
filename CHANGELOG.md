@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Changed: the licence is Apache-2.0 from 0.6.0.** Releases up to 0.5.9
+  remain available under the MIT licence they were published with.
 - **Fixed: a pause right after a run was submitted could be refused.** The
   dependency worker sent a run's first tasks before it wrote the run's state,
   so a task could already run, or a signal wait, while the run read `loaded`,

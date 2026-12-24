@@ -8,7 +8,7 @@ version = "0.5.9"
 description = "Auditable agentic workflow engine"
 readme = "README.md"
 requires-python = ">=3.11"
-license = "MIT"                              # 0.4.x were PolyForm Noncommercial 1.0.0
+license = "Apache-2.0"                       # up to 0.5.9: MIT; 0.4.x: PolyForm Noncommercial 1.0.0
 license-files = ["LICENSE"]
 authors = [{name = "Leif Markthaler"}]
 keywords = ["workflow", "orchestration", "redis", "llm", "ollama", "automation"]

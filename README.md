@@ -11,7 +11,7 @@ Designed with scientific research, healthcare and other regulated AI
 applications in mind - for anyone who values control, simplicity and
 transparency.
 
-**Version** 0.5.9 · **Python** 3.11+, with Redis · **License** [MIT](LICENSE)
+**Version** 0.5.9 · **Python** 3.11+, with Redis · **License** [Apache-2.0](LICENSE)
 
 ---
 
@@ -302,4 +302,5 @@ all of them.
 
 ## License
 
-[MIT](LICENSE).
+[Apache-2.0](LICENSE). Releases up to 0.5.9 remain available under the MIT
+licence they were published with.
