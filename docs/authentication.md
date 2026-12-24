@@ -79,7 +79,10 @@ and parsing tokens stay internal.
 The token is the single secret that authorises every API request, including
 submitting workflows whose shell and Python tasks run code on the workers. A
 program that looks it up must not log it, send it to a browser or store it
-anywhere else; log `source` instead.
+anywhere else; log `source` instead. When the token file cannot be decoded, the
+`UnicodeDecodeError` holds the bytes it read in its `object` attribute and
+shows them in its `repr`; its message names only the codec, the position
+and at most the one byte that failed. Log the message, never the exception object.
 
 What it raises and what it does not:
 

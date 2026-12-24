@@ -316,7 +316,10 @@ A run:
 
 A run reads `running` (or `waiting`, `scheduled`) from the moment its state
 is written, a moment before its first tasks are sent: for that moment its
-in-flight counters are 0 and every task is pending.
+in-flight counters are 0 and every task is pending. A run cancelled in that
+moment can still have its first task sent, which moves its counters (one
+running, one fewer pending) although it stays `cancelled`; the task does not
+start.
 
 `completed` and `completed_with_skips` count as success;
 `completed_with_failures` does not (`Run.ok` is false in the Python API).
