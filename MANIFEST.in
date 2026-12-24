@@ -5,6 +5,8 @@ include LICENSE
 
 # Package data (also listed in pyproject.toml)
 recursive-include src/gleitzeit/ui *.html *.css *.js *.svg *.ico *.png
+# the bundled htmx's licence (README.md, "Third-party software")
+include src/gleitzeit/ui/static/vendor/htmx-1.9.10.LICENSE.txt
 recursive-include src/gleitzeit/workers/lua *.lua
 
 # Include config files

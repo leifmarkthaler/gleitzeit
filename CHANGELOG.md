@@ -9,6 +9,10 @@ runs, resuming finished runs and task starts during a pause. Built on 0.5.9.
 
 - **Changed: the licence is Apache-2.0 from 0.6.0.** Releases up to 0.5.9
   remain available under the MIT licence they were published with.
+- **Added: the licence text of the bundled htmx.** The web UI ships htmx 1.9.10,
+  which is under the BSD 2-Clause licence; its licence text is now included
+  (`src/gleitzeit/ui/static/vendor/htmx-1.9.10.LICENSE.txt`, README "Third-party
+  software").
 - **Added: `gz.model_decision`.** A structured decision from a model as five
   ordinary tasks of the caller's graph (request, model call, reading,
   validation, decision): no nested workflow and no wait of its own, usable

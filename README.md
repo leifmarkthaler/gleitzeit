@@ -304,6 +304,15 @@ all of them.
 
 [Planspiel](https://github.com/leifmarkthaler/planspiel) is a reproducible world simulation framework built on Gleitzeit for evaluating dynamic environments, interventions and decision-making strategies. It uses Gleitzeit for experiment execution, counterfactual branching, replay and verifiable provenance.
 
+## Third-party software
+
+The web UI bundles [htmx](https://htmx.org) 1.9.10
+(`src/gleitzeit/ui/static/vendor/htmx-1.9.10.min.js`; source:
+[bigskysoftware/htmx](https://github.com/bigskysoftware/htmx/tree/v1.9.10)),
+copyright (c) 2020, Big Sky Software, under the BSD 2-Clause licence. Its
+licence text ships next to it:
+[`htmx-1.9.10.LICENSE.txt`](src/gleitzeit/ui/static/vendor/htmx-1.9.10.LICENSE.txt).
+
 ## License
 
 [Apache-2.0](LICENSE). Releases up to 0.5.9 remain available under the MIT
