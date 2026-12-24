@@ -33,12 +33,12 @@ logger = logging.getLogger(__name__)
 # task completed or was cancelled meanwhile (a cancel accepted before the retry
 # decision must stand); -1: a retry is scheduled already, or this failure
 # message scheduled one before (redelivered after its retry started: it counted
-# one attempt more - audit 0.5.6, E8).
+# one attempt more; fixed in 0.5.6).
 # A task failed for good - unless it completed or was cancelled meanwhile (it
 # ran twice: a redelivery, a lost-task retry, and the other run finished). The
 # status check, the mark, tasks:failed and task:permanently_failed in one step:
 # marked unconditionally, a late failure turned a completed task into failed
-# once its run had finished (audit 0.5.6, E3).
+# once its run had finished (fixed in 0.5.6).
 # KEYS: the task's state, tasks:failed, task:permanently_failed. ARGV: task id,
 # n, n field/value pairs for the task, then the stream message's pairs.
 # Returns the status that stopped it, or "" when marked.

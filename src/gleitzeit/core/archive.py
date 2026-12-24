@@ -215,7 +215,7 @@ def run_object(workflow_id: str) -> str:
 
 def _digest_parts(digest: str) -> Tuple[str, str]:
     """`sha256:<64 hex>` split - anything else is refused: a key built from
-    `sha256:../../runs/x.json` left the blob folder (audit 0.5.6, V5)."""
+    `sha256:../../runs/x.json` left the blob folder (fixed in 0.5.6)."""
     if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError(f"not a sha256 digest: {str(digest)[:80]!r}")
     algo, hexdigest = digest.split(":", 1)
@@ -432,7 +432,7 @@ async def mark_finished(redis, workflow_id: str, when: Optional[float] = None,
     await redis.zadd(finished_index_key(shard), {workflow_id.encode(): when or time.time()})
     # out of the indexes of active runs, into its final status's: a finished run
     # stayed in by_status:running - counted as running by /metrics and checked
-    # by every reconciliation cycle (audit 0.5.6, C7)
+    # by every reconciliation cycle (fixed in 0.5.6)
     # (`status`: given by a caller that writes it after this call)
     if status is None:
         status = _text(await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"status"))
@@ -742,7 +742,7 @@ async def archive_run(redis, archive: Archive, workflow_id: str,
     """Write a run (blobs, then manifest) to the archive, verify, remove it from
     Redis. Safe to repeat: if it fails halfway, the run is still in Redis.
     `manifest`: the one whose evidence was verified - stored as it is (one was
-    verified and a fresh one stored: audit 0.5.6, V8)."""
+    verified and a fresh one stored; fixed in 0.5.6)."""
     from .blobs import blob_key
     from . import objects
     if manifest is None:

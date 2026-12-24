@@ -596,7 +596,7 @@ class TaskExecutionWorker(BaseWorker):
         except BaseException:
             # the worker stopping (CancelledError) or anything else ending this
             # wait: the handler never runs on unwatched - it was reported failed
-            # and retried while it went on (audit 0.5.6, E6)
+            # and retried while it went on (fixed in 0.5.6)
             if not run.done():
                 run.cancel()
             raise
@@ -844,7 +844,7 @@ class TaskExecutionWorker(BaseWorker):
 
         # A blob reference is Gleitzeit's own: a result that holds one (made by
         # task code) would be followed by the next task - into another run's
-        # values (audit 0.5.6, V5). Refused, not stored.
+        # values (fixed in 0.5.6). Refused, not stored.
         if contains_ref(result.result):
             await self.handle_task_failure(
                 task_id, workflow_id, "[TASK_RESULT_INVALID] the result holds a blob reference "

@@ -1,5 +1,5 @@
 """
-F18 (M9-3) and F19a (M9-12): the client sends a write at most once.
+The client sends a write at most once.
 
 A controlled server (aiohttp, in a thread, on 127.0.0.1) counts the requests
 it receives and the actions it performs, and misbehaves on request:
@@ -43,7 +43,7 @@ class ControlledServer:
         self.mode = "ok"
         self.requests = []         # (method, path)
         self.actions = []          # (method, path, body)
-        self.slow = 0.0            # seconds before answering a read (M9-12)
+        self.slow = 0.0            # seconds before answering a read
         self.only = None           # 5xx on reads: only these paths (None: every read)
         self.loop = None
         self.port = None
@@ -237,7 +237,7 @@ def test_a_read_only_batch_post_still_retries(server):
     assert server.requests.count(("POST", "/workflows/")) == 3, server.requests
 
 
-# ---------------------------------------------------------------- GPT-46 (M9-16)
+# ---------------------------------------------------------------- reads and writes by effect
 # Reads and writes by their effect, not by HTTP verb or attempt count.
 
 def test_an_export_is_a_read_and_retries(server):
@@ -291,7 +291,7 @@ def test_other_writes_are_still_sent_once(server, name):
     assert OutcomeUnknownError is not None and isinstance(raised.value, OutcomeUnknownError), repr(raised.value)
 
 
-# ---------------------------------------------------------------- M9-12 (F19a)
+# ---------------------------------------------------------------- configurable timeouts
 
 @pytest.mark.parametrize("name,call", [
     ("report", lambda c: c.get_workflow_report("w-1", format="markdown", timeout=0.5)),
@@ -388,7 +388,7 @@ def test_cli_diff_timeout(server, monkeypatch):
     assert len(server.requests) == 1, server.requests
 
 
-# M9-22: `gleitzeit history --verify` with the configurable timeout
+# `gleitzeit history --verify` with the configurable timeout
 
 def test_cli_history_verify_timeout_option_and_variable(server, monkeypatch):
     _cli_client_timeout(monkeypatch)

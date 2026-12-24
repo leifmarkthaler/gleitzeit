@@ -1,5 +1,5 @@
 """
-D1 (M9-11): deployment files name the release's own version.
+Deployment files name the release's own version.
 
 v0.5.8's docker/docker-compose.yml tagged the image `gleitzeit:0.5.4` - four
 releases old - so `docker compose build` labelled a 0.5.8 image 0.5.4. Every
@@ -52,7 +52,7 @@ def test_docker_init_writes_the_package_version():
     assert _gleitzeit_images(template) == {"gleitzeit": "gleitzeit:@GLEITZEIT_VERSION@"}
 
 
-# ---------------------------------------------------------------- GPT-47 (M9-17)
+# ---------------------------------------------------------------- the container image
 # The Python handler's container image: no shipped or generated configuration
 # pins an older one (the packaged default said gleitzeit:0.5.0, both checked-in
 # configurations gleitzeit:0.5.3); without a pin the handler uses the image of

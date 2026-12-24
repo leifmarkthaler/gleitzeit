@@ -135,7 +135,7 @@ def item_tasks(collector: Dict[str, Any], item: Any, index: int, validating: boo
             "scope": scope,
         })
         if collector.get("replay") == "always":
-            # `replay: always` on the map is its items' (audit 0.5.6, R2): the
+            # `replay: always` on the map is its items' (fixed in 0.5.6): the
             # collector is not what runs - its items were reused by their input,
             # items fetching live data among them
             task["replay"] = "always"

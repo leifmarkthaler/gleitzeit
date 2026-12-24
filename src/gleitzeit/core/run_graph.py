@@ -163,7 +163,7 @@ async def load(redis, workflow_id: str, cached: bool = True) -> Optional[RunGrap
     """The run's graph at HEAD; None if the run is not in Redis. `cached=False`:
     read and parsed now - evidence checks what is stored, never a copy kept
     from earlier (a definition changed under an unchanged HEAD verified from a
-    warm cache: audit 0.5.6, V1); what it read becomes this reader's copy."""
+    warm cache; fixed in 0.5.6); what it read becomes this reader's copy."""
     from . import commits
     head = await redis.hget(default_sharding.get_workflow_key("state", workflow_id).encode(), b"graph_head")
     copies = _copies(redis) if head else None   # runs without a history (before 0.1.0): not kept

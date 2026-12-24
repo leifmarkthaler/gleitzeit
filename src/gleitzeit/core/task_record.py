@@ -40,7 +40,7 @@ def _best_effort(func):
 # and finish_attempt act on that attempt's own entry, not on "the last one" - with
 # two copies of a task overlapping (a redelivery, a lost-task retry) the last
 # entry is the other copy's: it was marked completed with the wrong worker and
-# input fingerprint, and the seal was built on that (audit 0.5.6, E5). Each
+# input fingerprint, and the seal was built on that (fixed in 0.5.6). Each
 # message is processed in its own asyncio task, so each has its own value.
 CURRENT_EXECUTION: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "gleitzeit_current_execution", default=None)

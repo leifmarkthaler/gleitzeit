@@ -74,7 +74,7 @@ class _HostPolicy:
         deny_private: true     # no loopback, private, link-local or metadata addresses
 
     A URL from upstream data or a model, or a redirect, otherwise reaches
-    127.0.0.1, Redis or 169.254.169.254 from the worker (audit 0.5.6, S5)."""
+    127.0.0.1, Redis or 169.254.169.254 from the worker (fixed in 0.5.6)."""
 
     def __init__(self, config: Dict[str, Any]):
         self.allow = [str(h).lower() for h in (config.get('allow_hosts') or [])]
@@ -238,7 +238,7 @@ class HttpHandler(BaseHandler):
                 timeout=aiohttp.ClientTimeout(total=60),
                 headers={"User-Agent": self.config.get("user_agent") or default_user_agent()},
                 # one session serves every run: cookies one site set must not go
-                # with another run's requests (audit 0.5.6, S5)
+                # with another run's requests (fixed in 0.5.6)
                 cookie_jar=aiohttp.DummyCookieJar(),
             )
             logger.info("HTTP session initialized")
@@ -537,7 +537,7 @@ class HttpHandler(BaseHandler):
         """The response, as an async context manager - redirects followed. With an
         API key in a header of its own they are followed here, and the key is
         not sent on to another origin: aiohttp drops `Authorization` there, not
-        a header it does not know (audit 0.5.6, S5)."""
+        a header it does not know (fixed in 0.5.6)."""
         policy = getattr(self, '_policy', None)
         if policy is not None and policy.active:        # every host, redirects too, is checked
             return _Redirected(self, method, url, kwargs, secret_header)
@@ -577,7 +577,7 @@ class HttpHandler(BaseHandler):
 
     async def _read_capped(self, response: aiohttp.ClientResponse) -> None:
         """Read the body - at most handlers.http max_response_mb (default 100):
-        it was read whole into memory, whatever its size (audit 0.5.6, S5). The
+        it was read whole into memory, whatever its size (fixed in 0.5.6). The
         bytes are kept as the response's body, so text() / json() / read() use them."""
         if not isinstance(response, aiohttp.ClientResponse):
             return                                   # a stand-in (tests)

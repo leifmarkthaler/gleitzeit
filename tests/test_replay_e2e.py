@@ -354,7 +354,7 @@ async def test_a_replay_fills_the_gaps_of_a_tolerant_map(tmp_path):
 async def test_the_gaps_of_a_tolerant_map_are_filled_also_when_the_original_is_archived(tmp_path):
     """The same once the original run is archived: the archived branch counted
     the map as completed and reused it whole - None stayed for the failed item
-    (audit 0.5.6, R3)."""
+    (fixed in 0.5.6)."""
     import redis.asyncio as aioredis
     from conftest import REDIS_URL
     from gleitzeit.core.archive import archive_now, get_archive

@@ -1,5 +1,5 @@
 """
-GPT-41 (M9-13): the own-pending drain must leave messages in flight alone.
+The own-pending drain must leave messages in flight alone.
 
 A message whose handler is still running stays in the worker's pending list
 until it is ACKed. The drain (every OWN_PENDING_INTERVAL) used to re-read the
@@ -308,14 +308,14 @@ async def _dead(client, stream, msg_id):
     return bool(await _dead_letters(client, stream, msg_id))
 
 
-# ---------------------------------------------------------------- GPT-45 (M9-15)
+# ---------------------------------------------------------------- an entry taken over after the listing
 #
 # Two real workers. A's previous run died holding an entry; A restarts and lists
 # its own pending entries; before A acts on that list, B (which saw A dead)
 # takes the entry over. A's drain must then leave it alone: no second handler
 # invocation, no ACK, no dead letter - in the claim, exhaustion and deleted-entry
 # paths. The pauses only delay calls; they change no Redis answer.
-# (Schedule after the second auditor's test_owner_changed_after_listing.)
+# (The schedule of an independent review test, test_owner_changed_after_listing.)
 
 class _Handoff:
     def __init__(self, a, b, a_id):

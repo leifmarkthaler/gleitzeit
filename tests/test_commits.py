@@ -224,7 +224,7 @@ async def test_archiving_writes_the_history_and_the_ref(r, archive):
 @pytest.mark.asyncio
 async def test_maps_expanding_at_once_stay_within_the_run_limit(r, monkeypatch):
     """The limit was checked once before the commit loop: two maps expanding at
-    the same time each passed it and together went over it (audit 0.5.6, C5).
+    the same time each passed it and together went over it (fixed in 0.5.6).
     Checked against the HEAD each commit builds on, one of them fails."""
     import asyncio
     from types import SimpleNamespace
@@ -251,7 +251,7 @@ async def test_maps_expanding_at_once_stay_within_the_run_limit(r, monkeypatch):
 async def test_an_expansion_taken_over_from_a_slow_worker_is_not_committed_twice(r):
     """A worker slow at an expansion (no heartbeat for 60 s) was taken for dead;
     the other expanded too, and when the first one finished, both commits stood -
-    other ids, same names: every item ran twice (audit 0.5.6, C6)."""
+    other ids, same names: every item ran twice (fixed in 0.5.6)."""
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
     from gleitzeit.workers.dependency_worker import DependencyWorker

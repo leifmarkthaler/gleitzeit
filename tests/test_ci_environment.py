@@ -1,5 +1,5 @@
 """
-GPT-48 (M9-18): every CI job that runs the tests sets an isolated REDIS_URL
+Every CI job that runs the tests sets an isolated REDIS_URL
 explicitly - tests such as test_pending_in_flight.py read it with no default,
 so a job without it fails at collection, and a default would point at a
 developer's Redis.

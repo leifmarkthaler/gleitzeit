@@ -55,7 +55,7 @@ class PendingRecoveryMixin:
     # The own-pending drain acts on an entry only while this consumer owns it:
     # ownership is checked and acted on in one atomic step (a script), never as
     # a read followed by a separate claim - another worker may take an entry
-    # over between the listing and the action (GPT-45).
+    # over between the listing and the action.
     #   KEYS[1] stream; ARGV group, consumer, max deliveries, ids...
     #   -> per id: {"not_owned", id} | {"deleted", id} | {"claimed", id, fields}
     #              | {"exhausted", id, deliveries, fields}

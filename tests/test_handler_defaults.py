@@ -1,4 +1,4 @@
-"""Handler defaults that decide a result (core/handler_defaults.py, audit 0.5.6 R4)."""
+"""Handler defaults that decide a result (core/handler_defaults.py)."""
 
 import pytest
 import redis.asyncio as aioredis

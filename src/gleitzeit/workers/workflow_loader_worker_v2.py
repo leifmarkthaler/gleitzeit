@@ -203,7 +203,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
             # definition was stored): the stored definition, with the task ids it
             # was given then. Transformed again, every task got a new id - the run
             # held two sets of tasks, both ran, and their completions together
-            # finished it early (audit 0.5.6, C1)
+            # finished it early (fixed in 0.5.6)
             stored = await self.redis.hget(default_sharding.get_workflow_key("data", workflow_id).encode(),
                                            b"workflow")
             if stored:
@@ -803,7 +803,7 @@ class WorkflowLoaderWorkerV2(BaseWorker):
 
     # Parameters that are code: a value spliced into them as text becomes part of
     # the program - a fetched page or a model's answer in `code` is Python source
-    # (audit 0.5.6, S6). Such values go in through `inputs` (Python) / `args`
+    # (fixed in 0.5.6). Such values go in through `inputs` (Python) / `args`
     # (shell) / the validation's `context`, where they stay data.
     CODE_PARAMS = {"python/execute": ("code",), "python/eval": ("expression",),
                    "shell/exec": ("command",), "validation/evaluate": ("conditions", "custom_logic")}

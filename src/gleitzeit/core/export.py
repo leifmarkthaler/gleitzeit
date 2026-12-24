@@ -118,7 +118,7 @@ class _Names:
     def _hmac(self, d: str) -> str:
         return "hmac-sha256:" + hmac.new(self.key, d.encode(), hashlib.sha256).hexdigest()
 
-    # ---- run ids and evidence (audit 0.5.6, X5, X6) - keyed in `metadata` and
+    # ---- run ids and evidence (fixed in 0.5.6) - keyed in `metadata` and
     # `redacted`, as they are in `full`
 
     @property
@@ -242,7 +242,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
     names.know_runs(run_ids_of(manifest))
     full = profile in ("full", "redacted")
     wf = manifest["workflow_id"]
-    rid = names.run(wf)                       # the run's id as exported (keyed outside `full`: X6)
+    rid = names.run(wf)                       # the run's id as exported (keyed outside `full`)
     state = manifest.get("state") or {}
     g = Graph()
     g.names = names
@@ -419,7 +419,7 @@ async def prov_graph(manifest: Dict[str, Any], profile: str = "metadata", key: O
     for obj in manifest.get("seals") or []:
         env = obj.get("envelope") or {}
         if names.pseudonymous:
-            # keyed and named as such (X5): not a root anyone can verify - it shows
+            # keyed and named as such: not a root anyone can verify - it shows
             # correspondence to whoever holds the export key and the seal
             evidence_fields = {"gz:sealPseudonym": names.evidence("seal", obj.get("seal")),
                                "gz:evidenceRootPseudonym": names.evidence("evidence_root", env.get("evidence_root")),

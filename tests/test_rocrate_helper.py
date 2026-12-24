@@ -1,5 +1,5 @@
 """
-M9-21: the RO-Crate validation helper of the export tests fails on a non-zero
+The RO-Crate validation helper of the export tests fails on a non-zero
 validator exit and shows the validator's diagnostics (it used to ignore the
 exit status and then fail reading a report that was never written); in the
 test stack it validates offline, from the image's cache.

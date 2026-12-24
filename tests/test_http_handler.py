@@ -518,7 +518,7 @@ async def test_a_body_that_is_not_json_or_text_is_still_a_storable_result(conten
 
 
 
-# --------------------------------------------------------------------------- audit 0.5.6, S5
+# --------------------------------------------------------------------------- other hosts, redirects, body sizes
 
 @pytest.mark.asyncio
 async def test_an_api_key_is_not_sent_to_another_origin_and_bodies_are_capped():

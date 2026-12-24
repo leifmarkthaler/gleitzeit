@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 # 2 (0.5.7): a task's record names its node - the definition that ran (method,
 # protocol, parameters as written), by its address in the run's history; schema
 # 1 covered the parameters only through the input fingerprint: a task changed
-# from llm/chat to python/exec still verified (audit 0.5.6, V2). A seal is
+# from llm/chat to python/exec still verified (fixed in 0.5.6). A seal is
 # checked with the records of its own schema.
 SEAL_SCHEMA = 2
 RULES = {"seal_schema": SEAL_SCHEMA, "canonicalization": canonical.CANONICALIZATION,
@@ -342,7 +342,7 @@ async def _settled(redis, workflow_id: str) -> bool:
             return False
         # a task cancelled while its handler runs is final at once - its attempt
         # is closed when the handler stops: sealed before that, the closing
-        # looked like a change, and the run was kept as `mismatch` (audit 0.5.6, V4)
+        # looked like a change, and the run was kept as `mismatch` (fixed in 0.5.6)
         for entry in await redis.lrange(attempts_key(tid, workflow_id).encode(), 0, -1):
             try:
                 if json.loads(entry).get("status") == "running":
@@ -528,8 +528,8 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
     if root != latest["envelope"]["evidence_root"]:
         problems.append("the records no longer match the latest seal")
     # the history the seal names is the run's (commits dropped and the head reset
-    # passed: audit 0.5.6, V3), and what ran is in it - every task's node an
-    # object of its commits (a definition changed beside the history: V2)
+    # passed; fixed in 0.5.6), and what ran is in it - every task's node an
+    # object of its commits (a definition changed beside the history)
     graph = manifest.get("graph") or {}
     chain = graph.get("commits") or []
     sealed_head = latest["envelope"].get("graph_head")
@@ -556,7 +556,7 @@ async def verify(manifest: Dict[str, Any], live=None, archive=None, deep: bool =
                                               schema=int(obj["envelope"].get("seal_schema") or 1),
                                               rules=input_rules(obj["envelope"]))
             earlier.append({"version": v, "verified": root_of(s_run, s_tasks)[0] == obj["envelope"]["evidence_root"]})
-    # an earlier seal its snapshot no longer matches is a finding too (audit 0.5.6, V7)
+    # an earlier seal its snapshot no longer matches is a finding too (fixed in 0.5.6)
     if any(e.get("verified") is False for e in earlier):
         problems.append("an earlier seal does not match its archived snapshot")
     out.update(verified=not problems and not changed, changed=changed, inputs_differ=inputs_differ,

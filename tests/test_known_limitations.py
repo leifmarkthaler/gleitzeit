@@ -1,7 +1,6 @@
 """
-M9-6 / M9-20 (MT-2): the 0.5.9 changelog lists every known limitation that
-stays for 0.5.10 - GPT-31 to GPT-37, F3, cancelling, idempotent submit and
-replay, and F2, F5, F6, F7, GPT-42 and F8 to F11 - under "targeted for 0.5.10".
+The released 0.5.9 changelog lists every known limitation it kept open, under
+"targeted for 0.5.10". The items below are the labels that released text uses.
 """
 
 import re

@@ -1,5 +1,5 @@
 """
-F12 (M9-1): the Python builder reaches the same server and uses the same
+The Python builder reaches the same server and uses the same
 token as the client and the CLI - one order everywhere:
 
   address: the explicit api_url, else GLEITZEIT_API_URL, else http://localhost:8000

@@ -49,7 +49,7 @@ def _number(x) -> str:
         raise NotCanonical("a boolean is not a number")
     try:
         f = float(x)
-    except OverflowError:                              # an int beyond any double (audit 0.5.6, V6)
+    except OverflowError:                              # an int beyond any double (fixed in 0.5.6)
         raise NotCanonical(f"integer of {len(str(x))} digits has no IEEE-754 double - give it as a string")
     if isinstance(x, int) and float(int(f)) != x:
         raise NotCanonical(f"integer {x} has no exact IEEE-754 double - give it as a string")
@@ -118,7 +118,7 @@ def jcs(value: Any) -> bytes:
     _serialise(value, out)
     try:
         return "".join(out).encode("utf-8")
-    except UnicodeEncodeError as e:                    # a lone surrogate: no UTF-8 for it (V6)
+    except UnicodeEncodeError as e:                    # a lone surrogate: no UTF-8 for it
         raise NotCanonical(f"text that is not valid Unicode: {e.reason}")
 
 

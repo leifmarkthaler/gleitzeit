@@ -318,7 +318,7 @@ async def test_archive_now_takes_finished_runs_only(r, archive):
 
 async def test_a_finished_run_leaves_the_indexes_of_active_runs(r):
     """It stayed in by_status:running - /metrics counted it as running and
-    every reconciliation cycle checked it again (audit 0.5.6, C7)."""
+    every reconciliation cycle checked it again (fixed in 0.5.6)."""
     wf = "workflow-index-1"
     shard = sh.get_shard(wf)
 

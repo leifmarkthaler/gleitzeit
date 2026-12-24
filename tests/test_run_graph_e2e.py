@@ -86,7 +86,7 @@ async def test_invalid_additions_are_refused_and_change_nothing():
             ([{"name": "x", "type": "python", "params": {"code": "result = inputs['v']", "inputs": {"v": "${a}"}}}],
              "does not depend on 'a'"),
             ([{"name": "x", "type": "python", "depends_on": ["a"], "params": {"code": "result = ${a}"}}],
-             "would make data part of the code"),                                   # audit 0.5.6, S6
+             "would make data part of the code"),
             ([], "at least one task"),
         ]:
             with pytest.raises(Exception, match=error):
@@ -269,7 +269,7 @@ async def test_an_add_retried_after_an_error_is_still_decided():
 async def test_an_added_tolerant_task_does_not_absorb_a_failure_of_the_definition():
     """What the definition's own tasks may fail is the definition's to say: an
     added `all_done` task on a definition leaf that then failed ended the run
-    completed_with_failures instead of failed (audit 0.5.6, A1). The agent's own
+    completed_with_failures instead of failed (fixed in 0.5.6). The agent's own
     pattern - its added subtasks may fail, its added summary tolerates them -
     still ends completed_with_failures."""
     slow_fail = "import time; time.sleep(3); raise RuntimeError('x failed')"

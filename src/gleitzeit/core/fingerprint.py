@@ -36,7 +36,7 @@ READS_INPUTS = {"python/v1"}
 # a signal task is a person's decision on what came before it (an approval of
 # a text): it holds for those results only. A replay whose upstream results
 # differ asks again - an old approval is never reused for content it did not
-# see (audit 0.5.6, R1). Its dependencies' results are part of its input.
+# see (fixed in 0.5.6). Its dependencies' results are part of its input.
 DECIDES_ON_INPUTS = {"signal/v1"}
 
 

@@ -256,12 +256,12 @@ def test_a_run_as_a_provenance_run_crate(tmp_path):
         e.get("object") for e in crate["@graph"] if e.get("@type") == "CreateAction"]
 
 
-# --------------------------------------------------------------------------- audit 0.5.6, X5 / X6
+# --------------------------------------------------------------------------- run ids and the seal outside `full`
 
 def test_identifying_run_ids_and_the_seal_are_keyed_outside_full():
     """A user-chosen run id (`patient-...-ct`) appeared in the clear in
-    `metadata` and `redacted` exports (X6); the seal and evidence root were
-    exported plain - for a low-entropy result an offline oracle (X5). Both are
+    `metadata` and `redacted` exports; the seal and evidence root were
+    exported plain - for a low-entropy result an offline oracle. Both are
     keyed with the export key now; `full` is unchanged."""
     import base64
     import io

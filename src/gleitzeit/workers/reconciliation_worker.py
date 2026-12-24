@@ -441,7 +441,7 @@ class WorkflowReconciliationWorker(BaseWorker):
                 continue
             age = (now - started_at).total_seconds()
             budget = self.attempt_budget(task)
-            # Whether the worker running it is alive decides (audit 0.5.6, E4): a dead
+            # Whether the worker running it is alive decides (fixed in 0.5.6): a dead
             # one's attempt is lost now (the lifeline killed its process); a live
             # one's only far past its handler's limit - it used to be judged by the
             # task field alone (300 s by default), so a long `params.timeout` or an
@@ -636,7 +636,7 @@ class WorkflowReconciliationWorker(BaseWorker):
         # Bug #11 & #14: Use Lua script for atomicity and index cleanup
         lua_script = """
         -- Only a run still running (the status this check read) and not paused:
-        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        -- a cancel or a finish written since stays (fixed in 0.5.6)
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 
@@ -715,7 +715,7 @@ class WorkflowReconciliationWorker(BaseWorker):
         # Bug #11 & #14: Use Lua script for atomicity and index cleanup
         lua_script = """
         -- Only a run still running (the status this check read) and not paused:
-        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        -- a cancel or a finish written since stays (fixed in 0.5.6)
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 
@@ -789,7 +789,7 @@ class WorkflowReconciliationWorker(BaseWorker):
         # Use Lua script for atomicity and index cleanup
         lua_script = """
         -- Only a run still running (the status this check read) and not paused:
-        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        -- a cancel or a finish written since stays (fixed in 0.5.6)
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 
@@ -847,7 +847,7 @@ class WorkflowReconciliationWorker(BaseWorker):
         # Use Lua script for atomicity and index cleanup
         lua_script = """
         -- Only a run still running (the status this check read) and not paused:
-        -- a cancel or a finish written since stays (audit 0.5.6, C4)
+        -- a cancel or a finish written since stays (fixed in 0.5.6)
         if (redis.call('hget', KEYS[1], 'status') or '') ~= 'running'
             or redis.call('hexists', KEYS[1], 'paused_at') == 1 then return 0 end
 

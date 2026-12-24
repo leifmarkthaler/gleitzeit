@@ -58,7 +58,7 @@ RATE_WITHOUT_KEY = 2.5           # NCBI allows 3/s - a little below, across all 
 RATE_WITH_KEY = 9.0              # NCBI allows 10/s with an API key
 OPEN_ACCESS = "pubmed pmc open access[filter]"
 NOT_RETRIED = "[TASK_PARAMETER_ERROR]"
-# NCBI sometimes answers trouble of its own backend with status 400 (F15: "Error:
+# NCBI sometimes answers trouble of its own backend with status 400 ("Error:
 # External viewer error: Empty Response. Bytes read: " - the same PMID loaded a
 # minute before). Such a 400 - recognised by its body, not the status - is a
 # provider error: tried again here (each attempt waits its turn in the shared

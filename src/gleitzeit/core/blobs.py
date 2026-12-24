@@ -63,7 +63,7 @@ def run_blobs_key(workflow_id: str) -> bytes:
 
 # a blob's address: a SHA-256 digest, nothing else - a reference with another
 # `$blob` (`sha256:../../runs/<other run>.json`) read any object of the archive
-# (filesystem store) and handed it to the next task (audit 0.5.6, V5)
+# (filesystem store) and handed it to the next task (fixed in 0.5.6)
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 

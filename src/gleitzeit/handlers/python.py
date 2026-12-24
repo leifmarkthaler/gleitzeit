@@ -72,7 +72,7 @@ def _read_result(path: Path) -> str:
     waited on if it is a pipe, not read past the largest value a result may
     be: a link to /dev/zero filled the worker's memory, a FIFO blocked it - all
     its tasks and its heartbeat - and a link to a file of the host read that
-    file as the worker's user (audit 0.5.6, S3)."""
+    file as the worker's user (fixed in 0.5.6)."""
     import stat
     from ..core.blobs import MAX_VALUE
     try:

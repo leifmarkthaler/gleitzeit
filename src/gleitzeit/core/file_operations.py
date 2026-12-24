@@ -107,7 +107,7 @@ class FileValidator:
         if self.config.ALLOWED_PATH_PREFIXES:
             abs_path = path.resolve()
             # a directory and what is inside it - `/data` allowed `/data-x` and
-            # `/database` as text prefixes (audit 0.5.6, S9)
+            # `/database` as text prefixes (fixed in 0.5.6)
             allowed = any(
                 abs_path == root or abs_path.is_relative_to(root)
                 for root in (Path(p.strip()).resolve() for p in self.config.ALLOWED_PATH_PREFIXES if p.strip())

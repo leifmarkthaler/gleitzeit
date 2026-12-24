@@ -388,7 +388,7 @@ async def _replay(workflow_id: str, request: "ReplayRequest", redis) -> Dict[str
                 if t["state"].get("reused_from"):                 # it was reused there too: who produced it
                     archived_origins[t["key"]] = t["state"]["reused_from"]
         # a map / loop with gaps runs again also once the run is archived - it
-        # was reused whole, None for its failed items (audit 0.5.6, R3)
+        # was reused whole, None for its failed items (fixed in 0.5.6)
         from ...core.archive import ManifestRedis
         graph = await run_graph.load(ManifestRedis(manifest), workflow_id, cached=False)
         if graph:
@@ -410,7 +410,7 @@ async def _replay(workflow_id: str, request: "ReplayRequest", redis) -> Dict[str
             completed -= replay.with_gaps(graph.tasks, status_of)
     # a task that would run with other handler defaults now (gleitzeit.yaml:
     # default_model, default_options, the Python mode) is not reused - it runs
-    # (audit 0.5.6, R4; core/handler_defaults.py)
+    # (fixed in 0.5.6; core/handler_defaults.py)
     if manifest:
         recorded = {t["key"]: t["state"].get("handler_defaults") for t in manifest["tasks"]}
     else:
@@ -671,7 +671,7 @@ async def _export(redis, workflow_id: str, fmt: str, profile: str, key: Optional
         raise HTTPException(status_code=422, detail="the redacted profile needs rules: POST with `redaction`")
     import secrets
     key = key or secrets.token_bytes(32)          # one key for the document and its file name
-    # the download's name: the run id keyed outside `full`, like inside (audit 0.5.6, X6)
+    # the download's name: the run id keyed outside `full`, like inside (fixed in 0.5.6)
     shown = export._Names(profile, key).run(workflow_id) if profile in export.PROFILES else workflow_id
     try:
         rules = Rules(redaction) if redaction is not None else None
@@ -968,7 +968,7 @@ async def _check_added_tasks(workflow_id: str, graph, raw_tasks: Any, already: O
         task["dependencies"] = deps
         # an addition only adds: cancelling the run's own tasks once its join
         # fires would stop work the definition started - a task an agent
-        # writes cancelled a running analysis (audit 0.5.6, A1)
+        # writes cancelled a running analysis (fixed in 0.5.6)
         if task.get("cancel_remaining") and any(d in graph.task_ids for d in deps):
             errors.append(f"Task {task['key']}: cancel_remaining on tasks the run has already - "
                           f"an added task may only cancel tasks added with it")
@@ -1034,7 +1034,7 @@ async def add_tasks(
             # ... but the add that committed them may have failed after the commit
             # (indexing, announcing - the caller got an error and retried): index
             # and announce them again - deciding them is idempotent. Returned
-            # "already" alone, they were never decided (audit 0.5.6, A3)
+            # "already" alone, they were never decided (fixed in 0.5.6)
             ids = [graph.id_of(k) for k in already if graph.id_of(k)]
             if ids:
                 await _announce_added(redis, workflow_id, address, ids)

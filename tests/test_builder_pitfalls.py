@@ -1,6 +1,6 @@
 """
-Builder pitfalls B1 and B2 (M9-8, M9-9), found writing the pedtriage pilot
-workflow with the 0.5.8 builder.
+Builder pitfalls B1 and B2, found writing a pilot workflow with the 0.5.8
+builder.
 
 B1: gz.validate_json took only a literal schema (a dict or a pydantic class); a
 schema produced by a task - loaded from a protocol file - raised

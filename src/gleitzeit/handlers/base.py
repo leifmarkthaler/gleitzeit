@@ -306,7 +306,7 @@ class BaseHandler(ABC):
             'created_at': self.created_at.isoformat(),
             'metadata': self.metadata,
             # stored in Redis (handler:registry:*): no credentials - an endpoint's
-            # api_key was kept there in the clear (audit 0.5.6, S8)
+            # api_key was kept there in the clear (fixed in 0.5.6)
             'config': _without_secrets(self.config)
         }
 

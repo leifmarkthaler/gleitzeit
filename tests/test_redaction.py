@@ -119,7 +119,7 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
     recorded_id = export._content_id("value", recorded)
     assert any(a["prov:generatedEntity"] == eid and a["prov:usedEntity"] == recorded_id
                for a in doc["wasDerivedFrom"].values())
-    redaction = f"run:{export._Names('redacted', KEY).run(wf)}.redaction"   # the run id keyed (X6)
+    redaction = f"run:{export._Names('redacted', KEY).run(wf)}.redaction"   # the run id keyed
     assert wf not in text
     assert any(a["prov:entity"] == eid and a["prov:activity"] == redaction for a in doc["wasGeneratedBy"].values())
     assert doc["activity"][redaction]["gz:rulesDigest"] == Rules(RULES).digest
@@ -162,10 +162,10 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
 @pytest.mark.api
 def test_the_crate_report_keeps_the_rules_promise(tmp_path):
     """Audit 0.5.6, X1-X3 - the crate's report.json / report.md, not only
-    provenance.json: a path rule means a path in the value (X2), a result too
-    large to show is redacted before its preview is cut (X3), and the
+    provenance.json: a path rule means a path in the value, a result too
+    large to show is redacted before its preview is cut, and the
     definition's address is keyed - a plain SHA-256 next to the redacted
-    definition gives a redacted field away to whoever tries candidates (X1)."""
+    definition gives a redacted field away to whoever tries candidates."""
     patient = "004711"
     rules = {"fields": ["patient_id", "report.findings"]}
     code = ("result = {'patient_id': inputs['patient_id'], "

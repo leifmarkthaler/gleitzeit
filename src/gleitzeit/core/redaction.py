@@ -88,7 +88,7 @@ class Rules:
 
 def _matches(rules: List[str], key: str, path: str) -> bool:
     """Case-insensitive: `patient_id` matches `Patient_ID` and `PATIENT_ID` - a
-    case-sensitive rule missed them (audit 0.5.6, X4)."""
+    case-sensitive rule missed them (fixed in 0.5.6)."""
     key, path = key.lower(), path.lower()
     return any(fnmatch.fnmatchcase(key, r.lower()) or fnmatch.fnmatchcase(path, r.lower()) for r in rules)
 
@@ -146,7 +146,7 @@ class Redactor:
         if isinstance(v, list):
             return [self._walk(x, path) for x in v]
         if isinstance(v, str):
-            # JSON inside a text gets the field rules too (X4): a model's answer
+            # JSON inside a text gets the field rules too: a model's answer
             # `{"patient_id": ...}` was matched by patterns only
             inner = _embedded_json(v) if (self.rules.fields or self.rules.remove_fields) else None
             if inner is not None:
@@ -155,7 +155,7 @@ class Redactor:
                     return json.dumps(walked, ensure_ascii=False)
             return self.text(v, count=False)
         if isinstance(v, (int, float)) and not isinstance(v, bool) and self.rules.patterns:
-            # a number gets the patterns as its text (X4): 1234567890 passed `\b\d{10}\b`
+            # a number gets the patterns as its text: 1234567890 passed `\b\d{10}\b`
             shown = self.text(str(v), count=False)
             return v if shown == str(v) else shown
         return v
@@ -214,7 +214,7 @@ class Redactor:
                 return content, "kept"
             return None, "withheld"                      # cannot be read - not shipped
         out = text
-        if name.lower().endswith(".jsonl"):                 # one JSON value per line (X4)
+        if name.lower().endswith(".jsonl"):                 # one JSON value per line
             lines = []
             for line in text.split("\n"):
                 try:
@@ -223,7 +223,7 @@ class Redactor:
                 except ValueError:
                     lines.append(self.text(line, count=False))
             out = "\n".join(lines)
-        elif name.lower().endswith(".csv"):                # columns by their header (X4)
+        elif name.lower().endswith(".csv"):                # columns by their header
             out = self._csv(text)
         elif name.lower().endswith(".json"):
             try:

@@ -164,7 +164,7 @@ async def test_python_tasks_run_the_runner_directly_with_the_lifeline(monkeypatc
     assert result.result == 42
 
 
-# --------------------------------------------------------------------------- audit 0.5.6, S3
+# --------------------------------------------------------------------------- what a task leaves in its work folder
 
 def test_the_result_file_is_read_only_as_a_regular_file_of_bounded_size(tmp_path, monkeypatch):
     """What the task (in container mode: the container) leaves in /work: a link
@@ -211,7 +211,7 @@ async def test_output_is_held_only_up_to_its_limit():
     assert len(out) == 1000 and out.endswith(b"END") and err == b"from stdin" and process.returncode == 0
 
 
-# --------------------------------------------------------------------------- audit 0.5.6, E7
+# --------------------------------------------------------------------------- processes a task leaves running
 
 async def test_what_a_task_leaves_running_ends_with_it(tmp_path):
     """A background process of a task (`nohup x &`, a Popen not waited for) ran

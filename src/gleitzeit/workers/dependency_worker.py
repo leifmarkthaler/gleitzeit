@@ -119,7 +119,7 @@ return 1
 # -2: counted as cancelled already - the cancel stands; checked here, in one step
 # with counting: checked before in its own round trip, a cancel counted in
 # between left the task in both sets - counted twice, the run finished while a
-# task still ran (audit 0.5.6, C2). KEYS[3]: tasks:cancelled.
+# task still ran (fixed in 0.5.6). KEYS[3]: tasks:cancelled.
 _COUNT_COMPLETION = """
 if redis.call('EXISTS', KEYS[2]) == 0 then return -1 end
 if redis.call('SISMEMBER', KEYS[3], ARGV[1]) == 1 then return -2 end
@@ -134,7 +134,7 @@ return 1
 """
 
 
-# A task's cancel, decided and counted in one step (audit 0.5.6, C2, C3).
+# A task's cancel, decided and counted in one step (fixed in 0.5.6).
 # KEYS: tasks:cancelled, the task's state, the run's state, tasks:running,
 # tasks:failure_counted, then one outcome set per ARGV[7..] name.
 # ARGV: task id, reason, now, run id, the dispatch counter, final run statuses (comma).
@@ -171,12 +171,12 @@ return 'counted'
 """
 
 
-# A task's permanent failure, decided and counted in one step (audit 0.5.6, C3).
+# A task's permanent failure, decided and counted in one step (fixed in 0.5.6).
 # KEYS: tasks:cancelled, tasks:failure_counted, the run's state, tasks:failed,
 # the task's state, tasks:completed. ARGV: task id, the dispatch counter, final
 # run statuses (comma).
 # -3: it completed (it ran twice, the other run finished) - the completion
-# stands (audit 0.5.6, E3); -2: cancelled meanwhile - the cancel stands; 0: counted before (a redelivery:
+# stands (fixed in 0.5.6); -2: cancelled meanwhile - the cancel stands; 0: counted before (a redelivery:
 # what follows is done again); 1: counted. "Counted" used to be marked before
 # the counters and the run's failure: a crash in between - the redelivery was
 # skipped as a duplicate, the run hung until the stall rule failed it.
@@ -203,7 +203,7 @@ return 1
 """
 
 # A task resolved without running (skipped / blocked), recorded once with its
-# counters in one step (audit 0.5.6, C3 - marked first, a crash before the
+# counters in one step (fixed in 0.5.6 - marked first, a crash before the
 # counters left them wrong for good). KEYS: tasks:<outcome>, the task's state,
 # the run's state. ARGV: task id, outcome, reason ("" - its status is recorded
 # already), run id, the counter it leaves. 1: recorded; 0: it was already.
@@ -219,7 +219,7 @@ return 1
 
 # Write a run's state only while it has not ended (KEYS: state; ARGV: final
 # statuses (comma), then field/value pairs): a cancel or another final status
-# written since it was read is not overwritten (audit 0.5.6, C4). 1: written.
+# written since it was read is not overwritten (fixed in 0.5.6). 1: written.
 _SET_IF_ACTIVE = """
 local status = redis.call('HGET', KEYS[1], 'status') or ''
 for s in string.gmatch(ARGV[1], '[^,]+') do if s == status then return 0 end end
@@ -853,7 +853,7 @@ class DependencyWorker(BaseWorker):
             blocked_count = len(blocked)
 
             # The run fails now - unless it ended meanwhile (a cancel written
-            # since its status was read stands: audit 0.5.6, C4)
+            # since its status was read stands; fixed in 0.5.6)
             fields = {b"status": b"failed", b"completed_at": datetime.utcnow().isoformat().encode(),
                       b"blocked_tasks": str(blocked_count).encode(), b"pending_tasks": b"0",
                       b"running_tasks": b"0", b"scheduled_tasks": b"0", b"waiting_tasks": b"0"}
@@ -1062,7 +1062,7 @@ class DependencyWorker(BaseWorker):
             # what the definition's own tasks may fail is the definition's to say:
             # a tolerant task added to the run (an agent, anyone with the token)
             # absorbed a failure the definition did not allow - its leaf failed,
-            # the run ended completed_with_failures (audit 0.5.6, A1). An added
+            # the run ended completed_with_failures (fixed in 0.5.6). An added
             # task tolerates failures of added tasks only.
             dependents = [d for d in dependents if not self._added(graph, d)]
         if dependents:
@@ -1344,13 +1344,13 @@ class DependencyWorker(BaseWorker):
             parent = await commits.ensure_definition_commit(self.redis, workflow_id)
             # the run's size limit, checked against the graph this commit builds on:
             # checked once before the loop, maps expanding at the same time each
-            # passed it and together went over it (audit 0.5.6, C5) - the commit
+            # passed it and together went over it (fixed in 0.5.6) - the commit
             # only lands on the HEAD it was checked against
             graph = await run_graph.load(self.redis, workflow_id)
             # committed already - by the worker this expansion was taken over
             # from: it was slow, not dead (no heartbeat for 60 s), and finished
             # after all. Instance names are fixed (`fetch[0]`, `step#2`), their ids
-            # not: committed again, every item ran twice (audit 0.5.6, C6)
+            # not: committed again, every item ran twice (fixed in 0.5.6)
             if graph and any(graph.id_of(t.get("key") or "") for t in made):
                 logger.warning(f"Workflow {workflow_id}: the {cause['kind']} of {collector_id} was committed "
                                f"by another worker meanwhile - not again")
@@ -1382,7 +1382,7 @@ class DependencyWorker(BaseWorker):
             except ValueError as e:
                 # a limit of the run's history (the number of its commits): the
                 # collector fails and says which - it was retried until the message
-                # was dead-lettered, and the map stayed `mapping` (audit 0.5.6, A4)
+                # was dead-lettered, and the map stayed `mapping` (fixed in 0.5.6)
                 await self._fail_collector(workflow_id, collector_id,
                                            f"could not add the {cause['kind']}'s tasks: {e}")
                 return [], []
@@ -1728,7 +1728,7 @@ class DependencyWorker(BaseWorker):
         if _same_input(source_input, protocol) != _same_input(resolved.get("params", {}), protocol):
             from ..core.fingerprint import first_difference
             return f"input differs at {first_difference(source_input, resolved.get('params', {}), protocol)}"
-        # the handler defaults it would run with (gleitzeit.yaml) too (audit 0.5.6, R4)
+        # the handler defaults it would run with (gleitzeit.yaml) too (fixed in 0.5.6)
         why = await handler_defaults.difference(self.redis, protocol, resolved.get("params"), source_defaults)
         if why:
             return why

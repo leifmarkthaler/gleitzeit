@@ -77,9 +77,9 @@ def _reduced_report(report: Dict[str, Any], names) -> Dict[str, Any]:
 
 
 def _pseudonymous_report(report: Dict[str, Any], names) -> Dict[str, Any]:
-    """The report outside `full`: the seal keyed and named as such (X5), every
+    """The report outside `full`: the seal keyed and named as such, every
     run id (the run, its original, its replays, where results came from)
-    pseudonymised (X6)."""
+    pseudonymised."""
     evidence_part = dict(report.get("evidence") or {})
     if evidence_part.get("seal"):
         evidence_part["seal_pseudonym"] = names.evidence("seal", evidence_part.pop("seal"))
@@ -127,10 +127,10 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
     manifest, identity = await snapshot(redis, workflow_id)
     live = redis if identity["source"] == "redis" else None
     names.know_runs(export.run_ids_of(manifest))
-    rid = names.run(workflow_id)                  # keyed outside `full` (audit 0.5.6, X6)
+    rid = names.run(workflow_id)                  # keyed outside `full` (fixed in 0.5.6)
     # a value is redacted as a whole, from its own root - as in provenance.json: a path
     # rule (`report.findings`) means a path in the value, not in the report around
-    # it; and before a large result is cut to a preview (audit 0.5.6, X2, X3)
+    # it; and before a large result is cut to a preview (fixed in 0.5.6)
     report = await build_report(manifest, reader=live or ManifestRedis(manifest), archive=get_archive(),
                                 value_filter=val)
     if red:                    # digests of what the export does not show in the clear: keyed (names.hidden)
@@ -144,7 +144,7 @@ async def crate_bytes(redis, workflow_id: str, profile: str = "metadata", key: O
             report["describes"]["head"] = names.hidden(report["describes"]["head"])
         # the definition's address is a plain SHA-256 of the definition as
         # submitted - next to it redacted, it would give a redacted field away
-        # to whoever tries candidates (audit 0.5.6, X1)
+        # to whoever tries candidates (fixed in 0.5.6)
         definition_part = report.get("definition") or {}
         if definition_part.get("address"):
             definition_part["address"] = names.hidden(definition_part["address"])

@@ -40,7 +40,7 @@ def test_types_by_name():
 async def test_a_run_file_opened_in_the_browser_runs_no_script(store):
     """A run's file is content from outside (a fetched page, a model's
     report.html, an SVG): served in a sandbox - an opaque origin, no scripts,
-    no requests - so it cannot act as the logged-in UI (audit 0.5.6, S1)."""
+    no requests - so it cannot act as the logged-in UI (fixed in 0.5.6)."""
     from gleitzeit.api.routes.files import file_content
     page = b"<script>fetch('/api/workflows/x/replay', {method: 'POST'})</script>"
     digest = "sha256:" + hashlib.sha256(page).hexdigest()

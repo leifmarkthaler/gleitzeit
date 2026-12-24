@@ -1,7 +1,7 @@
 """
-F15 (M9-2): NCBI answers trouble of its own backend with status 400 ("Error:
-External viewer error: Empty Response. Bytes read: ", seen in pedtriage run
-workflow-15d2a121 for a PMID that loaded fine minutes earlier). v0.5.8 treated
+NCBI answers trouble of its own backend with status 400 ("Error:
+External viewer error: Empty Response. Bytes read: ", seen in a run for a PMID
+that loaded fine minutes earlier). v0.5.8 treated
 every such 400 as a parameter error - never retried, `retry=` could not help.
 
 Now a 400 whose body shows a backend failure (or is empty) is tried again,
@@ -84,7 +84,7 @@ def test_after_the_last_attempt_it_is_a_retryable_provider_error(handler):
     attempts = getattr(pm, "TRANSIENT_ATTEMPTS", 3)
     result, requests, _ = run(handler, task("pubmed/search", query="x"), [(400, SEEN)] * attempts)
     assert result.status == TaskStatus.FAILED
-    assert result.error.startswith("[PROVIDER_UNHEALTHY]"), result.error   # transient by its code (MT-1)
+    assert result.error.startswith("[PROVIDER_UNHEALTHY]"), result.error   # transient by its code
     assert f"{attempts} attempts" in result.error
     assert "400" in result.error                # the status that occurred
     assert "502" not in result.error and "(status " not in result.error   # none that did not
@@ -93,7 +93,7 @@ def test_after_the_last_attempt_it_is_a_retryable_provider_error(handler):
 
 
 def test_an_answer_that_is_not_json_names_no_status_it_did_not_get(handler):
-    """MT-1: a 200 whose body is not JSON was reported as "(status 502)"."""
+    """A 200 whose body is not JSON was reported as "(status 502)"."""
     result, requests, _ = run(handler, task("pubmed/search", query="x"), [(200, "<html>maintenance</html>")])
     assert result.status == TaskStatus.FAILED
     assert result.error.startswith("[PROVIDER_UNHEALTHY]"), result.error

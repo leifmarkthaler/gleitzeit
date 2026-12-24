@@ -1,4 +1,4 @@
-"""Status writes that decide and write in one step (audit 0.5.6, group 2).
+"""Status writes that decide and write in one step (since 0.5.6).
 
 Messages are handled concurrently and delivered at least once: a check in one
 Redis round trip and the write it guards in another let a second copy of a

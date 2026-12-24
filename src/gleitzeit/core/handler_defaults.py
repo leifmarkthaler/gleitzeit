@@ -1,4 +1,4 @@
-"""Handler defaults that decide a task's result (audit 0.5.6, R4).
+"""Handler defaults that decide a task's result (fixed in 0.5.6).
 
 A task that does not set `model` gets the handler's `default_model` from
 gleitzeit.yaml; one without `options` its `default_options`; a Python task

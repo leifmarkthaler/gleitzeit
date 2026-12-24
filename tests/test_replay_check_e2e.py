@@ -241,7 +241,7 @@ def test_the_original_archived_while_its_replay_runs():
 
 
 def approval(expression):
-    """A text, a person approves it, it is published (audit 0.5.6, R1)."""
+    """A text, a person approves it, it is published (fixed in 0.5.6)."""
     return {"name": "approve-and-publish", "tasks": [
         py("gen", f"result = {expression}"),                                  # stands for a model call
         {"name": "approve", "type": "signal", "method": "signal/wait", "depends_on": ["gen"],
@@ -293,7 +293,7 @@ def test_an_approval_holds_only_for_what_was_approved():
 def test_replay_always_on_a_map_with_a_body_runs_its_items():
     """`replay: always` on a map with a body was kept on the map only: its items
     were checked by input and reused - items fetching live data among them
-    (audit 0.5.6, R2). The map's items run again; a one-task map's did already."""
+    (fixed in 0.5.6). The map's items run again; a one-task map's did already."""
     def definition(other="result = 1"):
         return {"name": "replay-map-always", "tasks": [
             {"name": "fetch_all", "map": [1, 2], "replay": "always", "tasks": [
@@ -311,8 +311,8 @@ def test_replay_always_on_a_map_with_a_body_runs_its_items():
 def test_a_task_run_with_other_handler_defaults_is_not_reused():
     """Handler defaults from gleitzeit.yaml (default_model, default_options, the
     Python mode) decide a result too: a task that ran with others is not reused -
-    planned (a task of the definition) or checked by input (a map item) (audit
-    0.5.6, R4). The original's record is changed as if gleitzeit.yaml had been
+    planned (a task of the definition) or checked by input (a map item) (fixed
+    in 0.5.6). The original's record is changed as if gleitzeit.yaml had been
     different then."""
     from gleitzeit.core import handler_defaults
 

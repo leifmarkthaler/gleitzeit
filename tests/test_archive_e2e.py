@@ -94,7 +94,7 @@ async def test_delete_removes_every_key_of_a_run():
 
 async def test_the_archived_manifest_is_the_one_whose_evidence_was_verified(monkeypatch):
     """archive_now verified one manifest and stored another, built later - what
-    changed in between went into the archive unverified (audit 0.5.6, V8)."""
+    changed in between went into the archive unverified (fixed in 0.5.6)."""
     from gleitzeit.core import archive as A
     built = []
     real = A.build_manifest

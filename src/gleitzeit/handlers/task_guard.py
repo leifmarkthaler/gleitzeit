@@ -138,7 +138,7 @@ async def communicate_capped(process, stdin: Optional[bytes], keep: int):
     """(stdout, stderr) of a process - only the last `keep` bytes of each are
     held, however much it writes: `communicate()` buffered everything on the
     host before it was trimmed, and a container's memory limit did not protect
-    the worker from a task that wrote without end (audit 0.5.6, S3)."""
+    the worker from a task that wrote without end (fixed in 0.5.6)."""
     async def drain(stream) -> bytes:
         kept = bytearray()
         if stream is None:
@@ -168,7 +168,7 @@ async def communicate_capped(process, stdin: Optional[bytes], keep: int):
         # the task is over when its process is: what it left running in its
         # group (`nohup x &`, a Popen not waited for) ends with it - it ran on
         # unwatched, and one holding stdout kept the task waiting until its
-        # timeout (audit 0.5.6, E7). `setsid` leaves the group - not caught.
+        # timeout (fixed in 0.5.6). `setsid` leaves the group - not caught.
         # (process.wait() returns only once the pipes are closed too - the
         # exit code is there as soon as the process ended)
         while process.returncode is None and not reading.done():

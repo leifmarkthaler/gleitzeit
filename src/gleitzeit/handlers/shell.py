@@ -45,7 +45,7 @@ _MAX_OUTPUT = 10 * 1024 * 1024      # bytes kept per stream (larger values go to
 
 def _LOADER_ENV(name: str) -> bool:
     """Variables that make the dynamic loader run code of the task's choosing in
-    any program - never taken from a task's `env` (audit 0.5.6, S4)."""
+    any program - never taken from a task's `env` (fixed in 0.5.6)."""
     return name.startswith(("LD_", "DYLD_"))
 
 
@@ -105,7 +105,7 @@ class ShellHandler(BaseHandler):
             # The program as it would run - found with the worker's own PATH, links
             # followed - must be one of the allowed programs, found the same way. By
             # name alone, `/tmp/x/jq` passed for an allowed `jq`, and a task's own
-            # `env: {PATH: ...}` chose which `jq` that was (audit 0.5.6, S4).
+            # `env: {PATH: ...}` chose which `jq` that was (fixed in 0.5.6).
             resolved = shutil.which(os.path.expanduser(program), path=os.environ.get('PATH'))
             if not resolved or os.path.realpath(resolved) not in self._allowed_paths():
                 raise GleitzeitError(f"Command '{program}' is not in handlers.shell allowed_commands",

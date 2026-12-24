@@ -1,5 +1,5 @@
-"""No credentials in logs or the handler registry (audit 0.5.6, S8); allowed
-paths are directories, not text prefixes (S9)."""
+"""No credentials in logs or the handler registry (fixed in 0.5.6); allowed
+paths are directories, not text prefixes."""
 
 from pathlib import Path
 

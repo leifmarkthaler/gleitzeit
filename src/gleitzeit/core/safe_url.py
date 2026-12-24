@@ -1,5 +1,5 @@
 """A URL as it may be shown: the password of `redis://user:password@host` and
-`https://user:password@host` replaced (audit 0.5.6, S8 - the Redis URL with
+`https://user:password@host` replaced (fixed in 0.5.6 - the Redis URL with
 its password was logged at INFO)."""
 
 from urllib.parse import urlsplit, urlunsplit

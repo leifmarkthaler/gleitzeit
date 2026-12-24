@@ -603,7 +603,7 @@ class BaseWorker(ABC, LoggingMixin, PendingRecoveryMixin):
         to stop (`worker stop`, `--restart`) is alive while it drains them. A
         heartbeat stopped at once let its registry entry expire with a task
         still running, and another worker claimed that task and ran it a second
-        time (audit 0.5.6, E1)."""
+        time (fixed in 0.5.6)."""
         while True:
             try:
                 await self._register_worker()  # Refresh registration
