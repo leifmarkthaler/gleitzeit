@@ -453,7 +453,7 @@ _SCHEMA_TYPES = {"object": "an object", "array": "a list", "string": "a text", "
 
 def validate(data: Any, schema: Dict[str, Any]) -> List[str]:
     """What is wrong with the data under the schema - [] if nothing. One
-    message per problem, with where it is (`procedere.0`), sorted by where.
+    message per problem, with where it is (`steps.0`), sorted by where.
     The messages are meant to be read - by a person, and by a model asked to
     correct its answer."""
     from jsonschema import Draft202012Validator

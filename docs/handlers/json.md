@@ -7,6 +7,12 @@ step. No model, no program: it runs in the worker.
 |---|---|---|---|
 | `json/repair` (default) | `text` | | `{json, repaired, changes}` |
 | `json/validate` | `data`, `schema` | `on_invalid` | `{valid, json, errors}` |
+| `json/model_request` | `model`, `schema` | `options`, `constraints` | the decision's request: selector, settings and schema checked before any inference; refused (not retried) if it cannot be sent faithfully |
+| `json/read` | `reader` | `text`, `completion`, `visible`, `contract` | the answer read whole by both readers (`strict-v1`, `compat-v0`), one of them governing |
+| `json/decision` | `request`, `answer`, `read`, `validation`, `reader` | `prompt`, `contract` | the decision record: the accepted proposal, or the rejection with its stage and reason, with the evidence the offline check recomputes |
+
+The last three are the steps [`gz.model_decision`](../patterns/model_decision.md)
+adds around its model task; they are not meant to be written by hand.
 
 Checking a model's answer takes two stages: is it JSON at all
 ([`extract: json`](../workflows.md#json-answers), with `json/repair` for
@@ -48,7 +54,7 @@ Repaired - what was written in the wrong notation:
 | `True`, `False`, `None` | `true`, `false`, `null` | `True -> true` |
 | `{approved: true}` | `{"approved": true}` | `quotes added around a key` |
 | a line break inside a text | `\n` | `line break inside a text escaped` |
-| `"Satz "Fadenzug" prüfen"` | `"Satz \"Fadenzug\" prüfen"` | `quote inside a text escaped` |
+| `"Rename "draft" here"` | `"Rename \"draft\" here"` | `quote inside a text escaped` |
 
 The JSON may stand alone, in a ```` ```json ```` fence or with text around
 it. Valid JSON is passed on unchanged: `repaired: false`, `changes: []`. A
@@ -102,21 +108,21 @@ checked = gz.validate_json(critique.json, Verdict)     # a JSON Schema (dict) or
 - Not valid, `on_invalid: fail` (default): the task fails with the
   problems and where they are - the first 5 in the message, `; and N more`,
   all of them in the task's metadata (`errors`): `[TASK_RESULT_INVALID] not
-  valid: fixes: at most 5 items, has 7; op_bezeichnung: missing ausfuehrlich`
+  valid: fixes: at most 5 items, has 7; summary: missing text`
   - and is not retried (the data stays the same).
 - Not valid, `on_invalid: keep`: the task completes with `{valid: false,
   json, errors: [...]}`, for the workflow to decide - a branch on
   `${checked.valid}`, a model asked to correct its answer with
   `${checked.errors}`.
 
-The messages say where (`procedere.0`) and what, in words meant to be read -
+The messages say where (`steps.0`) and what, in words meant to be read -
 by a person in the run's record, and by a model asked to correct its answer:
 
 | Problem | Message |
 |---|---|
-| a required field missing | `op_bezeichnung: missing ausfuehrlich` |
+| a required field missing | `summary: missing text` |
 | a wrong type | `approved: should be true or false, is a text` |
-| too few / too many items | `op_bericht: at least 2 items, has 1` |
+| too few / too many items | `steps: at least 2 items, has 1` |
 | a text too short / too long | `fixes.1: at least 1 character, has 0` |
 | not one of the allowed values | `status: should be one of "ok", "fix"` |
 

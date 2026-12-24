@@ -169,7 +169,7 @@ def test_the_crate_report_keeps_the_rules_promise(tmp_path):
     patient = "004711"
     rules = {"fields": ["patient_id", "report.findings"]}
     code = ("result = {'patient_id': inputs['patient_id'], "
-            "'report': {'findings': 'lesion at L' + str(2 + 2), 'status': 'final'}, 'pad': 'x' * 70000}")
+            "'report': {'findings': 'note on page ' + str(2 + 2), 'status': 'final'}, 'pad': 'x' * 70000}")
     # (the finding computed: written in the code it would be in the definition, where no field rule reaches)
     definition = {"name": "large-case", "tasks": [
         {"name": "case", "type": "python", "params": {"code": code, "inputs": {"patient_id": patient}}}]}
@@ -191,7 +191,7 @@ def test_the_crate_report_keeps_the_rules_promise(tmp_path):
     assert plain_address.startswith("sha256:")
     for name, text in files(redacted).items():
         assert patient not in text, (name, "the patient id")                        # not in a preview
-        assert "lesion at L4" not in text, (name, "report.findings")                  # a path in the value
+        assert "note on page 4" not in text, (name, "report.findings")                  # a path in the value
         assert plain_address.split(":")[1] not in text, (name, "the definition's plain address")   # X1
     report = json.loads(files(redacted)["report.json"])
     assert report["definition"]["address"].startswith("hmac-sha256:")

@@ -11,7 +11,7 @@ tasks:
   - name: search                      # PubMed, only the open-access subset of PMC
     type: pubmed
     params:
-      query: "instrumented spinal surgery revision"
+      query: "sleep and memory consolidation"
       open_access: true
       limit: 3
 

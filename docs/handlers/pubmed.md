@@ -11,7 +11,7 @@ tasks:
   - name: search
     type: pubmed                         # pubmed/search is the default method
     params:
-      query: "instrumented spinal surgery revision"
+      query: "sleep and memory consolidation"
       open_access: true                  # only the PMC open-access subset
       limit: 20
 
@@ -123,7 +123,7 @@ def papers(query):
     found = gz.pubmed.search(query, open_access=True, limit=5)
     return gz.map(one, found.records, join="all_done")
 
-print(papers.run("instrumented spinal surgery revision").result)
+print(papers.run("sleep and memory consolidation").result)
 ```
 
 `gz.pubmed.search(query, open_access=, limit=, sort=, min_date=, max_date=)`,

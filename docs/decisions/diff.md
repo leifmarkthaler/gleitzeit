@@ -9,7 +9,7 @@ and the lineage says which tasks were *defined* differently - but not what
 came out differently. Today answering "what changed between these two runs?"
 means opening both and comparing task by task by hand: after every replay
 with corrected code, after a new model or prompt, when the same workflow gave
-two different answers - and, for an extension like satzbau, between two
+two different answers - and, for an extension built on this API, between two
 drafts of a text.
 
 Observability tools compare *experiments* (a dataset through two
@@ -136,7 +136,7 @@ structural diff (paths added / removed / changed, `$.items[3].title`); text -
 a line diff; written and read files - names and digests, a text file as a
 line diff. All bounded in size, with an explicit truncation marker.
 Comparison by sentence or document structure stays out of the engine - it is
-domain-specific (satzbau builds it on this API).
+domain-specific (an extension builds it on this API).
 
 ## 6. Scopes, exclusions, exit codes
 
@@ -205,7 +205,7 @@ exit 1
 - **Reuse by fingerprint across runs (a cache)** - needs its own semantics
   and stronger guarantees (model tasks: a hit reuses one sampled answer).
 - Semantic similarity of texts, judging differences - evaluation, a layer
-  on top (a check, an eval tool, satzbau).
+  on top (a check, an eval tool, an extension built on this API).
 - More than two runs; versions of one run's history (the history lists them).
 
 ## 10. Build order and acceptance tests

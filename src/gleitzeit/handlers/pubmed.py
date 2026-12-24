@@ -4,7 +4,7 @@ PubMed and PubMed Central (type: pubmed) - NCBI's E-utilities as steps:
     - name: search
       type: pubmed                      # method pubmed/search (the default)
       params:
-        query: "instrumented spinal surgery revision"
+        query: "sleep and memory consolidation"
         open_access: true               # only papers in the PMC open-access subset
         limit: 50
 

@@ -234,7 +234,7 @@ def test_an_invalid_answer_is_not_retried_by_the_tasks_own_retry():
     ('{approved: true, fixes: []}', {"approved": True, "fixes": []}, ["quotes added around a key (line 1)"]),
     ('{"approved": True, "fixes": None}', {"approved": True, "fixes": None},
      ["True -> true (line 1)", "None -> null (line 1)"]),
-    ('{"fixes": ["Satz "Fadenzug" präzisieren"]}', {"fixes": ['Satz "Fadenzug" präzisieren']},
+    ('{"fixes": ["Rename "draft" here"]}', {"fixes": ['Rename "draft" here']},
      ["quote inside a text escaped (line 1)"]),
     ('{"fixes": ["Zeile eins\nZeile zwei"]}', {"fixes": ["Zeile eins\nZeile zwei"]},
      ["line break inside a text escaped (line 1)"]),
@@ -248,7 +248,7 @@ def test_the_notation_is_repaired_and_the_changes_named(text, expected, changes)
 
 
 @pytest.mark.parametrize("text,reason", [
-    ('{"approved": false, "fixes": ["Fadenzug präzisieren", "Belastung erg', "truncated"),
+    ('{"approved": false, "fixes": ["Rename the title", "Add a summ', "truncated"),
     ('{"approved": false, "fixes": ["a",', "truncated"),
     ('{"a": 1 /* never closed', "truncated"),
     ("Die Bausteine sind gut, freigegeben.", "no JSON in the answer"),
