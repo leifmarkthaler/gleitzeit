@@ -223,13 +223,14 @@ literal `$blob`-style mapping does not verify there.
   so a short task can start late beside a large run; the test suite's check
   that a slow task does not hold up others fails intermittently under load
   for this reason.
-- Two tests have fixed time margins and failed once each in the full suite of
-  the released commit, which otherwise passed: a test helper's 0.3 s start-up
-  wait (a worker stopped after its timeout), and 0.5 s for a small run to
-  start while a 961-task run is sealed on a single dependency worker. On
-  identical code both passed in the full suite run before, and in repeats 20
-  of 20 and 18 of 20 times respectively. No run failed or lost data, and the
-  seal verified.
+- Two tests have fixed time margins and failed once each in a full suite run
+  on commit 255ed5514, which differs from this release in documentation only;
+  the rest of that run passed. The margins are a test helper's 0.3 s start-up
+  wait (a worker stopped after its timeout) and 0.5 s for a small run to start
+  while a 961-task run is sealed on a single dependency worker. On identical
+  code both passed in the full suite run before, and in repeats 20 of 20 and
+  18 of 20 times respectively. No run failed or lost data, and the seal
+  verified.
 - Each worker's heartbeat measures its process's CPU use on the worker's
   event loop, which holds that worker's other work for about 0.1 s each time
   (every 30 s by default).
