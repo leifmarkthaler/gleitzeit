@@ -315,7 +315,7 @@ async def _dead(client, stream, msg_id):
 # takes the entry over. A's drain must then leave it alone: no second handler
 # invocation, no ACK, no dead letter - in the claim, exhaustion and deleted-entry
 # paths. The pauses only delay calls; they change no Redis answer.
-# (The schedule of an independent review test, test_owner_changed_after_listing.)
+# (The schedule of test_owner_changed_after_listing.)
 
 class _Handoff:
     def __init__(self, a, b, a_id):
