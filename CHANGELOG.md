@@ -165,7 +165,8 @@ runs, resuming finished runs and task starts during a pause. Built on 0.5.9.
   on; an existing configuration is not changed.
 - **Tests:** the isolated stack and CI start `gleitzeit serve` with the same
   generated configuration, which adds one synthetic hosted endpoint on the
-  loopback interface.
+  loopback interface. The export tests wait for a finished run's seal before
+  they compare two exports of it.
 - **Documentation:** the Redis examples publish Redis on `127.0.0.1` only,
   and the getting-started and authentication pages say that
   `gleitzeit serve` listens on all network interfaces by default and how to

@@ -14,6 +14,7 @@ from conftest import API_URL, REDIS_URL
 from gleitzeit.client import GleitzeitClient
 from gleitzeit.core import export
 from test_e2e import finish, py
+from test_entry_points import _anchored      # a finished run's seal is written after it completes
 
 pytestmark = pytest.mark.api
 
@@ -84,13 +85,10 @@ def test_the_same_run_gives_the_same_bytes_live_and_archived():
         from gleitzeit.core.archive import archive_now, get_archive
         async with GleitzeitClient(API_URL) as c:
             wf = await _run(c)
+        await _anchored(wf)                                        # sealed before the first export (archiving needs it too)
         first, second = await _export(wf), await _export(wf)
         r = aioredis.from_url(REDIS_URL)
         try:
-            for _ in range(200):                                   # sealed (archiving needs it)
-                if (await r.hget(f"{{shard:{__import__('gleitzeit.core.sharding', fromlist=['x']).default_sharding.get_shard(wf)}}}:workflow:state:{wf}".encode(), "evidence_state") or b"").decode() in ("anchored", "verified"):
-                    break
-                await asyncio.sleep(0.25)
             assert (await archive_now(r, get_archive(), [wf]))["archived"] == [wf]
         finally:
             await r.aclose()
@@ -164,6 +162,7 @@ def test_the_api_the_client_and_the_command_line(tmp_path):
     async def go():
         async with GleitzeitClient(API_URL) as c:
             wf = await _run(c)
+            await _anchored(wf)                                    # sealed before the first export
             same = [await c.export_run(wf, key=KEY) for _ in range(2)]
             fresh = [await c.export_run(wf) for _ in range(2)]
             full_n = await c.export_run(wf, format="prov-n", profile="full")
@@ -223,6 +222,7 @@ def test_a_run_as_a_provenance_run_crate(tmp_path):
     async def go():
         async with GleitzeitClient(API_URL) as c:
             wf = await _run(c)
+            await _anchored(wf)                                    # the report names the evidence state: settled first
             meta = await c.export_run(wf, format="ro-crate", key=KEY)
             full = await c.export_run(wf, format="ro-crate", profile="full",
                                       license="https://spdx.org/licenses/CC-BY-4.0")

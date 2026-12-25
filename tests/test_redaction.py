@@ -18,6 +18,7 @@ from gleitzeit.client import GleitzeitClient
 from gleitzeit.core import evidence, export, provvalidate
 from gleitzeit.core.redaction import Redactor, Rules
 from test_e2e import finish, py
+from test_entry_points import _anchored      # a finished run's seal is written after it completes
 from test_export_e2e import KEY, _validate_crate
 
 NAME, BIRTH, MRN = "Mueller", "01.02.1960", "MRN-4471"
@@ -82,6 +83,7 @@ def test_a_redacted_export_hides_what_the_rules_say_and_says_so(tmp_path):
         async with GleitzeitClient(API_URL) as c:
             wf = (await c.submit_workflow(_definition())).workflow_id
             await finish(c, wf)
+            await _anchored(wf)                                    # sealed before the first export
             crate = await c.export_run(wf, format="ro-crate", profile="redacted", redaction=RULES,
                                        license="https://spdx.org/licenses/CC-BY-4.0")
             prov_n = await c.export_run(wf, format="prov-json", profile="redacted", redaction=RULES, key=KEY)
