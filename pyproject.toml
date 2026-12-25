@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 license = "Apache-2.0"                       # up to 0.5.9: MIT; 0.4.x: PolyForm Noncommercial 1.0.0
 license-files = ["LICENSE"]
 authors = [{name = "Leif Markthaler"}]
-keywords = ["workflow", "orchestration", "redis", "llm", "ollama", "automation"]
+keywords = ["workflow", "workflow-execution", "provenance", "auditability", "reproducibility", "replay", "agentic-ai", "llm", "orchestration", "redis"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
