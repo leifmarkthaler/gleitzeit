@@ -348,14 +348,10 @@ What the run records guarantee and what they do not:
 
 ## Citation
 
-If you use Gleitzeit in your research, please cite this software; the
-citation metadata are in [CITATION.cff](CITATION.cff).
+If you use Gleitzeit in your research, please cite this software:
 
-Cite the concept DOI
-[10.5281/zenodo.25620956](https://doi.org/10.5281/zenodo.25620956) for
-Gleitzeit in general, and the version DOI
-[10.5281/zenodo.25620957](https://doi.org/10.5281/zenodo.25620957) for the
-exact version used, Gleitzeit 0.6.0.
+> Markthaler, L. (2026). *Gleitzeit: Auditable Agentic Workflow Engine*.
+> Zenodo. [doi:10.5281/zenodo.25620956](https://doi.org/10.5281/zenodo.25620956)
 
 ## Development
 
