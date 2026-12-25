@@ -29,12 +29,6 @@ transparent and accountable computation.
 
 ![Workflow definition (intended computation) → Dynamic task graph (versioned structural evolution) → Distributed execution (inputs, outputs, attempts, files) → Sealed execution record (SHA-256 history, Merkle root) → Selective replay (lineage, run comparison) and Provenance export (W3C PROV, RO-Crate)](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.6.0/docs/images/gleitzeit-architecture.svg)
 
-Tamper-evident does not mean tamper-proof: a change to sealed records is
-detected, not prevented. Verification covers the execution provenance and the
-integrity of the records, not the correctness of task results, and a task's
-internal activity is recorded only as far as the task exposes it
-([guarantees and limits](docs/guarantees.md)).
-
 ## Auditable execution by design
 
 In Gleitzeit, the execution history is part of every workflow - not an
@@ -58,8 +52,13 @@ Commits are content-addressed using SHA-256, making the graph's evolution
 independently verifiable. When a run has finished, its records - every task's
 input, result, attempts, errors and files - are **sealed** under a Merkle root
 bound to that history and anchored in the archive: a later change is detected,
-and named. What is and is not guaranteed:
-[guarantees and limits](docs/guarantees.md).
+and named.
+
+Tamper-evident does not mean tamper-proof: a change to sealed records is
+detected, not prevented. Verification covers the execution provenance and the
+integrity of the records, not the correctness of task results, and a task's
+internal activity is recorded only as far as the task exposes it
+([guarantees and limits](docs/guarantees.md)).
 
 ## Replay and reproducibility
 
