@@ -17,7 +17,8 @@ runs, resuming finished runs and task starts during a pause. Built on 0.5.9.
   Format 1.2.0), at the top of the repository and in the sdist.
 - **Changed: the README** opens with the project's positioning and an
   architecture figure (`docs/images/gleitzeit-architecture.svg`); its sections
-  are reordered, and a Citation section points to `CITATION.cff`.
+  are reordered, structured decisions have a section of their own, and a
+  Citation section points to `CITATION.cff`.
 - **Added: `gz.model_decision`.** A structured decision from a model as five
   ordinary tasks of the caller's graph (request, model call, reading,
   validation, decision): no nested workflow and no wait of its own, usable
@@ -222,6 +223,13 @@ literal `$blob`-style mapping does not verify there.
   so a short task can start late beside a large run; the test suite's check
   that a slow task does not hold up others fails intermittently under load
   for this reason.
+- Two tests have fixed time margins and failed once each in the full suite of
+  the released commit, which otherwise passed: a test helper's 0.3 s start-up
+  wait (a worker stopped after its timeout), and 0.5 s for a small run to
+  start while a 961-task run is sealed on a single dependency worker. On
+  identical code both passed in the full suite run before, and in repeats 20
+  of 20 and 18 of 20 times respectively. No run failed or lost data, and the
+  seal verified.
 - Each worker's heartbeat measures its process's CPU use on the worker's
   event loop, which holds that worker's other work for about 0.1 s each time
   (every 30 s by default).

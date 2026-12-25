@@ -4,9 +4,9 @@
 
 **Auditable workflow execution.**
 
-Gleitzeit is a distributed workflow execution engine for auditable,
-reproducible and verifiable computation, supporting both agentic systems and
-conventional computational workflows.
+Gleitzeit is a distributed workflow execution engine for auditable and
+reproducible computation with verifiable execution provenance, supporting both
+agentic systems and conventional computational workflows.
 
 Built on **auditability by construction**, Gleitzeit treats execution
 provenance as an intrinsic architectural property rather than a supplementary
@@ -93,6 +93,30 @@ dynamically by agents.
 
 **What was intended, what changed, who changed it, and what actually happened
 remain traceable.**
+
+## Structured decisions
+
+`gz.model_decision` makes one structured decision from a local or hosted model
+as ordinary tasks of the workflow: the model's answer is requested, read,
+validated against the caller's JSON Schema and decided in five steps of the
+graph - no nested workflow, no wait or scheduler of its own. It works
+standalone, in a map body and in a loop.
+
+An offline check (`decisions.check` for an archived or exported run,
+`decisions.check_run` for a live one) rebuilds every decision from the run's
+own records, with no model call: the request, the model settings actually
+given, the visible answer and its readings, the validation, the decision
+record and the attempts of all five steps. A legitimate rejection verifies
+like an acceptance.
+
+The check establishes the internal consistency of the stored records. It does
+not establish what a provider billed, that a request reached the provider
+exactly once, or that a wholly replaced, self-consistent set of records is
+authentic - that is what seals and the archive are for. It does not bind a
+mapped item's decision to the upstream task that produced its prompt or
+schema, and a reused answer's source run is verified separately. Gleitzeit
+decides nothing about the domain; a schema-valid proposal can still be
+rejected by the caller ([structured model decisions](docs/patterns/model_decision.md)).
 
 ## Framework-independent orchestration
 
@@ -217,10 +241,8 @@ Gleitzeit provides its own building blocks for agentic workflows:
 - **Human-in-the-loop** - approval steps within workflow execution.
 - **Structured outputs** - server-side JSON extraction, schema validation and
   repair as explicit workflow steps.
-- **Structured decisions** - `gz.model_decision`: a model's answer requested,
-  read, validated and decided as ordinary tasks of the graph, with an offline
-  check that recomputes each decision from the run's own records
-  ([model decisions](docs/patterns/model_decision.md)).
+- **Structured decisions** - `gz.model_decision`
+  ([structured decisions](#structured-decisions)).
 - **Files** - what tasks produce (papers, images, reports) is kept with the run
   by its SHA-256; later tasks read it, models look at images, HTTP tasks upload
   it - and the run shows which task read which file.

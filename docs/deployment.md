@@ -172,3 +172,8 @@ stopped or restarted without touching the others: `gleitzeit worker stop ID
 LLM tasks are usually limited by the model server, not by Gleitzeit: more
 `task_execution` slots than Ollama can serve in parallel only make tasks wait
 longer.
+
+With the default of one dependency worker, a newly submitted run can start
+with a short delay while a large finished run is being finalised. With more
+than one (`count` of the `dependency` entry), the dependency workers read the
+same streams in one consumer group, so another one can start the new run.
