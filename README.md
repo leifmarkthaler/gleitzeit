@@ -79,7 +79,7 @@ accident ([required reuse](docs/features/replay.md#required-reuse)).
 Completed runs are archived to the filesystem or S3-compatible object storage,
 where they remain accessible, inspectable and replayable.
 
-### Standard exports
+## Standard exports
 
 A run can be exported as **W3C PROV** (PROV-JSON, PROV-N, PROV-JSON-LD,
 PROV-O) or as a **Workflow Run RO-Crate** for research repositories -
@@ -203,7 +203,7 @@ Every run is in the web UI (http://localhost:8004; the token:
 
 ## Native agentic capabilities
 
-Gleitzeit also provides its own building blocks for agentic workflows:
+Gleitzeit provides its own building blocks for agentic workflows:
 
 - **Model integration** - Ollama, OpenAI-compatible endpoints and Claude Code
   CLI, with tool calling; a limit per model endpoint, shared by all workers, so
