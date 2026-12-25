@@ -5,6 +5,14 @@ type: software
 authors:
   - family-names: Markthaler
     given-names: Leif
+doi: 10.5281/zenodo.25620956
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25620956
+    description: "The concept DOI: every version of Gleitzeit (resolves to the newest)"
+  - type: doi
+    value: 10.5281/zenodo.25620957
+    description: "Gleitzeit 0.6.0"
 repository-code: "https://github.com/leifmarkthaler/gleitzeit"
 license: Apache-2.0
 abstract: >

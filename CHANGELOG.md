@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The Zenodo DOI badge in the README and both DOIs in CITATION.cff.
+
 ## 0.6.0 (2026-12-25)
 
 Structured model decisions as ordinary workflow tasks, their offline check,

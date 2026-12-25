@@ -4,6 +4,8 @@
 
 **Auditable workflow execution.**
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25620956.svg)](https://doi.org/10.5281/zenodo.25620956)
+
 Gleitzeit is a distributed workflow execution engine for auditable and
 reproducible computation with verifiable execution provenance, supporting both
 agentic systems and conventional computational workflows.
@@ -348,6 +350,12 @@ What the run records guarantee and what they do not:
 
 If you use Gleitzeit in your research, please cite this software; the
 citation metadata are in [CITATION.cff](CITATION.cff).
+
+Cite the concept DOI
+[10.5281/zenodo.25620956](https://doi.org/10.5281/zenodo.25620956) for
+Gleitzeit in general, and the version DOI
+[10.5281/zenodo.25620957](https://doi.org/10.5281/zenodo.25620957) for the
+exact version used, Gleitzeit 0.6.0.
 
 ## Development
 
