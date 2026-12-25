@@ -8,11 +8,12 @@ authors:
 repository-code: "https://github.com/leifmarkthaler/gleitzeit"
 license: Apache-2.0
 abstract: >
-  Gleitzeit is a distributed workflow execution engine for auditable,
-  reproducible and verifiable computation, supporting both agentic systems
-  and conventional computational workflows. Its execution model treats
-  provenance and auditability as intrinsic architectural properties rather
-  than supplementary logging or tracing mechanisms.
+  Gleitzeit is a distributed workflow execution engine for auditable and
+  reproducible computation with verifiable execution provenance, supporting
+  both agentic systems and conventional computational workflows. Its
+  execution model treats provenance and auditability as intrinsic
+  architectural properties rather than supplementary logging or tracing
+  mechanisms.
 
   Workflows are represented as dynamically evolving task graphs whose
   structural changes, execution states and causal relationships are
@@ -32,10 +33,11 @@ abstract: >
   with standardized provenance export through W3C PROV and Workflow Run
   RO-Crate.
 
-  Gleitzeit is designed as a general-purpose computational infrastructure
-  for reproducible scientific research, agentic artificial intelligence,
-  healthcare and other domains requiring transparent, accountable and
-  independently verifiable computational processes.
+  Gleitzeit is designed as general-purpose computational infrastructure for
+  reproducible scientific research, agentic artificial intelligence,
+  healthcare and other domains requiring transparent, accountable
+  computational processes with independently verifiable execution
+  provenance.
 keywords:
   - workflow orchestration
   - agentic workflows
