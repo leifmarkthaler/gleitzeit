@@ -15,6 +15,9 @@ runs, resuming finished runs and task starts during a pause. Built on 0.5.9.
   software").
 - **Added: `CITATION.cff`**, citation metadata for the software (Citation File
   Format 1.2.0), at the top of the repository and in the sdist.
+- **Changed: the README** opens with the project's positioning and an
+  architecture figure (`docs/images/gleitzeit-architecture.svg`); its sections
+  are reordered, and a Citation section points to `CITATION.cff`.
 - **Added: `gz.model_decision`.** A structured decision from a model as five
   ordinary tasks of the caller's graph (request, model call, reading,
   validation, decision): no nested workflow and no wait of its own, usable

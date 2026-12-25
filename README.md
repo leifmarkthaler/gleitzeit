@@ -2,18 +2,38 @@
 
 # Gleitzeit
 
-**Auditable agentic workflows.**
+**Auditable workflow execution.**
 
-Gleitzeit is a lightweight, distributed orchestration engine for agentic
-systems and conventional workflows, built on **auditability by construction**.
+Gleitzeit is a distributed workflow execution engine for auditable,
+reproducible and verifiable computation, supporting both agentic systems and
+conventional computational workflows.
 
-Designed with scientific research, healthcare and other regulated AI
-applications in mind - for anyone who values control, simplicity and
-transparency.
+Built on **auditability by construction**, Gleitzeit treats execution
+provenance as an intrinsic architectural property rather than a supplementary
+logging or tracing mechanism.
+
+Dynamically evolving task graphs, content-addressed execution histories,
+tamper-evident execution records and selective replay provide a unified
+foundation for investigating, reproducing and verifying computational
+processes.
+
+Gleitzeit is framework-independent and designed for scientific research,
+agentic artificial intelligence, healthcare and other domains requiring
+transparent and accountable computation.
 
 **Version** 0.6.0 · **Python** 3.11+, with Redis · **License** [Apache-2.0](LICENSE)
 
 ---
+
+## Architectural principles
+
+![Workflow definition (intended computation) → Dynamic task graph (versioned structural evolution) → Distributed execution (inputs, outputs, attempts, files) → Sealed execution record (SHA-256 history, Merkle root) → Selective replay (lineage, run comparison) and Provenance export (W3C PROV, RO-Crate)](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.6.0/docs/images/gleitzeit-architecture.svg)
+
+Tamper-evident does not mean tamper-proof: a change to sealed records is
+detected, not prevented. Verification covers the execution provenance and the
+integrity of the records, not the correctness of task results, and a task's
+internal activity is recorded only as far as the task exposes it
+([guarantees and limits](docs/guarantees.md)).
 
 ## Auditable execution by design
 
@@ -41,7 +61,7 @@ bound to that history and anchored in the archive: a later change is detected,
 and named. What is and is not guaranteed:
 [guarantees and limits](docs/guarantees.md).
 
-### Replay and reproducibility
+## Replay and reproducibility
 
 A finished workflow can be replayed from any task of its definition onwards,
 from any version of its history, or with a modified definition; a single task
@@ -90,60 +110,7 @@ All tasks share the same execution and audit model, regardless of their
 implementation. Internal task activity is recorded to the extent that the task
 exposes it.
 
-### Native agentic capabilities
-
-Gleitzeit also provides its own building blocks for agentic workflows:
-
-- **Model integration** - Ollama, OpenAI-compatible endpoints and Claude Code
-  CLI, with tool calling; a limit per model endpoint, shared by all workers, so
-  a local model is not overrun.
-- **Dynamic planning** - agents generate subtasks that are executed
-  independently by workers.
-- **Parallel execution** - fan-out and fan-in with all, any, race and quorum
-  join strategies.
-- **Reflection loops** - critique and revise with a limit, conditional
-  branching, nested maps and loops.
-- **Human-in-the-loop** - approval steps within workflow execution.
-- **Structured outputs** - server-side JSON extraction, schema validation and
-  repair as explicit workflow steps.
-- **Structured decisions** - `gz.model_decision`: a model's answer requested,
-  read, validated and decided as ordinary tasks of the graph, with an offline
-  check that recomputes each decision from the run's own records
-  ([model decisions](docs/patterns/model_decision.md)).
-- **Files** - what tasks produce (papers, images, reports) is kept with the run
-  by its SHA-256; later tasks read it, models look at images, HTTP tasks upload
-  it - and the run shows which task read which file.
-- **Research sources** - PubMed, OpenAlex, arXiv and Crossref as task types, an
-  academic search across them, publications looked up and verified; each
-  source's rate limit shared by all workers.
-
-These capabilities operate within the same versioned, auditable execution model.
-
-For example - per question a draft and two rounds of improvement, all
-questions in parallel:
-
-```python
-import gleitzeit as gz
-
-def ask(prompt, name):
-    return gz.ollama(prompt, "qwen3.5:4b", think=False, name=name)
-
-def improve(previous):
-    return ask(f"Make this answer clearer: {previous.response}", name="improve")
-
-def answer(question):
-    draft = ask(f"Answer in two sentences: {question}", name="draft")
-    return gz.loop(improve, start=draft, max_iterations=2, name="polish")
-
-@gz.workflow
-def answers(questions):
-    return gz.map(answer, questions)        # all questions in parallel
-
-run = answers.run(["What is a message queue?", "Why hash a history?"])
-print([r.response for r in run.result])
-```
-
-## Install
+## Installation
 
 ```bash
 pip install gleitzeit                                     # Python 3.11+
@@ -234,7 +201,60 @@ Every run is in the web UI (http://localhost:8004; the token:
 [getting started](docs/getting-started.md),
 [examples](examples/README.md).
 
-## The web UI
+## Native agentic capabilities
+
+Gleitzeit also provides its own building blocks for agentic workflows:
+
+- **Model integration** - Ollama, OpenAI-compatible endpoints and Claude Code
+  CLI, with tool calling; a limit per model endpoint, shared by all workers, so
+  a local model is not overrun.
+- **Dynamic planning** - agents generate subtasks that are executed
+  independently by workers.
+- **Parallel execution** - fan-out and fan-in with all, any, race and quorum
+  join strategies.
+- **Reflection loops** - critique and revise with a limit, conditional
+  branching, nested maps and loops.
+- **Human-in-the-loop** - approval steps within workflow execution.
+- **Structured outputs** - server-side JSON extraction, schema validation and
+  repair as explicit workflow steps.
+- **Structured decisions** - `gz.model_decision`: a model's answer requested,
+  read, validated and decided as ordinary tasks of the graph, with an offline
+  check that recomputes each decision from the run's own records
+  ([model decisions](docs/patterns/model_decision.md)).
+- **Files** - what tasks produce (papers, images, reports) is kept with the run
+  by its SHA-256; later tasks read it, models look at images, HTTP tasks upload
+  it - and the run shows which task read which file.
+- **Research sources** - PubMed, OpenAlex, arXiv and Crossref as task types, an
+  academic search across them, publications looked up and verified; each
+  source's rate limit shared by all workers.
+
+These capabilities operate within the same versioned, auditable execution model.
+
+For example - per question a draft and two rounds of improvement, all
+questions in parallel:
+
+```python
+import gleitzeit as gz
+
+def ask(prompt, name):
+    return gz.ollama(prompt, "qwen3.5:4b", think=False, name=name)
+
+def improve(previous):
+    return ask(f"Make this answer clearer: {previous.response}", name="improve")
+
+def answer(question):
+    draft = ask(f"Answer in two sentences: {question}", name="draft")
+    return gz.loop(improve, start=draft, max_iterations=2, name="polish")
+
+@gz.workflow
+def answers(questions):
+    return gz.map(answer, questions)        # all questions in parallel
+
+run = answers.run(["What is a message queue?", "Why hash a history?"])
+print([r.response for r in run.result])
+```
+
+## Web UI
 
 `gleitzeit serve` also starts a web UI (http://localhost:8004) that shows
 what each run recorded:
@@ -272,6 +292,12 @@ the task that wrote and the task that read each one:
 
 ![The files of a research run in the web UI: full texts as JSON and XML, the task that wrote and the task that read each, type and size](https://raw.githubusercontent.com/leifmarkthaler/gleitzeit/v0.6.0/docs/images/ui-files.png)
 
+## Scientific and reference applications
+
+<img src="https://raw.githubusercontent.com/leifmarkthaler/planspiel/v0.5.4/docs/images/planspiel.svg" alt="Planspiel" width="48">
+
+[Planspiel](https://github.com/leifmarkthaler/planspiel) is a reproducible world simulation framework built on Gleitzeit for evaluating dynamic environments, interventions and decision-making strategies. It uses Gleitzeit for experiment execution, counterfactual branching, replay and verifiable provenance.
+
 ## Documentation
 
 | | |
@@ -285,7 +311,7 @@ the task that wrote and the task that read each one:
 | Command line | [docs/cli.md](docs/cli.md) |
 | Everything | [docs/README.md](docs/README.md) · [CHANGELOG.md](CHANGELOG.md) · [ROADMAP.md](ROADMAP.md) |
 
-## Security
+## Security and guarantees
 
 One API token protects the API and the UI ([authentication](docs/authentication.md)).
 Both speak plain HTTP and listen on all network interfaces by default: bind
@@ -293,6 +319,14 @@ them to `127.0.0.1`, or put a TLS proxy in front before other machines reach
 them, and keep Redis private. Python and shell tasks run as the user
 running Gleitzeit: only run workflows you trust (container mode and a shell
 allow-list: [configuration](docs/configuration.md)).
+
+What the run records guarantee and what they do not:
+[guarantees and limits](docs/guarantees.md).
+
+## Citation
+
+If you use Gleitzeit in your research, please cite this software; the
+citation metadata are in [CITATION.cff](CITATION.cff).
 
 ## Development
 
@@ -305,12 +339,6 @@ pytest -n 0                          # one process (pdb, -s)
 The suite's runs (label `test`) are deleted from Redis when it ends
 (`--keep-test-runs` keeps them); `python scripts/clean_test_runs.py` deletes
 all of them.
-
-## Reference applications
-
-<img src="https://raw.githubusercontent.com/leifmarkthaler/planspiel/v0.5.4/docs/images/planspiel.svg" alt="Planspiel" width="48">
-
-[Planspiel](https://github.com/leifmarkthaler/planspiel) is a reproducible world simulation framework built on Gleitzeit for evaluating dynamic environments, interventions and decision-making strategies. It uses Gleitzeit for experiment execution, counterfactual branching, replay and verifiable provenance.
 
 ## Third-party software
 
