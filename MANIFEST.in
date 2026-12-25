@@ -2,6 +2,8 @@
 include gleitzeit.yaml
 include README.md
 include LICENSE
+# citation metadata (Citation File Format)
+include CITATION.cff
 
 # Package data (also listed in pyproject.toml)
 recursive-include src/gleitzeit/ui *.html *.css *.js *.svg *.ico *.png

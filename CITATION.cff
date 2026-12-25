@@ -1,0 +1,36 @@
+cff-version: 1.2.0
+message: "If you use Gleitzeit in your research, please cite this software."
+title: "Gleitzeit: Auditable Agentic Workflow Engine"
+type: software
+authors:
+  - family-names: Markthaler
+    given-names: Leif
+repository-code: "https://github.com/leifmarkthaler/gleitzeit"
+license: Apache-2.0
+abstract: >
+  Gleitzeit is a lightweight, distributed orchestration engine for
+  agentic systems and conventional workflows, built on auditability
+  by construction. The execution history is part of every workflow:
+  each run preserves the workflow definition, the evolution of its
+  graph, every task's inputs, outputs, attempts and errors, and the
+  lineage between original runs and their replays. The workflow graph
+  is versioned in an append-only history of SHA-256 content-addressed
+  commits, and a finished run's records are sealed under a Merkle root
+  bound to that history. A finished workflow can be replayed from any
+  task onwards; only what receives a different input runs again. Runs
+  can be exported as W3C PROV or as a Workflow Run RO-Crate. A task can
+  be a native Gleitzeit agent, a Python function, a local or remote
+  language model, an HTTP request or a shell command. Gleitzeit is
+  designed with scientific research, healthcare and other regulated AI
+  applications in mind.
+keywords:
+  - workflow orchestration
+  - agentic workflows
+  - auditability
+  - provenance
+  - reproducibility
+  - replay
+  - W3C PROV
+  - RO-Crate
+  - language models
+  - Redis
