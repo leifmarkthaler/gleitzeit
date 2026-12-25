@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.0 (date set at release)
+## 0.6.0 (2026-12-25)
 
 Structured model decisions as ordinary workflow tasks, their offline check,
 and replays that can require reuse; fixes to timers, concurrency slots,
